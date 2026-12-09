@@ -106,7 +106,7 @@ fn parse_read_token(raw: &str) -> Option<(&str, ReadTokenClaims, HeaderValue)> {
     let version = parts.next()?;
     let encoded_payload = parts.next()?;
     let signature = parts.next()?;
-    if version != "v1" || encoded_payload.is_empty() || signature.is_empty() || parts.next().is_some() {
+    if version != "v0" || encoded_payload.is_empty() || signature.is_empty() || parts.next().is_some() {
         return None;
     }
     let payload_bytes = decode_base64url(encoded_payload)?;

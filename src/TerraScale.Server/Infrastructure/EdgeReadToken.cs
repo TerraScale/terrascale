@@ -32,9 +32,9 @@ public readonly union EdgeAuthOutcome(EdgeAuthVerified, EdgeAuthInvalid);
 
 public sealed class EdgeReadToken
 {
-    public const string Version = "v1";
+    public const string Version = "v0";
     public const string ReadScope = "read";
-    public const string EdgeAuthDomainPrefix = "edge-auth:v1";
+    public const string EdgeAuthDomainPrefix = "edge-auth:v0";
     public const int DefaultEdgeAuthMaxSkewSeconds = 60;
 
     private const int MaxTokenLength = 4096;

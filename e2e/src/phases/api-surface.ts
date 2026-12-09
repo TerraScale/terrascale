@@ -109,6 +109,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
   await step("discovery reports partial Stripe as a warning and keeps billing disabled", async () => {
     const discovery = expectJson(await http.get("/discovery"), 200, "GET /discovery");
     const capabilities = obj(discovery["capabilities"], "discovery.capabilities");
+    equal(obj(capabilities["realtime"], "capabilities.realtime")["eventIdFormat"], "v0", "capabilities.realtime.eventIdFormat");
     equal(obj(capabilities["billing"], "capabilities.billing")["enabled"], false, "partially configured Stripe must stay disabled");
     const warnings = arr(discovery["warnings"], "discovery.warnings").map((w, i) => str(w, `warnings[${i}]`));
     ok(warnings.some((w) => w.startsWith("Stripe billing is disabled") && !w.includes("TS_STRIPE_") && !w.includes(serverLimits.stripeWebhookSecret)), `discovery must warn about partial Stripe without leaking env names or secrets (got ${JSON.stringify(warnings)})`);

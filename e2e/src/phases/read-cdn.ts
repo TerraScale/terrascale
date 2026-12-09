@@ -23,9 +23,9 @@ const expectedCdnCacheControl = `max-age=${serverFeatures.readCdnTtlSeconds}, st
 const weakEtagPattern = /^W\/"[0-9a-f]+"$/;
 
 function signEdgeAuth(signingKey: string, projectId: string, requestPath: string, unixSeconds: number): string {
-  const payload = `edge-auth:v1\n${projectId}\n${requestPath}\n${unixSeconds}`;
+  const payload = `edge-auth:v0\n${projectId}\n${requestPath}\n${unixSeconds}`;
   const mac = createHmac("sha256", signingKey).update(payload).digest("base64url");
-  return `v1.${unixSeconds}.${mac}`;
+  return `v0.${unixSeconds}.${mac}`;
 }
 
 function createRecorder(): { readonly fetch: FetchLike; readonly calls: RecordedCall[]; last(): RecordedCall } {
@@ -142,7 +142,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     equal(firstDocCall.authorization, `Bearer ${token}`, "1st SDK get uses raw API key");
     assertNoStoreHeaders(firstDocCall.headers, "1st SDK raw-key get");
     const readToken = str(firstDocCall.headers.get("x-terrascale-read-token"), "1st SDK get X-TerraScale-Read-Token");
-    ok(readToken.startsWith("v1."), `read token must start with v1. (got ${readToken.slice(0, 16)})`);
+    ok(readToken.startsWith("v0."), `read token must start with v0. (got ${readToken.slice(0, 16)})`);
 
     const queryColdRecorder = createRecorder();
     const coldQuery = await createClient({ url: http.baseUrl, apiKey: token, fetch: queryColdRecorder.fetch })
@@ -156,7 +156,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     equal(coldQueryCall.method, "GET", "1st SDK query method");
     equal(coldQueryCall.authorization, `Bearer ${token}`, "1st SDK query uses raw API key");
     assertNoStoreHeaders(coldQueryCall.headers, "1st SDK raw-key query");
-    ok(str(coldQueryCall.headers.get("x-terrascale-read-token"), "1st SDK query read token").startsWith("v1."), "1st SDK query issues read token");
+    ok(str(coldQueryCall.headers.get("x-terrascale-read-token"), "1st SDK query read token").startsWith("v0."), "1st SDK query issues read token");
 
     const searchColdRecorder = createRecorder();
     const coldSearch = await createClient({ url: http.baseUrl, apiKey: token, fetch: searchColdRecorder.fetch })
@@ -168,7 +168,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     equal(coldSearchCall.method, "GET", "1st SDK search method");
     equal(coldSearchCall.authorization, `Bearer ${token}`, "1st SDK search uses raw API key");
     assertNoStoreHeaders(coldSearchCall.headers, "1st SDK raw-key search");
-    ok(str(coldSearchCall.headers.get("x-terrascale-read-token"), "1st SDK search read token").startsWith("v1."), "1st SDK search issues read token");
+    ok(str(coldSearchCall.headers.get("x-terrascale-read-token"), "1st SDK search read token").startsWith("v0."), "1st SDK search issues read token");
 
     const cachedDoc = await articles.get("a1");
     ok(cachedDoc.ok && cachedDoc.data.id === "a1", "2nd SDK get(a1) must succeed");
@@ -231,7 +231,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     assertNoStoreHeaders(bookmarkEdgeRes.headers, "bookmark edge-auth GET");
 
     const tokenParts = readToken.split(".");
-    const forgedToken = `v1.${tokenParts[1] ?? "e30"}.${"A".repeat(43)}`;
+    const forgedToken = `v0.${tokenParts[1] ?? "e30"}.${"A".repeat(43)}`;
     const wrongKeyEdgeSig = signEdgeAuth("wrong_edge_signing_key", tenant.projectId, projectDocPath, nowSeconds);
     const expiredEdgeSig = signEdgeAuth(serverFeatures.edgeReadSigningKey, tenant.projectId, projectDocPath, nowSeconds - 600);
     const crossProjectPath = `/projects/${otherProjectId}/databases/${db}/collections/${col}/documents/a1`;
@@ -249,12 +249,12 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(expiredEdgeRes, 401, "expired X-TS-Edge-Auth");
     assertNoStoreHeaders(expiredEdgeRes.headers, "expired X-TS-Edge-Auth");
 
-    expectStatus(forgedTokenRes, 401, "forged v1. read token");
-    assertNoStoreHeaders(forgedTokenRes.headers, "forged v1. read token");
+    expectStatus(forgedTokenRes, 401, "forged v0. read token");
+    assertNoStoreHeaders(forgedTokenRes.headers, "forged v0. read token");
 
-    const crossProjectBody = expectJson(crossProjectRes, 403, "cross-project v1. read token");
+    const crossProjectBody = expectJson(crossProjectRes, 403, "cross-project v0. read token");
     equal(crossProjectBody["code"], "project_mismatch", "cross-project read token error code");
-    assertNoStoreHeaders(crossProjectRes.headers, "cross-project v1. read token");
+    assertNoStoreHeaders(crossProjectRes.headers, "cross-project v0. read token");
   });
 
   await step("document write triggers Cloudflare tag purge and live SSE stream sets anti-buffering headers and flushes write", async () => {

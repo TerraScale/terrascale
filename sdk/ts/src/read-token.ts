@@ -53,7 +53,7 @@ export function parseEdgeReadToken(raw: string | null): ParsedReadToken | null {
   if (secondDot <= firstDot + 1 || secondDot === raw.length - 1 || raw.indexOf('.', secondDot + 1) >= 0) {
     return null;
   }
-  if (raw.slice(0, firstDot) !== 'v1') {
+  if (raw.slice(0, firstDot) !== 'v0') {
     return null;
   }
   const decoded = decodeBase64Url(raw.slice(firstDot + 1, secondDot));

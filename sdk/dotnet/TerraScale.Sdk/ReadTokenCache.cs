@@ -132,7 +132,7 @@ internal sealed class EdgeReadTokenCache
         {
             return false;
         }
-        if (!text[..firstDot].SequenceEqual("v1"))
+        if (!text[..firstDot].SequenceEqual("v0"))
         {
             return false;
         }

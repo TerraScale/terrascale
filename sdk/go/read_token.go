@@ -58,7 +58,7 @@ func parseReadToken(raw string) (string, readTokenClaims, bool) {
 	if firstDot <= 0 {
 		return "", readTokenClaims{}, false
 	}
-	if trimmed[:firstDot] != "v1" {
+	if trimmed[:firstDot] != "v0" {
 		return "", readTokenClaims{}, false
 	}
 	rest := trimmed[firstDot+1:]

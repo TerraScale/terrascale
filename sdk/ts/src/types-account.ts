@@ -160,7 +160,7 @@ export interface BackupsCapability {
 export interface RealtimeCapability {
   readonly enabled: boolean;
   readonly transport: string;
-  readonly eventIdFormat: 'v1' | 'v2' | (string & {});
+  readonly eventIdFormat: 'v0' | (string & {});
   readonly maxPerProject: number;
   readonly maxPerCaller: number;
 }

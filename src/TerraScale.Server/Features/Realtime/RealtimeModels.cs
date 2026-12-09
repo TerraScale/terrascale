@@ -127,9 +127,9 @@ public static class RealtimeCursorParser
             var nodeId = string.Join(':', parts[..^3]);
             return nodeId.Length > 0
                 && long.TryParse(parts[^3], NumberStyles.None, CultureInfo.InvariantCulture, out var epoch)
-                && long.TryParse(parts[^2], NumberStyles.None, CultureInfo.InvariantCulture, out var v2Seq)
+                && long.TryParse(parts[^2], NumberStyles.None, CultureInfo.InvariantCulture, out var scopedSeq)
                 && long.TryParse(parts[^1], NumberStyles.None, CultureInfo.InvariantCulture, out _)
-                    ? new RealtimeCursor(v2Seq) { NodeId = nodeId, RestoreEpoch = epoch }
+                    ? new RealtimeCursor(scopedSeq) { NodeId = nodeId, RestoreEpoch = epoch }
                     : new RealtimeInvalidCursor(InvalidEventId);
         }
 
