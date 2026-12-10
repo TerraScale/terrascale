@@ -8,9 +8,12 @@
     <div class="app-shell" data-signals="@Signals" data-on:datastar-fetch__window="@FetchExpression" data-on:popstate__window="@DashboardNav.PopState" data-on:focusin__window="@DashboardDialog.TrackFocus">
         <aside class="sidebar" id="ts-sidebar" data-attr:inert="@WorkspaceMain.InertExpression">
             <div class="sidebar-top">
-                <a href="@DashboardUrls.AppHome" class="sidebar-brand"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+                <a href="@DashboardUrls.AppHome" class="sidebar-brand">
+                    <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="22" height="25" />
+                    <span class="sidebar-brand-word">TerraScale</span>
+                </a>
                 <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
-                    <span aria-hidden="true">☰</span>
+                    @UiIcons.Svg("Menu", 16)
                     <span data-text="@($"${DashboardTabs.NavSignal} ? 'Close' : 'Menu'")">Menu</span>
                 </button>
             </div>
@@ -39,26 +42,26 @@
                         @foreach (var item in DashboardTabs.All.Where(t => t.Section == section))
                         {
                             <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)" data-class:active="@DashboardNav.IsTab(item.Key)" data-attr:aria-current="@($"{DashboardNav.IsTab(item.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
-                                <span class="nav-icon" aria-hidden="true">@item.Icon</span>
-                                <span>@item.Label</span>
+                                <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
+                                <span class="nav-label">@item.Label</span>
                             </a>
                         }
                     }
                     <div class="sidebar-section">Developers</div>
                     <a class="nav-item" href="@DashboardUrls.Docs" target="_blank" rel="noopener">
-                        <span class="nav-icon" aria-hidden="true">☰</span>
-                        <span>Documentation</span>
-                        <span class="nav-external" aria-hidden="true">↗</span>
+                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("BookOpen", 16)</span>
+                        <span class="nav-label">Documentation</span>
+                        <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
                     </a>
                     <a class="nav-item" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener">
-                        <span class="nav-icon" aria-hidden="true">⌘</span>
-                        <span>API Reference</span>
-                        <span class="nav-external" aria-hidden="true">↗</span>
+                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Terminal", 16)</span>
+                        <span class="nav-label">API Reference</span>
+                        <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
                     </a>
                     <a class="nav-item" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener">
-                        <span class="nav-icon" aria-hidden="true">{ }</span>
-                        <span>OpenAPI document</span>
-                        <span class="nav-external" aria-hidden="true">↗</span>
+                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Braces", 16)</span>
+                        <span class="nav-label">OpenAPI document</span>
+                        <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
                     </a>
                 </nav>
                 <div class="sidebar-footer">

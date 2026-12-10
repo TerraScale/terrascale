@@ -1,7 +1,7 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@DocumentTitle" Description="@DocumentDescription" BodyClass="docs-page">
     <HeadContent>
-        <meta name="theme-color" content="#2158e8" />
+        <meta name="theme-color" content="#0a0a0a" />
         <meta property="og:type" content="website" />
         <meta property="og:site_name" content="TerraScale Docs" />
         <meta property="og:title" content="@DocumentTitle" />
@@ -10,10 +10,16 @@
     </HeadContent>
     <ChildContent>
         <div class="docs-page" data-signals="@Signals" data-on:datastar-fetch__window="@DocsNav.FetchError" data-on:popstate__window="@DocsNav.PopState" data-on:keydown__window="@DocsNav.KeyboardShortcut">
-            <header class="site-header">
-                <div class="container site-nav">
-                    <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
-                    <nav class="site-links" aria-label="Primary">
+            <header class="docs-header">
+                <div class="docs-header-inner">
+                    <div class="docs-header-brand">
+                        <a class="docs-brand-link" href="/">
+                            <img class="docs-brand-mark" src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="TerraScale" width="25" height="28" />
+                            <strong class="docs-brand-word">TerraScale</strong>
+                        </a>
+                        <DocsLink Href="@DashboardUrls.Docs" Class="docs-brand-badge">Docs</DocsLink>
+                    </div>
+                    <nav class="docs-header-links" aria-label="Primary">
                         <DocsLink Href="/docs/quickstart">Quickstart</DocsLink>
                         <DocsLink Href="/docs/data-model">Database</DocsLink>
                         <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>
@@ -24,7 +30,7 @@
                         <a href="@DashboardUrls.ApiDocs">API Reference</a>
                     </nav>
                     <details class="site-menu">
-                        <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</summary>
+                        <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu">@UiIcons.Svg("Menu", 16) Menu</summary>
                         <nav class="site-menu-panel" aria-label="Mobile">
                             <a href="/">Home</a>
                             <DocsLink Href="@DashboardUrls.Docs">Overview</DocsLink>
@@ -47,11 +53,11 @@
                             }
                         </nav>
                     </details>
-                    <div class="site-actions">
-                        <button type="button" class="btn btn-ghost btn-sm docs-header-search" aria-label="Search documentation" data-on:click="@DocsNav.OpenSearch">
-                            <span aria-hidden="true">⌕</span>
-                            <span>Search</span>
-                            <kbd class="docs-search-kbd docs-header-kbd" aria-hidden="true">/</kbd>
+                    <div class="docs-header-actions">
+                        <button type="button" class="docs-header-search" aria-label="Search documentation" data-on:click="@DocsNav.OpenSearch">
+                            @UiIcons.Svg("Search", 14)
+                            <span class="docs-header-search-label">Search docs…</span>
+                            <kbd class="docs-header-kbd" aria-hidden="true">/</kbd>
                         </button>
                         @if (SignedIn)
                         {
@@ -68,7 +74,7 @@
 
             <div class="docs-mobile-bar">
                 <button type="button" class="btn btn-ghost btn-sm" aria-controls="docs-sidebar" aria-expanded="false" data-attr:aria-expanded="@($"${DocsNav.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DocsNav.NavSignal} = !${DocsNav.NavSignal}")">
-                    <span aria-hidden="true">☰</span>
+                    @UiIcons.Svg("Menu", 16)
                     <span data-text="@($"${DocsNav.NavSignal} ? 'Close navigation' : 'Docs navigation'")">Docs navigation</span>
                 </button>
                 <span class="docs-mobile-current truncate" data-text="@($"${DocsNav.TitleSignal}")">@CurrentTitle</span>
@@ -78,12 +84,12 @@
                 <aside id="docs-sidebar" class="docs-sidebar" data-class:docs-sidebar-open="@($"${DocsNav.NavSignal}")" aria-label="Documentation">
                     <div class="docs-sidebar-head">
                         <span class="docs-sidebar-head-title">Documentation</span>
-                        <button type="button" class="btn btn-ghost btn-sm" aria-label="Close documentation sidebar" data-on:click="@($"${DocsNav.NavSignal} = false")">✕ Close</button>
+                        <button type="button" class="btn btn-ghost btn-sm" aria-label="Close documentation sidebar" data-on:click="@($"${DocsNav.NavSignal} = false")">@UiIcons.Svg("X", 14) Close</button>
                     </div>
                     <div class="docs-search" role="search">
                         <label class="docs-search-field">
                             <span class="sr-only">Search documentation</span>
-                            <span class="docs-search-icon" aria-hidden="true">⌕</span>
+                            <span class="docs-search-icon" aria-hidden="true">@UiIcons.Svg("Search", 14)</span>
                             <input id="@DocsNav.SearchInputId" class="input input-sm docs-search-input" type="search" placeholder="Search docs…" autocomplete="off" spellcheck="false" data-bind="@DocsNav.QuerySignal" data-effect="@DocsNav.FocusSearchEffect" data-on:input__debounce.120ms="@DocsNav.Search" data-on:keydown="@DocsNav.ClearSearch" data-ignore-morph />
                             <kbd class="docs-search-kbd" aria-hidden="true">/</kbd>
                         </label>
@@ -99,7 +105,8 @@
                                 {
                                     var isActive = Page is not null && string.Equals(Page.Slug, item.Slug, StringComparison.Ordinal);
                                     <a class="@(isActive ? "docs-nav-link active" : "docs-nav-link")" href="@item.Href" aria-current="@(isActive ? "page" : null)" data-class:active="@DocsNav.IsSlug(item.Slug)" data-attr:aria-current="@($"{DocsNav.IsSlug(item.Slug)} ? 'page' : false")" data-on:click="@DocsNav.Link">
-                                        <span>@item.Title</span>
+                                        <span class="docs-nav-link-icon" aria-hidden="true">@UiIcons.Svg("FileText", 14)</span>
+                                        <span class="truncate">@item.Title</span>
                                     </a>
                                 }
                             </div>
@@ -108,16 +115,19 @@
                         <div class="docs-nav-group">
                             <div class="docs-nav-heading">Interactive</div>
                             <a class="docs-nav-link" href="@DashboardUrls.ApiDocs">
-                                <span>API Reference</span>
-                                <span class="nav-external" aria-hidden="true">↗</span>
+                                <span class="docs-nav-link-icon" aria-hidden="true">@UiIcons.Svg("Terminal", 14)</span>
+                                <span class="truncate">API Reference</span>
+                                <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 13)</span>
                             </a>
                             <a class="docs-nav-link" href="@DashboardUrls.OpenApi">
-                                <span>OpenAPI 3.1</span>
-                                <span class="nav-external" aria-hidden="true">↗</span>
+                                <span class="docs-nav-link-icon" aria-hidden="true">@UiIcons.Svg("Braces", 14)</span>
+                                <span class="truncate">OpenAPI 3.1</span>
+                                <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 13)</span>
                             </a>
                             <a class="docs-nav-link" href="@DashboardUrls.AppHome">
-                                <span>Console</span>
-                                <span class="nav-external" aria-hidden="true">↗</span>
+                                <span class="docs-nav-link-icon" aria-hidden="true">@UiIcons.Svg("FolderKanban", 14)</span>
+                                <span class="truncate">Console</span>
+                                <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 13)</span>
                             </a>
                         </div>
                     </nav>
@@ -131,17 +141,81 @@
                 <DocsToc Headings="@Headings" />
             </div>
 
-            <footer class="site-footer">
-                <div class="container row-between">
-                    <span>© TerraScale · @Options.Region · @Options.Node</span>
-                    <nav class="row" aria-label="Footer">
-                        <a href="/">Home</a>
-                        <DocsLink Href="@DashboardUrls.Docs">Docs</DocsLink>
-                        <a href="@DashboardUrls.ApiDocs">API reference</a>
-                        <a href="@DashboardUrls.OpenApi">OpenAPI</a>
-                        <a href="/discovery">Discovery</a>
-                        <a href="@DashboardUrls.Login">Sign in</a>
-                    </nav>
+            <footer class="docs-footer">
+                <div class="docs-footer__container">
+                    <div class="docs-footer__grid">
+                        <div class="docs-footer__brand">
+                            <a class="docs-footer__logo" href="/" aria-label="TerraScale home">
+                                <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="36" height="42" />
+                                <span class="docs-footer__word">TerraScale</span>
+                            </a>
+                            <p class="docs-footer__tagline">Multi-region document database on SQLite</p>
+                            <ul class="docs-footer__socials">
+                                <li>
+                                    <a class="docs-footer__social" href="https://github.com/TerraScale" target="_blank" rel="external noopener noreferrer" aria-label="GitHub">
+                                        <svg class="docs-footer__social-icon" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12c0 5.303 3.438 9.8 8.205 11.385c.6.113.82-.258.82-.577c0-.285-.01-1.04-.015-2.04c-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729c1.205.084 1.838 1.236 1.838 1.236c1.07 1.835 2.809 1.305 3.495.998c.108-.776.417-1.305.76-1.605c-2.665-.3-5.466-1.332-5.466-5.93c0-1.31.465-2.38 1.235-3.22c-.135-.303-.54-1.523.105-3.176c0 0 1.005-.322 3.3 1.23c.96-.267 1.98-.399 3-.405c1.02.006 2.04.138 3 .405c2.28-1.552 3.285-1.23 3.285-1.23c.645 1.653.24 2.873.12 3.176c.765.84 1.23 1.91 1.23 3.22c0 4.61-2.805 5.625-5.475 5.92c.42.36.81 1.096.81 2.22c0 1.606-.015 2.896-.015 3.286c0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
+                                    </a>
+                                </li>
+                                <li>
+                                    <a class="docs-footer__social" href="mailto:support@terrascale.tech" aria-label="Email">
+                                        @UiIcons.Svg("Mail", 16, "docs-footer__social-icon")
+                                    </a>
+                                </li>
+                            </ul>
+                            <a class="docs-footer__cta" href="@(SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">@(SignedIn ? "Open console" : "Create account")</a>
+                        </div>
+
+                        <nav class="docs-footer__column" aria-label="Product">
+                            <div class="docs-footer__label">Product</div>
+                            <ul class="docs-footer__list">
+                                <li><a class="docs-footer__link" href="/#platform">Platform</a></li>
+                                <li><a class="docs-footer__link" href="/#pricing">Pricing</a></li>
+                                <li><DocsLink Href="/docs/architecture" Class="docs-footer__link">Architecture</DocsLink></li>
+                                <li><DocsLink Href="/docs/operations" Class="docs-footer__link">Operations</DocsLink></li>
+                            </ul>
+                        </nav>
+
+                        <nav class="docs-footer__column" aria-label="SDKs">
+                            <div class="docs-footer__label">SDKs</div>
+                            <ul class="docs-footer__list">
+                                <li><DocsLink Href="/docs/sdk-dotnet" Class="docs-footer__link">.NET SDK</DocsLink></li>
+                                <li><DocsLink Href="/docs/sdk-typescript" Class="docs-footer__link">TypeScript SDK</DocsLink></li>
+                                <li><DocsLink Href="/docs/sdk-go" Class="docs-footer__link">Go SDK</DocsLink></li>
+                                <li><DocsLink Href="/docs/sdk-rust" Class="docs-footer__link">Rust SDK</DocsLink></li>
+                            </ul>
+                        </nav>
+
+                        <nav class="docs-footer__column" aria-label="Resources">
+                            <div class="docs-footer__label">Resources</div>
+                            <ul class="docs-footer__list">
+                                <li><DocsLink Href="@DashboardUrls.Docs" Class="docs-footer__link">Documentation</DocsLink></li>
+                                <li><a class="docs-footer__link" href="@DashboardUrls.ApiDocs">API Reference</a></li>
+                                <li><a class="docs-footer__link" href="@DashboardUrls.OpenApi">OpenAPI 3.1</a></li>
+                                <li><a class="docs-footer__link" href="/discovery">Discovery</a></li>
+                            </ul>
+                        </nav>
+
+                        <nav class="docs-footer__column" aria-label="Legal">
+                            <div class="docs-footer__label">Legal</div>
+                            <ul class="docs-footer__list">
+                                <li><a class="docs-footer__link" href="@DashboardUrls.Terms">Terms</a></li>
+                                <li><a class="docs-footer__link" href="@DashboardUrls.Privacy">Privacy</a></li>
+                                <li><a class="docs-footer__link" href="@DashboardUrls.Security">Security</a></li>
+                                <li><a class="docs-footer__link" href="@DashboardUrls.Login">Sign in</a></li>
+                            </ul>
+                        </nav>
+                    </div>
+                </div>
+                <div class="docs-footer__container">
+                    <div class="docs-footer__meta">
+                        <span>© TerraScale · @Options.Region · @Options.Node</span>
+                        <div class="docs-footer__meta-end">
+                            <a class="docs-footer__status" href="/health">
+                                <span class="docs-footer__dot" aria-hidden="true"></span>
+                                Status
+                            </a>
+                        </div>
+                    </div>
                 </div>
             </footer>
         </div>

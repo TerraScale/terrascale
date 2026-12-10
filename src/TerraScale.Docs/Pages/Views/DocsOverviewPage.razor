@@ -1,46 +1,93 @@
 @inject DashboardAssets StaticAssets
-<section class="docs-home-hero">
-    <div class="docs-home-hero-copy">
-        <span class="docs-home-brand-name">TerraScale</span>
-        <h1 class="docs-home-hero-title">Documents with real foreign keys</h1>
-        <p class="docs-home-hero-lead">Schemaless speed, real foreign keys, FTS5 search, atomic transactions and live queries on SQLite, with auth, files, webhooks and billing in one binary on terrascale.tech.</p>
-        <div class="docs-hero-actions">
-            <DocsLink Href="/docs/quickstart" Class="btn btn-primary">Quickstart</DocsLink>
-            <DocsLink Href="/docs/querying" Class="btn btn-secondary">Query API</DocsLink>
-            <DocsLink Href="/docs/sdk-dotnet" Class="btn btn-secondary">.NET SDK</DocsLink>
-            <DocsLink Href="/docs/sdk-typescript" Class="btn btn-secondary">TypeScript SDK</DocsLink>
-            <DocsLink Href="/docs/sdk-go" Class="btn btn-secondary">Go SDK</DocsLink>
-            <DocsLink Href="/docs/sdk-rust" Class="btn btn-secondary">Rust SDK</DocsLink>
+<div class="docs-home">
+    <section class="docs-hero">
+        <h1>Build with TerraScale</h1>
+        <p class="docs-hero-lead">Schemaless speed, real foreign keys, FTS5 search, atomic transactions and live queries on SQLite — with auth, files, webhooks and billing in one binary.</p>
+        <button class="docs-home-search" type="button" aria-label="Search documentation" data-on:click="@DocsNav.OpenSearch">
+            @UiIcons.Svg("Search", 16)
+            <span class="docs-home-search-text">Search guides, SDKs and API endpoints</span>
+            <kbd>Ctrl K</kbd>
+        </button>
+        <div class="docs-actions">
+            <DocsLink Href="/docs/quickstart" Class="docs-primary">
+                <span>Read the quickstart</span>
+                @UiIcons.Svg("ArrowRight", 15)
+            </DocsLink>
+            <DocsLink Href="/docs/querying" Class="docs-secondary-link">Query API</DocsLink>
+            <DocsLink Href="/docs/sdk-dotnet" Class="docs-secondary-link">.NET SDK</DocsLink>
+            <DocsLink Href="/docs/sdk-typescript" Class="docs-secondary-link">TypeScript</DocsLink>
+            <DocsLink Href="/docs/sdk-go" Class="docs-secondary-link">Go</DocsLink>
+            <DocsLink Href="/docs/sdk-rust" Class="docs-secondary-link">Rust</DocsLink>
         </div>
-    </div>
-    <div class="docs-home-hero-visual" aria-hidden="true">
-        <div class="docs-home-hero-glow"></div>
-        <img class="docs-home-hero-logo" src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" />
-    </div>
-</section>
+    </section>
 
-<section class="docs-feature-grid" aria-label="Documentation topics">
-    @foreach (var card in Cards)
-    {
-        <DocsLink Href="@card.Href" Class="docs-feature-card">
-            <span class="feature-icon" aria-hidden="true">@card.Icon</span>
-            <h2>@card.Title</h2>
-            <p>@card.Details</p>
-            <span class="docs-feature-link">@card.LinkText →</span>
-        </DocsLink>
-    }
-</section>
+    <section class="docs-block" aria-labelledby="docs-start">
+        <h2 id="docs-start">Start building</h2>
+        <div class="docs-cards">
+            @foreach (var card in Cards)
+            {
+                <DocsLink Href="@card.Href" Class="docs-card" Attributes="@card.Attributes">
+                    <span class="docs-tile" aria-hidden="true">@UiIcons.Svg(card.Icon, 20)</span>
+                    <div class="docs-card-copy">
+                        <h3>@card.Title <span aria-hidden="true">→</span></h3>
+                        <p>@card.Details</p>
+                    </div>
+                </DocsLink>
+            }
+        </div>
+    </section>
+
+    <section class="docs-block" aria-labelledby="docs-sdks">
+        <h2 id="docs-sdks">First-party SDKs</h2>
+        <div class="docs-sdk-strip">
+            <DocsLink Href="/docs/sdk-dotnet" Class="docs-sdk-card">
+                <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="20" height="20" />
+                <div>
+                    <strong>.NET SDK</strong>
+                    <span>AOT-safe C# client with union outcomes</span>
+                </div>
+            </DocsLink>
+            <DocsLink Href="/docs/sdk-typescript" Class="docs-sdk-card">
+                <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="20" height="20" />
+                <div>
+                    <strong>TypeScript SDK</strong>
+                    <span>Typed collections, React &amp; Next.js hooks</span>
+                </div>
+            </DocsLink>
+            <DocsLink Href="/docs/sdk-go" Class="docs-sdk-card">
+                <img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="20" height="20" />
+                <div>
+                    <strong>Go SDK</strong>
+                    <span>Idiomatic generics, iterators &amp; live streams</span>
+                </div>
+            </DocsLink>
+            <DocsLink Href="/docs/sdk-rust" Class="docs-sdk-card">
+                <img src="@StaticAssets["assets/language-icons/rust.svg"]" alt="" width="20" height="20" />
+                <div>
+                    <strong>Rust SDK</strong>
+                    <span>Panic-free async Tokio client &amp; live cache</span>
+                </div>
+            </DocsLink>
+        </div>
+    </section>
+</div>
 
 @code {
-    private sealed record FeatureCard(string Icon, string Title, string Details, string Href, string LinkText);
+    private sealed record FeatureCard(string Icon, string Tone, string Title, string Details, string Href)
+    {
+        public IReadOnlyDictionary<string, object> Attributes { get; } = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["data-tone"] = Tone,
+        };
+    }
 
     private static readonly FeatureCard[] Cards =
     [
-        new("▦", "Hybrid Documents on SQLite", "Every collection picks Schemaless, Schema or Hybrid mode. Typed snake_case fields become real SQLite columns with min, max, length and allowed-value constraints; everything else stays flexible JSON.", "/docs/data-model", "Data model"),
-        new("⇄", "Real Foreign Keys & Relations", "Ref fields compile to SQLite FOREIGN KEY constraints with Restrict, Cascade or SetNull. Add relations at any time and include belongsTo and hasMany in one query.", "/docs/querying#relations", "Relations"),
-        new("⌕", "FTS5 Search & Transactions", "BM25-ranked full-text search on every collection, plus multi-collection transactions that commit atomically on the node that receives them or roll back entirely.", "/docs/querying#full-text-search", "Search & transactions"),
-        new("◔", "Live Queries & Webhooks", "Keep query results live over Server-Sent Events with minimal diffs and optimistic writes, stream raw changes with resumable cursors, or receive HMAC-signed webhooks.", "/docs/realtime", "Realtime"),
-        new("◈", "Multi-Region, Read CDN & Tiering", "One SQLite file per database, selectable per-database regions with automatic SDK pinning, Cloudflare Free Read CDN with Cache-Tag purge, active-active replication with causal bookmarks, S3 cold tiering and snapshot backups.", "/docs/architecture", "Architecture"),
-        new("⚿", "Auth, Files, Billing & Analytics", "Sessions, project API keys, OAuth/OIDC with consent, SHA-256 verified file buckets, per-project analytics and Stripe plans from $0 to $99/mo.", "/docs/auth-and-billing", "Platform"),
+        new("Rocket", "blue", "Hybrid Documents on SQLite", "Pick Schemaless, Schema or Hybrid mode per collection. Typed snake_case fields compile to real SQLite columns with constraints while extras stay flexible JSON.", "/docs/data-model"),
+        new("Filter", "cyan", "Querying, Relations & FTS5", "Compile Ref fields to real SQLite foreign keys with Restrict, Cascade or SetNull. Include belongsTo/hasMany, run BM25 full-text search, and commit atomic transactions.", "/docs/querying"),
+        new("Zap", "violet", "Live Queries & Webhooks", "Subscribe to reactive query diffs over Server-Sent Events with optimistic writes, resume raw change streams by cursor, or receive HMAC-signed webhooks.", "/docs/realtime"),
+        new("Globe", "indigo", "Multi-Region, Read CDN & Tiering", "One SQLite file per database, selectable per-database regions with automatic SDK pinning, Cloudflare Free Read CDN with Cache-Tag purge, active-active replication with causal bookmarks, S3 cold tiering and snapshot backups.", "/docs/architecture"),
+        new("KeyRound", "blue", "Auth, Files & Billing", "Sessions, scoped API keys, OAuth/OIDC with consent, SHA-256 verified file buckets, per-project analytics, and Stripe plans.", "/docs/auth-and-billing"),
+        new("BookOpen", "cyan", "Operations & Self-Hosting", "Single-binary deployment, health/readiness probes, WAL checkpointing, telemetry, and production configuration.", "/docs/operations"),
     ];
 }

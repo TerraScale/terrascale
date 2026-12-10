@@ -2,7 +2,7 @@
 <DocumentShell Title="@($"{Model.Heading} · TerraScale Console")" BodyClass="auth-page">
     <main class="auth-shell">
         <div class="auth-card stack">
-            <a class="auth-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
+            <a class="auth-brand" href="/"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" class="auth-logo-img" width="32" height="32" /><span>TerraScale</span></a>
             <h1 class="auth-title">@Model.Heading</h1>
             <ErrorBanner Error="@Model.Error" />
             <a class="btn btn-primary btn-block" href="@Model.PrimaryUrl">@Model.PrimaryLabel</a>

@@ -1,19 +1,27 @@
 @inject DashboardAssets StaticAssets
-<DocumentShell Title="TerraScale — Document database on SQLite" BodyClass="landing-page">
-    <header class="site-header">
-        <div class="container site-nav">
-            <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
-            <nav class="site-links" aria-label="Primary">
-                <a href="#platform">Platform</a>
-                <a href="#sdks">SDKs</a>
-                <a href="#pricing">Pricing</a>
-                <a href="@DashboardUrls.Docs">Docs</a>
-                <a href="@DashboardUrls.ApiDocs">API reference</a>
+<DocumentShell Title="TerraScale — Multi-region document database on SQLite" BodyClass="landing-page">
+    <header class="ts-nav ts-nav--centre">
+        <div class="ts-wrap ts-nav__bar">
+            <a class="skip-link" href="#top">Skip to content</a>
+            <a class="ts-nav__logo" href="/" aria-label="TerraScale home">
+                <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="22" height="25" />
+                <span aria-hidden="true">TerraScale</span>
+            </a>
+
+            <nav class="ts-nav__links" aria-label="Primary">
+                <a class="ts-nav__link" href="#platform">Platform</a>
+                <a class="ts-nav__link" href="#regions">Regions</a>
+                <a class="ts-nav__link" href="#sdks">SDKs</a>
+                <a class="ts-nav__link" href="#pricing">Pricing</a>
+                <a class="ts-nav__link" href="@DashboardUrls.Docs">Docs</a>
+                <a class="ts-nav__link" href="@DashboardUrls.ApiDocs">API</a>
             </nav>
+
             <details class="site-menu">
-                <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu"><span aria-hidden="true">☰</span> Menu</summary>
+                <summary class="ts-btn ts-btn--ghost ts-btn--sm" aria-label="Open navigation menu">@UiIcons.Svg("Menu", 16) Menu</summary>
                 <nav class="site-menu-panel" aria-label="Mobile">
                     <a href="#platform">Platform</a>
+                    <a href="#regions">Regions</a>
                     <a href="#sdks">SDKs</a>
                     <a href="#pricing">Pricing</a>
                     <a href="@DashboardUrls.Docs">Docs</a>
@@ -29,131 +37,620 @@
                     }
                 </nav>
             </details>
-            <div class="site-actions">
+
+            <div class="ts-nav__actions">
                 @if (Model.SignedIn)
                 {
-                    <a class="btn btn-primary btn-sm" href="@DashboardUrls.AppHome">Open console</a>
+                    <a class="ts-btn ts-btn--primary ts-btn--sm" href="@DashboardUrls.AppHome">Open console</a>
                 }
                 else
                 {
-                    <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Login">Sign in</a>
-                    <a class="btn btn-primary btn-sm" href="@DashboardUrls.Register">Start free</a>
+                    <a class="ts-btn ts-btn--ghost ts-btn--sm" href="@DashboardUrls.Login">Sign in</a>
+                    <a class="ts-btn ts-btn--primary ts-btn--sm" href="@DashboardUrls.Register">Start free</a>
                 }
             </div>
         </div>
     </header>
 
-    <main>
-        <section class="hero">
-            <div class="container hero-grid">
-                <div class="stack-lg">
-                    <LiveRegion Id="@LandingViewModel.HealthTargetId" PollUrl="@LandingViewModel.HealthPollRoute" PollFallback="@LandingViewModel.HealthPollInterval" Class="hero-status">
-                        <LandingHealthPill Health="@Model.Health" />
-                    </LiveRegion>
-                    <h1 class="hero-title">Schema when you want it. Freedom when you don't.</h1>
-                    <p class="hero-lead">TerraScale is a multi-region document database on SQLite: schema-full collections with typed fields and relations, schemaless documents, live queries, files, auth and analytics behind one API and four first-party SDKs.</p>
-                    <div class="hero-ctas">
-                        <a class="btn btn-primary" href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">@(Model.SignedIn ? "Open console" : "Create a free account")</a>
-                        <a class="btn btn-secondary" href="@DashboardUrls.Docs">Read the docs</a>
+    <main id="top">
+        <section class="ts-hero ts-hero--triptych" aria-labelledby="hero-h">
+            <div class="ts-wrap">
+                <div class="ts-grid ts-hero__grid">
+                    <div class="ts-span-3 ts-hero__copy">
+                        <LiveRegion Id="@LandingViewModel.HealthTargetId" PollUrl="@LandingViewModel.HealthPollRoute" PollFallback="@LandingViewModel.HealthPollInterval" Class="hero-status">
+                            <LandingHealthPill Health="@Model.Health" />
+                        </LiveRegion>
+                        <h1 id="hero-h">Schema when you want it. Freedom when you don't.</h1>
+                        <p class="ts-hero__lead">A multi-region document database on SQLite with typed fields, real foreign keys, live queries, files and auth in one binary. Starts at @Model.StartingPrice.</p>
                     </div>
-                    <div class="hero-stats">
-                        <StatCard Label="Live regions" Value="@Model.Health.Regions.ToString(CultureInfo.InvariantCulture)" Subtitle="@($"{Model.Health.Healthy} healthy right now")" Tone="@Model.Health.Tone" />
-                        <StatCard Label="Collection modes" Value="3" Subtitle="Schema · Hybrid · Schemaless" Tone="@DashboardTones.Accent" />
-                        <StatCard Label="Starting at" Value="@Model.StartingPrice" Subtitle="No card required" Tone="@DashboardTones.Ok" />
+
+                    <div class="ts-map-slot ts-span-6 ts-start-4" role="img" aria-label="Global deployment regions in São Paulo, San Francisco Bay Area, and Frankfurt">
+                        <div class="ts-map">
+                            <img class="ts-map__land" src="@StaticAssets["assets/world-map.svg"]" alt="" width="119" height="60" />
+                            <ul class="ts-map__pins">
+                                <li class="ts-map__pin" style="left: 35.714%; top: 75.055%; --d: 0s">
+                                    <span class="ts-map__ring" aria-hidden="true"></span>
+                                    <span class="ts-map__core" aria-hidden="true"></span>
+                                    <span class="ts-map__label" title="São Paulo">
+                                        <span class="region-flag">
+                                            <svg class="ts-map__flag" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="12" fill="#009b3a" /><path d="M8 1.6 14.4 6 8 10.4 1.6 6z" fill="#fedf00" /><circle cx="8" cy="6" r="2.5" fill="#002776" /></svg>
+                                            <span>gru</span>
+                                        </span>
+                                    </span>
+                                </li>
+                                <li class="ts-map__pin" style="left: 14.286%; top: 36.084%; --d: -0.8s">
+                                    <span class="ts-map__ring" aria-hidden="true"></span>
+                                    <span class="ts-map__core" aria-hidden="true"></span>
+                                    <span class="ts-map__label" title="San Francisco Bay Area">
+                                        <span class="region-flag">
+                                            <svg class="ts-map__flag" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="12" fill="#fff" /><rect y="0" width="16" height="0.92" fill="#b22234" /><rect y="1.85" width="16" height="0.92" fill="#b22234" /><rect y="3.69" width="16" height="0.92" fill="#b22234" /><rect y="5.54" width="16" height="0.92" fill="#b22234" /><rect y="7.38" width="16" height="0.92" fill="#b22234" /><rect y="9.23" width="16" height="0.92" fill="#b22234" /><rect width="7" height="6.46" fill="#3c3b6e" /></svg>
+                                            <span>sjc</span>
+                                        </span>
+                                    </span>
+                                </li>
+                                <li class="ts-map__pin" style="left: 52.521%; top: 25.981%; --d: -1.6s">
+                                    <span class="ts-map__ring" aria-hidden="true"></span>
+                                    <span class="ts-map__core" aria-hidden="true"></span>
+                                    <span class="ts-map__label" title="Frankfurt">
+                                        <span class="region-flag">
+                                            <svg class="ts-map__flag" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="4" fill="#000" /><rect y="4" width="16" height="4" fill="#dd0000" /><rect y="8" width="16" height="4" fill="#ffce00" /></svg>
+                                            <span>fra</span>
+                                        </span>
+                                    </span>
+                                </li>
+                            </ul>
+                        </div>
                     </div>
-                </div>
-                <div class="hero-panel">
-                    <CodeSnippet Title="Program.cs" Language="C#" Code="@Model.DotnetSnippet" Id="hero-snippet" />
+
+                    <div class="ts-span-3 ts-start-10 ts-hero__cta">
+                        <a class="ts-btn ts-btn--primary" href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">
+                            @(Model.SignedIn ? "Open console" : "Create free account")
+                            <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8" /><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
+                        </a>
+                        <a class="ts-btn ts-btn--secondary" href="@DashboardUrls.Docs">Read the docs</a>
+                    </div>
                 </div>
             </div>
         </section>
 
-        <section class="section" id="platform">
-            <div class="container">
-                <div class="section-head">
-                    <span class="section-kicker">Platform</span>
-                    <h2 class="section-title">One API for structured and unstructured data</h2>
-                    <p class="section-lead">Every capability below is served by the same TerraScale node that renders this page, and the console you sign in to uses the public SDK end to end.</p>
+        <section class="ts-section" id="workbench" aria-labelledby="workbench-h">
+            <div class="ts-wrap">
+                <div class="ts-grid ts-grid--top">
+                    <div class="ts-span-5">
+                        <h2 id="workbench-h">One console for schemas, documents, files and live queries.</h2>
+                    </div>
+                    <div class="ts-span-6 ts-start-7 ts-stack-4">
+                        <p class="t-lead ts-muted">Every database is an isolated SQLite file with schema-full, hybrid and schemaless collections, replicated across regions with read-your-writes bookmarks.</p>
+                        <p><a href="@DashboardUrls.Docs" class="ts-link">Explore the documentation →</a></p>
+                    </div>
                 </div>
-                <div class="grid-3">
-                    @foreach (var feature in LandingViewModel.Features)
-                    {
-                        <article class="feature-card">
-                            <span class="feature-icon" aria-hidden="true">@feature.Icon</span>
-                            <h3>@feature.Title</h3>
-                            <p>@feature.Body</p>
+
+                <div class="ui ts-app" role="region" aria-label="TerraScale workspace preview" data-signals="{_wbTab: 'dotnet'}">
+                    <div class="ts-app__pane ts-app__pane--list">
+                        <div class="ui ui-panel ui-win">
+                            <div class="ui-win__bar">
+                                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                                <span class="ui-win__crumb">
+                                    <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="14" height="16" />
+                                    TerraScale <i>/</i> <b>Databases</b>
+                                </span>
+                                <span class="ui-spacer"></span>
+                                <span class="ui-win__search" aria-hidden="true">
+                                    @UiIcons.Svg("Search", 13, "ui-icon")
+                                    <span class="ui-win__ph">Filter</span>
+                                    <span class="ui-kbd">/</span>
+                                </span>
+                            </div>
+                            <div class="ui-win__body">
+                                <div class="ui-win__side" aria-hidden="true">
+                                    <span class="ui-win__nav is-on">@UiIcons.Svg("Database", 14, "ui-icon") Databases<em>6</em></span>
+                                    <span class="ui-win__nav">@UiIcons.Svg("Search", 14, "ui-icon") Explorer<em>3</em></span>
+                                    <span class="ui-win__nav">@UiIcons.Svg("FolderOpen", 14, "ui-icon") Files<em>4</em></span>
+                                    <span class="ui-win__nav">@UiIcons.Svg("RadioTower", 14, "ui-icon") Webhooks</span>
+                                    <span class="ui-win__label">Regions</span>
+                                    <span class="ui-win__nav"><span class="ui-win__hash">#</span>gru</span>
+                                    <span class="ui-win__nav"><span class="ui-win__hash">#</span>sjc</span>
+                                    <span class="ui-win__nav"><span class="ui-win__hash">#</span>fra</span>
+                                </div>
+                                <div class="ui-win__main">
+                                    <div class="ui-win__cols" aria-hidden="true">
+                                        <span>Database</span>
+                                        <span>Region</span>
+                                        <span>Tier</span>
+                                        <span>Mode</span>
+                                    </div>
+                                    <ul class="ui-win__rows">
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="1">GR</span><span class="ui-win__who">orders_prod</span><span class="ui-win__sub">São Paulo · gru</span><span class="ui-win__st">Hot</span><span class="ui-win__age">Hybrid</span></li>
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="2">SJ</span><span class="ui-win__who">billing_ledger</span><span class="ui-win__sub">Bay Area · sjc</span><span class="ui-win__st">Hot</span><span class="ui-win__age">Schema</span></li>
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="3">FR</span><span class="ui-win__who">inventory_eu</span><span class="ui-win__sub">Frankfurt · fra</span><span class="ui-win__st">Hot</span><span class="ui-win__age">Hybrid</span></li>
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="4">GR</span><span class="ui-win__who">events_log</span><span class="ui-win__sub">São Paulo · gru</span><span class="ui-win__st is-done">Synced</span><span class="ui-win__age">JSON</span></li>
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="5">SJ</span><span class="ui-win__who">auth_sessions</span><span class="ui-win__sub">Bay Area · sjc</span><span class="ui-win__st is-done">Synced</span><span class="ui-win__age">Schema</span></li>
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="1">FR</span><span class="ui-win__who">catalog_de</span><span class="ui-win__sub">Frankfurt · fra</span><span class="ui-win__st is-done">Cold S3</span><span class="ui-win__age">Hybrid</span></li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="ts-app__pane ts-app__pane--open">
+                        <div class="ui ui-panel ui-code">
+                            <div class="ui-code__tabs" role="tablist" aria-label="Workspace snippets">
+                                <button type="button" role="tab" class="ui-code__tab is-on" data-class:is-on="$_wbTab === 'dotnet'" data-attr:aria-selected="$_wbTab === 'dotnet' ? 'true' : 'false'" data-on:click="$_wbTab = 'dotnet'"><i class="ui-code__lang">CS</i>Orders.cs</button>
+                                <button type="button" role="tab" class="ui-code__tab" data-class:is-on="$_wbTab === 'ts'" data-attr:aria-selected="$_wbTab === 'ts' ? 'true' : 'false'" data-on:click="$_wbTab = 'ts'"><i class="ui-code__lang">TS</i>orders.ts</button>
+                                <span class="ui-spacer"></span>
+                                <span class="ui-chip ui-chip--plain ui-code__chip">gru · Hybrid</span>
+                            </div>
+
+                            <div data-show="$_wbTab === 'dotnet'">
+                                <pre class="ui-code__pre"><code><span class="ui-code__ln" data-n="01"><span class="k">var</span> orders = db.<span class="f">Collection</span>&lt;Order&gt;(<span class="s">"orders"</span>);</span><span class="ui-code__ln" data-n="02"><span class="k">var</span> created = <span class="k">await</span> orders.<span class="f">CreateAsync</span>(<span class="k">new</span> Order(<span class="n">1042</span>, <span class="s">"cus_91"</span>, <span class="n">249.00</span>));</span><span class="ui-code__ln is-mark" data-n="03"><span class="k">var</span> page = <span class="k">await</span> orders.<span class="f">Query</span>()</span><span class="ui-code__ln" data-n="04">  .<span class="f">Where</span>(<span class="s">"total"</span>, FilterOp.Gte, <span class="n">100</span>)</span><span class="ui-code__ln" data-n="05">  .<span class="f">Include</span>(<span class="s">"customer"</span>)</span><span class="ui-code__ln" data-n="06">  .<span class="f">SortDesc</span>(<span class="s">"created_at"</span>).<span class="f">Limit</span>(<span class="n">25</span>).<span class="f">ExecuteAsync</span>();</span><span class="ui-code__ln" data-n="07"><span class="c">// Real SQLite FOREIGN KEY + flexible extra JSON</span></span></code></pre>
+                            </div>
+                            <div data-show="$_wbTab === 'ts'" style="display: none">
+                                <pre class="ui-code__pre"><code><span class="ui-code__ln" data-n="01"><span class="k">const</span> orders = db.<span class="f">collection</span>(OrdersSchema);</span><span class="ui-code__ln" data-n="02"><span class="k">const</span> res = <span class="k">await</span> orders.<span class="f">query</span>()</span><span class="ui-code__ln is-mark" data-n="03">  .<span class="f">where</span>(<span class="s">'total'</span>, <span class="s">'gte'</span>, <span class="n">100</span>)</span><span class="ui-code__ln" data-n="04">  .<span class="f">include</span>(<span class="s">'customer'</span>)</span><span class="ui-code__ln" data-n="05">  .<span class="f">sort</span>(<span class="s">'created_at'</span>, <span class="s">'desc'</span>).<span class="f">limit</span>(<span class="n">25</span>).<span class="f">execute</span>();</span><span class="ui-code__ln" data-n="06"><span class="k">if</span> (<span class="f">isOk</span>(res)) console.<span class="f">log</span>(res.value.items);</span><span class="ui-code__ln" data-n="07"><span class="c">// Discriminated Result union — zero unexpected throws</span></span></code></pre>
+                            </div>
+
+                            <div class="ui-code__hint">
+                                <span class="ui-dot"></span>
+                                <span>Committed in gru: foreign key verified, FTS5 indexed, live queries notified.</span>
+                            </div>
+
+                            <div class="ts-app__result" aria-hidden="true">
+                                <div class="ts-app__result-head">
+                                    <span>Returned documents (4)</span>
+                                    <span>gru · TerraScale</span>
+                                </div>
+                                <div class="ts-app__result-grid">
+                                    <span class="h">id</span><span class="h">customer_id</span><span class="h">total</span><span class="h">status</span>
+                                    <span>ord_8841</span><span>cus_91</span><span>249.00</span><span>paid</span>
+                                    <span>ord_8837</span><span>cus_42</span><span>520.00</span><span>paid</span>
+                                    <span>ord_8829</span><span>cus_91</span><span>140.00</span><span>shipped</span>
+                                    <span>ord_8814</span><span>cus_18</span><span>310.00</span><span>paid</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="ts-section ts-g2" id="platform" aria-labelledby="capabilities-h">
+            <div class="ts-wrap">
+                <div class="ts-group">
+                    <div class="ts-section-head">
+                        <h2 id="capabilities-h">
+                            One binary, every primitive.
+                            <span class="ts-muted">No sidecar zoo to wire together.</span>
+                        </h2>
+                    </div>
+                    <div class="ts-grid">
+                        <article class="ts-card ts-card--row ts-span-6">
+                            <h3>Four first-party SDKs with exhaustive outcomes</h3>
+                            <p>Typed clients for .NET, TypeScript, Go and Rust return discriminated unions instead of throwing on expected failures. <a href="@DashboardUrls.Docs" class="ts-link">Read SDK docs</a></p>
+                            <div class="ts-panel ts-panel--flush ts-panel--mesh-1">
+                                <div class="ts-stage ts-stage--fade-b">
+                                    <div class="ts-stage-card">
+                                        <div class="ui ui-panel ui-apps">
+                                            <div class="ui-head">
+                                                <div class="ui-title">First-party SDKs</div>
+                                                <span class="ui-spacer"></span>
+                                                <div class="ui-meta">Typed &amp; AOT-safe</div>
+                                            </div>
+                                            <ul class="ui-apps__list">
+                                                <li class="ui-app is-on">
+                                                    <span class="ui-logo" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="16" height="16" /></span>
+                                                    <span class="ui-app__text"><span class="ui-app__name">.NET SDK</span><span class="ui-app__sub">Native AOT &amp; readonly union outcomes</span></span>
+                                                    <span class="ui-app__state"><span class="ui-chip ui-app__on">C#</span></span>
+                                                </li>
+                                                <li class="ui-app is-on">
+                                                    <span class="ui-logo" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="16" height="16" /></span>
+                                                    <span class="ui-app__text"><span class="ui-app__name">TypeScript SDK</span><span class="ui-app__sub">React, Next.js hooks &amp; signals</span></span>
+                                                    <span class="ui-app__state"><span class="ui-chip ui-app__on">TS</span></span>
+                                                </li>
+                                                <li class="ui-app is-on">
+                                                    <span class="ui-logo" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="16" height="16" /></span>
+                                                    <span class="ui-app__text"><span class="ui-app__name">Go SDK</span><span class="ui-app__sub">Generic collections &amp; iter.Seq2 streams</span></span>
+                                                    <span class="ui-app__state"><span class="ui-chip ui-app__on">Go</span></span>
+                                                </li>
+                                                <li class="ui-app is-on">
+                                                    <span class="ui-logo" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/rust.svg"]" alt="" width="16" height="16" /></span>
+                                                    <span class="ui-app__text"><span class="ui-app__name">Rust SDK</span><span class="ui-app__sub">Panic-free Tokio client &amp; live cache</span></span>
+                                                    <span class="ui-app__state"><span class="ui-chip ui-app__on">Rust</span></span>
+                                                </li>
+                                            </ul>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
                         </article>
-                    }
+
+                        <article class="ts-card ts-card--row ts-span-6">
+                            <h3>Atomic transactions, real foreign keys &amp; FTS5</h3>
+                            <p>Ref fields compile to real SQLite FOREIGN KEY constraints with Restrict, Cascade or SetNull, paired with automatic BM25 full-text search.</p>
+                            <div class="ts-panel ts-panel--flush ts-panel--mesh-2">
+                                <div class="ts-stage">
+                                    <div class="ts-stage-card ts-stage-card--wide">
+                                        <div class="ui ui-panel ui-term">
+                                            <div class="ui-term__head">
+                                                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                                                <span class="ui-term__title">orders_prod · gru</span>
+                                                <span class="ui-meta">tx</span>
+                                                <span class="ui-spacer"></span>
+                                                <span class="ui-chip ui-chip--plain ui-term__branch">ACID</span>
+                                            </div>
+                                            <div class="ui-term__screen">
+                                                <div class="ui-term__track">
+                                                    <div class="ui-term__ln ui-term__cmd">
+                                                        <span class="ui-term__cwd">POST</span>
+                                                        <span class="ui-term__sig">/</span>
+                                                        <span class="ui-term__typed">databases/orders_prod/transactions</span>
+                                                    </div>
+                                                    <div class="ui-term__ln">
+                                                        <span class="ui-term__bar" style="--p: 1"><i></i></span>
+                                                        <span class="ui-term__count">3 of 3 steps</span>
+                                                    </div>
+                                                    <div class="ui-term__ln">
+                                                        <svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4" /></svg>
+                                                        <span class="ui-term__path">Validate schema &amp; foreign keys</span>
+                                                        <span class="ui-term__n">orders</span>
+                                                        <span class="ui-term__t">ok</span>
+                                                    </div>
+                                                    <div class="ui-term__ln">
+                                                        <svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4" /></svg>
+                                                        <span class="ui-term__path">Update FTS5 &amp; composite index</span>
+                                                        <span class="ui-term__n">BM25</span>
+                                                        <span class="ui-term__t">ok</span>
+                                                    </div>
+                                                    <div class="ui-term__ln ui-term__done">
+                                                        <span class="ui-term__ok"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 8.3 2.4 2.4 4.6-5" /></svg></span>
+                                                        <b>COMMITTED</b>
+                                                        <span class="ui-term__dim">bookmark stamped</span>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </article>
+                    </div>
+                </div>
+
+                <div class="ts-grid">
+                    <article class="ts-card ts-card--row ts-span-6">
+                        <h3>Auth, files, backups &amp; cold S3 tiering built in</h3>
+                        <p>Ship user auth, OAuth/OIDC, scoped API keys, SHA-256 verified file buckets, and Zstd-compressed S3 snapshots from the exact same node.</p>
+                        <div class="ts-panel ts-panel--flush ts-panel--mesh-3">
+                            <div class="ts-stage ts-stage--fade-b">
+                                <div class="ts-stage-card">
+                                    <div class="ui ui-panel ui-toggles">
+                                        <div class="ui-head">
+                                            @UiIcons.Svg("ShieldCheck", 15, "ui-icon ui-toggles__ico")
+                                            <div class="ui-title">Built-in platform capabilities</div>
+                                        </div>
+                                        <ul class="ui-toggles__list">
+                                            <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Collection modes</span><span class="ui-tg__sub">Schemaless, Schema &amp; Hybrid in one database</span></span></li>
+                                            <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Auth, MFA &amp; OAuth 2.0</span><span class="ui-tg__sub">Email, social login, TOTP 2FA, scoped API keys</span></span></li>
+                                            <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Object storage &amp; CDN</span><span class="ui-tg__sub">SHA-256 verified buckets with edge read tokens</span></span></li>
+                                            <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Cold S3 tiering &amp; backups</span><span class="ui-tg__sub">Zstd snapshots that rehydrate transparently on read</span></span></li>
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </article>
+
+                    <article class="ts-card ts-card--row ts-span-6">
+                        <h3>Live queries, SSE streams &amp; signed webhooks</h3>
+                        <p>Subscribe to reactive query diffs over Server-Sent Events with optimistic writes, or deliver HMAC-signed webhooks with durable retries.</p>
+                        <div class="ts-panel ts-panel--flush ts-panel--mesh-4">
+                            <div class="ts-stage ts-stage--fade-b">
+                                <div class="ts-stage-card">
+                                    <div class="ui ui-notify">
+                                        <ul class="ui-notify__list">
+                                            <li class="ui-note">
+                                                <span class="ui-agent ui-note__av" aria-hidden="true"></span>
+                                                <span class="ui-note__text">
+                                                    <span class="ui-note__title">orders_prod · live diff<time>now</time></span>
+                                                    <span class="ui-note__body">1 row inserted · pushed to 14 SSE subscribers</span>
+                                                </span>
+                                                <span class="ui-btn ui-btn--sm ui-note__btn">Live</span>
+                                            </li>
+                                            <li class="ui-note">
+                                                <span class="ui-avatar ui-note__av" data-tone="2">WH</span>
+                                                <span class="ui-note__text">
+                                                    <span class="ui-note__title">webhook · order.created<time>2s</time></span>
+                                                    <span class="ui-note__body">HMAC-SHA256 verified · HTTP 200 (18ms)</span>
+                                                </span>
+                                            </li>
+                                            <li class="ui-note">
+                                                <span class="ui-note__ico" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4" /></svg></span>
+                                                <span class="ui-note__text">
+                                                    <span class="ui-note__title">replication · fra &amp; sjc<time>5s</time></span>
+                                                    <span class="ui-note__body">Causal bookmark converged across peers</span>
+                                                </span>
+                                            </li>
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </article>
                 </div>
             </div>
         </section>
 
-        <section class="section" id="sdks">
-            <div class="container" data-signals="{_sdkLang: 'dotnet'}">
-                <div class="section-head">
-                    <span class="section-kicker">SDKs</span>
-                    <h2 class="section-title">Typed clients with exhaustive results</h2>
-                    <p class="section-lead">SDKs for .NET, TypeScript, Go and Rust. The .NET SDK returns <code>readonly union</code> outcomes you consume with exhaustive <code>switch</code> expressions, and the TypeScript SDK returns a discriminated <code>Result</code> union, so neither throws for expected failures. The samples below create the <code>main</code> database, so they need an API key with the <code>admin</code> scope.</p>
-                </div>
-                <div class="tabs" role="tablist">
-                    <button type="button" class="tab active" role="tab" data-class:active="$_sdkLang === 'dotnet'" data-on:click="$_sdkLang = 'dotnet'">.NET</button>
-                    <button type="button" class="tab" role="tab" data-class:active="$_sdkLang === 'ts'" data-on:click="$_sdkLang = 'ts'">TypeScript</button>
-                </div>
-                <div class="sdk-panels">
-                    <div data-show="$_sdkLang === 'dotnet'">
-                        <CodeSnippet Title="Schema-full, hybrid and schemaless collections" Language="C#" Code="@Model.DotnetSnippet" Id="sdk-dotnet" />
+        <section class="ts-section ts-statement" id="statement" aria-labelledby="statement-h">
+            <div class="ts-wrap">
+                <h2 id="statement-h" class="ts-statement__text">
+                    Start schemaless while iterating, <strong>harden into typed columns and foreign keys when ready,</strong> and scale to thousands of isolated SQLite databases without switching engines.
+                </h2>
+                <dl class="ts-stats-strip">
+                    <div>
+                        <dt class="t-small ts-muted">Live regions</dt>
+                        <dd class="t-stat">@Model.Health.Healthy / @Model.Health.Regions</dd>
                     </div>
-                    <div data-show="$_sdkLang === 'ts'" style="display: none">
-                        <CodeSnippet Title="Typed collections with f.text() and f.ref()" Language="TypeScript" Code="@Model.TypeScriptSnippet" Id="sdk-ts" />
+                    <div>
+                        <dt class="t-small ts-muted">Collection modes</dt>
+                        <dd class="t-stat">3</dd>
+                    </div>
+                    <div>
+                        <dt class="t-small ts-muted">Starting at</dt>
+                        <dd class="t-stat">@Model.StartingPrice</dd>
+                    </div>
+                </dl>
+            </div>
+        </section>
+
+        <section class="ts-section ground-surface" id="regions" aria-labelledby="regions-h">
+            <div class="ts-wrap">
+                <div class="ts-grid ts-grid--top">
+                    <div class="ts-span-5 ts-split-col">
+                        <div class="ts-stack-4">
+                            <h2 id="regions-h">Active multi-region replication with read-your-writes.</h2>
+                            <p class="t-lead ts-muted">Write to the nearest node, carry your causal bookmark header, and read fresh data anywhere in the cluster.</p>
+                        </div>
+                        <ul class="ts-rows">
+                            <li>
+                                <span class="ts-rows__name">São Paulo</span>
+                                <p>South America · Brazil</p>
+                                <span class="ts-rows__value mono">gru</span>
+                            </li>
+                            <li>
+                                <span class="ts-rows__name">San Francisco Bay Area</span>
+                                <p>North America · United States</p>
+                                <span class="ts-rows__value mono">sjc</span>
+                            </li>
+                            <li>
+                                <span class="ts-rows__name">Frankfurt</span>
+                                <p>Europe · Germany</p>
+                                <span class="ts-rows__value mono">fra</span>
+                            </li>
+                        </ul>
+                        <p><a href="/docs/architecture" class="ts-link">Read the replication architecture →</a></p>
+                    </div>
+                    <div class="ts-span-6 ts-start-7">
+                        <div class="ts-panel ts-panel--diagram">
+                            <div class="dg" role="img" aria-label="SDKs connecting through TerraScale to multi-region SQLite nodes">
+                                <div class="dg__canvas">
+                                    <div class="dg__col dg__col--left">
+                                        <div class="dg-pill">
+                                            <span class="dg-pill__ic" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="18" height="18" /></span>
+                                            <span class="dg-pill__txt"><span class="dg-pill__label">.NET / C#</span><span class="dg-pill__sub">AOT SDK</span></span>
+                                        </div>
+                                        <div class="dg-pill">
+                                            <span class="dg-pill__ic" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="18" height="18" /></span>
+                                            <span class="dg-pill__txt"><span class="dg-pill__label">TypeScript</span><span class="dg-pill__sub">React &amp; Next.js</span></span>
+                                        </div>
+                                        <div class="dg-pill">
+                                            <span class="dg-pill__ic" aria-hidden="true"><img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="18" height="18" /></span>
+                                            <span class="dg-pill__txt"><span class="dg-pill__label">Go &amp; Rust</span><span class="dg-pill__sub">Native clients</span></span>
+                                        </div>
+                                    </div>
+                                    <svg class="dg-wires dg-wires--left" viewBox="0 0 88 224" preserveAspectRatio="none" aria-hidden="true">
+                                        <path class="dg-wire" d="M0 24 C 44 24, 44 112, 88 112" />
+                                        <path class="dg-wire" d="M0 112 L 88 112" />
+                                        <path class="dg-wire" d="M0 200 C 44 200, 44 112, 88 112" />
+                                        <path class="dg-pulse" style="--delay: 0s" d="M0 24 C 44 24, 44 112, 88 112" />
+                                        <path class="dg-pulse" style="--delay: 0.7s" d="M0 112 L 88 112" />
+                                        <path class="dg-pulse" style="--delay: 1.4s" d="M0 200 C 44 200, 44 112, 88 112" />
+                                    </svg>
+                                    <div class="dg-core-wrap">
+                                        <div class="dg-core"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="24" height="28" /></div>
+                                        <span class="dg-core__cap">TerraScale</span>
+                                    </div>
+                                    <svg class="dg-wires dg-wires--right" viewBox="0 0 88 224" preserveAspectRatio="none" aria-hidden="true">
+                                        <path class="dg-wire" d="M0 112 C 44 112, 44 24, 88 24" />
+                                        <path class="dg-wire" d="M0 112 L 88 112" />
+                                        <path class="dg-wire" d="M0 112 C 44 112, 44 200, 88 200" />
+                                        <path class="dg-pulse" style="--delay: 0.35s" d="M0 112 C 44 112, 44 24, 88 24" />
+                                        <path class="dg-pulse" style="--delay: 1.05s" d="M0 112 L 88 112" />
+                                        <path class="dg-pulse" style="--delay: 1.75s" d="M0 112 C 44 112, 44 200, 88 200" />
+                                    </svg>
+                                    <div class="dg__col dg__col--right">
+                                        <div class="dg-pill"><span class="dg-pill__ic" aria-hidden="true">@UiIcons.Svg("Server", 18)</span><span class="dg-pill__txt"><span class="dg-pill__label">São Paulo</span><span class="dg-pill__sub mono">gru · BR</span></span></div>
+                                        <div class="dg-pill"><span class="dg-pill__ic" aria-hidden="true">@UiIcons.Svg("Server", 18)</span><span class="dg-pill__txt"><span class="dg-pill__label">Bay Area</span><span class="dg-pill__sub mono">sjc · US</span></span></div>
+                                        <div class="dg-pill"><span class="dg-pill__ic" aria-hidden="true">@UiIcons.Svg("Server", 18)</span><span class="dg-pill__txt"><span class="dg-pill__label">Frankfurt</span><span class="dg-pill__sub mono">fra · DE</span></span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
         </section>
 
-        <section class="section" id="pricing">
-            <div class="container">
-                <div class="section-head">
-                    <span class="section-kicker">Pricing</span>
-                    <h2 class="section-title">Simple monthly plans</h2>
-                    <p class="section-lead">Plans and limits below are loaded live from the billing API.</p>
+        <section class="ts-section" id="sdks" aria-labelledby="sdks-h">
+            <div class="ts-wrap" data-signals="{_sdkLang: 'dotnet'}">
+                <div class="ts-section-head">
+                    <h2 id="sdks-h">Typed clients with exhaustive results</h2>
+                    <p>First-party SDKs for .NET, TypeScript, Go and Rust — every expected failure is a typed union branch you handle at compile time.</p>
+                </div>
+                <div class="sdk-code-group">
+                    <div class="sdk-tabs" role="tablist" aria-label="SDK language">
+                        <button type="button" role="tab" aria-selected="true" data-attr:aria-selected="$_sdkLang === 'dotnet' ? 'true' : 'false'" data-on:click="$_sdkLang = 'dotnet'">
+                            <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="16" height="16" />
+                            .NET
+                        </button>
+                        <button type="button" role="tab" aria-selected="false" data-attr:aria-selected="$_sdkLang === 'ts' ? 'true' : 'false'" data-on:click="$_sdkLang = 'ts'">
+                            <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="16" height="16" />
+                            TypeScript
+                        </button>
+                    </div>
+                    <div class="sdk-panels">
+                        <div data-show="$_sdkLang === 'dotnet'">
+                            <CodeSnippet Title="Program.cs — Schema-full, hybrid and schemaless collections" Language="C#" Code="@Model.DotnetSnippet" Id="sdk-dotnet" />
+                        </div>
+                        <div data-show="$_sdkLang === 'ts'" style="display: none">
+                            <CodeSnippet Title="index.ts — Typed collections with field.text() and field.ref()" Language="TypeScript" Code="@Model.TypeScriptSnippet" Id="sdk-ts" />
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="ts-section" id="pricing" aria-labelledby="pricing-h">
+            <div class="ts-wrap">
+                <div class="ts-section-head ts-section-head--row">
+                    <div>
+                        <h2 id="pricing-h">Simple, transparent monthly plans</h2>
+                        <p>Plans and limits below are loaded live from the TerraScale billing API.</p>
+                    </div>
+                    <a href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)" class="ts-link">Start building free →</a>
                 </div>
                 <ErrorBanner Error="@Model.PlansError" RetryUrl="/#pricing" />
-                <div class="pricing-grid">
+                <div class="ts-grid">
                     @foreach (var plan in Model.Plans)
                     {
-                        <article class="@(plan.Slug == "pro" ? "pricing-card featured" : "pricing-card")" data-plan="@plan.Slug">
-                            <h3>@plan.Name</h3>
-                            <div class="pricing-price">@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</div>
-                            <ul class="pricing-list">
+                        var isPopular = string.Equals(plan.Slug, "pro", StringComparison.OrdinalIgnoreCase);
+                        <article class="@(isPopular ? "ts-card ts-card--plan ts-span-4 is-featured" : "ts-card ts-card--plan ts-span-4")" data-plan="@plan.Slug">
+                            <h3>
+                                @plan.Name
+                                @if (isPopular)
+                                {
+                                    <span class="ts-plan-badge">Recommended</span>
+                                }
+                            </h3>
+                            <div class="ts-price">
+                                <span class="t-stat">@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</span>
+                            </div>
+                            <a class="@(isPopular ? "ts-btn ts-btn--primary" : "ts-btn ts-btn--secondary")" href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
+                            <ul class="ts-checks">
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxProjects, "project", "projects")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
                                 <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
                                 <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month")</li>
                             </ul>
-                            <a class="@(plan.Slug == "pro" ? "btn btn-primary btn-block" : "btn btn-secondary btn-block")" href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
                         </article>
                     }
                 </div>
             </div>
         </section>
+
+        <section class="ts-section" id="faq" aria-labelledby="faq-h">
+            <div class="ts-wrap">
+                <div class="ts-grid ts-grid--top">
+                    <div class="ts-span-5 ts-stack-4">
+                        <h2 id="faq-h">Common questions</h2>
+                        <p class="t-lead ts-muted">Everything you need to know about schemas, SQLite isolation, and multi-region replication.</p>
+                        <p><a href="@DashboardUrls.Docs" class="ts-link">Browse full documentation →</a></p>
+                    </div>
+                    <div class="ts-faq ts-span-6 ts-start-7">
+                        <div class="ts-faq__item">
+                            <h3>Can I mix schemaless and schema-full collections in the same database?</h3>
+                            <p>Yes. Each collection picks Schemaless, Schema, or Hybrid mode independently. Hybrid enforces typed columns and foreign keys while keeping extra fields in JSON.</p>
+                        </div>
+                        <div class="ts-faq__item">
+                            <h3>How does multi-region read-your-writes work?</h3>
+                            <p>Every write stamps a causal bookmark header. Pass it back on subsequent reads and any regional node waits briefly for that sequence before answering.</p>
+                        </div>
+                        <div class="ts-faq__item">
+                            <h3>What happens to idle databases?</h3>
+                            <p>Inactive SQLite files compress with Zstd to S3 cold storage and rehydrate automatically on the next request without changing your connection or URL.</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
     </main>
 
-    <footer class="site-footer">
-        <div class="container row-between">
-            <span>© TerraScale · @Model.Options.Region · @Model.Options.Node</span>
-            <nav class="row" aria-label="Footer">
-                <a href="@DashboardUrls.Docs">Docs</a>
-                <a href="@DashboardUrls.ApiDocs">API reference</a>
-                <a href="/openapi/terrascale.json">OpenAPI</a>
-                <a href="/discovery">Discovery</a>
-                <a href="@DashboardUrls.Terms">Terms</a>
-                <a href="@DashboardUrls.Privacy">Privacy</a>
-                <a href="@DashboardUrls.Security">Security</a>
-                <a href="@DashboardUrls.RegionHealth">Region health</a>
-                <a href="@DashboardUrls.Support">Support</a>
-                <a href="@DashboardUrls.Login">Sign in</a>
-            </nav>
+    <footer class="ts-footer ts-closing ts-footer--dark" aria-labelledby="close-h">
+        <div class="ts-wrap">
+            <div class="ts-closing__cta">
+                <div class="ts-section-head--split">
+                    <div>
+                        <h2 id="close-h">Ready to build on TerraScale?</h2>
+                        <p class="t-lead ts-muted">Create a free account with 3 projects, live queries, files, and auth in under a minute.</p>
+                    </div>
+                    <a href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)" class="ts-btn ts-btn--primary">
+                        @(Model.SignedIn ? "Open console" : "Get started")
+                        <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8" /><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
+                    </a>
+                </div>
+                <p class="ts-close__word" aria-hidden="true">TerraScale</p>
+            </div>
+
+            <div class="ts-closing__links">
+                <div class="ts-grid">
+                    <div class="ts-span-4 ts-stack-4">
+                        <a href="/" class="ts-nav__logo" aria-label="TerraScale home">
+                            <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="22" height="25" />
+                            <span aria-hidden="true">TerraScale</span>
+                        </a>
+                        <p class="ts-footer__lede">Multi-region document database on SQLite.</p>
+                    </div>
+
+                    <div class="ts-span-2 ts-footer__col">
+                        <h3>Product</h3>
+                        <ul>
+                            <li><a href="#platform">Platform</a></li>
+                            <li><a href="#regions">Regions</a></li>
+                            <li><a href="#sdks">SDKs</a></li>
+                            <li><a href="#pricing">Pricing</a></li>
+                        </ul>
+                    </div>
+
+                    <div class="ts-span-2 ts-footer__col">
+                        <h3>Developers</h3>
+                        <ul>
+                            <li><a href="@DashboardUrls.Docs">Documentation</a></li>
+                            <li><a href="@DashboardUrls.ApiDocs">API reference</a></li>
+                            <li><a href="/openapi/terrascale.json">OpenAPI 3.1</a></li>
+                            <li><a href="/discovery">Discovery</a></li>
+                        </ul>
+                    </div>
+
+                    <div class="ts-span-2 ts-footer__col">
+                        <h3>Legal</h3>
+                        <ul>
+                            <li><a href="@DashboardUrls.Terms">Terms</a></li>
+                            <li><a href="@DashboardUrls.Privacy">Privacy</a></li>
+                            <li><a href="@DashboardUrls.Security">Security</a></li>
+                            <li><a href="@DashboardUrls.RegionHealth">Region health</a></li>
+                        </ul>
+                    </div>
+
+                    <div class="ts-span-2 ts-footer__col">
+                        <h3>Account</h3>
+                        <ul>
+                            <li><a href="@DashboardUrls.Login">Sign in</a></li>
+                            <li><a href="@DashboardUrls.Register">Create account</a></li>
+                            <li><a href="@DashboardUrls.AppHome">Console</a></li>
+                            <li><a href="@DashboardUrls.Support">Support</a></li>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="ts-footer__legal">
+                    <span>© TerraScale · @Model.Options.Region · @Model.Options.Node</span>
+                    <span>
+                        <a href="@DashboardUrls.Privacy">Privacy</a>
+                        &nbsp;·&nbsp;
+                        <a href="@DashboardUrls.Terms">Terms</a>
+                        &nbsp;·&nbsp;
+                        <a href="@DashboardUrls.Security">Security</a>
+                    </span>
+                </div>
+            </div>
         </div>
     </footer>
 </DocumentShell>

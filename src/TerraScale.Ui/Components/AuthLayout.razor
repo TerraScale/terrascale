@@ -1,16 +1,68 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@PageTitle" BodyClass="auth-page">
-    <main class="auth-shell">
-        <div class="auth-card">
-            <a class="auth-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
-            <h1 class="auth-title">@Heading</h1>
-            @if (Subtitle is { Length: > 0 })
-            {
-                <p class="auth-sub">@Subtitle</p>
-            }
-            @ChildContent
-        </div>
-    </main>
+    <HeadContent>
+        <script>
+        (function () {
+          var root = document.documentElement, saved = 'dark';
+          try { saved = localStorage.getItem('ts_auth_theme') || saved; } catch (e) {}
+          root.dataset.theme = saved === 'light' || saved === 'dark' ? saved : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        })();
+        </script>
+    </HeadContent>
+    <ChildContent>
+        <main class="auth-shell">
+            <div class="auth-card">
+                <a class="auth-brand" href="/">
+                    <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" class="auth-logo-img" width="32" height="32" />
+                    <span>TerraScale</span>
+                </a>
+                <div class="auth-head">
+                    <h1 class="auth-title">@Heading</h1>
+                    @if (Subtitle is { Length: > 0 })
+                    {
+                        <p class="auth-sub">@Subtitle</p>
+                    }
+                </div>
+                @ChildContent
+            </div>
+        </main>
+        <footer class="auth-foot">
+            <nav class="auth-foot-links" aria-label="Footer">
+                <a href="@DashboardUrls.Docs">Docs</a>
+                <a href="@DashboardUrls.Privacy">Privacy</a>
+                <a href="@DashboardUrls.Terms">Terms</a>
+                <a href="@DashboardUrls.Security">Security</a>
+            </nav>
+            <div class="auth-foot-row">
+                <select class="auth-theme-picker" aria-label="Theme">
+                    <option value="system">System</option>
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                </select>
+            </div>
+            <p class="auth-powered">Powered by <b>TerraScale</b></p>
+        </footer>
+        <script>
+        (function () {
+          var root = document.documentElement, picker = document.querySelector('.auth-theme-picker');
+          if (!picker) return;
+          var osDark = window.matchMedia('(prefers-color-scheme: dark)');
+          function apply(choice) {
+            root.dataset.theme = choice === 'light' || choice === 'dark' ? choice : (osDark.matches ? 'dark' : 'light');
+          }
+          var saved = 'dark';
+          try { saved = localStorage.getItem('ts_auth_theme') || saved; } catch (e) {}
+          if (saved !== 'light' && saved !== 'dark' && saved !== 'system') saved = 'dark';
+          picker.value = saved;
+          apply(saved);
+          picker.addEventListener('change', function () {
+            try { localStorage.setItem('ts_auth_theme', picker.value); } catch (e) {}
+            apply(picker.value);
+          });
+          osDark.addEventListener('change', function () { apply(picker.value); });
+        })();
+        </script>
+    </ChildContent>
 </DocumentShell>
 
 @code {

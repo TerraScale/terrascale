@@ -4,7 +4,7 @@
         <input type="hidden" name="next" value="@Model.Next" />
         <label class="field">
             <span class="field-label">Authentication code</span>
-            <input class="input mono" type="text" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" pattern="[0-9]{6}|[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}" placeholder="123456 or ABCD-EFGH" required autofocus />
+            <input class="input mono auth-code-input" type="text" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" pattern="[0-9]{6}|[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}" placeholder="······" required autofocus />
         </label>
         <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Verify and sign in'">Verify and sign in</button>
     </form>

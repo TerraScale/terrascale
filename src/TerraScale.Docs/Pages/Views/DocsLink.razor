@@ -1,4 +1,4 @@
-<a href="@Href" class="@Class" data-on:click="@DocsNav.Link">@ChildContent</a>
+<a href="@Href" class="@Class" data-on:click="@DocsNav.Link" @attributes="Attributes">@ChildContent</a>
 
 @code {
     [Parameter, EditorRequired]
@@ -9,4 +9,7 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public IReadOnlyDictionary<string, object>? Attributes { get; set; }
 }

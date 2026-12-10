@@ -1,7 +1,7 @@
 <div class="table-filter" role="search">
     <label class="table-filter-field">
         <span class="sr-only">@Label</span>
-        <span class="table-filter-icon" aria-hidden="true">⌕</span>
+        <span class="table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 14)</span>
         <input class="input input-sm" type="search" placeholder="@Placeholder" autocomplete="off" spellcheck="false" aria-controls="@TableId" data-signals__ifmissing="@InitialSignals" data-bind="@Signal" data-on:keydown="@ClearOnEscape" data-ignore-morph />
     </label>
     <span class="table-filter-empty muted" style="display: none" role="status" data-show="@DashboardFilter.NoMatches(Signal, TableId)" data-text="@($"'No rows match ' + JSON.stringify(${Signal}.trim())")">No rows match the filter</span>

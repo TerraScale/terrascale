@@ -9,8 +9,8 @@
             {
                 <span class="badge badge-accent mono workspace-project" title="Active project">@active.Name · @active.Id</span>
             }
-            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener" title="Open the Scalar API reference in a new tab">API Reference <span aria-hidden="true">↗</span></a>
-            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener" title="Download the OpenAPI document">OpenAPI <span aria-hidden="true">↗</span></a>
+            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener" title="Open the Scalar API reference in a new tab">API Reference @UiIcons.Svg("ArrowUpRight", 14)</a>
+            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener" title="Download the OpenAPI document">OpenAPI @UiIcons.Svg("ArrowUpRight", 14)</a>
             @if (NeedsProject)
             {
                 <span class="live-pill" role="status">

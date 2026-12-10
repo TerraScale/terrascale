@@ -1,7 +1,7 @@
 <div class="empty-state" id="@Id">
     @if (Icon is { Length: > 0 })
     {
-        <span class="empty-icon" aria-hidden="true">@Icon</span>
+        <span class="empty-icon" aria-hidden="true">@UiIcons.Svg(ResolveIcon(Icon), 20)</span>
     }
     <h3>@Title</h3>
     <p>@Message</p>
@@ -26,4 +26,20 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private static string ResolveIcon(string icon) => icon switch
+    {
+        "⛁" => "Database",
+        "⌕" => "Search",
+        "⧉" => "FolderOpen",
+        "▦" => "FolderKanban",
+        "⚿" => "KeyRound",
+        "◔" => "LineChart",
+        "◈" => "CreditCard",
+        "⇄" => "RadioTower",
+        "☷" => "Users",
+        "❄" => "Database",
+        "▤" => "Layers",
+        _ => icon,
+    };
 }

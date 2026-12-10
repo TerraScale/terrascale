@@ -16,12 +16,12 @@ public sealed class LandingViewModel(
 
     public static readonly IReadOnlyList<LandingFeature> Features =
     [
-        new("▦", "Schema-full collections", "Typed fields, required and unique constraints, allowed values, ranges and indexes validated on every write."),
-        new("⇄", "Relations", "Ref fields with cascade, restrict or set-null deletes, plus relation includes in a single query."),
-        new("{ }", "Schemaless documents", "Store any JSON when you are still discovering the shape, then promote fields to a hybrid schema."),
-        new("⧉", "Files", "Buckets and objects with SHA-256 integrity, served from the same project and quota."),
-        new("⚿", "Auth & OAuth", "Email, Google and GitHub sign-in, scoped project API keys, and Sign in with TerraScale for third-party apps."),
-        new("◔", "Live queries & analytics", "Live queries with optimistic writes, change streams over SSE, webhooks and per-project request analytics."),
+        new("Database", "Schema-full collections", "Typed fields, required and unique constraints, allowed values, ranges and indexes validated on every write."),
+        new("Layers", "Relations", "Ref fields with cascade, restrict or set-null deletes, plus relation includes in a single query."),
+        new("Braces", "Schemaless documents", "Store any JSON when you are still discovering the shape, then promote fields to a hybrid schema."),
+        new("FolderOpen", "Files", "Buckets and objects with SHA-256 integrity, served from the same project and quota."),
+        new("KeyRound", "Auth & OAuth", "Email, Google and GitHub sign-in, scoped project API keys, and Sign in with TerraScale for third-party apps."),
+        new("LineChart", "Live queries & analytics", "Live queries with optimistic writes, change streams over SSE, webhooks and per-project request analytics."),
     ];
 
     public async ValueTask<LandingPageModel> LoadAsync(HttpContext context, CancellationToken cancellationToken)

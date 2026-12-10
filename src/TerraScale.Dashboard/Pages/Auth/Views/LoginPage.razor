@@ -1,6 +1,6 @@
 <AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale" Subtitle="Use your email and password or a linked provider.">
     <SocialButtons Options="@Model.Options" Next="@Model.Next" />
-    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Model.Error" />
         @if (Model.SessionEnded && Model.Error is null)
         {
@@ -9,15 +9,23 @@
         <input type="hidden" name="next" value="@Model.Next" />
         <label class="field">
             <span class="field-label">Email</span>
-            <input class="input" type="email" name="email" value="@Model.Email" autocomplete="email" required autofocus />
+            <input class="input" type="email" name="email" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus />
         </label>
-        <label class="field">
-            <span class="field-label">Password</span>
-            <input class="input" type="password" name="password" autocomplete="current-password" required />
-        </label>
+        <div class="field">
+            <div class="field-label-row">
+                <label class="field-label" for="login-password">Password</label>
+                <a href="@DashboardUrls.ForgotPassword" id="login-forgot-password" class="field-link">Forgot password?</a>
+            </div>
+            <div class="password-control">
+                <input id="login-password" class="input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="current-password" required />
+                <button type="button" class="password-toggle" aria-label="Show password" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
+                    <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
+                    <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
+                </button>
+            </div>
+        </div>
         <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Signing in…' : 'Sign in'">Sign in</button>
     </form>
-    <p class="auth-footer"><a href="@DashboardUrls.ForgotPassword" id="login-forgot-password">Forgot password?</a></p>
     <p class="auth-footer">Need an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create one</a></p>
 </AuthLayout>
 
