@@ -47,25 +47,31 @@ type CreatedApiKeyResponse struct {
 	Secret string     `json:"secret"`
 }
 
+type CreateDatabaseOptions struct {
+	Regions []string `json:"regions,omitempty"`
+}
+
 type DatabaseInfo struct {
-	ID        string `json:"id"`
-	ProjectID string `json:"projectId"`
-	Name      string `json:"name"`
-	CreatedAt string `json:"createdAt"`
+	ID        string   `json:"id"`
+	ProjectID string   `json:"projectId"`
+	Name      string   `json:"name"`
+	CreatedAt string   `json:"createdAt"`
+	Regions   []string `json:"regions,omitempty"`
 }
 
 type DatabaseDetails struct {
-	ID              string `json:"id"`
-	ProjectID       string `json:"projectId"`
-	Name            string `json:"name"`
-	CreatedAt       string `json:"createdAt"`
-	CollectionCount int64  `json:"collectionCount"`
-	Tier            string `json:"tier"`
-	Hot             bool   `json:"hot"`
-	LocalBytes      int64  `json:"localBytes"`
-	LastSeq         int64  `json:"lastSeq"`
-	MaxHLC          int64  `json:"maxHlc"`
-	RestoreEpoch    int64  `json:"restoreEpoch"`
+	ID              string   `json:"id"`
+	ProjectID       string   `json:"projectId"`
+	Name            string   `json:"name"`
+	CreatedAt       string   `json:"createdAt"`
+	CollectionCount int64    `json:"collectionCount"`
+	Tier            string   `json:"tier"`
+	Hot             bool     `json:"hot"`
+	LocalBytes      int64    `json:"localBytes"`
+	LastSeq         int64    `json:"lastSeq"`
+	MaxHLC          int64    `json:"maxHlc"`
+	RestoreEpoch    int64    `json:"restoreEpoch"`
+	Regions         []string `json:"regions,omitempty"`
 }
 
 type ProjectMemberInfo struct {

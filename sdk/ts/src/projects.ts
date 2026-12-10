@@ -32,6 +32,10 @@ export interface CreateApiKeyOptions extends RequestOptions {
   readonly expiresAt?: string | Date;
 }
 
+export interface CreateDatabaseOptions extends RequestOptions {
+  readonly regions?: readonly string[];
+}
+
 export type ProjectSubscribeOptions = Omit<SubscribeOptions, 'afterSeq' | 'lastEventId'>;
 
 export class ProjectsClient {
@@ -144,11 +148,11 @@ export class ProjectsClient {
     });
   }
 
-  createDatabase(projectId: string, name: string, options?: RequestOptions): Promise<SdkResult<DatabaseInfo>> {
+  createDatabase(projectId: string, name: string, options?: CreateDatabaseOptions): Promise<SdkResult<DatabaseInfo>> {
     return this.#transport.json<DatabaseInfo>({
       method: 'POST',
       path: pathOf('projects', projectId, 'databases'),
-      json: { name },
+      json: { name, ...(options?.regions === undefined ? {} : { regions: [...options.regions] }) },
       options,
     });
   }

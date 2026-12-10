@@ -8,6 +8,8 @@ public sealed class TerraScaleClientOptions
 
     public Uri? FilesBaseUrl { get; init; }
 
+    public IReadOnlyDictionary<string, Uri>? RegionUrls { get; init; }
+
     public string? Token { get; init; }
 
     public TerraScaleTokenProvider? TokenProvider { get; init; }
@@ -236,7 +238,8 @@ public sealed class TerraScaleClient : IDisposable
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);
-        return client => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions, filesBaseAddress);
+        var regionHints = new RegionHintCache(baseAddress, options.RegionUrls);
+        return client => new SdkTransport(client, baseAddress, session, timeProvider, policy, userJsonOptions, filesBaseAddress, regionHints);
     }
 
     private static Uri CreateBaseAddress(TerraScaleClientOptions options)

@@ -103,8 +103,8 @@ func (d *DatabasesClient) ListPage(ctx context.Context, opts *PageOptions) (*Pag
 	return fetchPage[DatabaseInfo](ctx, d.t, acctPageCall("/databases", opts), "items")
 }
 
-func (d *DatabasesClient) Create(ctx context.Context, name string) (*DatabaseInfo, error) {
-	return fetchJSON[DatabaseInfo](ctx, d.t, &call{method: http.MethodPost, path: "/databases", json: acctFieldsBody("name", name)})
+func (d *DatabasesClient) Create(ctx context.Context, name string, opts ...CreateDatabaseOptions) (*DatabaseInfo, error) {
+	return fetchJSON[DatabaseInfo](ctx, d.t, &call{method: http.MethodPost, path: "/databases", json: createDatabaseBody(name, opts)})
 }
 
 func (d *DatabasesClient) Get(ctx context.Context, name string) (*DatabaseDetails, error) {

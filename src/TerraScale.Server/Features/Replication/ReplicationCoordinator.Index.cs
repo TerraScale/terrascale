@@ -27,11 +27,40 @@ public readonly union PeerConfirmationOutcome(PeersConfirmed, PeersUnconfirmed);
 
 public sealed partial class ReplicationCoordinator
 {
-    public ValueTask<ChangeIndexPageOutcome> ReadChangeIndexPageAsync(long since, int limit, CancellationToken cancellationToken) =>
-        _index.ReadPageAsync(_config.NodeId, since, Math.Clamp(limit, 1, MaxIndexPage), cancellationToken);
-
-    public async ValueTask<ChangeIndexKeyOutcome> AnswerHoldsAsync(string databaseKey, CancellationToken cancellationToken)
+    public async ValueTask<ChangeIndexPageOutcome> ReadChangeIndexPageAsync(
+        long since,
+        int limit,
+        CancellationToken cancellationToken,
+        string? peerRegion = null)
     {
+        var outcome = await _index.ReadPageAsync(_config.NodeId, since, Math.Clamp(limit, 1, MaxIndexPage), cancellationToken);
+        if (peerRegion is null || outcome is not ChangeIndexPage page || page.Rows.Count == 0)
+        {
+            return outcome;
+        }
+
+        var filtered = new List<ChangeIndexRow>(page.Rows.Count);
+        for (var i = 0; i < page.Rows.Count; i++)
+        {
+            if (await IsRegionAllowedForPeerAsync(page.Rows[i].DatabaseKey, peerRegion, cancellationToken))
+            {
+                filtered.Add(page.Rows[i]);
+            }
+        }
+
+        return filtered.Count == page.Rows.Count ? page : page with { Rows = filtered };
+    }
+
+    public async ValueTask<ChangeIndexKeyOutcome> AnswerHoldsAsync(
+        string databaseKey,
+        CancellationToken cancellationToken,
+        string? peerRegion = null)
+    {
+        if (peerRegion is not null && IsTenantKey(databaseKey) && !await IsRegionAllowedForPeerAsync(databaseKey, peerRegion, cancellationToken))
+        {
+            return KeyAnswer(null);
+        }
+
         if (_unfinished.Contains(databaseKey))
         {
             return KeyAnswer(null);
@@ -112,7 +141,7 @@ public sealed partial class ReplicationCoordinator
             return new PeersConfirmed(summary.LastSeq);
         }
 
-        var peers = _discovery.GetPeers();
+        var peers = await FilterPeersForDatabaseAsync(databaseKey, _discovery.GetPeers(), cancellationToken);
         var answers = new string?[peers.Count];
         await Parallel.ForAsync(
             0,

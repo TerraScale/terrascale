@@ -1,9 +1,14 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemStore) : Endpoint<PageQuery, IResult>
+public sealed class ListDatabasesEndpoint(
+    RequestAuth auth,
+    SystemStore systemStore,
+    ServerConfig config,
+    PeerDiscovery discovery) : Endpoint<PageQuery, IResult>
 {
     public override void Configure()
     {
@@ -41,11 +46,13 @@ public sealed class ListDatabasesEndpoint(RequestAuth auth, SystemStore systemSt
     {
         var includeSystem = !PlatformIdentity.IsPlatformProject(project.Id) || await IsSignedInOwnerAsync(project, cancellationToken);
         var res = await systemStore.ListDatabasesAsync(project.Id, page, cancellationToken);
+        var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
         return res switch
         {
             ItemPage<DatabaseInfo> items => Results.Json(
                 new DatabaseListResponse(
-                    includeSystem ? items.Items : [.. items.Items.Where(static d => !d.IsPlatform)],
+                    [.. (includeSystem ? items.Items : items.Items.Where(static d => !d.IsPlatform))
+                        .Select(d => d.Regions.Count > 0 ? d : d with { Regions = knownRegions })],
                     items.NextCursor),
                 ServerJson.Options),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),

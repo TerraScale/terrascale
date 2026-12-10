@@ -18,13 +18,23 @@ public sealed class DatabasesClient
             static body => body.ToPage(),
             cancellationToken);
 
-    public Task<CreateDatabaseOutcome> CreateAsync(string name, CancellationToken cancellationToken = default)
+    public Task<CreateDatabaseOutcome> CreateAsync(string name, CancellationToken cancellationToken = default) =>
+        CreateAsync(name, regions: null, cancellationToken);
+
+    public Task<CreateDatabaseOutcome> CreateAsync(string name, IReadOnlyList<string>? regions, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
+        return CreateAsync(new CreateDatabaseRequest(name) { Regions = regions }, cancellationToken);
+    }
+
+    public Task<CreateDatabaseOutcome> CreateAsync(CreateDatabaseRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrEmpty(request.Name);
         return _transport.SendBodyAsync<CreateDatabaseRequest, DatabaseInfo, CreateDatabaseOutcome>(
             HttpMethod.Post,
             RootPath,
-            new CreateDatabaseRequest(name),
+            request,
             SdkWireJsonContext.Default.CreateDatabaseRequest,
             SdkWireJsonContext.Default.DatabaseInfo,
             static body => body,

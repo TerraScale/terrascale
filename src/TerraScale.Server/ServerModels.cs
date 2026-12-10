@@ -63,11 +63,13 @@ public sealed record CreatedApiKeyResponse(ApiKeyInfo Key, string Secret);
 
 public sealed record ApiKeyListResponse(IReadOnlyList<ApiKeyInfo> Items, string? NextCursor = null);
 
-public sealed record CreateDatabaseRequest(string Name);
+public sealed record CreateDatabaseRequest(string Name, IReadOnlyList<string>? Regions = null);
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
     public bool IsPlatform { get; init; }
+
+    public IReadOnlyList<string> Regions { get; init; } = [];
 }
 
 public sealed record DatabaseListResponse(IReadOnlyList<DatabaseInfo> Items, string? NextCursor = null);

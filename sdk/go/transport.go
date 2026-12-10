@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -118,6 +119,7 @@ func newCredential(raw string) *credential {
 type transportConfig struct {
 	root             string
 	filesRoot        string
+	regionURLs       map[string]string
 	client           *http.Client
 	headers          http.Header
 	headerErr        error
@@ -135,15 +137,17 @@ type transport struct {
 	apiKey     *credential
 	source     *tokenSource
 	exclusive  bool
-	bookmark   *CausalBookmark
-	affinity   regionAffinity
-	readTokens *readTokenCache
+	bookmark    *CausalBookmark
+	affinity    regionAffinity
+	readTokens  *readTokenCache
+	regionHints *regionHintCache
 }
 
-func newTransportConfig(root, filesRoot string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
+func newTransportConfig(root, filesRoot string, regionURLs map[string]string, client *http.Client, headers http.Header, timeout time.Duration, attempts int, forward bool) *transportConfig {
 	cfg := &transportConfig{
 		root:             trimTrailingSlashes(root),
 		filesRoot:        trimTrailingSlashes(filesRoot),
+		regionURLs:       regionURLs,
 		client:           client,
 		forwardBookmarks: forward,
 		timeout:          timeout,
@@ -168,13 +172,21 @@ func newTransportConfig(root, filesRoot string, client *http.Client, headers htt
 }
 
 func newTransport(cfg *transportConfig, token string, apiKey *credential, source *tokenSource, bookmark string) *transport {
-	t := &transport{cfg: cfg, apiKey: apiKey, source: source, bookmark: NewCausalBookmark(bookmark), readTokens: newReadTokenCache()}
+	t := &transport{
+		cfg:         cfg,
+		apiKey:      apiKey,
+		source:      source,
+		bookmark:    NewCausalBookmark(bookmark),
+		readTokens:  newReadTokenCache(),
+		regionHints: newRegionHintCache(cfg.root, cfg.regionURLs),
+	}
 	t.token.Store(newCredential(token))
 	return t
 }
 
 func (t *transport) derive(out *transport) *transport {
 	out.affinity.inherit(&t.affinity)
+	out.regionHints = t.regionHints
 	return out
 }
 
@@ -204,7 +216,7 @@ func (t *transport) withHeaders(headers http.Header) *transport {
 	for name, values := range headers {
 		merged[http.CanonicalHeaderKey(name)] = values
 	}
-	cfg := newTransportConfig(t.cfg.root, t.cfg.filesRoot, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks)
+	cfg := newTransportConfig(t.cfg.root, t.cfg.filesRoot, t.cfg.regionURLs, t.cfg.client, merged, t.cfg.timeout, t.cfg.attempts, t.cfg.forwardBookmarks)
 	if cfg.headerErr == nil {
 		cfg.headerErr = t.cfg.headerErr
 	}
@@ -249,6 +261,8 @@ type reqCtl struct {
 	useReadToken    bool
 	readProject     string
 	inferredProject bool
+	dbKey           string
+	pinnedOrigin    string
 }
 
 func (r *reqCtl) stopTimer() {
@@ -348,8 +362,18 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 		ctl.watch = newProgressWatch(DefaultProgressTimeout, ctl.cancel)
 	}
 	root := t.cfg.root
+	dbKey := ""
+	pinnedOrigin := ""
 	if c.files {
 		root = t.cfg.filesRoot
+	} else {
+		dbKey = databaseRouteKey(c.path)
+		if dbKey != "" {
+			if pinned := t.regionHints.get(dbKey, time.Now()); pinned != "" {
+				root = pinned
+				pinnedOrigin = pinned
+			}
+		}
 	}
 	req, err := http.NewRequestWithContext(ctl.ctx, c.method, buildURL(root, c.path, c.query), body)
 	if err != nil {
@@ -425,6 +449,8 @@ func (t *transport) prepare(ctx context.Context, c *call, accept string) (*http.
 	ctl.useReadToken = c.readToken && !ctl.override && len(h[canonBookmark]) == 0
 	ctl.readProject = c.readProject
 	ctl.inferredProject = isInferredProjectPath(c.path)
+	ctl.dbKey = dbKey
+	ctl.pinnedOrigin = pinnedOrigin
 	return req, ctl, nil
 }
 
@@ -437,8 +463,26 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 	replay := replayable(req)
 	refreshed := false
 	readTokenExhausted := false
+	pinFallback := false
 	var renewed *bearer
 	for attempt, sends := 1, 1; ; attempt, sends = attempt+1, sends+1 {
+		if !c.files && ctl.dbKey != "" {
+			desiredRoot := t.cfg.root
+			desiredPin := ""
+			if !pinFallback {
+				if pinned := t.regionHints.get(ctl.dbKey, time.Now()); pinned != "" {
+					desiredRoot = pinned
+					desiredPin = pinned
+				}
+			}
+			if desiredPin != ctl.pinnedOrigin {
+				if parsed, parseErr := url.Parse(buildURL(desiredRoot, c.path, c.query)); parseErr == nil {
+					req.URL = parsed
+					req.Host = ""
+					ctl.pinnedOrigin = desiredPin
+				}
+			}
+		}
 		var cur bearer
 		var usedReadToken *cachedReadToken
 		if ctl.useReadToken && !readTokenExhausted {
@@ -461,6 +505,14 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 		resp, failure := t.attempt(ctl, req, c, sends, idem, guarded)
 		if failure == nil {
 			return resp, ctl, nil
+		}
+		if ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure) {
+			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
+			if replay && !pinFallback {
+				pinFallback = true
+				attempt--
+				continue
+			}
 		}
 		if usedReadToken != nil && replay && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
 			t.readTokens.evict(usedReadToken.projectID, usedReadToken.raw)
@@ -516,6 +568,11 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	if values := resp.Header[canonAffinity]; len(values) > 0 {
 		t.affinity.observe(values[0])
 	}
+	if ctl.dbKey != "" {
+		if values := resp.Header[canonRegions]; len(values) > 0 {
+			t.regionHints.observe(ctl.dbKey, values[0], time.Now())
+		}
+	}
 	if !ctl.override && resp.StatusCode >= 200 && resp.StatusCode < 400 {
 		if values := resp.Header[canonReadToken]; len(values) > 0 {
 			t.readTokens.observe(values[0], ctl.inferredProject, time.Now())
@@ -524,7 +581,7 @@ func (t *transport) attempt(ctl *reqCtl, req *http.Request, c *call, sends int, 
 	if ctl.watch != nil {
 		resp.Body = ctl.watch.wrap(resp.Body)
 	}
-	if allowed(c.allow, resp.StatusCode) || !(retryableStatus(resp.StatusCode) || guarded && resp.StatusCode == http.StatusUnauthorized) {
+	if allowed(c.allow, resp.StatusCode) || !(retryableStatus(resp.StatusCode) || (ctl.pinnedOrigin != "" && resp.StatusCode >= 500) || guarded && resp.StatusCode == http.StatusUnauthorized) {
 		return resp, nil
 	}
 	return nil, t.errorResponse(resp, ctl, idem)

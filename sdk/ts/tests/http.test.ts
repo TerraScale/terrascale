@@ -190,4 +190,47 @@ describe('transport', () => {
     expect(pathOf('a\ud83d\ude00b', '\ud83d\ude00', '\ud800\udc00', '\udbff\udfff')).toBe('/a%F0%9F%98%80b/%F0%9F%98%80/%F0%90%80%80/%F4%8F%BF%BF');
     expect(keyPath('\ud83d\ude00/\udbff\udfff')).toBe('%F0%9F%98%80/%F4%8F%BF%BF');
   });
+
+  test('region hints pin apex baseUrl to regional origin and fall back on 5xx/network errors', async () => {
+    const urls: string[] = [];
+    let call = 0;
+    const fetch = (input: string): Promise<Response> => {
+      urls.push(input);
+      call++;
+      if (call === 1) {
+        return Promise.resolve(Response.json({ id: 'a', data: {} }, { headers: { 'x-terrascale-regions': 'gru,fra' } }));
+      }
+      if (call === 2) {
+        return Promise.resolve(Response.json({ id: 'a', data: {} }));
+      }
+      if (call === 3) {
+        return Promise.resolve(new Response('bad gateway', { status: 502 }));
+      }
+      return Promise.resolve(Response.json({ id: 'a', data: {} }));
+    };
+    const client = createClient({ url: 'https://terrascale.tech', apiKey: 'k', fetch });
+    const col = client.db('p', 'br').collection('items');
+    expect((await col.get('a')).ok).toBe(true);
+    expect((await col.get('a')).ok).toBe(true);
+    expect((await col.get('a')).ok).toBe(true);
+    expect(urls).toEqual([
+      'https://terrascale.tech/projects/p/databases/br/collections/items/documents/a',
+      'https://gru.terrascale.tech/projects/p/databases/br/collections/items/documents/a',
+      'https://gru.terrascale.tech/projects/p/databases/br/collections/items/documents/a',
+      'https://terrascale.tech/projects/p/databases/br/collections/items/documents/a',
+    ]);
+  });
+
+  test('region hints do not rewrite localhost, IP, or already-prefixed hosts', async () => {
+    for (const baseUrl of ['http://127.0.0.1:8080', 'http://localhost:8080', 'https://gru.terrascale.tech']) {
+      const fake = recorder(() => Response.json({ id: 'a', data: {} }, { headers: { 'x-terrascale-regions': 'gru' } }));
+      const col = createClient({ url: baseUrl, apiKey: 'k', fetch: fake.fetch }).db('p', 'd').collection('c');
+      await col.get('a');
+      await col.get('a');
+      expect(fake.calls.map((c) => c.url)).toEqual([
+        `${baseUrl}/projects/p/databases/d/collections/c/documents/a`,
+        `${baseUrl}/projects/p/databases/d/collections/c/documents/a`,
+      ]);
+    }
+  });
 });

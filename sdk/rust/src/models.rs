@@ -313,6 +313,7 @@ pub struct DatabaseInfo {
     pub project_id: String,
     pub name: String,
     pub created_at: String,
+    pub regions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -329,6 +330,7 @@ pub struct DatabaseDetails {
     pub last_seq: i64,
     pub max_hlc: Value,
     pub restore_epoch: i64,
+    pub regions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

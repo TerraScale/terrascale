@@ -12,6 +12,7 @@ export interface DatabaseDetails {
   readonly lastSeq: number;
   readonly maxHlc: number;
   readonly restoreEpoch: number;
+  readonly regions?: readonly string[];
 }
 
 export interface HydrateDatabaseResponse {

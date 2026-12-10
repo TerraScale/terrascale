@@ -152,11 +152,16 @@ public sealed record CreatedOAuthClientResponse(OAuthClientInfo Client, string? 
         SdkRedaction.Print(builder, (nameof(Client), Client), (nameof(ClientSecret), SdkRedaction.Secret(ClientSecret)));
 }
 
-public sealed record CreateDatabaseRequest(string Name);
+public sealed record CreateDatabaseRequest(string Name)
+{
+    public IReadOnlyList<string>? Regions { get; init; }
+}
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
     public bool IsPlatform { get; init; }
+
+    public IReadOnlyList<string> Regions { get; init; } = [];
 }
 
 public sealed record CreateBucketRequest(string Name);

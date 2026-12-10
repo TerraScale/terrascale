@@ -102,6 +102,12 @@ public sealed partial class ReplicationCoordinator
                 return system.CaughtUp ? new TargetedPullResult(system.OriginMaxHlc, system.Authoritative) : TargetedPullResult.Failed;
             }
 
+            if (!await IsLocalRegionAllowedAsync(databaseKey, cancellationToken)
+                || !await IsRegionAllowedForPeerAsync(databaseKey, peer.Region, cancellationToken))
+            {
+                return TargetedPullResult.Failed;
+            }
+
             if (!HoldsCopy(databaseKey))
             {
                 _ = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);

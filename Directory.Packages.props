@@ -26,6 +26,7 @@
     <PackageVersion Include="ZstdSharp.Port" Version="0.9.1" />
     <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.23.0" />
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
   </ItemGroup>
   <ItemGroup Label="Local Emulation">
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.0" />

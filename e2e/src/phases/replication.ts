@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createClient, type FetchLike } from "../../../sdk/ts/dist/index.js";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
@@ -13,6 +14,23 @@ import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
 const bookmarkHeader = "x-terrascale-bookmark";
+const regionsHeader = "x-terrascale-regions";
+
+function findFilesContaining(dir: string, needle: string): string[] {
+  const hits: string[] = [];
+  const walk = (current: string): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.includes(needle)) {
+        hits.push(full);
+      }
+    }
+  };
+  walk(dir);
+  return hits;
+}
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -501,5 +519,78 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     } finally {
       stream.close();
     }
+  });
+
+  await step("per-database selectable regions: proxy, header, zero opted-out storage, validation, and SDK pinning", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const projectId = projectBase.slice("/projects/".length);
+
+    expectStatus(
+      await h2.post(`${projectBase}/databases`, { name: "invalid_reg", regions: ["mars"] }, { token }),
+      400,
+      "unknown region returns 400",
+    );
+
+    const sdkCalls: string[] = [];
+    const trackedFetch: FetchLike = (input, init) => {
+      sdkCalls.push(input);
+      return globalThis.fetch(input, init);
+    };
+    const sdk = createClient({
+      url: n2.url,
+      token,
+      regionUrls: { gru: n1.url, fra: n2.url },
+      fetch: trackedFetch,
+    });
+
+    const created = await sdk.projects.createDatabase(projectId, "gru_only", { regions: ["gru"] });
+    ok(created.ok, `SDK createDatabase failed: ${created.ok ? "" : created.error.message}`);
+    equal(created.data.regions, ["gru"], "SDK createDatabase returns regions: ['gru']");
+
+    const listed = await sdk.projects.listDatabases(projectId);
+    ok(listed.ok, `SDK listDatabases failed: ${listed.ok ? "" : listed.error.message}`);
+    const gruOnlyMeta = listed.data.find((db) => db.name === "gru_only");
+    const mainMeta = listed.data.find((db) => db.name === "main");
+    equal(gruOnlyMeta?.regions, ["gru"], "listDatabases exposes gru_only regions");
+    equal(mainMeta?.regions, ["fra", "gru"], "listDatabases exposes default global regions for main");
+
+    const gruOnlyBase = `${projectBase}/databases/gru_only`;
+    const colRes = await h2.post(`${gruOnlyBase}/collections`, { name: "records", mode: "Schemaless" }, { token });
+    expectJson(colRes, 201, "create collection via wrong-region node fra-1");
+    equal(colRes.headers.get(regionsHeader), "gru", "proxied collection create carries X-TerraScale-Regions: gru");
+
+    const writeRes = await h2.post(`${gruOnlyBase}/collections/records/documents`, { id: "br_1", country: "BR" }, { token });
+    expectJson(writeRes, 201, "write document via wrong-region node fra-1");
+    equal(writeRes.headers.get(regionsHeader), "gru", "proxied write carries X-TerraScale-Regions: gru");
+
+    const readRes = await h2.get(`${gruOnlyBase}/collections/records/documents/br_1`, { token });
+    const readDoc = expectJson(readRes, 200, "read document via wrong-region node fra-1");
+    equal(obj(readDoc["data"], "br_1.data")["country"], "BR", "proxied read returns document data");
+    equal(readRes.headers.get(regionsHeader), "gru", "proxied read carries X-TerraScale-Regions: gru");
+    ok((readRes.headers.get("cache-control") ?? "").includes("no-store"), "proxied wrong-region read sets no-store");
+
+    const detailsRes = await h2.get(gruOnlyBase, { token });
+    const details = expectJson(detailsRes, 200, "GET database via wrong-region node fra-1");
+    equal(details["regions"], ["gru"], "GET database exposes regions");
+    equal(detailsRes.headers.get(regionsHeader), "gru", "proxied GET database carries X-TerraScale-Regions: gru");
+
+    sdkCalls.length = 0;
+    const records = sdk.db(projectId, "gru_only").collection<{ country: string }>("records");
+    const firstSdkRead = await records.get("br_1");
+    ok(firstSdkRead.ok, `first SDK read failed: ${firstSdkRead.ok ? "" : firstSdkRead.error.message}`);
+    equal(firstSdkRead.data.data.country, "BR", "first SDK read via fra-1 proxy returns BR");
+    const secondSdkRead = await records.get("br_1");
+    ok(secondSdkRead.ok, `second SDK read failed: ${secondSdkRead.ok ? "" : secondSdkRead.error.message}`);
+    equal(secondSdkRead.data.data.country, "BR", "second SDK read pinned to gru-1 returns BR");
+    ok(sdkCalls[0]?.startsWith(n2.url) === true, `first SDK read hits configured base url (${String(sdkCalls[0])})`);
+    ok(sdkCalls[1]?.startsWith(n1.url) === true, `second SDK read pins directly to gru origin (${String(sdkCalls[1])})`);
+
+    await delay(600);
+    const dbKey = `p_${projectId}_gru_only`;
+    equal(findFilesContaining(n2.spec.dataDir, dbKey), [], "opted-out region fra-1 stores zero SQLite files for gru_only");
+    ok(findFilesContaining(n1.spec.dataDir, dbKey).length > 0, "owning region gru-1 holds SQLite file for gru_only");
+    const fraStatus = expectJson(await new HttpClient(str(n2.internalUrl, "fra-1 internal")).get("/internal/replication/status", { headers: peerAuth }), 200, "fra-1 replication status");
+    const fraKeys = arr(fraStatus["databases"], "fra status.databases").map((entry, i) => str(obj(entry, `db[${i}]`)["databaseKey"], "databaseKey"));
+    ok(!fraKeys.includes(dbKey), "fra-1 replication status never includes gru_only");
   });
 }

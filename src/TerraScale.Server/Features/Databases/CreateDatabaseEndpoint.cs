@@ -1,11 +1,18 @@
 using TerraScale.Endpoints;
-using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Projects.Audit;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore, AuditStore audit) : Endpoint<CreateDatabaseRequest, IResult>
+public sealed class CreateDatabaseEndpoint(
+    RequestAuth auth,
+    SystemStore systemStore,
+    BillingStore billingStore,
+    AuditStore audit,
+    ServerConfig config,
+    PeerDiscovery discovery) : Endpoint<CreateDatabaseRequest, IResult>
 {
     public override void Configure()
     {
@@ -26,30 +33,50 @@ public sealed class CreateDatabaseEndpoint(RequestAuth auth, SystemStore systemS
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await CheckQuotaAsync(granted.Project, request.Name, cancellationToken),
+            AuthorizedProjectAccess granted => await ValidateAndCheckQuotaAsync(granted.Project, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> CheckQuotaAsync(ProjectInfo project, string? name, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ValidateAndCheckQuotaAsync(ProjectInfo project, CreateDatabaseRequest request, CancellationToken cancellationToken)
     {
-        if (name is null)
+        if (request.Name is null)
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "name is required.");
         }
 
+        var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
+        var resolved = DatabaseRegions.ResolveRequested(request.Regions, knownRegions);
+        return resolved switch
+        {
+            InvalidDatabaseRegions invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+            ResolvedDatabaseRegions regions => await CheckQuotaAsync(project, request.Name, regions.Regions, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> CheckQuotaAsync(
+        ProjectInfo project,
+        string name,
+        IReadOnlyList<string> regions,
+        CancellationToken cancellationToken)
+    {
         using var gate = await billingStore.AcquireOwnerQuotaGateAsync(project.OwnerId, cancellationToken);
         var quota = await billingStore.CheckDatabaseQuotaAsync(project.OwnerId, project.Id, cancellationToken);
         return quota switch
         {
-            QuotaAvailable => await CreateAsync(project.Id, name, cancellationToken),
+            QuotaAvailable => await CreateAsync(project.Id, name, regions, cancellationToken),
             PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> CreateAsync(string projectId, string name, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(
+        string projectId,
+        string name,
+        IReadOnlyList<string> regions,
+        CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateDatabaseAsync(projectId, name, cancellationToken);
+        var createLocalFile = DatabaseRegions.AllowsRegion(regions, config.Region);
+        var res = await systemStore.CreateDatabaseAsync(projectId, name, regions, createLocalFile, cancellationToken);
         return res switch
         {
             DatabaseInfo db => await audit.RecordedAsync(

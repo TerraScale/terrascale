@@ -22,6 +22,12 @@ pub struct CreateApiKeyOptions {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct CreateDatabaseOptions {
+    pub regions: Option<Vec<String>>,
+    pub request: RequestOptions,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct ListAuditLogsOptions {
     pub limit: Option<u32>,
     pub cursor: Option<String>,
@@ -119,6 +125,16 @@ impl Projects {
 
     pub async fn create_database(&self, project_id: &str, name: &str, options: Option<&RequestOptions>) -> SdkResult<DatabaseInfo> {
         let call = Call::post(path_of(&["projects", project_id, "databases"])?, options).json(&json!({ "name": name }))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn create_database_with_options(&self, project_id: &str, name: &str, options: &CreateDatabaseOptions) -> SdkResult<DatabaseInfo> {
+        let mut body = Map::new();
+        body.insert(String::from("name"), Value::String(name.to_owned()));
+        if let Some(regions) = &options.regions {
+            body.insert(String::from("regions"), json!(regions));
+        }
+        let call = Call::post(path_of(&["projects", project_id, "databases"])?, Some(&options.request)).json(&body)?;
         self.transport.json(call).await
     }
 

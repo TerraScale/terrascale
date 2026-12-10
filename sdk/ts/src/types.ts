@@ -173,6 +173,7 @@ export interface DatabaseInfo {
   readonly projectId: string;
   readonly name: string;
   readonly createdAt: string;
+  readonly regions?: readonly string[];
 }
 
 export interface BucketInfo {

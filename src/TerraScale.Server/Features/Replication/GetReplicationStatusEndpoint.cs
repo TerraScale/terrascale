@@ -33,7 +33,8 @@ public sealed class GetReplicationStatusEndpoint(
 
     private async ValueTask<IResult> StatusAsync(CancellationToken cancellationToken)
     {
-        var status = await coordinator.GetStatusAsync(cancellationToken);
+        var peerRegion = coordinator.ResolvePeerRegion(HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString());
+        var status = await coordinator.GetStatusAsync(cancellationToken, peerRegion);
         return ReplicationPayloadResult.Create(
             HttpContext,
             status with { Compression = metrics.Summarize() },

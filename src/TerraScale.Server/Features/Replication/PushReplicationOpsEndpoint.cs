@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -65,6 +66,11 @@ public sealed partial class PushReplicationOpsEndpoint(
         if (!ReplicationCoordinator.IsReplicableDatabaseKey(request.DatabaseKey))
         {
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Database key is not replicable.");
+        }
+
+        if (await coordinator.IsRegionExplicitlyExcludedAsync(request.DatabaseKey, config.Region, cancellationToken))
+        {
+            return PeerAuth.ErrorResult(StatusCodes.Status409Conflict, DatabaseRegions.ExcludedCode, $"Database '{request.DatabaseKey}' is not replicated to region '{config.Region}'.");
         }
 
         if (coordinator.RefusePush(request.DatabaseKey, request.SourceNode, MaxSeq(request.Entries)))

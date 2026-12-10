@@ -19,7 +19,7 @@ public sealed partial class ReplicationCoordinator
         return false;
     }
 
-    public async ValueTask<ReplicationStatusResponse> GetStatusAsync(CancellationToken cancellationToken)
+    public async ValueTask<ReplicationStatusResponse> GetStatusAsync(CancellationToken cancellationToken, string? peerRegion = null)
     {
         _active.Touch(SystemStore.SystemDb);
         var expired = new List<string>();
@@ -28,7 +28,8 @@ public sealed partial class ReplicationCoordinator
         var summaries = new List<DatabaseReplicationSummary>(active.Count);
         for (var i = 0; i < active.Count; i++)
         {
-            if (StatusSummary(active[i]) is { } held)
+            if (StatusSummary(active[i]) is { } held
+                && (peerRegion is null || await IsRegionAllowedForPeerAsync(held.DatabaseKey, peerRegion, cancellationToken)))
             {
                 summaries.Add(held);
             }

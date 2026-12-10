@@ -308,6 +308,12 @@ public sealed partial class ReplicationCoordinator
         CancellationToken cancellationToken,
         bool force = false)
     {
+        if (IsTenantKey(databaseKey) && !await IsLocalRegionAllowedAsync(databaseKey, cancellationToken))
+        {
+            ForgetAwaitingAdoption(databaseKey);
+            return true;
+        }
+
         await using var lease = await _bootstrapGates.AcquireAsync(databaseKey, cancellationToken);
         var recheck = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
         if (ShouldSkipRestoreAdoption(recheck, databaseKey, peer.Node, restoreEpoch, force))

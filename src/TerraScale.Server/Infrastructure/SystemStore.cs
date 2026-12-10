@@ -33,6 +33,7 @@ public sealed partial class SystemStore(
     public const string ApiKeysCol = "api_keys";
     internal const string DatabasesCol = "databases";
     private const string EmailVerifiedField = "email_verified";
+    private const string RegionsField = "regions";
 
     public const int MaxPasswordLength = 256;
 
@@ -92,10 +93,12 @@ public sealed partial class SystemStore(
             [
                 new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
                 new FieldDefinition("name", FieldType.Text, Required: true),
+                new FieldDefinition(RegionsField, FieldType.Json),
             ],
             [
                 new IndexDefinition("project_db_name", ["project_id", "name"], Unique: true),
             ]), cancellationToken);
+        await EnsureDatabaseFieldsAsync(cancellationToken);
     }
 
     public async ValueTask<AccountRegisterOutcome> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
@@ -362,6 +365,32 @@ public sealed partial class SystemStore(
         new(LoginLockedUntilField, FieldType.DateTime),
     ];
 
+    private async ValueTask EnsureDatabaseFieldsAsync(CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemDb, DatabasesCol, cancellationToken);
+        var hasRegions = existing switch
+        {
+            CollectionDefinition definition => definition.Fields.Any(static field => string.Equals(field.Name, RegionsField, StringComparison.Ordinal)),
+            CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+            StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+        };
+        if (hasRegions)
+        {
+            return;
+        }
+
+        var added = await engine.AddFieldAsync(SystemDb, DatabasesCol, new FieldDefinition(RegionsField, FieldType.Json), cancellationToken);
+        _ = added switch
+        {
+            CollectionDefinition => 0,
+            CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+            EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
+            UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
+            ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
+            StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+        };
+    }
+
     private async ValueTask EnsureIntegrityAsync(CancellationToken cancellationToken)
     {
         var outcome = await engine.CheckIntegrityAsync(SystemDb, cancellationToken);
@@ -447,7 +476,28 @@ public sealed partial class SystemStore(
         return new(doc.Id, projectId, name, doc.CreatedAt)
         {
             IsPlatform = PlatformIdentity.IsSystemDatabase(projectId, name),
+            Regions = GetStringArray(doc, RegionsField),
         };
+    }
+
+    private static IReadOnlyList<string> GetStringArray(StoredDocument doc, string field)
+    {
+        if (!doc.Data.TryGetValue(field, out var el) || el.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String
+                && Features.Databases.DatabaseRegions.NormalizeRegion(item.GetString()) is { } normalized)
+            {
+                set.Add(normalized);
+            }
+        }
+
+        return set.Count == 0 ? [] : [.. set];
     }
 
     private static string? GetOptionalString(StoredDocument doc, string field) =>

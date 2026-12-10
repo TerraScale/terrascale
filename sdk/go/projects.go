@@ -179,12 +179,22 @@ func (p *ProjectsClient) GetDatabase(ctx context.Context, projectID, database st
 	return fetchJSON[DatabaseDetails](ctx, p.t, &call{method: http.MethodGet, path: path})
 }
 
-func (p *ProjectsClient) CreateDatabase(ctx context.Context, projectID, name string) (*DatabaseInfo, error) {
+func (p *ProjectsClient) CreateDatabase(ctx context.Context, projectID, name string, opts ...CreateDatabaseOptions) (*DatabaseInfo, error) {
 	path, err := pathOf("projects", projectID, "databases")
 	if err != nil {
 		return nil, err
 	}
-	return fetchJSON[DatabaseInfo](ctx, p.t, &call{method: http.MethodPost, path: path, json: acctFieldsBody("name", name)})
+	return fetchJSON[DatabaseInfo](ctx, p.t, &call{method: http.MethodPost, path: path, json: createDatabaseBody(name, opts)})
+}
+
+func createDatabaseBody(name string, opts []CreateDatabaseOptions) map[string]any {
+	body := map[string]any{"name": name}
+	if len(opts) > 0 && len(opts[0].Regions) > 0 {
+		regions := make([]string, len(opts[0].Regions))
+		copy(regions, opts[0].Regions)
+		body["regions"] = regions
+	}
+	return body
 }
 
 func (p *ProjectsClient) DeleteDatabase(ctx context.Context, projectID, database string) (*DeletedResponse, error) {

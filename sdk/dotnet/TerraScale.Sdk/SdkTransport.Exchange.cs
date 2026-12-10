@@ -60,11 +60,17 @@ internal sealed partial class SdkTransport
             ? EdgeReadTokenCache.EligibleReadProjectKey(method, path)
             : null;
         var inferredProject = EdgeReadTokenCache.IsInferredProjectPath(path);
+        var dbKey = regionHints is not null ? RegionHintCache.DatabaseRouteKey(path) : null;
         var reauthorized = false;
         var edgeTokenFailed = false;
+        var pinFallback = false;
         string? renewed = null;
         for (var attempt = 1; ; attempt++)
         {
+            var pinnedOrigin = !pinFallback && dbKey is not null && regionHints is not null
+                ? regionHints.TryGet(dbKey, timeProvider)
+                : null;
+            var origin = pinnedOrigin ?? baseAddress;
             string? usedEdgeToken = null;
             SdkBearerOutcome resolved;
             if (!edgeTokenFailed && renewed is null && readProjectKey is not null
@@ -82,7 +88,7 @@ internal sealed partial class SdkTransport
             {
                 return failure;
             }
-            var request = CreateRequest(method, path, body, accept, headers, bearer.Token);
+            var request = CreateRequest(method, origin, path, body, accept, headers, bearer.Token);
             var target = $"{method} {request.RequestUri}";
             HttpResponseMessage? response = null;
             try
@@ -91,11 +97,26 @@ internal sealed partial class SdkTransport
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
                 ObserveBookmarks(response);
                 ObserveAffinity(method, response);
+                if (dbKey is not null && regionHints is not null)
+                {
+                    ObserveRegionHint(dbKey, response);
+                }
                 if (response.IsSuccessStatusCode && !authorized && !session.ExclusiveToken)
                 {
                     ObserveReadToken(response, inferredProject);
                 }
                 deadline.Touch();
+                if (pinnedOrigin is not null && dbKey is not null && regionHints is not null && (int)response.StatusCode >= 500)
+                {
+                    regionHints.Evict(dbKey, pinnedOrigin);
+                    if (call.Replayable && !pinFallback)
+                    {
+                        pinFallback = true;
+                        response.Dispose();
+                        attempt--;
+                        continue;
+                    }
+                }
                 if (response.StatusCode == HttpStatusCode.Unauthorized && usedEdgeToken is not null && readProjectKey is not null && call.Replayable)
                 {
                     session.ReadTokens.Evict(readProjectKey, usedEdgeToken);
@@ -127,6 +148,14 @@ internal sealed partial class SdkTransport
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 response?.Dispose();
+                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
+                {
+                    if (deadline.TryRearm())
+                    {
+                        attempt--;
+                        continue;
+                    }
+                }
                 var message = deadline.TimedOut
                     ? $"{target} {deadline.Describe()}."
                     : string.Create(CultureInfo.InvariantCulture, $"{target} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s).");
@@ -138,6 +167,14 @@ internal sealed partial class SdkTransport
             }
             catch (HttpRequestException ex) when (NeverSent(ex) && response is null)
             {
+                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
+                {
+                    if (deadline.TryRearm())
+                    {
+                        attempt--;
+                        continue;
+                    }
+                }
                 if (attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
@@ -147,6 +184,14 @@ internal sealed partial class SdkTransport
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
                 response?.Dispose();
+                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
+                {
+                    if (deadline.TryRearm())
+                    {
+                        attempt--;
+                        continue;
+                    }
+                }
                 if (call.Idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
@@ -202,13 +247,14 @@ internal sealed partial class SdkTransport
 
     private HttpRequestMessage CreateRequest(
         HttpMethod method,
+        Uri origin,
         string path,
         HttpContent? content,
         string accept,
         IReadOnlyList<KeyValuePair<string, string>> headers,
         string? token)
     {
-        var request = new HttpRequestMessage(method, new Uri(baseAddress, path)) { Content = content };
+        var request = new HttpRequestMessage(method, new Uri(origin, path)) { Content = content };
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
         if (token is { Length: > 0 } bearer)
         {
@@ -300,6 +346,34 @@ internal sealed partial class SdkTransport
                 session.ReadTokens.Observe(value, inferredProject, timeProvider);
             }
         }
+    }
+
+    private void ObserveRegionHint(string dbKey, HttpResponseMessage response)
+    {
+        if (regionHints is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var values))
+        {
+            foreach (var value in values)
+            {
+                regionHints.Observe(dbKey, value, timeProvider);
+            }
+        }
+    }
+
+    private bool TryEvictPinnedFallback(string? dbKey, Uri? pinnedOrigin, bool replayable, ref bool pinFallback)
+    {
+        if (pinnedOrigin is null || dbKey is null || regionHints is null)
+        {
+            return false;
+        }
+
+        regionHints.Evict(dbKey, pinnedOrigin);
+        if (!replayable || pinFallback)
+        {
+            return false;
+        }
+
+        pinFallback = true;
+        return true;
     }
 
     private static bool Unsafe(HttpMethod method) =>

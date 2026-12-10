@@ -35,7 +35,8 @@ internal sealed partial class SdkTransport(
     TimeProvider timeProvider,
     SdkPolicy policy,
     JsonSerializerOptions? userJsonOptions = null,
-    Uri? filesBaseAddress = null)
+    Uri? filesBaseAddress = null,
+    RegionHintCache? regionHints = null)
 {
     public const string JsonMediaType = "application/json";
 
@@ -57,13 +58,13 @@ internal sealed partial class SdkTransport(
 
     public SdkPolicy Policy => policy;
 
-    public SdkTransport WithSession(SdkSession next) => new(httpClient, baseAddress, next, timeProvider, policy, userJsonOptions, _filesBaseAddress);
+    public SdkTransport WithSession(SdkSession next) => new(httpClient, baseAddress, next, timeProvider, policy, userJsonOptions, _filesBaseAddress, regionHints);
 
-    public SdkTransport WithPolicy(SdkPolicy next) => new(httpClient, baseAddress, session, timeProvider, next, userJsonOptions, _filesBaseAddress);
+    public SdkTransport WithPolicy(SdkPolicy next) => new(httpClient, baseAddress, session, timeProvider, next, userJsonOptions, _filesBaseAddress, regionHints);
 
-    public SdkTransport ForFiles() => ReferenceEquals(_filesBaseAddress, baseAddress)
+    public SdkTransport ForFiles() => ReferenceEquals(_filesBaseAddress, baseAddress) && regionHints is null
         ? this
-        : new(httpClient, _filesBaseAddress, session, timeProvider, policy, userJsonOptions, _filesBaseAddress);
+        : new(httpClient, _filesBaseAddress, session, timeProvider, policy, userJsonOptions, _filesBaseAddress, regionHints: null);
 
     public static HttpContent Json<T>(T value, JsonTypeInfo<T> typeInfo) => Json(value, typeInfo, null);
 

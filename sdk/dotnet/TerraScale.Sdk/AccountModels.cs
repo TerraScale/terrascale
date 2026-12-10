@@ -122,4 +122,7 @@ public sealed record DatabaseDetails(
     long LocalBytes,
     long LastSeq,
     long MaxHlc,
-    long RestoreEpoch);
+    long RestoreEpoch)
+{
+    public IReadOnlyList<string> Regions { get; init; } = [];
+}

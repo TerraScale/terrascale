@@ -25,7 +25,7 @@ export {
   type SocialIdentityList,
   type SocialIdentityUnlinked,
 } from './auth-mfa.js';
-export { ProjectsClient, type CreateApiKeyOptions, type ProjectSubscribeOptions } from './projects.js';
+export { ProjectsClient, type CreateApiKeyOptions, type CreateDatabaseOptions, type ProjectSubscribeOptions } from './projects.js';
 export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
 export { DiscoveryClient } from './discovery.js';
@@ -198,6 +198,7 @@ export {
   type SdkSuccess,
 } from './result.js';
 export { AFFINITY_HEADER, FAILOVER_HEADER, LIVE_STREAM_HEADER, REGION_HEADER } from './affinity.js';
+export { REGIONS_HEADER } from './region-hint.js';
 export {
   BOOKMARK_HEADER,
   BOOKMARK_STATUS_HEADER,

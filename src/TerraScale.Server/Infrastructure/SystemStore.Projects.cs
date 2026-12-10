@@ -204,22 +204,35 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<DatabaseCreateOutcome> CreateDatabaseAsync(string projectId, string name, CancellationToken cancellationToken)
+    public ValueTask<DatabaseCreateOutcome> CreateDatabaseAsync(string projectId, string name, CancellationToken cancellationToken) =>
+        CreateDatabaseAsync(projectId, name, regions: null, createLocalFile: true, cancellationToken);
+
+    public async ValueTask<DatabaseCreateOutcome> CreateDatabaseAsync(
+        string projectId,
+        string name,
+        IReadOnlyList<string>? regions,
+        bool createLocalFile,
+        CancellationToken cancellationToken)
     {
         var trimmed = name.Trim();
         if (!Identifiers.IsValidName(trimmed))
         {
             return new SystemValidation("Database name must match ^[a-z][a-z0-9_]{0,62}$.");
         }
-        var payload = BuildJson(new Dictionary<string, object?>
+        var data = new Dictionary<string, object?>
         {
             ["project_id"] = projectId,
             ["name"] = trimmed,
-        });
+        };
+        if (regions is { Count: > 0 })
+        {
+            data[RegionsField] = regions;
+        }
+        var payload = BuildJson(data);
         var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => await CreateDatabaseFileAsync(ToDatabaseInfo(doc), cancellationToken),
+            StoredDocument doc => await CreateDatabaseFileAsync(ToDatabaseInfo(doc), createLocalFile, cancellationToken),
             UniqueConstraintFailure => new SystemConflict($"Database '{trimmed}' already exists in project."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -229,8 +242,13 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<DatabaseCreateOutcome> CreateDatabaseFileAsync(DatabaseInfo info, CancellationToken cancellationToken)
+    private async ValueTask<DatabaseCreateOutcome> CreateDatabaseFileAsync(DatabaseInfo info, bool createLocalFile, CancellationToken cancellationToken)
     {
+        if (!createLocalFile)
+        {
+            return info;
+        }
+
         var created = await engine.CreateEmptyDatabaseAsync(ProjectDbKey(info.ProjectId, info.Name), cancellationToken);
         return created switch
         {

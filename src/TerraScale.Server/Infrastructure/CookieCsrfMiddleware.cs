@@ -1,3 +1,5 @@
+using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Infrastructure;
@@ -8,7 +10,7 @@ public readonly record struct CsrfBlocked(string Reason);
 
 public readonly union CsrfDecision(CsrfTrusted, CsrfBlocked);
 
-public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig config)
+public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig config, PeerAuth? peerAuth = null)
 {
     public const string DatastarRequestHeader = "Datastar-Request";
 
@@ -20,7 +22,10 @@ public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig conf
     {
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
-        if (!IsUnsafeMethod(request.Method) || HasBearer(request) || (!HasSessionCookie(request) && !IsBrowserAuthForm(request)))
+        if (!IsUnsafeMethod(request.Method)
+            || HasBearer(request)
+            || (!HasSessionCookie(request) && !IsBrowserAuthForm(request))
+            || IsTrustedRegionHop(context))
         {
             return next(context);
         }
@@ -32,6 +37,13 @@ public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig conf
             CsrfBlocked blocked => RejectAsync(context, blocked),
         };
     }
+
+    private bool IsTrustedRegionHop(HttpContext context) =>
+        peerAuth is not null
+        && context.Request.Headers.TryGetValue(DatabaseRegions.RegionHopHeader, out var values)
+        && values.Count > 0
+        && !string.IsNullOrWhiteSpace(values.ToString())
+        && peerAuth.Verify(context) is PeerAuthorized;
 
     public CsrfDecision Evaluate(HttpRequest request)
     {

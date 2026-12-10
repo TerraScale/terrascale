@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -15,9 +16,14 @@ public sealed record DatabaseDetailsResponse(
     long LocalBytes,
     long LastSeq,
     long MaxHlc,
-    long RestoreEpoch);
+    long RestoreEpoch,
+    IReadOnlyList<string> Regions);
 
-public sealed class GetDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class GetDatabaseEndpoint(
+    DatabaseAccess dbAccess,
+    DocumentEngine engine,
+    ServerConfig config,
+    PeerDiscovery discovery) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -40,7 +46,7 @@ public sealed class GetDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         };
     }
 
-    private static IResult Map(AuthorizedDatabase db, DatabaseStorageInfoOutcome outcome) => outcome switch
+    private IResult Map(AuthorizedDatabase db, DatabaseStorageInfoOutcome outcome) => outcome switch
     {
         DatabaseStorageInfo info => Results.Json(
             new DatabaseDetailsResponse(
@@ -54,7 +60,8 @@ public sealed class GetDatabaseEndpoint(DatabaseAccess dbAccess, DocumentEngine 
                 info.LocalBytes,
                 info.LastSeq,
                 info.MaxHlc,
-                info.RestoreEpoch),
+                info.RestoreEpoch,
+                DatabaseRegions.EffectiveRegions(db.Database.Regions, DatabaseRegions.KnownRegions(config, discovery))),
             ServerJson.Options),
         StorageFailure s => RequestAuth.MapEngineError(s),
     };

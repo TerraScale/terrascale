@@ -134,7 +134,7 @@ public static class EngineTieringWiring
         var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id),
+            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions),
             SystemNotFound => new DatabaseUnrecorded(databaseKey),
             SystemStorageError failure => new StorageFailure(failure.Message),
         };

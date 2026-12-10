@@ -2,11 +2,12 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public readonly record struct DatabaseRecorded(string DatabaseKey, string RecordId);
+public readonly record struct DatabaseRecorded(string DatabaseKey, string RecordId, IReadOnlyList<string>? Regions = null);
 
 public readonly record struct DatabaseUnrecorded(string DatabaseKey);
 
@@ -163,6 +164,11 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask<ReadGateOutcome> FetchRecordedAsync(DatabaseRecorded record, CancellationToken cancellationToken)
     {
         var databaseKey = record.DatabaseKey;
+        if (!DatabaseRegions.AllowsRegion(record.Regions, _config.Region))
+        {
+            return await ForgetUnrecordedAsync(databaseKey, cancellationToken);
+        }
+
         if (_unfinished.RecordOf(databaseKey) is { } markedFor
             && !MarkedFor(markedFor, record)
             && !await DiscardUnfinishedAsync(databaseKey, cancellationToken))
@@ -206,7 +212,7 @@ public sealed partial class ReplicationCoordinator
     private async ValueTask<ReadGateOutcome> FetchFromPeersAsync(DatabaseRecorded record, StrongBox<int> deletes, CancellationToken cancellationToken)
     {
         var databaseKey = record.DatabaseKey;
-        var peers = _discovery.GetPeers();
+        var peers = FilterPeersForRegions(_discovery.GetPeers(), record.Regions);
         using var abandon = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var asks = new Task<PeerHoldAnswer>[peers.Count];
         for (var i = 0; i < peers.Count; i++)

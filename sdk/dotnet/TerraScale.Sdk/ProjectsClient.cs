@@ -56,14 +56,30 @@ public sealed partial class ProjectsClient
             cancellationToken);
 
     public Task<CreateDatabaseOutcome> CreateDatabaseAsync(string projectId, string name, CancellationToken cancellationToken = default) =>
-        _transport.SendBodyAsync<CreateDatabaseRequest, DatabaseInfo, CreateDatabaseOutcome>(
+        CreateDatabaseAsync(projectId, new CreateDatabaseRequest(name), cancellationToken);
+
+    public Task<CreateDatabaseOutcome> CreateDatabaseAsync(
+        string projectId,
+        string name,
+        IReadOnlyList<string>? regions,
+        CancellationToken cancellationToken = default) =>
+        CreateDatabaseAsync(projectId, new CreateDatabaseRequest(name) { Regions = regions }, cancellationToken);
+
+    public Task<CreateDatabaseOutcome> CreateDatabaseAsync(
+        string projectId,
+        CreateDatabaseRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<CreateDatabaseRequest, DatabaseInfo, CreateDatabaseOutcome>(
             HttpMethod.Post,
             $"{ProjectPath(projectId)}/databases",
-            new CreateDatabaseRequest(name),
+            request,
             SdkWireJsonContext.Default.CreateDatabaseRequest,
             SdkWireJsonContext.Default.DatabaseInfo,
             static body => body,
             cancellationToken);
+    }
 
     public Task<DeleteDatabaseOutcome> DeleteDatabaseAsync(string projectId, string database, CancellationToken cancellationToken = default) =>
         _transport.DeleteAsync<DeletedResponse, DeleteDatabaseOutcome>(

@@ -36,6 +36,7 @@ public sealed class GetReplicationIndexEndpoint(
 
     private async ValueTask<IResult> ReadAsync(CancellationToken cancellationToken)
     {
+        var peerRegion = coordinator.ResolvePeerRegion(HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString());
         var query = HttpContext.Request.Query;
         var key = query["key"].ToString();
         if (key.Length > 0)
@@ -45,7 +46,7 @@ public sealed class GetReplicationIndexEndpoint(
                 return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Query parameter 'key' is not a replicable database key.");
             }
 
-            var answer = await coordinator.AnswerHoldsAsync(key, cancellationToken);
+            var answer = await coordinator.AnswerHoldsAsync(key, cancellationToken, peerRegion);
             return answer switch
             {
                 ChangeIndexPage row => ReplicationPayloadResult.Create(HttpContext, row, ReplicationWireKind.Control, metrics),
@@ -67,7 +68,7 @@ public sealed class GetReplicationIndexEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_limit", $"Query parameter 'limit' must be between 1 and {ReplicationCoordinator.MaxIndexPage}.");
         }
 
-        var page = await coordinator.ReadChangeIndexPageAsync(since, limit, cancellationToken);
+        var page = await coordinator.ReadChangeIndexPageAsync(since, limit, cancellationToken, peerRegion);
         return page switch
         {
             ChangeIndexPage found => ReplicationPayloadResult.Create(HttpContext, found, ReplicationWireKind.Control, metrics),

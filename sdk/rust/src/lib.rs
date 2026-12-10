@@ -23,6 +23,7 @@ pub mod query;
 mod read_token;
 pub mod realtime;
 mod redact;
+mod region_hint;
 pub mod schema;
 mod sse;
 mod text;
@@ -64,9 +65,10 @@ pub use models::*;
 pub use models_account::*;
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
-pub use projects::{CreateApiKeyOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
+pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
 pub use read_token::READ_TOKEN_HEADER;
+pub use region_hint::REGIONS_HEADER;
 pub use realtime::{
     ChangeEvent, ChangeSubscription, OverflowPolicy, SubscribeOptions, SubscriptionEvent, DEFAULT_MAX_EVENT_BYTES, MIN_MAX_EVENT_BYTES,
 };

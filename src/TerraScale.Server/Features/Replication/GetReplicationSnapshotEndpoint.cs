@@ -3,6 +3,7 @@ using System.Globalization;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Databases;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -49,6 +50,12 @@ public sealed class GetReplicationSnapshotEndpoint(
         if (!ReplicationCoordinator.IsReplicableDatabaseKey(databaseKey))
         {
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Database key is not replicable.");
+        }
+
+        var peerRegion = coordinator.ResolvePeerRegion(HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString());
+        if (peerRegion is not null && !await coordinator.IsRegionAllowedForPeerAsync(databaseKey, peerRegion, cancellationToken))
+        {
+            return PeerAuth.ErrorResult(StatusCodes.Status403Forbidden, DatabaseRegions.ExcludedCode, $"Database '{databaseKey}' is not replicated to region '{peerRegion}'.");
         }
 
         var readiness = await ColdOriginGuard.EnsureServableAsync(engine, coordinator, databaseKey, cancellationToken);

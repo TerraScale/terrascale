@@ -306,6 +306,7 @@ public static class ServicesExtension
             services.AddSingleton<PeerDiscovery>();
             services.AddSingleton<UnreplicatedWaitLimiter>();
             services.AddSingleton<PeerHttpClient>();
+            services.AddSingleton<RegionProxyClient>();
             services.AddSingleton<ReplicatedBlobSync>();
             services.AddSingleton(OpLogCompactionConfig.Load());
             services.AddSingleton<OpLogCompactionReport>();
@@ -434,6 +435,7 @@ public static class ServicesExtension
             app.UseMiddleware<RequestMetricsMiddleware>();
             app.UseMiddleware<LocalRateLimiterMiddleware>();
             app.UseMiddleware<CookieCsrfMiddleware>();
+            app.UseMiddleware<DatabaseRegionProxyMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();

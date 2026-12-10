@@ -13,6 +13,7 @@ import { WebhooksClient } from './webhooks.js';
 export interface ClientOptions {
   readonly url: string;
   readonly filesUrl?: string | null | undefined;
+  readonly regionUrls?: Readonly<Record<string, string>> | undefined;
   readonly token?: string | null | undefined;
   readonly apiKey?: string | null | undefined;
   readonly getToken?: TokenProvider | undefined;
@@ -106,6 +107,7 @@ export function createClient(options: ClientOptions): TerraScaleClient {
   const config: TransportConfig = {
     baseUrl: options.url,
     filesBaseUrl: options.filesUrl,
+    regionUrls: options.regionUrls,
     fetch: options.fetch,
     headers: options.headers,
     credentials: options.credentials,

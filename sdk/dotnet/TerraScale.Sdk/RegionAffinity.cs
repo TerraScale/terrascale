@@ -8,6 +8,8 @@ public static class EdgeHeaders
 
     public const string Region = "X-TerraScale-Region";
 
+    public const string Regions = "X-TerraScale-Regions";
+
     public const string Failover = "X-TerraScale-Failover";
 
     public const string ReadToken = "X-TerraScale-Read-Token";

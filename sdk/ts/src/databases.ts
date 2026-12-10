@@ -1,6 +1,7 @@
 import { DatabaseClient } from './database.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
 import { pageQuery, unwrapPage, type PageOptions } from './pagination.js';
+import type { CreateDatabaseOptions } from './projects.js';
 import type { SdkResult } from './result.js';
 import type { DatabaseInfo, DeletedResponse } from './types.js';
 import type { Page } from './types-account.js';
@@ -25,8 +26,13 @@ export class DatabasesClient {
       .then((result) => unwrapPage<DatabaseInfo>(result));
   }
 
-  create(name: string, options?: RequestOptions): Promise<SdkResult<DatabaseInfo>> {
-    return this.#transport.json<DatabaseInfo>({ method: 'POST', path: '/databases', json: { name }, options });
+  create(name: string, options?: CreateDatabaseOptions): Promise<SdkResult<DatabaseInfo>> {
+    return this.#transport.json<DatabaseInfo>({
+      method: 'POST',
+      path: '/databases',
+      json: { name, ...(options?.regions === undefined ? {} : { regions: [...options.regions] }) },
+      options,
+    });
   }
 
   get(name: string, options?: RequestOptions): Promise<SdkResult<DatabaseDetails>> {

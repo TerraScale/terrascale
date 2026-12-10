@@ -13,6 +13,7 @@ use crate::models_account::{
 };
 use crate::pagination::PageOptions;
 use crate::path::{form_body, path_of, scoped_path};
+use crate::projects::CreateDatabaseOptions;
 use crate::transport::{Call, RequestOptions, Transport};
 
 const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
@@ -132,6 +133,16 @@ impl Databases {
 
     pub async fn create(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<DatabaseInfo> {
         self.transport.json(Call::post(String::from("/databases"), options).json(&json!({ "name": name }))?).await
+    }
+
+    pub async fn create_with_options(&self, name: &str, options: &CreateDatabaseOptions) -> SdkResult<DatabaseInfo> {
+        let mut body = Map::new();
+        body.insert(String::from("name"), Value::String(name.to_owned()));
+        if let Some(regions) = &options.regions {
+            body.insert(String::from("regions"), json!(regions));
+        }
+        let call = Call::post(String::from("/databases"), Some(&options.request)).json(&body)?;
+        self.transport.json(call).await
     }
 
     pub async fn get(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<DatabaseDetails> {

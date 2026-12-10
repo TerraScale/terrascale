@@ -120,6 +120,12 @@ public sealed partial class ReplicationCoordinator
 
         foreach (var databaseKey in keys)
         {
+            if (IsTenantKey(databaseKey) && !await IsLocalRegionAllowedAsync(databaseKey, cancellationToken))
+            {
+                ForgetAwaitingAdoption(databaseKey);
+                continue;
+            }
+
             var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
             if (view is RestoreEpochView current)
             {

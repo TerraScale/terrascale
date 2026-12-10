@@ -3,6 +3,7 @@ use futures_util::future::{select, Either};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use crate::models::{Page, PageEnvelope};
 use crate::path::{append_query, trim_trailing_slashes};
 use crate::progress::{guarded, millis, read_tracked, stalled, tracked_bytes, tracked_stream, Guard, Progress};
 use crate::read_token::{is_inferred_project_path, resolve_files_url, CachedReadToken, ReadTokenCache, READ_TOKEN_HEADER};
+use crate::region_hint::{database_route_key, is_pin_fallback_error, RegionHintCache, REGIONS_HEADER};
 use crate::token::{TokenProvider, TokenSource};
 
 pub(crate) use crate::transport_call::{header_pair, Body, Call, JsonWithHeaders};
@@ -36,6 +38,7 @@ struct Shared {
     backend: Backend,
     base_url: String,
     files_url: String,
+    region_hints: RegionHintCache,
     default_headers: HeaderMap,
     default_accept: bool,
     default_bookmark: bool,
@@ -88,6 +91,7 @@ pub(crate) struct TransportConfig {
     pub handler: Option<Arc<dyn HttpHandler>>,
     pub base_url: String,
     pub files_url: Option<String>,
+    pub region_urls: HashMap<String, String>,
     pub headers: HeaderMap,
     pub timeout: Option<Duration>,
     pub max_attempts: u32,
@@ -144,11 +148,14 @@ impl Transport {
             Some(key) => Some(bearer(key)?),
         };
         let files_url = resolve_files_url(&config.base_url, config.files_url.as_deref())?;
+        let base_url = trim_trailing_slashes(&config.base_url).to_owned();
+        let region_hints = RegionHintCache::new(&base_url, &config.region_urls);
         Ok(Self {
             shared: Arc::new(Shared {
                 backend,
-                base_url: trim_trailing_slashes(&config.base_url).to_owned(),
+                base_url,
                 files_url,
+                region_hints,
                 default_headers: config.headers,
                 default_accept,
                 default_bookmark,
@@ -289,11 +296,14 @@ impl Transport {
 
     fn prepare(&self, call: Call<'_>, accept: &'static str) -> SdkResult<Prepared> {
         let (mut headers, source, auth_overridden) = self.headers_for(&call, accept);
-        let base = if call.use_files_url { &self.shared.files_url } else { &self.shared.base_url };
-        let mut url = String::with_capacity(base.len() + call.path.len() + 16);
-        url.push_str(base);
-        url.push_str(&call.path);
-        append_query(&mut url, &call.query);
+        let default_base = if call.use_files_url { &self.shared.files_url } else { &self.shared.base_url };
+        let db_key = if call.use_files_url { None } else { database_route_key(&call.path) };
+        let mut path_with_query = String::with_capacity(call.path.len() + 16);
+        path_with_query.push_str(&call.path);
+        append_query(&mut path_with_query, &call.query);
+        let mut url = String::with_capacity(default_base.len() + path_with_query.len());
+        url.push_str(default_base);
+        url.push_str(&path_with_query);
         let primary_auth = headers.get(AUTHORIZATION).cloned();
         let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
         let inferred_project = is_inferred_project_path(&call.path);
@@ -314,6 +324,9 @@ impl Transport {
         Ok(Prepared {
             method: call.method,
             url,
+            default_base: default_base.to_owned(),
+            path_with_query,
+            db_key,
             headers,
             payload,
             allow: call.allow_status,
@@ -364,6 +377,11 @@ impl Transport {
         if unsafe_method(&prepared.method) {
             if let Some(raw) = response.headers().get(AFFINITY_HEADER).and_then(|v| v.to_str().ok()) {
                 self.bookmarks.observe_affinity(raw);
+            }
+        }
+        if let Some(ref db_key) = prepared.db_key {
+            if let Some(raw) = response.headers().get(REGIONS_HEADER).and_then(|v| v.to_str().ok()) {
+                self.shared.region_hints.observe(db_key, raw);
             }
         }
         let code = response.status().as_u16();
@@ -424,7 +442,14 @@ impl Transport {
         let mut renewed: Option<Arc<str>> = None;
         let mut refreshed = false;
         let mut read_token_exhausted = false;
+        let mut pin_fallback = false;
         loop {
+            let pinned_origin = if !pin_fallback {
+                prepared.db_key.as_deref().and_then(|key| self.shared.region_hints.get(key))
+            } else {
+                None
+            };
+            prepared.set_origin(pinned_origin.as_deref());
             let used_read_token: Option<CachedReadToken> = if prepared.use_read_token && !read_token_exhausted {
                 self.read_tokens.get(prepared.project_id.as_deref())
             } else {
@@ -455,6 +480,15 @@ impl Transport {
                 Ok(finished) => return Ok((finished, plan)),
                 Err(error) => error,
             };
+            if let (Some(origin), Some(db_key)) = (pinned_origin.as_deref(), prepared.db_key.as_deref()) {
+                if is_pin_fallback_error(&error) {
+                    self.shared.region_hints.evict(db_key, origin);
+                    if prepared.replayable() && !pin_fallback {
+                        pin_fallback = true;
+                        continue;
+                    }
+                }
+            }
             if let Some(entry) = used_read_token {
                 if error.status == Some(401) && prepared.replayable() {
                     self.read_tokens.evict(&entry.project_id, &entry.raw);
@@ -541,6 +575,9 @@ enum Payload {
 struct Prepared {
     method: Method,
     url: String,
+    default_base: String,
+    path_with_query: String,
+    db_key: Option<String>,
     headers: HeaderMap,
     payload: Payload,
     allow: &'static [u16],
@@ -553,6 +590,14 @@ struct Prepared {
 }
 
 impl Prepared {
+    fn set_origin(&mut self, origin: Option<&str>) {
+        let base = origin.unwrap_or(&self.default_base);
+        self.url.clear();
+        self.url.reserve(base.len() + self.path_with_query.len());
+        self.url.push_str(base);
+        self.url.push_str(&self.path_with_query);
+    }
+
     fn replayable(&self) -> bool {
         !matches!(self.payload, Payload::Stream(_))
     }

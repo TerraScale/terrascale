@@ -513,7 +513,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     private async ValueTask PushToPeersAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
     {
-        var peers = _discovery.GetPeers();
+        var peers = await FilterPeersForDatabaseAsync(request.DatabaseKey, _discovery.GetPeers(), cancellationToken);
         PeerDescriptor? singleTarget = null;
         List<PeerDescriptor>? multipleTargets = null;
         for (var i = 0; i < peers.Count; i++)
@@ -611,9 +611,18 @@ public sealed partial class ReplicationCoordinator : IDisposable
         for (var i = 0; i < databases.Count; i++)
         {
             NoteOpLogHold(peer.Node, databases[i]);
-            if (IsTenantKey(databases[i].DatabaseKey) && SkipsStatusPull(peer.Node, databases[i]))
+            if (IsTenantKey(databases[i].DatabaseKey))
             {
-                continue;
+                if (!await IsLocalRegionAllowedAsync(databases[i].DatabaseKey, cancellationToken))
+                {
+                    _index.RemoveBehind(databases[i].DatabaseKey, peer.Node);
+                    continue;
+                }
+
+                if (SkipsStatusPull(peer.Node, databases[i]))
+                {
+                    continue;
+                }
             }
 
             var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);

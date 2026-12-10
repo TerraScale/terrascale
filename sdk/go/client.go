@@ -10,6 +10,7 @@ import (
 type ClientOptions struct {
 	URL              string
 	FilesURL         string
+	RegionURLs       map[string]string
 	APIKey           string
 	Token            string
 	TokenProvider    TokenProvider
@@ -42,7 +43,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 	if opts.ForwardBookmarks != nil {
 		forward = *opts.ForwardBookmarks
 	}
-	cfg := newTransportConfig(raw, filesRoot, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
+	cfg := newTransportConfig(raw, filesRoot, opts.RegionURLs, opts.HTTPClient, opts.Headers, opts.Timeout, opts.MaxAttempts, forward)
 	if cfg.headerErr != nil {
 		return nil, cfg.headerErr
 	}

@@ -176,7 +176,7 @@ public sealed partial class ReplicationCoordinator
 
     private static async Task PullHydratedAsync(ReplicationCoordinator self, string databaseKey)
     {
-        var peers = self._discovery.GetPeers();
+        var peers = await self.FilterPeersForDatabaseAsync(databaseKey, self._discovery.GetPeers(), self._shutdown.Token);
         for (var i = 0; i < peers.Count; i++)
         {
             if (self._discovery.IsReachable(peers[i].Node)
@@ -306,11 +306,23 @@ public sealed partial class ReplicationCoordinator
 
     private async ValueTask<bool> CatchUpBehindAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        if (IsTenantKey(databaseKey) && !await IsLocalRegionAllowedAsync(databaseKey, cancellationToken))
+        {
+            _index.Remove(databaseKey);
+            return true;
+        }
+
         var behind = _index.Peek(databaseKey).Behind;
         var caughtUp = true;
         for (var i = 0; i < behind.Length; i++)
         {
             var holder = _discovery.Find(behind[i]) ?? _index.GetPeer(behind[i])?.Descriptor;
+            if (holder is not null && IsTenantKey(databaseKey) && !await IsRegionAllowedForPeerAsync(databaseKey, holder.Region, cancellationToken))
+            {
+                _index.RemoveBehind(databaseKey, holder.Node);
+                continue;
+            }
+
             caughtUp &= holder is not null
                 && _discovery.IsReachable(holder.Node)
                 && await CatchUpFromPeerAsync(holder, databaseKey, cancellationToken);

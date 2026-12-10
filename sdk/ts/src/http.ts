@@ -1,56 +1,17 @@
 import { AFFINITY_HEADER, AffinityState } from './affinity.js';
 import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
-import {
-  abortedError,
-  callbackError,
-  consumeJson,
-  consumeJsonWithHeaders,
-  consumeStream,
-  consumeText,
-  describe,
-  directFailure,
-  emptyTokenError,
-  httpError,
-  inferContentType,
-  invalidHeadersError,
-  invalidTokenError,
-  isHeaderValue,
-  isResponse,
-  networkError,
-  parseJson,
-  resolveTimeout,
-  stalledError,
-  timeoutError,
-  type JsonWithHeaders,
-  type OpenedResponse,
-  type OpenResponse,
-} from './http-errors.js';
+import { abortedError, callbackError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, describe, directFailure, emptyTokenError, httpError, inferContentType, invalidHeadersError, invalidTokenError, isHeaderValue, isResponse, networkError, parseJson, resolveTimeout, stalledError, timeoutError, type JsonWithHeaders, type OpenedResponse, type OpenResponse } from './http-errors.js';
 import { appendQuery, trimTrailingSlashes, type QueryParams, type RequestPath } from './http-path.js';
 import { Stall, watchResponse, watchUpload } from './progress.js';
-import {
-  eligibleReadProjectKey,
-  isInferredProjectPath,
-  READ_TOKEN_HEADER,
-  ReadTokenCache,
-  resolveFilesBaseUrl,
-} from './read-token.js';
+import { eligibleReadProjectKey, isInferredProjectPath, READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-token.js';
+import { databaseRouteKey, isPinFallbackError, RegionHintCache, REGIONS_HEADER } from './region-hint.js';
 import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
 import { judge, pause, resolveAttempts, retryDelay } from './retry.js';
 import { TokenSource, type TokenProvider } from './token.js';
 
 export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
 export { describe, isRecord, REQUEST_ID_HEADER, unwrapItems, unwrapItemsOrArray, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
-export {
-  appendSegment,
-  appendStatic,
-  buildUrl,
-  isValidPath,
-  joinPath,
-  keyPath,
-  pathOf,
-  projectArgs,
-  scopedPath,
-} from './http-path.js';
+export { appendSegment, appendStatic, buildUrl, isValidPath, joinPath, keyPath, pathOf, projectArgs, scopedPath } from './http-path.js';
 export type { InvalidPath, QueryParams, RequestPath } from './http-path.js';
 export { READ_TOKEN_HEADER } from './read-token.js';
 export { DEFAULT_MAX_ATTEMPTS } from './retry.js';
@@ -77,6 +38,7 @@ export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export interface TransportConfig {
   readonly baseUrl: string;
   readonly filesBaseUrl?: string | null | undefined;
+  readonly regionUrls?: Readonly<Record<string, string>> | undefined;
   readonly fetch: FetchLike | undefined;
   readonly headers: HeadersInit | undefined;
   readonly credentials: RequestCredentials | undefined;
@@ -118,7 +80,10 @@ export interface CallSpec {
 export type JsonRequestOptions = Omit<CallSpec, 'method' | 'path'>;
 
 type PreparedRequest = {
-  readonly url: string;
+  url: string;
+  readonly defaultRoot: string;
+  readonly pathWithQuery: string;
+  readonly dbKey: string | null;
   readonly init: RequestInit & { duplex?: 'half' };
   readonly headerMap: Record<string, string> | null;
   readonly headers: Headers | null;
@@ -174,6 +139,7 @@ export class Transport {
   readonly #marks: Map<string, BookmarkMark>;
   readonly #affinity: AffinityState;
   readonly #readTokens: ReadTokenCache;
+  readonly #regionHints: RegionHintCache;
   #pinned: BookmarkMark | null;
   #latest: BookmarkMark | null;
   #lastBearer: string | null = null;
@@ -185,10 +151,12 @@ export class Transport {
     marks?: ReadonlyMap<string, BookmarkMark>,
     affinity?: AffinityState,
     readTokens?: ReadTokenCache,
+    regionHints?: RegionHintCache,
   ) {
     this.#config = config;
     this.#affinity = affinity ?? new AffinityState();
     this.#readTokens = readTokens ?? new ReadTokenCache();
+    this.#regionHints = regionHints ?? new RegionHintCache(config.baseUrl, config.regionUrls);
     this.#auth = auth;
     this.#root = trimTrailingSlashes(config.baseUrl);
     this.#filesRoot = resolveFilesBaseUrl(config.baseUrl, config.filesBaseUrl);
@@ -303,6 +271,7 @@ export class Transport {
       this.#marks,
       this.#affinity.fork(),
       new ReadTokenCache(),
+      this.#regionHints,
     );
   }
 
@@ -333,6 +302,7 @@ export class Transport {
       this.#marks,
       this.#affinity.fork(),
       hasAuthHeader ? new ReadTokenCache() : this.#readTokens,
+      this.#regionHints,
     );
   }
 
@@ -368,8 +338,11 @@ export class Transport {
     const limits = this.#limits(spec);
     let refreshed = false;
     let edgeTokenFailed = false;
+    let pinFallback = false;
     let renewedToken: string | null = null;
     for (let attempt = 1; ; attempt++) {
+      const pinnedOrigin = !pinFallback && request.dbKey !== null ? this.#regionHints.get(request.dbKey) : null;
+      request.url = `${pinnedOrigin ?? request.defaultRoot}${request.pathWithQuery}`;
       let token: string | null = null;
       let provided = false;
       let usedEdgeToken: string | null = null;
@@ -427,6 +400,14 @@ export class Transport {
         return result;
       }
       const error = result.error;
+      if (pinnedOrigin !== null && request.dbKey !== null && isPinFallbackError(error)) {
+        this.#regionHints.evict(request.dbKey, pinnedOrigin);
+        if (replayable && !pinFallback) {
+          pinFallback = true;
+          attempt--;
+          continue;
+        }
+      }
       if (error.status === 401 && usedEdgeToken !== null && request.readProjectKey !== null && replayable) {
         this.#readTokens.evict(request.readProjectKey, usedEdgeToken);
         edgeTokenFailed = true;
@@ -618,6 +599,9 @@ export class Transport {
       }
       this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
       this.#affinity.observe(request.init.method, response.headers);
+      if (request.dbKey !== null) {
+        this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
+      }
       if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
         this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
       }
@@ -675,6 +659,9 @@ export class Transport {
     }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(request.init.method, response.headers);
+    if (request.dbKey !== null) {
+      this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
+    }
     if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
       this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
     }
@@ -775,11 +762,13 @@ export class Transport {
         init.body = spec.body as BodyInit;
       }
       const buffered = spec.json === undefined && spec.body !== undefined && stream === null;
-      const root = spec.files === true ? this.#filesRoot : this.#root;
-      const url = spec.query === undefined ? `${root}${path}` : appendQuery(`${root}${path}`, spec.query);
+      const defaultRoot = spec.files === true ? this.#filesRoot : this.#root;
+      const pathWithQuery = spec.query === undefined ? path : appendQuery(path, spec.query);
+      const dbKey = spec.files === true ? null : databaseRouteKey(path);
+      const url = `${defaultRoot}${pathWithQuery}`;
       const readProjectKey = !hasBookmark && !authOverride && this.#auth.exclusive !== true ? eligibleReadProjectKey(spec.method, path) : null;
       const inferredProject = isInferredProjectPath(path);
-      return ok({ url, init, headerMap, headers, stream, buffered, authOverride, scope, readProjectKey, inferredProject });
+      return ok({ url, defaultRoot, pathWithQuery, dbKey, init, headerMap, headers, stream, buffered, authOverride, scope, readProjectKey, inferredProject });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }

@@ -324,7 +324,14 @@ public sealed partial class ReplicationCoordinator
 
             for (var i = 0; i < page.Rows.Count; i++)
             {
-                NoteRemoteRow(peer.Node, page.Rows[i]);
+                var row = page.Rows[i];
+                if (IsTenantKey(row.DatabaseKey) && !await IsLocalRegionAllowedAsync(row.DatabaseKey, cancellationToken))
+                {
+                    _index.RemoveBehind(row.DatabaseKey, peer.Node);
+                    continue;
+                }
+
+                NoteRemoteRow(peer.Node, row);
             }
 
             since = page.More ? page.Rows[^1].Generation : Math.Max(page.Rows.Count > 0 ? page.Rows[^1].Generation : since, page.Generation);

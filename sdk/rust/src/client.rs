@@ -1,4 +1,5 @@
 use reqwest::header::HeaderMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use crate::webhooks::Webhooks;
 pub struct ClientOptions {
     pub url: String,
     pub files_url: Option<String>,
+    pub region_urls: HashMap<String, String>,
     pub token: Option<String>,
     pub api_key: Option<String>,
     pub token_provider: Option<Arc<dyn TokenProvider>>,
@@ -34,6 +36,7 @@ impl std::fmt::Debug for ClientOptions {
         f.debug_struct("ClientOptions")
             .field("url", &self.url)
             .field("files_url", &self.files_url)
+            .field("region_urls", &self.region_urls)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("token_provider", &self.token_provider.as_ref().map(|_| "TokenProvider"))
@@ -53,6 +56,7 @@ impl ClientOptions {
         Self {
             url: url.into(),
             files_url: None,
+            region_urls: HashMap::new(),
             token: None,
             api_key: None,
             token_provider: None,
@@ -69,6 +73,23 @@ impl ClientOptions {
     pub fn files_url(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         self.files_url = if url.trim().is_empty() { None } else { Some(url) };
+        self
+    }
+
+    pub fn region_url(mut self, region: impl Into<String>, url: impl Into<String>) -> Self {
+        self.region_urls.insert(region.into(), url.into());
+        self
+    }
+
+    pub fn region_urls<I, K, V>(mut self, urls: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        for (region, url) in urls {
+            self.region_urls.insert(region.into(), url.into());
+        }
         self
     }
 
@@ -136,6 +157,7 @@ impl TerraScaleClient {
             handler: options.handler,
             base_url: options.url,
             files_url: options.files_url,
+            region_urls: options.region_urls,
             headers: options.headers,
             timeout: options.timeout,
             max_attempts: options.max_attempts,
