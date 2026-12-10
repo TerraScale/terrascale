@@ -2921,13 +2921,28 @@ body.auth-page {
     --card-gap: 16px;
   }
 
+  .ts-nav__bar {
+    gap: 12px;
+  }
+
   .ts-nav__links {
+    display: none;
+  }
+
+  .ts-nav__actions {
+    order: 1;
+    margin-left: auto;
+    gap: 8px;
+  }
+
+  .ts-nav__actions .ts-btn--ghost {
     display: none;
   }
 
   .ts-nav .site-menu {
     display: block;
-    margin-left: auto;
+    order: 2;
+    margin-left: 0;
   }
 
   .ts-hero__cta {
@@ -2996,6 +3011,27 @@ body.auth-page {
 
   .ts-card {
     --c-pad: 20px;
+  }
+
+  .ts-nav__bar {
+    gap: 8px;
+  }
+
+  .ts-nav__logo {
+    font-size: 18px;
+    gap: 8px;
+  }
+
+  .ts-nav__actions .ts-btn--sm {
+    height: 34px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .ts-nav .site-menu > summary {
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: 13px;
   }
 
   .ts-app > .ts-app__pane--list {

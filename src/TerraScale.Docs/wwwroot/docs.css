@@ -1209,6 +1209,11 @@
 }
 
 @media (max-width: 959px) {
+  .docs-header-inner {
+    gap: 10px;
+    padding: 0 16px;
+  }
+
   .docs-header-links {
     display: none;
   }
@@ -1216,6 +1221,10 @@
   .docs-header .site-menu {
     display: block;
     margin-left: auto;
+  }
+
+  .docs-header-actions .btn-ghost {
+    display: none;
   }
 
   .docs-header-search {
@@ -1277,6 +1286,23 @@
 }
 
 @media (max-width: 640px) {
+  .docs-header-inner {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .docs-brand-badge {
+    display: none;
+  }
+
+  .docs-brand-word {
+    font-size: 15.5px;
+  }
+
+  .docs-header-actions .btn {
+    display: none;
+  }
+
   .docs-home {
     padding-top: 0;
   }
