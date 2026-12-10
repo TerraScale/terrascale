@@ -692,7 +692,7 @@ internal static partial class SdkTypeScriptSnippets
 
     public const string S46 = """
         const replica = createClient({
-          url: 'https://us-1.terrascale.tech',
+          url: 'https://fra.terrascale.tech',
           apiKey: process.env.TS_KEY ?? null,
           bookmark: ts.bookmark
         })

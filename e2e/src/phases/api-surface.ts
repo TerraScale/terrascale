@@ -145,7 +145,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       ok((res.headers.get("content-type") ?? "").startsWith("text/html"), `${path} content-type must be text/html`);
       equal(res.headers.get("x-frame-options"), "DENY", `${path} X-Frame-Options`);
       ok(res.text.includes(needle), `${path} must contain ${needle}`);
-      for (const link of ['href="/terms"', 'href="/privacy"', 'href="/security"', "https://status.terrascale.tech", "mailto:support@terrascale.tech"]) {
+      for (const link of ['href="/terms"', 'href="/privacy"', 'href="/security"', 'href="/regions"', "mailto:support@terrascale.tech"]) {
         ok(res.text.includes(link), `${path} footer must link ${link}`);
       }
     });

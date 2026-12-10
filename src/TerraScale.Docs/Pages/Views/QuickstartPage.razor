@@ -44,7 +44,7 @@
 <p>From here on, every request uses the key and the short routes.</p>
 <DocsHeadingAnchor Level="3" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
-<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed SQLite columns and keeps any extra keys as JSON. Read more in <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
+<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed SQLite columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every cluster region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
 <DocsHeadingAnchor Level="3" Id="insert-documents" Text="Insert documents" />
 <p>One document:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
@@ -62,7 +62,7 @@
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S19" Id="quickstart-code-19" />
 <p>Fetch one document, with related documents embedded through <code>include</code> once you add <DocsLink Href="/docs/data-model#relations">relations</DocsLink>:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S20" Id="quickstart-code-20" />
-<p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
+<p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. Canonical <code>GET</code> reads (documents, lists, counts and search) participate in the hosted <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink> via <code>v0.</code> edge read tokens and bypass the cache automatically whenever <code>X-TerraScale-Bookmark</code> is sent. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
 <DocsHeadingAnchor Level="3" Id="query-with-a-json-body" Text="Query with a JSON body" />
 <p><code>POST .../query</code> takes the same shorthand in a body, which suits larger filters and nested includes:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S21" Id="quickstart-code-21" />

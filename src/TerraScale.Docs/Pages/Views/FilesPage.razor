@@ -4,6 +4,9 @@
 <p>With a project API key, use the short <code>/buckets/...</code> routes: the project is inferred from the key. User session tokens use the project-scoped twins under <code>/projects/{projectId}/buckets/...</code>, which take the same requests and return the same responses. A session on a short route gets <code>403 api_key_required</code>; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <div class="table-wrap"><table class="table"><thead><tr><th>Short route (API key)</th><th>Project-scoped twin</th></tr></thead><tbody><tr><td><code>/buckets</code></td><td><code>/projects/{projectId}/buckets</code></td></tr><tr><td><code>/buckets/{bucket}</code></td><td><code>/projects/{projectId}/buckets/{bucket}</code></td></tr><tr><td><code>/buckets/{bucket}/objects</code></td><td><code>/projects/{projectId}/buckets/{bucket}/objects</code></td></tr><tr><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>/projects/{projectId}/buckets/{bucket}/objects/{key}</code></td></tr></tbody></table></div>
 <p>The tables and examples below use the short form.</p>
+<DocsHeadingAnchor Level="2" Id="direct-uploads-and-downloads" Text="Direct multi-GB uploads and downloads" />
+<p>On hosted TerraScale, <code>https://terrascale.tech</code> sits behind Cloudflare Pro, which enforces a 100 MiB proxied request body limit. To upload and download multi-GB files directly without hitting that proxy cap, send file bucket and object requests to <code>https://files.terrascale.tech</code> using the same <code>/buckets/...</code> or <code>/projects/{projectId}/buckets/...</code> routes and credentials.</p>
+<p>All four first-party SDKs switch file requests to <code>https://files.terrascale.tech</code> automatically whenever the client's base URL is <code>https://terrascale.tech</code> (or <code>https://www.terrascale.tech</code>), and expose an explicit override (<code>filesUrl</code> in TypeScript, <code>FilesBaseUrl</code> in .NET, <code>FilesURL</code> in Go and <code>files_url</code> in Rust) for self-hosted deployments.</p>
 <DocsHeadingAnchor Level="2" Id="buckets" Text="Buckets" />
 <div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>POST</code></td><td><code>/buckets</code></td><td><code>{ "name": "avatars" }</code></td><td><code>201</code> <code>BucketInfo</code></td></tr><tr><td><code>GET</code></td><td><code>/buckets?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": BucketInfo[], "nextCursor": "..." }</code></td></tr><tr><td><code>DELETE</code></td><td><code>/buckets/{bucket}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr></tbody></table></div>
 <CodeSnippet Language="JSON" Code="@FilesSnippets.S01" Id="files-code-01" />
@@ -50,8 +53,10 @@
 </ul>
 <DocsHeadingAnchor Level="2" Id="sdks" Text="SDKs" />
 <ul>
-    <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#files"><code>ts.files()</code></DocsLink> with an API key, or <code>ts.files(projectId)</code> with a session</li>
+    <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#files"><code>ts.files()</code></DocsLink> with an API key, or <code>ts.files(projectId)</code> with a session (routes automatically to <code>files.terrascale.tech</code> for <code>terrascale.tech</code>)</li>
     <li>.NET: <DocsLink Href="/docs/sdk-dotnet#files"><code>client.Files()</code></DocsLink> with an API key, or <code>client.Files(projectId)</code> with a session</li>
+    <li>Go: <DocsLink Href="/docs/sdk-go#files"><code>client.Files("")</code></DocsLink> with an API key, or <code>client.Files(projectID)</code> with a session</li>
+    <li>Rust: <DocsLink Href="/docs/sdk-rust#files"><code>client.files(None)</code></DocsLink> with an API key, or <code>client.files(Some(project_id))</code> with a session</li>
 </ul>
 <DocsHeadingAnchor Level="2" Id="key-rules" Text="Key rules" />
 <p>Keys are rejected with <code>400 invalid_key</code> when they:</p>

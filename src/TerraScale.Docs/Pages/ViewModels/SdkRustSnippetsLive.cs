@@ -378,7 +378,7 @@ internal static partial class SdkRustSnippets
         }
 
         let replica = TerraScaleClient::new(
-            ClientOptions::new("https://us-1.terrascale.tech")
+            ClientOptions::new("https://fra.terrascale.tech")
                 .api_key(std::env::var("TS_KEY").unwrap_or_default())
                 .bookmark(bookmark.as_ref()),
         )?;

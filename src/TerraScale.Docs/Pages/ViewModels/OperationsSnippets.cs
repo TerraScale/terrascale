@@ -44,7 +44,7 @@ internal static class OperationsSnippets
           "compressedSha256": "2c26b46b...",
           "lastSeq": 412,
           "maxHlc": 1733220000000123,
-          "createdByNode": "eu-1",
+          "createdByNode": "gru-1",
           "label": "before-migration",
           "createdAt": "2026-12-03T10:20:00+00:00"
         }

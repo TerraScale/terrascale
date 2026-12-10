@@ -3,7 +3,9 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static class ArchitectureSnippets
 {
     public const string S01 = """
-                                  https://terrascale.tech
+                    https://terrascale.tech  (single domain via /paths)
+                    https://{gru,fra,sjc}.terrascale.tech  (regional endpoints)
+                    https://files.terrascale.tech  (direct multi-GB files)
                                             │
                   ┌─────────────────────────▼─────────────────────────┐
                   │                    terrascale                      │
@@ -12,9 +14,10 @@ internal static class ArchitectureSnippets
                   │  Static assets  wwwroot via MapStaticAssets()      │
                   │  Auth + OIDC    /auth  /oauth  /.well-known        │
                   │  Projects       /projects  (keys, OAuth clients)   │
-                  │  Databases      /projects/{id}/databases           │  TerraScale.Engine
-                  │  Realtime       .../events (project, db, coll.)    │  SSE
-                  │  Files          /projects/{id}/buckets             │
+                  │  Databases      /projects/{id}/databases           │  TerraScale.Engine + region proxy
+                  │  Read CDN       GET documents, count, search       │  v0. read token + Cache-Tag purge
+                  │  Realtime       .../events  .../live               │  SSE
+                  │  Files          /projects/{id}/buckets             │  direct via files.terrascale.tech
                   │  Backups        .../databases/{db}/backups         │
                   │  Webhooks       /projects/{id}/webhooks            │
                   │  Analytics      /projects/{id}/analytics           │
@@ -46,13 +49,13 @@ internal static class ArchitectureSnippets
     public const string S03 = """
         {
           "service": "terrascale",
-          "region": "eu",
-          "node": "eu-1",
+          "region": "gru",
+          "node": "gru-1",
           "publicUrl": "https://terrascale.tech",
           "regions": [
-            { "region": "eu", "name": "eu-1", "url": "https://terrascale.tech", "status": "healthy" },
-            { "region": "eu", "name": "eu-2", "url": "https://eu-2.terrascale.tech", "status": "healthy" },
-            { "region": "us", "name": "us-1", "url": "https://us-1.terrascale.tech", "status": "unreachable" }
+            { "region": "gru", "name": "gru-1", "url": "https://gru.terrascale.tech", "status": "healthy" },
+            { "region": "fra", "name": "fra-1", "url": "https://fra.terrascale.tech", "status": "healthy" },
+            { "region": "sjc", "name": "sjc-1", "url": "https://sjc.terrascale.tech", "status": "healthy" }
           ],
           "endpoints": {
             "auth": "https://terrascale.tech/auth",
@@ -86,8 +89,8 @@ internal static class ArchitectureSnippets
     public const string S07 = """
         {
           "peers": [
-            { "node": "us-1", "region": "us", "url": "https://us-1.terrascale.tech" },
-            { "nodeId": "eu-2", "host": "10.0.2.15", "internalHttpPort": 8081 }
+            { "node": "fra-1", "region": "fra", "url": "https://fra.terrascale.tech" },
+            { "nodeId": "sjc-1", "host": "10.0.2.15", "internalHttpPort": 8081 }
           ]
         }
         """;
@@ -101,17 +104,31 @@ internal static class ArchitectureSnippets
         """;
 
     public const string S09 = """
-        export TS_REGION=eu
-        export TS_NODE=eu-1
+        export TS_REGION=gru
+        export TS_NODE=gru-1
         export TS_PUBLIC_URL=https://terrascale.tech
         export TS_MASTER_KEY_FILE=/run/secrets/ts_master_key
         export TS_PEER_SECRET_FILE=/run/secrets/ts_peer_secret
-        export TS_PEERS="eu-2=https://eu-2.terrascale.tech,us-1=https://us-1.terrascale.tech"
+        export TS_PEERS="fra-1=https://fra.terrascale.tech,sjc-1=https://sjc.terrascale.tech"
         export TS_S3_ENDPOINT=https://s3.example.com
-        export TS_S3_BUCKET=terrascale-eu
+        export TS_S3_BUCKET=terrascale-gru
         export TS_S3_ACCESS_KEY=...
         export TS_S3_SECRET_KEY=...
         ./terrascale
+        """;
+
+    public const string S12 = """
+        curl -s -X POST https://terrascale.tech/projects/$TS_PROJECT/databases \
+          -H "Authorization: Bearer $TS_KEY" \
+          -H 'Content-Type: application/json' \
+          -d '{"name":"brazil_only","regions":["gru"]}'
+        """;
+
+    public const string S13 = """
+        Cache-Control: public, max-age=0, must-revalidate
+        Cloudflare-CDN-Cache-Control: max-age=60, stale-while-revalidate=300
+        ETag: W/"9f86d081884c7d659a2feaa0c55ad015"
+        Cache-Tag: db:{projectId}:{database},col:{projectId}:{database}:{collection},doc:{projectId}:{database}:{collection}:{id}
         """;
 
     public const string S10 = """

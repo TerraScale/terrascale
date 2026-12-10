@@ -503,7 +503,7 @@ internal static partial class SdkGoSnippets
         }
 
         replica, err := terrascale.NewClient(terrascale.ClientOptions{
-            URL:      "https://us-1.terrascale.tech",
+            URL:      "https://fra.terrascale.tech",
             APIKey:   os.Getenv("TS_KEY"),
             Bookmark: bookmark,
         })

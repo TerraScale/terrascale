@@ -40,7 +40,7 @@
         new("⇄", "Real Foreign Keys & Relations", "Ref fields compile to SQLite FOREIGN KEY constraints with Restrict, Cascade or SetNull. Add relations at any time and include belongsTo and hasMany in one query.", "/docs/querying#relations", "Relations"),
         new("⌕", "FTS5 Search & Transactions", "BM25-ranked full-text search on every collection, plus multi-collection transactions that commit atomically on the node that receives them or roll back entirely.", "/docs/querying#full-text-search", "Search & transactions"),
         new("◔", "Live Queries & Webhooks", "Keep query results live over Server-Sent Events with minimal diffs and optimistic writes, stream raw changes with resumable cursors, or receive HMAC-signed webhooks.", "/docs/realtime", "Realtime"),
-        new("◈", "Multi-Region & Tiered Storage", "One SQLite file per database, active-active last-writer-wins replication with read-your-writes bookmarks, Zstd-compressed S3 cold tiering, and snapshot backup & restore.", "/docs/architecture", "Architecture"),
+        new("◈", "Multi-Region, Read CDN & Tiering", "One SQLite file per database, selectable per-database regions with automatic SDK pinning, Cloudflare Free Read CDN with Cache-Tag purge, active-active replication with causal bookmarks, S3 cold tiering and snapshot backups.", "/docs/architecture", "Architecture"),
         new("⚿", "Auth, Files, Billing & Analytics", "Sessions, project API keys, OAuth/OIDC with consent, SHA-256 verified file buckets, per-project analytics and Stripe plans from $0 to $99/mo.", "/docs/auth-and-billing", "Platform"),
     ];
 }
