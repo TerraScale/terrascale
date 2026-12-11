@@ -408,6 +408,8 @@ pub struct BackupSchedule {
     pub interval_hours: i64,
     pub retention_count: i64,
     pub retention_days: i64,
+    pub day_of_week: Option<String>,
+    pub hour_utc: Option<i32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

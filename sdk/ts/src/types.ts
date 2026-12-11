@@ -529,6 +529,8 @@ export interface BackupSchedule {
   readonly intervalHours: number;
   readonly retentionCount: number;
   readonly retentionDays: number;
+  readonly dayOfWeek?: string | null;
+  readonly hourUtc?: number | null;
 }
 
 export interface BackupList {

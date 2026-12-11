@@ -34,7 +34,13 @@ public sealed record BackupInfo(
     string? Label,
     DateTimeOffset CreatedAt);
 
-public sealed record BackupSchedule(bool Enabled, int IntervalHours, int RetentionCount, int RetentionDays)
+public sealed record BackupSchedule(
+    bool Enabled,
+    int IntervalHours,
+    int RetentionCount,
+    int RetentionDays,
+    string? DayOfWeek = null,
+    int? HourUtc = null)
 {
     public static BackupSchedule From(BackupConfig config)
     {
@@ -43,7 +49,9 @@ public sealed record BackupSchedule(bool Enabled, int IntervalHours, int Retenti
             config.ScheduleEnabled,
             (int)Math.Round(config.ScheduleInterval.TotalHours),
             Math.Min(config.RetentionCount, config.MaxPerDatabase),
-            config.RetentionDays);
+            config.RetentionDays,
+            config.ScheduleDayOfWeek?.ToString(),
+            config.ScheduleHourUtc ?? (config.ScheduleDayOfWeek.HasValue ? 0 : null));
     }
 }
 

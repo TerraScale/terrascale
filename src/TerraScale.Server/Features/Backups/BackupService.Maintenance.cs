@@ -1,12 +1,14 @@
+using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
 
-public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName);
+public readonly record struct ScheduledBackupTarget(string ProjectId, string DatabaseName, IReadOnlyList<string> Regions);
 
 public readonly record struct BackupScheduleResult(int Created, int Skipped, int Failed, int Pruned);
 
@@ -18,7 +20,14 @@ public sealed partial class BackupService
 
     private static readonly string[] StaleWorkSuffixes = [".tmp", ".fetch.zst", ".restore.sqlite", ".sqlite", ".sqlite.zst", ".tiering-tmp"];
 
-    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<string, bool>? isCaughtUp, CancellationToken cancellationToken)
+    public ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<string, bool>? isCaughtUp, CancellationToken cancellationToken) =>
+        RunScheduledBackupsAsync(
+            isCaughtUp is null
+                ? null
+                : target => isCaughtUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName)),
+            cancellationToken);
+
+    public async ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<ScheduledBackupTarget, bool>? shouldRunTarget, CancellationToken cancellationToken)
     {
         var created = 0;
         var skipped = 0;
@@ -28,10 +37,15 @@ public sealed partial class BackupService
         var freshness = _config.ScheduleInterval * 0.9;
         await foreach (var target in EnumerateScheduleTargetsAsync(cancellationToken))
         {
-            if (isCaughtUp is not null && !isCaughtUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName)))
+            if (shouldRunTarget is not null && !shouldRunTarget(target))
             {
                 skipped++;
                 continue;
+            }
+
+            if (created > 0 && _config.SchedulePaceDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(_config.SchedulePaceDelay, _timeProvider, cancellationToken);
             }
 
             var listed = await _store.ListAsync(target.ProjectId, target.DatabaseName, cancellationToken);
@@ -244,7 +258,7 @@ public sealed partial class BackupService
                     && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name
                     && !PlatformIdentity.IsSystemDatabase(projectId, name))
                 {
-                    yield return new ScheduledBackupTarget(projectId, name);
+                    yield return new ScheduledBackupTarget(projectId, name, ReadTargetRegions(document));
                 }
             }
 
@@ -253,6 +267,26 @@ public sealed partial class BackupService
                 yield break;
             }
         }
+    }
+
+    private static IReadOnlyList<string> ReadTargetRegions(StoredDocument document)
+    {
+        if (!document.Data.TryGetValue("regions", out var el) || el.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String
+                && DatabaseRegions.NormalizeRegion(item.GetString()) is { } normalized)
+            {
+                set.Add(normalized);
+            }
+        }
+
+        return set.Count == 0 ? [] : [.. set];
     }
 
     private void SweepWorkDirectory()

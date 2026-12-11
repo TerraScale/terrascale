@@ -122,6 +122,8 @@ public sealed record DatabasesModel(
 
         return detail.BackupSchedule switch
         {
+            { Enabled: true, DayOfWeek: { Length: > 0 } day } schedule => $"Automatic backups: {day}s at {(schedule.HourUtc ?? 0):00}:00 UTC · keep {Snapshots(schedule.RetentionCount)}{(schedule.RetentionDays > 0 ? $" / {schedule.RetentionDays} days" : string.Empty)}",
+            { Enabled: true, HourUtc: int hourUtc } schedule => $"Automatic backups: daily at {hourUtc:00}:00 UTC · keep {Snapshots(schedule.RetentionCount)}{(schedule.RetentionDays > 0 ? $" / {schedule.RetentionDays} days" : string.Empty)}",
             { Enabled: true } schedule => $"Automatic backups: every {schedule.IntervalHours}h · keep {Snapshots(schedule.RetentionCount)}{(schedule.RetentionDays > 0 ? $" / {schedule.RetentionDays} days" : string.Empty)}",
             { Enabled: false } => "Automatic backups: off · manual snapshots only",
             null => "Automatic backups: status unavailable",

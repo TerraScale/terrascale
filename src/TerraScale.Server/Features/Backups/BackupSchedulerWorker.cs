@@ -1,5 +1,7 @@
 using TerraScale.Engine;
+using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Backups;
 
@@ -9,10 +11,15 @@ public sealed partial class BackupSchedulerWorker(
     DocumentEngine engine,
     TimeProvider timeProvider,
     ILogger<BackupSchedulerWorker> logger,
+    ServerConfig? serverConfig = null,
     ReplicationCoordinator? coordinator = null,
     PeerDiscovery? discovery = null) : BackgroundService
 {
     public static readonly TimeSpan StartupDelay = TimeSpan.FromSeconds(30);
+
+    public static readonly TimeSpan DegradedRetryInterval = TimeSpan.FromMinutes(30);
+
+    public static readonly TimeSpan DegradedRetryWindow = TimeSpan.FromHours(3);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -29,6 +36,12 @@ public sealed partial class BackupSchedulerWorker(
                 return;
             }
 
+            if (config.HasScheduleWindow)
+            {
+                await RunWindowedLoopAsync(stoppingToken);
+                return;
+            }
+
             LogScheduleEnabled(logger, config.ScheduleInterval.TotalHours, config.RetentionCount, config.RetentionDays);
             using var timer = new PeriodicTimer(config.ScheduleInterval, timeProvider);
             do
@@ -42,43 +55,189 @@ public sealed partial class BackupSchedulerWorker(
         }
     }
 
-    private async ValueTask RunTickAsync(CancellationToken stoppingToken)
+    private async Task RunWindowedLoopAsync(CancellationToken stoppingToken)
     {
+        var dayLabel = config.ScheduleDayOfWeek?.ToString() ?? "Daily";
+        var hourUtc = config.ScheduleHourUtc ?? 0;
+        var firstNext = BackupConfig.NextScheduledRunUtc(timeProvider.GetUtcNow(), config.ScheduleDayOfWeek, hourUtc);
+        LogWindowScheduleEnabled(logger, dayLabel, hourUtc, firstNext, config.RetentionCount, config.RetentionDays);
+
+        DateTimeOffset? lastScheduledRun = null;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var now = timeProvider.GetUtcNow();
+            var anchor = lastScheduledRun is { } previous && previous > now ? previous : now;
+            var nextRun = BackupConfig.NextScheduledRunUtc(anchor, config.ScheduleDayOfWeek, hourUtc);
+            var delay = nextRun - now;
+            if (delay > TimeSpan.Zero)
+            {
+                await Task.Delay(delay, timeProvider, stoppingToken);
+            }
+
+            lastScheduledRun = nextRun;
+            var windowEnd = nextRun + DegradedRetryWindow;
+            var deferred = await RunTickAsync(stoppingToken);
+            while (deferred && timeProvider.GetUtcNow() + DegradedRetryInterval <= windowEnd)
+            {
+                await Task.Delay(DegradedRetryInterval, timeProvider, stoppingToken);
+                deferred = await RunTickAsync(stoppingToken);
+            }
+        }
+    }
+
+    private async ValueTask<bool> RunTickAsync(CancellationToken stoppingToken)
+    {
+        var deferredForRedundancy = false;
         try
         {
-            if (IsScheduleOwner())
-            {
-                await backups.RunScheduledBackupsAsync(coordinator is null ? null : coordinator.ShouldBackUp, stoppingToken);
-            }
+            await backups.RunScheduledBackupsAsync(
+                target => EvaluateTarget(target, ref deferredForRedundancy),
+                stoppingToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             LogTickFailed(logger, ex);
         }
+
+        return deferredForRedundancy;
     }
 
-    private bool IsScheduleOwner()
+    private bool EvaluateTarget(ScheduledBackupTarget target, ref bool deferredForRedundancy)
     {
-        if (discovery is null || coordinator is null)
+        var ownership = EvaluateOwnership(
+            target.Regions,
+            engine.NodeId,
+            serverConfig?.Region,
+            discovery);
+        if (ownership == TargetOwnership.DeferredRegionDegraded)
         {
-            return true;
+            deferredForRedundancy = true;
+            LogRegionDegradedDeferred(logger, target.ProjectId, target.DatabaseName, serverConfig?.Region ?? "local");
+            return false;
         }
 
-        var self = engine.NodeId;
-        foreach (var peer in discovery.GetPeers())
+        if (ownership != TargetOwnership.Owner)
         {
-            if (discovery.IsReachable(peer.Node) && string.CompareOrdinal(peer.Node, self) < 0)
+            return false;
+        }
+
+        return coordinator is null || coordinator.ShouldBackUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName));
+    }
+
+    internal enum TargetOwnership
+    {
+        NotOwner,
+        Owner,
+        DeferredRegionDegraded,
+    }
+
+    internal static TargetOwnership EvaluateOwnership(
+        IReadOnlyList<string> targetRegions,
+        string selfNode,
+        string? selfRegionRaw,
+        PeerDiscovery? discovery)
+    {
+        var selfRegion = DatabaseRegions.NormalizeRegion(selfRegionRaw) ?? "local";
+        if (targetRegions.Count > 0 && !DatabaseRegions.AllowsRegion(targetRegions, selfRegion))
+        {
+            return TargetOwnership.NotOwner;
+        }
+
+        if (discovery is null)
+        {
+            return TargetOwnership.Owner;
+        }
+
+        var peers = discovery.GetPeers();
+        var configuredInRegion = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            [selfRegion] = 1,
+        };
+        var reachableInRegion = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            [selfRegion] = 1,
+        };
+        var reachableCandidates = new List<(string Node, string Region)> { (selfNode, selfRegion) };
+
+        for (var i = 0; i < peers.Count; i++)
+        {
+            var peer = peers[i];
+            if (string.Equals(peer.Node, selfNode, StringComparison.Ordinal))
             {
-                return false;
+                continue;
+            }
+
+            var peerRegion = DatabaseRegions.NormalizeRegion(peer.Region) ?? "local";
+            configuredInRegion[peerRegion] = configuredInRegion.GetValueOrDefault(peerRegion) + 1;
+            if (!discovery.IsReachable(peer.Node))
+            {
+                continue;
+            }
+
+            if (targetRegions.Count > 0 && !DatabaseRegions.AllowsRegion(targetRegions, peerRegion))
+            {
+                continue;
+            }
+
+            reachableInRegion[peerRegion] = reachableInRegion.GetValueOrDefault(peerRegion) + 1;
+            reachableCandidates.Add((peer.Node, peerRegion));
+        }
+
+        var hasRedundantRegion = false;
+        foreach (var count in reachableInRegion.Values)
+        {
+            if (count >= 2)
+            {
+                hasRedundantRegion = true;
+                break;
             }
         }
 
-        return true;
+        if (hasRedundantRegion)
+        {
+            if (reachableInRegion[selfRegion] < 2)
+            {
+                return TargetOwnership.NotOwner;
+            }
+
+            for (var i = 0; i < reachableCandidates.Count; i++)
+            {
+                var candidate = reachableCandidates[i];
+                if (reachableInRegion[candidate.Region] >= 2
+                    && string.CompareOrdinal(candidate.Node, selfNode) < 0)
+                {
+                    return TargetOwnership.NotOwner;
+                }
+            }
+
+            return TargetOwnership.Owner;
+        }
+
+        if (configuredInRegion[selfRegion] >= 2)
+        {
+            return TargetOwnership.DeferredRegionDegraded;
+        }
+
+        for (var i = 0; i < reachableCandidates.Count; i++)
+        {
+            if (string.CompareOrdinal(reachableCandidates[i].Node, selfNode) < 0)
+            {
+                return TargetOwnership.NotOwner;
+            }
+        }
+
+        return TargetOwnership.Owner;
     }
 
     [LoggerMessage(EventId = 7525, Level = LogLevel.Information, Message = "Scheduled backups enabled every {IntervalHours}h (keep {RetentionCount}, max {RetentionDays} days)")]
     private static partial void LogScheduleEnabled(ILogger logger, double intervalHours, int retentionCount, int retentionDays);
 
+    [LoggerMessage(EventId = 7526, Level = LogLevel.Information, Message = "Scheduled backups enabled on {DayOfWeek} at {HourUtc:00}:00 UTC (next run {NextRunUtc:O}, keep {RetentionCount}, max {RetentionDays} days)")]
+    private static partial void LogWindowScheduleEnabled(ILogger logger, string dayOfWeek, int hourUtc, DateTimeOffset nextRunUtc, int retentionCount, int retentionDays);
+
     [LoggerMessage(EventId = 7527, Level = LogLevel.Warning, Message = "Scheduled backup tick failed; retrying on the next interval")]
     private static partial void LogTickFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(EventId = 7528, Level = LogLevel.Warning, Message = "Scheduled backup deferred for {ProjectId}/{DatabaseName}: region {Region} has no redundant healthy peer")]
+    private static partial void LogRegionDegradedDeferred(ILogger logger, string projectId, string databaseName, string region);
 }

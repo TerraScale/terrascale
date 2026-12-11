@@ -84,10 +84,12 @@ type BackupInfo struct {
 }
 
 type BackupSchedule struct {
-	Enabled        bool  `json:"enabled"`
-	IntervalHours  int64 `json:"intervalHours"`
-	RetentionCount int64 `json:"retentionCount"`
-	RetentionDays  int64 `json:"retentionDays"`
+	Enabled        bool   `json:"enabled"`
+	IntervalHours  int64  `json:"intervalHours"`
+	RetentionCount int64  `json:"retentionCount"`
+	RetentionDays  int64  `json:"retentionDays"`
+	DayOfWeek      string `json:"dayOfWeek,omitempty"`
+	HourUtc        *int64 `json:"hourUtc,omitempty"`
 }
 
 type BackupList struct {
