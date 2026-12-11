@@ -21,6 +21,7 @@ public sealed partial class WebhookStore
     {
         ArgumentNullException.ThrowIfNull(deliveries);
         var total = new WebhookDeliveriesInserted(0, 0, null);
+        List<WebhookDeliveryRecord>? created = null;
         foreach (var chunk in InsertChunks(deliveries))
         {
             var committed = await engine.ExecuteTransactionAsync(
@@ -29,7 +30,7 @@ public sealed partial class WebhookStore
                 cancellationToken);
             var outcome = committed switch
             {
-                TransactionResponse response => new WebhookDeliveriesInserted(response.Results.Count, 0, null),
+                TransactionResponse response => CreatedDeliveries(response),
                 UniqueConstraintFailure => await InsertMissingAsync(chunk, cancellationToken),
                 ForeignKeyFailure => await InsertEachAsync(chunk, cancellationToken),
                 DocumentNotFound => await InsertEachAsync(chunk, cancellationToken),
@@ -39,7 +40,7 @@ public sealed partial class WebhookStore
             };
             var failed = outcome switch
             {
-                WebhookDeliveriesInserted inserted => Accumulate(ref total, inserted),
+                WebhookDeliveriesInserted inserted => Accumulate(ref total, ref created, inserted),
                 WebhookStorageFailure storageFailure => storageFailure,
             };
             if (failed is { } failure)
@@ -48,7 +49,7 @@ public sealed partial class WebhookStore
             }
         }
 
-        return total;
+        return created is { Count: > 0 } ? total with { Records = created } : total;
     }
 
     private static IEnumerable<NewWebhookDelivery[]> InsertChunks(IReadOnlyList<NewWebhookDelivery> deliveries)
@@ -75,10 +76,30 @@ public sealed partial class WebhookStore
         }
     }
 
-    private static WebhookStorageFailure? Accumulate(ref WebhookDeliveriesInserted total, WebhookDeliveriesInserted inserted)
+    private static WebhookStorageFailure? Accumulate(ref WebhookDeliveriesInserted total, ref List<WebhookDeliveryRecord>? created, WebhookDeliveriesInserted inserted)
     {
         total = new WebhookDeliveriesInserted(total.Inserted + inserted.Inserted, total.Rejected + inserted.Rejected, total.Rejection ?? inserted.Rejection);
+        if (inserted.Records is { Count: > 0 } records)
+        {
+            created ??= new List<WebhookDeliveryRecord>(records.Count);
+            created.AddRange(records);
+        }
+
         return null;
+    }
+
+    private static WebhookDeliveriesInserted CreatedDeliveries(TransactionResponse response)
+    {
+        var records = new List<WebhookDeliveryRecord>(response.Results.Count);
+        for (var i = 0; i < response.Results.Count; i++)
+        {
+            if (response.Results[i].Document is { } document)
+            {
+                records.Add(ToDelivery(document));
+            }
+        }
+
+        return new WebhookDeliveriesInserted(response.Results.Count, 0, null) { Records = records };
     }
 
     public async ValueTask<WebhookDueDeliveriesOutcome> ListOpenForHookAsync(
@@ -97,15 +118,15 @@ public sealed partial class WebhookStore
         }
 
         var open = new List<WebhookDueDelivery>(take * OpenStatuses.Count);
-        foreach (var status in OpenStatuses)
+        for (var i = 0; i < OpenStatuses.Count; i++)
         {
+            var status = OpenStatuses[i];
             var listed = await engine.QueryAsync(
                 SystemStore.SystemDb,
                 DeliveriesCollection,
                 new QueryRequest(
                     Where: new FilterNode(FilterOperator.And, Children: [.. clauses, Eq("status", status)]),
                     Sort: [new SortSpec("next_attempt_at")],
-                    Select: ["id", "next_attempt_at"],
                     Limit: take,
                     IncludeTotal: false),
                 cancellationToken);
@@ -120,6 +141,16 @@ public sealed partial class WebhookStore
             {
                 return new WebhookStorageFailure(failure);
             }
+
+            if (open.Count >= take)
+            {
+                break;
+            }
+        }
+
+        if (open.Count <= 1)
+        {
+            return open.ToArray();
         }
 
         return open
@@ -189,7 +220,8 @@ public sealed partial class WebhookStore
     {
         foreach (var document in documents)
         {
-            open.Add(new WebhookDueDelivery(document.Id, hook.WebhookId, hook.ProjectId, SystemDocuments.ReadTimestamp(document, "next_attempt_at")));
+            var record = ToDelivery(document);
+            open.Add(new WebhookDueDelivery(record.Id, hook.WebhookId, hook.ProjectId, record.NextAttemptAt) { Record = record });
         }
 
         return null;
@@ -325,7 +357,7 @@ public sealed partial class WebhookStore
             cancellationToken);
         return committed switch
         {
-            TransactionResponse response => new WebhookDeliveriesInserted(response.Results.Count, 0, null),
+            TransactionResponse response => CreatedDeliveries(response),
             UniqueConstraintFailure => await InsertEachAsync(absent, cancellationToken),
             ForeignKeyFailure => await InsertEachAsync(absent, cancellationToken),
             DocumentNotFound => await InsertEachAsync(absent, cancellationToken),
@@ -340,12 +372,13 @@ public sealed partial class WebhookStore
         var inserted = 0;
         var rejected = 0;
         string? rejection = null;
+        List<WebhookDeliveryRecord>? records = null;
         foreach (var delivery in deliveries)
         {
             var created = await engine.InsertDocumentAsync(SystemStore.SystemDb, DeliveriesCollection, DeliveryJson(delivery), delivery.Id, cancellationToken);
             var failed = created switch
             {
-                StoredDocument => Count(ref inserted),
+                StoredDocument document => Count(ref inserted, ref records, document),
                 UniqueConstraintFailure => null,
                 ForeignKeyFailure => null,
                 DocumentNotFound => null,
@@ -359,12 +392,13 @@ public sealed partial class WebhookStore
             }
         }
 
-        return new WebhookDeliveriesInserted(inserted, rejected, rejection);
+        return new WebhookDeliveriesInserted(inserted, rejected, rejection) { Records = records };
     }
 
-    private static WebhookStorageFailure? Count(ref int counter)
+    private static WebhookStorageFailure? Count(ref int counter, ref List<WebhookDeliveryRecord>? records, StoredDocument document)
     {
         counter++;
+        (records ??= []).Add(ToDelivery(document));
         return null;
     }
 

@@ -100,15 +100,33 @@ export async function* readEventStream(
     reader.cancel().catch(() => undefined);
   };
   let idled = false;
+  let reading = false;
+  let lastActivityAt = Date.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const armIdleTimer = (delayMs: number): void => {
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (!reading) {
+        return;
+      }
+      const elapsed = Date.now() - lastActivityAt;
+      if (elapsed >= (idleMs as number)) {
+        idled = true;
+        cancel();
+        return;
+      }
+      armIdleTimer((idleMs as number) - elapsed);
+    }, delayMs);
+  };
   signal.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
       if (idleMs !== null) {
-        timer = setTimeout(() => {
-          idled = true;
-          cancel();
-        }, idleMs);
+        lastActivityAt = Date.now();
+        reading = true;
+        if (timer === undefined) {
+          armIdleTimer(idleMs);
+        }
       }
       let chunk: ReadableStreamReadResult<Uint8Array>;
       try {
@@ -116,13 +134,16 @@ export async function* readEventStream(
       } catch (cause) {
         return signal.aborted ? ABORTED : { kind: 'dropped', error: idled ? idleError(idleMs, label) : classify(cause) };
       } finally {
-        clearTimeout(timer);
+        reading = false;
       }
       if (signal.aborted) {
         return ABORTED;
       }
       if (idled) {
         return { kind: 'dropped', error: idleError(idleMs, label) };
+      }
+      if (idleMs !== null) {
+        lastActivityAt = Date.now();
       }
       onChunk?.();
       const events = chunk.done ? parser.flush() : parser.push(chunk.value);

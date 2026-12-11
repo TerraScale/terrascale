@@ -55,8 +55,11 @@ public sealed partial class ReplicationCoordinator
         return false;
     }
 
-    public void SetDatabaseRecordChecker(Func<string, CancellationToken, ValueTask<DatabaseRecordOutcome>>? checker) =>
+    public void SetDatabaseRecordChecker(Func<string, CancellationToken, ValueTask<DatabaseRecordOutcome>>? checker)
+    {
         Volatile.Write(ref _recordChecker, checker);
+        InvalidateRegionCache();
+    }
 
     private async ValueTask<DatabaseRecordOutcome> CheckRecordedAsync(string databaseKey, CancellationToken cancellationToken) =>
         Volatile.Read(ref _recordChecker) is { } checker

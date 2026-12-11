@@ -104,7 +104,7 @@ public sealed partial class BillingStore
 
     public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
+        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
         return plan switch
         {
             PlanInfo info => EvaluateStorage(info, await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken), ReservedBytes(ownerId)),

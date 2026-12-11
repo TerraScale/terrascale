@@ -13,9 +13,9 @@ public sealed partial class WebhookDispatcher : BackgroundService
 
     public const int MaxPruneBatchesPerPass = 20;
 
-    public const int MaxPerWebhookConcurrency = 2;
+    public const int MaxPerWebhookConcurrency = 8;
 
-    public const int MaxPerProjectConcurrency = 4;
+    public const int MaxPerProjectConcurrency = 16;
 
     public const int BreakerThreshold = 5;
 
@@ -246,14 +246,33 @@ public sealed partial class WebhookDispatcher : BackgroundService
     {
         Task<bool>? wake = null;
         _takeover.Begin();
+        var startedAt = _time.GetUtcNow();
+        if (_nextPruneAt == DateTimeOffset.MinValue)
+        {
+            _nextPruneAt = startedAt + PruneInterval;
+        }
+
+        if (_nextTakeoverAt == DateTimeOffset.MinValue)
+        {
+            _nextTakeoverAt = startedAt + TakeoverInterval;
+        }
+
+        if (_nextOriginScanAt == DateTimeOffset.MinValue)
+        {
+            _nextOriginScanAt = startedAt + OriginScanInterval;
+        }
+
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
                 _takeover.Beat();
                 await PumpAsync(stoppingToken);
-                await PruneIfDueAsync(stoppingToken);
-                await TakeOverIfDueAsync(stoppingToken);
+                if (!_wakeup.Reader.TryPeek(out _))
+                {
+                    await PruneIfDueAsync(stoppingToken);
+                    await TakeOverIfDueAsync(stoppingToken);
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

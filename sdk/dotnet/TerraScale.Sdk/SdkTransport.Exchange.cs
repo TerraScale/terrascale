@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -36,6 +35,12 @@ internal sealed partial class SdkTransport
 
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(2);
 
+    private static readonly MediaTypeWithQualityHeaderValue JsonAccept = new(JsonMediaType);
+
+    private static readonly MediaTypeWithQualityHeaderValue AnyAccept = new("*/*");
+
+    private static readonly MediaTypeWithQualityHeaderValue EventStreamAccept = new(CollectionClient.EventStreamMediaType);
+
     private static ReadOnlySpan<byte> Utf8Bom => [0xEF, 0xBB, 0xBF];
 
     private async Task<HttpExchangeOutcome> ExchangeAsync(
@@ -53,31 +58,53 @@ internal sealed partial class SdkTransport
         var completion = method == HttpMethod.Head ? HttpCompletionOption.ResponseContentRead : HttpCompletionOption.ResponseHeadersRead;
         var attempts = call.Replayable ? policy.MaxAttempts : 1;
         var authorized = HasHeader(headers, "Authorization") || HasHeader(session.Headers, "Authorization");
-        var hasBookmark = (session.ForwardBookmarks && session.Bookmarks.Current is not null)
+        var forwardBookmark = session.ForwardBookmarks && !IsGlobalNonReplicatedRoute(path);
+        var hasBookmark = (forwardBookmark && session.Bookmarks.Current is not null)
             || HasHeader(headers, CausalBookmark.HeaderName)
             || HasHeader(session.Headers, CausalBookmark.HeaderName);
-        var readProjectKey = !authorized && !hasBookmark && !session.ExclusiveToken
-            ? EdgeReadTokenCache.EligibleReadProjectKey(method, path)
-            : null;
-        var inferredProject = EdgeReadTokenCache.IsInferredProjectPath(path);
-        var dbKey = regionHints is not null ? RegionHintCache.DatabaseRouteKey(path) : null;
+        var canUseEdgeReadToken = !authorized && !hasBookmark && !session.ExclusiveToken;
+        string? readProjectKey = null;
+        var readProjectKeyResolved = false;
+        string? dbKey = null;
+        var dbKeyResolved = false;
         var reauthorized = false;
         var edgeTokenFailed = false;
         var pinFallback = false;
         string? renewed = null;
         for (var attempt = 1; ; attempt++)
         {
-            var pinnedOrigin = !pinFallback && dbKey is not null && regionHints is not null
-                ? regionHints.TryGet(dbKey, timeProvider)
-                : null;
+            Uri? pinnedOrigin = null;
+            if (!pinFallback && regionHints is { HasEntries: true })
+            {
+                if (!dbKeyResolved)
+                {
+                    dbKey = RegionHintCache.DatabaseRouteKey(path);
+                    dbKeyResolved = true;
+                }
+                if (dbKey is not null)
+                {
+                    pinnedOrigin = regionHints.TryGet(dbKey, timeProvider);
+                }
+            }
             var origin = pinnedOrigin ?? baseAddress;
             string? usedEdgeToken = null;
             SdkBearerOutcome resolved;
-            if (!edgeTokenFailed && renewed is null && readProjectKey is not null
-                && session.ReadTokens.TryGet(readProjectKey, timeProvider) is { } cachedReadToken)
+            if (!edgeTokenFailed && renewed is null && canUseEdgeReadToken && session.ReadTokens.HasEntries)
             {
-                usedEdgeToken = cachedReadToken;
-                resolved = new SdkBearer(cachedReadToken, Provided: false);
+                if (!readProjectKeyResolved)
+                {
+                    readProjectKey = EdgeReadTokenCache.EligibleReadProjectKey(method, path);
+                    readProjectKeyResolved = true;
+                }
+                if (readProjectKey is not null && session.ReadTokens.TryGet(readProjectKey, timeProvider) is { } cachedReadToken)
+                {
+                    usedEdgeToken = cachedReadToken;
+                    resolved = new SdkBearer(cachedReadToken, Provided: false);
+                }
+                else
+                {
+                    resolved = await BearerAsync(authorized, cancellationToken).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -88,8 +115,7 @@ internal sealed partial class SdkTransport
             {
                 return failure;
             }
-            var request = CreateRequest(method, origin, path, body, accept, headers, bearer.Token);
-            var target = $"{method} {request.RequestUri}";
+            using var request = CreateRequest(method, origin, path, body, accept, headers, bearer.Token, forwardBookmark);
             HttpResponseMessage? response = null;
             try
             {
@@ -97,13 +123,24 @@ internal sealed partial class SdkTransport
                 response = await httpClient.SendAsync(request, completion, deadline.Token).ConfigureAwait(false);
                 ObserveBookmarks(response);
                 ObserveAffinity(method, response);
-                if (dbKey is not null && regionHints is not null)
+                if (regionHints is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var regionValues))
                 {
-                    ObserveRegionHint(dbKey, response);
+                    if (!dbKeyResolved)
+                    {
+                        dbKey = RegionHintCache.DatabaseRouteKey(path);
+                        dbKeyResolved = true;
+                    }
+                    if (dbKey is not null)
+                    {
+                        foreach (var value in regionValues)
+                        {
+                            regionHints.Observe(dbKey, value, timeProvider);
+                        }
+                    }
                 }
                 if (response.IsSuccessStatusCode && !authorized && !session.ExclusiveToken)
                 {
-                    ObserveReadToken(response, inferredProject);
+                    ObserveReadToken(response, path);
                 }
                 deadline.Touch();
                 if (pinnedOrigin is not null && dbKey is not null && regionHints is not null && (int)response.StatusCode >= 500)
@@ -148,6 +185,7 @@ internal sealed partial class SdkTransport
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 response?.Dispose();
+                var timedOut = deadline.TimedOut;
                 if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
                 {
                     if (deadline.TryRearm())
@@ -156,13 +194,14 @@ internal sealed partial class SdkTransport
                         continue;
                     }
                 }
-                var message = deadline.TimedOut
-                    ? $"{target} {deadline.Describe()}."
-                    : string.Create(CultureInfo.InvariantCulture, $"{target} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s).");
                 if (call.Idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
                 }
+                var target = $"{method} {request.RequestUri}";
+                var message = timedOut
+                    ? $"{target} {deadline.Describe()}."
+                    : string.Create(CultureInfo.InvariantCulture, $"{target} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s).");
                 return new RequestTimedOut(message, !call.Idempotent);
             }
             catch (HttpRequestException ex) when (NeverSent(ex) && response is null)
@@ -179,7 +218,7 @@ internal sealed partial class SdkTransport
                 {
                     continue;
                 }
-                return new TransportFailure($"{target} could not connect: {ex.Message}");
+                return new TransportFailure($"{method} {request.RequestUri} could not connect: {ex.Message}");
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
@@ -196,7 +235,7 @@ internal sealed partial class SdkTransport
                 {
                     continue;
                 }
-                return new TransportFailure($"{target} failed: {ex.Message}", !call.Idempotent);
+                return new TransportFailure($"{method} {request.RequestUri} failed: {ex.Message}", !call.Idempotent);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
             {
@@ -205,7 +244,11 @@ internal sealed partial class SdkTransport
                 {
                     continue;
                 }
-                return new TransportFailure($"{target} failed inside the HTTP handler: {ex.GetType().Name}: {ex.Message}", !call.Idempotent) { Code = ApiErrorCodes.CallbackPanicked };
+                return new TransportFailure($"{method} {request.RequestUri} failed inside the HTTP handler: {ex.GetType().Name}: {ex.Message}", !call.Idempotent) { Code = ApiErrorCodes.CallbackPanicked };
+            }
+            finally
+            {
+                request.Content = null;
             }
         }
     }
@@ -252,15 +295,16 @@ internal sealed partial class SdkTransport
         HttpContent? content,
         string accept,
         IReadOnlyList<KeyValuePair<string, string>> headers,
-        string? token)
+        string? token,
+        bool forwardBookmark)
     {
         var request = new HttpRequestMessage(method, new Uri(origin, path)) { Content = content };
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(accept));
+        request.Headers.Accept.Add(AcceptHeader(accept));
         if (token is { Length: > 0 } bearer)
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+            request.Headers.Authorization = session.BearerHeader(bearer);
         }
-        if (session.ForwardBookmarks && session.Bookmarks.Current is { } bookmark)
+        if (forwardBookmark && session.Bookmarks.Current is { } bookmark)
         {
             request.Headers.TryAddWithoutValidation(CausalBookmark.HeaderName, bookmark);
         }
@@ -268,9 +312,47 @@ internal sealed partial class SdkTransport
         {
             request.Headers.TryAddWithoutValidation(EdgeHeaders.Affinity, affinity);
         }
-        ApplyHeaders(request, session.Headers);
-        ApplyHeaders(request, headers);
+        if (session.Headers.Count > 0)
+        {
+            ApplyHeaders(request, session.Headers);
+        }
+        if (headers.Count > 0)
+        {
+            ApplyHeaders(request, headers);
+        }
         return request;
+    }
+
+    private static MediaTypeWithQualityHeaderValue AcceptHeader(string accept)
+    {
+        if (string.Equals(accept, JsonMediaType, StringComparison.Ordinal))
+        {
+            return JsonAccept;
+        }
+        if (string.Equals(accept, "*/*", StringComparison.Ordinal))
+        {
+            return AnyAccept;
+        }
+        if (string.Equals(accept, CollectionClient.EventStreamMediaType, StringComparison.Ordinal))
+        {
+            return EventStreamAccept;
+        }
+        return new MediaTypeWithQualityHeaderValue(accept);
+    }
+
+    private static bool IsGlobalNonReplicatedRoute(string path)
+    {
+        var route = path.AsSpan();
+        var queryIndex = route.IndexOf('?');
+        if (queryIndex >= 0)
+        {
+            route = route[..queryIndex];
+        }
+        route = route.Trim('/');
+        return route.SequenceEqual("discovery")
+            || route.SequenceEqual("health")
+            || route.SequenceEqual("ready")
+            || route.SequenceEqual("regions");
     }
 
     private ValueTask<SdkBearerOutcome> BearerAsync(bool authorized, CancellationToken cancellationToken)
@@ -296,8 +378,9 @@ internal sealed partial class SdkTransport
 
     private static bool HasHeader(IReadOnlyList<KeyValuePair<string, string>> headers, string targetName)
     {
-        foreach (var (name, value) in headers)
+        for (var i = 0; i < headers.Count; i++)
         {
+            var (name, value) = headers[i];
             if (string.Equals(name, targetName, StringComparison.OrdinalIgnoreCase) && value.Length > 0)
             {
                 return true;
@@ -308,8 +391,9 @@ internal sealed partial class SdkTransport
 
     private static void ApplyHeaders(HttpRequestMessage request, IReadOnlyList<KeyValuePair<string, string>> headers)
     {
-        foreach (var (name, value) in headers)
+        for (var i = 0; i < headers.Count; i++)
         {
+            var (name, value) = headers[i];
             request.Headers.Remove(name);
             request.Headers.TryAddWithoutValidation(name, value);
         }
@@ -337,24 +421,14 @@ internal sealed partial class SdkTransport
         }
     }
 
-    private void ObserveReadToken(HttpResponseMessage response, bool inferredProject)
+    private void ObserveReadToken(HttpResponseMessage response, string path)
     {
         if (response.Headers.TryGetValues(EdgeHeaders.ReadToken, out var values))
         {
+            var inferredProject = EdgeReadTokenCache.IsInferredProjectPath(path);
             foreach (var value in values)
             {
                 session.ReadTokens.Observe(value, inferredProject, timeProvider);
-            }
-        }
-    }
-
-    private void ObserveRegionHint(string dbKey, HttpResponseMessage response)
-    {
-        if (regionHints is not null && response.Headers.TryGetValues(EdgeHeaders.Regions, out var values))
-        {
-            foreach (var value in values)
-            {
-                regionHints.Observe(dbKey, value, timeProvider);
             }
         }
     }
@@ -604,122 +678,5 @@ internal sealed partial class SdkTransport
                 ? onSuccess(message)
                 : TOutcome.FromFailure(await ReadFailureAsync(message, call, deadline, cancellationToken).ConfigureAwait(false));
         }
-    }
-
-    private async Task<ApiFailure> ReadFailureAsync(HttpResponseMessage response, SdkCall call, SdkDeadline deadline, CancellationToken cancellationToken)
-    {
-        var status = (int)response.StatusCode;
-        var text = await ReadErrorTextAsync(response, deadline, cancellationToken).ConfigureAwait(false);
-        var body = ParseErrorBody(text);
-        var code = FirstText(body?.Code, body?.OAuthCode, body?.NestedCode) is { Length: > 0 } explicitCode ? explicitCode : ApiFailureExtensions.FallbackCode(status);
-        var message = FirstText(body?.Message, body?.NestedMessage, body?.ErrorDescription, body?.Detail, body?.Title, response.ReasonPhrase, PlainText(text)) is { } found
-            ? found
-            : string.Create(CultureInfo.InvariantCulture, $"HTTP {status}");
-        var requestId = FirstText(body?.RequestId, RequestIdOf(response));
-        var retryAfter = RetryAfter(response) is { } after ? (int?)Math.Ceiling(after.TotalSeconds) : null;
-        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response));
-    }
-
-    private static string? RegionOf(HttpResponseMessage response) =>
-        response.Headers.TryGetValues(EdgeHeaders.Region, out var values)
-        && values.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value)) is { } region
-            ? region.Trim()
-            : null;
-
-    private static List<string>? FailoverOf(HttpResponseMessage response)
-    {
-        if (!response.Headers.TryGetValues(EdgeHeaders.Failover, out var values))
-        {
-            return null;
-        }
-        var regions = new List<string>();
-        foreach (var value in values)
-        {
-            foreach (var region in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                regions.Add(region);
-            }
-        }
-        return regions.Count > 0 ? regions : null;
-    }
-
-    private static async Task<bool> IsQueryTimeoutAsync(HttpResponseMessage response, SdkDeadline deadline)
-    {
-        if (response.StatusCode != HttpStatusCode.GatewayTimeout)
-        {
-            return false;
-        }
-        await response.Content.LoadIntoBufferAsync(deadline.Token).ConfigureAwait(false);
-        var buffered = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
-        var body = ParseErrorBody(Encoding.UTF8.GetString(buffered, 0, Math.Min(buffered.Length, MaxErrorBodyBytes)));
-        return string.Equals(body?.Code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal);
-    }
-
-    private static async Task<string> ReadErrorTextAsync(HttpResponseMessage response, SdkDeadline deadline, CancellationToken cancellationToken)
-    {
-        var buffer = new byte[MaxErrorBodyBytes];
-        var total = 0;
-        try
-        {
-            var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
-            {
-                while (total < buffer.Length)
-                {
-                    var read = await stream.ReadAsync(buffer.AsMemory(total), deadline.Token).ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-                    total += read;
-                    deadline.Touch();
-                }
-            }
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
-        {
-        }
-        return Encoding.UTF8.GetString(buffer, 0, total);
-    }
-
-    private static SdkErrorBody? ParseErrorBody(string text)
-    {
-        if (text.Length == 0 || text[0] != '{')
-        {
-            return null;
-        }
-        try
-        {
-            return JsonSerializer.Deserialize(text, SdkWireJsonContext.Default.SdkErrorBody);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static string? PlainText(string text)
-    {
-        var trimmed = text.Trim();
-        if (trimmed.Length == 0 || trimmed[0] == '<')
-        {
-            return null;
-        }
-        return trimmed.Length > MaxPlainErrorLength ? trimmed[..MaxPlainErrorLength] : trimmed;
-    }
-
-    private static string? FirstText(params ReadOnlySpan<string?> candidates)
-    {
-        foreach (var candidate in candidates)
-        {
-            if (!string.IsNullOrWhiteSpace(candidate))
-            {
-                return candidate;
-            }
-        }
-        return null;
     }
 }

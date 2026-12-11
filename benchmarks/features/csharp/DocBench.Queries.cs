@@ -10,8 +10,17 @@ public sealed partial class DocBench
     {
         var batches = env.W("docs", "bulkBatches");
         var batchSize = env.W("docs", "bulkBatchSize");
+        var warmBatchSize = Math.Min(batchSize, 16);
+        await BenchRunner.WarmAsync(2, async k =>
+        {
+            var warmDocs = new Article[warmBatchSize];
+            for (var j = 0; j < warmBatchSize; j++)
+            {
+                warmDocs[j] = Fixtures.MakeArticle(5_000 + k * warmBatchSize + j, AuthorAt(j), env.Categories, "warmup");
+            }
+            Ok.BulkInsertTyped(await _articles.BulkInsertAsync(warmDocs), $"warm bulkInsert {k}");
+        });
         var samples = new List<double>(batches);
-        var started = Stopwatch.GetTimestamp();
         for (var b = 0; b < batches; b++)
         {
             var docs = new Article[batchSize];
@@ -28,7 +37,7 @@ public sealed partial class DocBench
             "doc_api",
             "bulk_insert",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             batches * batchSize,
             "docs",
             new Dictionary<string, JsonNode?> { ["batches"] = batches, ["batchSize"] = batchSize });
@@ -209,9 +218,18 @@ public sealed partial class DocBench
     {
         var count = env.W("docs", "queryCount");
         var limit = env.W("docs", "queryLimit");
+        await BenchRunner.WarmAsync(BenchRunner.WarmupRuns, async k =>
+            Ok.Page(
+                await _articles.Query()
+                    .WhereEq("category", $"cat-{k % env.Categories}")
+                    .WhereGte("score", k % 50)
+                    .Include("author")
+                    .SortByDesc("score")
+                    .Limit(limit)
+                    .RunAsync(),
+                $"warm query {k}"));
         var samples = new List<double>(count);
         var totalRows = 0;
-        var started = Stopwatch.GetTimestamp();
         for (var i = 0; i < count; i++)
         {
             var t0 = Stopwatch.GetTimestamp();
@@ -227,11 +245,12 @@ public sealed partial class DocBench
             samples.Add(Stats.Ms(t0));
             totalRows += page.Items.Count;
         }
+        Ok.Check(totalRows > 0, "filtered queries returned no rows");
         return Stats.Latency(
             "query_search",
             "query_filtered_sort",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             count,
             "queries",
             new Dictionary<string, JsonNode?> { ["rows"] = totalRows });
@@ -241,28 +260,42 @@ public sealed partial class DocBench
     {
         var count = env.W("docs", "complexFilterCount");
         var limit = env.W("docs", "queryLimit");
-        string[] needles = ["SQLITE", "Causal", "zstd", "REACTIVE", "bm25", "Atomic", "cursor", "HMAC"];
+        string[] terms = ["SQLITE", "Causal", "ZSTD", "Bm25", "TRANSACTIONS", "webhook"];
+        Task<QueryTypedDocumentsOutcome<Article>> RunQuery(int i, out string term, out string c0, out string c1, out string c2, out string c3)
+        {
+            term = terms[i % terms.Length];
+            c0 = $"cat-{i % env.Categories}";
+            c1 = $"cat-{(i + 1) % env.Categories}";
+            c2 = $"cat-{(i + 2) % env.Categories}";
+            c3 = $"cat-{(i + 3) % env.Categories}";
+            return _articles.Query()
+                .WhereIn("category", c0, c1, c2, c3)
+                .WhereIContains("title", term)
+                .Where(Filter.Or(Filter.Gte("score", 500), Filter.Lt("views", 25)))
+                .Not(Filter.Eq("published", false))
+                .SortByDesc("score")
+                .Limit(limit)
+                .IncludeTotal(false)
+                .RunAsync();
+        }
+        await BenchRunner.WarmAsync(BenchRunner.WarmupRuns, async k =>
+            Ok.Page(await RunQuery(k, out _, out _, out _, out _, out _), $"warm complex {k}"));
         var samples = new List<double>(count);
         var totalRows = 0;
-        var started = Stopwatch.GetTimestamp();
         for (var i = 0; i < count; i++)
         {
-            var needle = needles[i % needles.Length];
-            var a = $"cat-{i % env.Categories}";
-            var b = $"cat-{(i + 1) % env.Categories}";
-            var c = $"cat-{(i + 2) % env.Categories}";
             var t0 = Stopwatch.GetTimestamp();
-            var page = Ok.Page(
-                await _articles.Query()
-                    .Where(Filter.Or(Filter.In("category", a, b, c), Filter.IContains("title", needle)))
-                    .Where(Filter.Not(Filter.Eq("published", false)))
-                    .Where(Filter.IContains("body", "terrascale"))
-                    .SortByDesc("score")
-                    .Limit(limit)
-                    .RunAsync(),
-                $"complex query {i}");
+            var page = Ok.Page(await RunQuery(i, out var term, out var c0, out var c1, out var c2, out var c3), $"complex query {i}");
             samples.Add(Stats.Ms(t0));
-            Ok.Check(page.Items.All(static it => it.Data.Published), $"complex query {i} returned unpublished docs");
+            foreach (var item in page.Items)
+            {
+                var d = item.Data;
+                var ok = (d.Category == c0 || d.Category == c1 || d.Category == c2 || d.Category == c3)
+                    && d.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    && (d.Score >= 500 || d.Views < 25)
+                    && d.Published;
+                Ok.Check(ok, $"complex filter {i} returned non-matching doc {item.Id}");
+            }
             totalRows += page.Items.Count;
         }
         Ok.Check(totalRows > 0, "complex filters returned 0 rows overall");
@@ -270,10 +303,10 @@ public sealed partial class DocBench
             "query_search",
             "query_complex_filters",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             count,
             "queries",
-            new Dictionary<string, JsonNode?> { ["rows"] = totalRows });
+            new Dictionary<string, JsonNode?> { ["hits"] = totalRows });
     }
 
     private async Task<FeatureBenchRow> QueryCursorStreamAsync()
@@ -307,9 +340,10 @@ public sealed partial class DocBench
     {
         string[] terms = ["distributed sqlite", "causal consistency", "zstd cold tiering", "bm25 search indexing", "atomic transactions"];
         var count = env.W("docs", "searchCount");
+        await BenchRunner.WarmAsync(BenchRunner.WarmupRuns, async k =>
+            Ok.Search(await _articles.Search(terms[k % terms.Length]).WhereEq("published", true).Limit(15).RunAsync(), $"warm search {k}"));
         var samples = new List<double>(count);
         var hits = 0;
-        var started = Stopwatch.GetTimestamp();
         for (var i = 0; i < count; i++)
         {
             var term = terms[i % terms.Length];
@@ -323,7 +357,7 @@ public sealed partial class DocBench
             "query_search",
             "search_bm25",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             count,
             "searches",
             new Dictionary<string, JsonNode?> { ["hits"] = hits });
@@ -332,9 +366,19 @@ public sealed partial class DocBench
     private async Task<FeatureBenchRow> AggregateGroupByAsync()
     {
         var count = env.W("docs", "aggregateCount");
+        await BenchRunner.WarmAsync(BenchRunner.WarmupRuns, async k =>
+            Ok.Aggregate(
+                await _articles.Aggregate()
+                    .Where("published", true)
+                    .GroupBy("category")
+                    .Count("docs")
+                    .Sum("views", "total_views")
+                    .Avg("score", "avg_score")
+                    .Max("score", "max_score")
+                    .RunAsync(),
+                $"warm aggregate {k}"));
         var samples = new List<double>(count);
         var groups = 0;
-        var started = Stopwatch.GetTimestamp();
         for (var i = 0; i < count; i++)
         {
             var t0 = Stopwatch.GetTimestamp();
@@ -356,7 +400,7 @@ public sealed partial class DocBench
             "query_search",
             "aggregate_groupby",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             count,
             "aggs",
             new Dictionary<string, JsonNode?> { ["groups"] = groups });
@@ -366,34 +410,44 @@ public sealed partial class DocBench
     {
         RequireIds(1, "tx_multi_collection");
         var count = env.W("docs", "txCount");
-        var scratchIds = new List<string>(count);
-        for (var i = 0; i < count; i++)
+        var totalTx = count + BenchRunner.WarmupRuns;
+        var scratchDocs = new ScratchDoc[totalTx];
+        for (var i = 0; i < totalTx; i++)
         {
-            scratchIds.Add(Ok.Doc(await _scratch.InsertAsync(new ScratchDoc(i)), $"seed scratch {i}").Id);
+            scratchDocs[i] = new ScratchDoc(i);
         }
-        var samples = new List<double>(count);
-        var started = Stopwatch.GetTimestamp();
-        for (var i = 0; i < count; i++)
+        var seeded = Ok.BulkInsertTyped(await _scratch.BulkInsertAsync(scratchDocs), "seed tx scratch docs");
+        Ok.Check(seeded.Items.Count == totalTx, "tx scratch seed count");
+        async Task<double> RunTxAsync(int i)
         {
             var targetArticle = _ids[i % _ids.Count];
-            var authorId = $"tx_author_{env.Slug}_{i}";
+            var authorId = $"tx_author_{env.Slug}_{env.RunTag}_{i}";
+            var author = new Author($"Tx Author {i}", $"tx-{env.Slug}-{env.RunTag}-{i}@example.com", "gru");
+            var article = Fixtures.MakeArticle(30_000 + i, authorId, env.Categories, "tx");
             var t0 = Stopwatch.GetTimestamp();
             var tx = Ok.Transaction(
                 await _db.Transaction()
-                    .Upsert("authors", authorId, new Author($"Tx Author {i}", $"tx-{env.Slug}-{env.RunTag}-{i}@example.com", "gru"))
-                    .Create("articles", Fixtures.MakeArticle(30_000 + i, authorId, env.Categories, "tx"))
+                    .Upsert("authors", authorId, author)
+                    .Create("articles", article)
                     .Update("articles", targetArticle, new JsonObject { ["views"] = 9000 + i })
-                    .Delete("scratch", scratchIds[i])
+                    .Delete("scratch", seeded.Items[i].Id)
                     .CommitAsync(),
                 $"tx {i}");
-            samples.Add(Stats.Ms(t0));
+            var ms = Stats.Ms(t0);
             Ok.Check(tx.Results.Count == 4, $"tx {i} expected 4 results, got {tx.Results.Count}");
+            return ms;
+        }
+        await BenchRunner.WarmAsync(BenchRunner.WarmupRuns, k => RunTxAsync(count + k));
+        var samples = new List<double>(count);
+        for (var i = 0; i < count; i++)
+        {
+            samples.Add(await RunTxAsync(i));
         }
         return Stats.Latency(
             "transactions",
             "tx_multi_collection",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             count,
             "txs",
             new Dictionary<string, JsonNode?> { ["opsPerTx"] = 4 });

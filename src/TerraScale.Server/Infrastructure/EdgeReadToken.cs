@@ -57,6 +57,8 @@ public sealed class EdgeReadToken
 
     public bool IsConfigured => _signingKey is { Length: > 0 };
 
+    internal TimeProvider TimeProvider => _timeProvider;
+
     public EdgeReadTokenIssueOutcome Issue(
         string projectId,
         string callerId,

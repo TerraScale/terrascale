@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Live;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
@@ -9,11 +10,17 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    private const string LiveWatermarkPositionalSql = """
+        SELECT 0, '', COALESCE(MAX(seq), 0), '' FROM _ts_oplog
+        UNION ALL
+        SELECT 1, '', 0, value FROM _ts_meta WHERE key = ?1
+        UNION ALL
+        SELECT 2, peer_node, last_seq, '' FROM _ts_peer_cursors;
+        """;
+
     private static readonly LiveLimits DefaultLiveLimits = new();
 
     private readonly union LiveWatermarkOutcome(LiveWatermark, StorageFailure);
-
-    private readonly record struct LiveWatermarkRow(int Kind, string Peer, long Num, string Text);
 
     private readonly record struct LiveIncludes(IReadOnlyList<IncludeSpec>? Items);
 
@@ -81,7 +88,7 @@ public sealed partial class DocumentEngine
         Func<long, CancellationToken, ValueTask>? onWatermark,
         CancellationToken cancellationToken)
     {
-        var watermark = await ReadLiveWatermarkAsync(scope, cancellationToken).ConfigureAwait(false);
+        var watermark = ReadLiveWatermark(scope, cancellationToken);
         return watermark switch
         {
             LiveWatermark cut => await EvaluateAtWatermarkAsync(databaseKey, scope, cut, specs, limits, onWatermark, cancellationToken).ConfigureAwait(false),
@@ -116,57 +123,75 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<LiveWatermarkOutcome> ReadLiveWatermarkAsync(ReadScope scope, CancellationToken cancellationToken)
+    private LiveWatermarkOutcome ReadLiveWatermark(ReadScope scope, CancellationToken cancellationToken)
     {
-        var rows = await SqliteAdapter.QueryAsync(
-            scope.Conn,
-            scope.Tx,
-            """
-            SELECT 0, '', COALESCE(MAX(seq), 0), '' FROM _ts_oplog
-            UNION ALL
-            SELECT 1, '', 0, value FROM _ts_meta WHERE key = @epochKey
-            UNION ALL
-            SELECT 2, peer_node, last_seq, '' FROM _ts_peer_cursors;
-            """,
-            [("@epochKey", RestoreEpochMetaKey)],
-            static reader => new LiveWatermarkRow(reader.GetInt32(0), reader.GetString(1), reader.GetInt64(2), reader.GetString(3)),
-            cancellationToken).ConfigureAwait(false);
-        return rows switch
+        cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(scope.Conn);
+        if (SqliteRaw.RentStatement(db, LiveWatermarkPositionalSql, out var lease) is { } prepErr)
         {
-            IReadOnlyList<LiveWatermarkRow> found => BuildLiveWatermark(found),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    private LiveWatermarkOutcome BuildLiveWatermark(IReadOnlyList<LiveWatermarkRow> rows)
-    {
-        long seq = 0;
-        long restoreEpoch = 0;
-        var vector = new Dictionary<string, long>(rows.Count, StringComparer.Ordinal);
-        for (var i = 0; i < rows.Count; i++)
-        {
-            var row = rows[i];
-            if (row.Kind == 0)
-            {
-                seq = row.Num;
-            }
-            else if (row.Kind == 1)
-            {
-                if (!long.TryParse(row.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out restoreEpoch))
-                {
-                    return new StorageFailure($"Meta value '{RestoreEpochMetaKey}' is not an integer.");
-                }
-            }
-            else
-            {
-                vector[row.Peer] = row.Num;
-            }
+            return MapLiveReadFailure(prepErr);
         }
 
-        vector[nodeId] = seq;
-        return new LiveWatermark(restoreEpoch, nodeId, seq, vector);
+        var healthy = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            raw.sqlite3_bind_text(stmt, 1, RestoreEpochMetaKey);
+            long seq = 0;
+            long restoreEpoch = 0;
+            var vector = new Dictionary<string, long>(4, StringComparer.Ordinal);
+            while (true)
+            {
+                var rc = raw.sqlite3_step(stmt);
+                if (rc == raw.SQLITE_ROW)
+                {
+                    var kind = raw.sqlite3_column_int(stmt, 0);
+                    if (kind == 0)
+                    {
+                        seq = raw.sqlite3_column_int64(stmt, 2);
+                    }
+                    else if (kind == 1)
+                    {
+                        var text = raw.sqlite3_column_text(stmt, 3).utf8_to_string();
+                        if (!long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out restoreEpoch))
+                        {
+                            healthy = true;
+                            return new StorageFailure($"Meta value '{RestoreEpochMetaKey}' is not an integer.");
+                        }
+                    }
+                    else
+                    {
+                        vector[raw.sqlite3_column_text(stmt, 1).utf8_to_string()] = raw.sqlite3_column_int64(stmt, 2);
+                    }
+
+                    continue;
+                }
+
+                if (rc == raw.SQLITE_DONE)
+                {
+                    healthy = true;
+                    vector[nodeId] = seq;
+                    return new LiveWatermark(restoreEpoch, nodeId, seq, vector);
+                }
+
+                return MapLiveReadFailure(SqliteRaw.MapError(db, rc));
+            }
+        }
+        finally
+        {
+            lease.Return(healthy);
+        }
     }
+
+    private static StorageFailure MapLiveReadFailure(SqliteWriteOutcome error) => error switch
+    {
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
+        SqliteStorageFailure f => new StorageFailure(f.Detail),
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        int => new StorageFailure("Unexpected SQLite read result."),
+    };
 
     private async ValueTask<LiveBatchResult> EvaluateLiveSpecsAsync(
         ReadScope scope,

@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Globalization;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -7,6 +10,8 @@ namespace TerraScale.Engine;
 public sealed record LocalConsumerMark(long Seq, long RestoreEpoch, string State, DateTimeOffset StartedAt);
 
 public sealed record LocalConsumerPosition(string DatabaseKey, string Consumer, LocalConsumerMark? Mark, long RestoreEpoch);
+
+public sealed record LocalConsumerBatch(LocalConsumerPosition Position, OpLogBatch? Batch);
 
 public sealed record LocalConsumerAdvance(
     string DatabaseKey,
@@ -28,10 +33,16 @@ public readonly union LocalConsumerRetireOutcome(LocalConsumerRetired, DatabaseN
 
 public readonly union LocalConsumerReadOutcome(LocalConsumerPosition, DatabaseNotLocal, StorageFailure);
 
+public readonly union LocalConsumerBatchOutcome(LocalConsumerBatch, DatabaseNotLocal, StorageFailure);
+
 public readonly union LocalConsumerAdvanceOutcome(LocalConsumerAdvanced, LocalConsumerMoved, DatabaseNotLocal, StorageFailure);
 
 public sealed partial class DocumentEngine
 {
+    private const int MaxForgottenConsumersTracked = 16_384;
+
+    private readonly ConcurrentDictionary<string, byte> _foreignConsumersForgotten = new(StringComparer.Ordinal);
+
     private readonly union LocalConsumerWriteOutcome(LocalConsumerAdvanced, LocalConsumerMoved, StorageFailure);
 
     private const string ReadLocalConsumerSql =
@@ -61,6 +72,26 @@ public sealed partial class DocumentEngine
         return opened switch
         {
             SqliteConnection conn => await RunReadLocalConsumerAsync(conn, databaseKey, consumer, cancellationToken).ConfigureAwait(false),
+            DatabaseNotLocal notLocal => notLocal,
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    public async ValueTask<LocalConsumerBatchOutcome> ReadLocalConsumerAndPullOpLogAsync(
+        string databaseKey,
+        string consumer,
+        Func<LocalConsumerPosition, long?> resolveAfterSeq,
+        int limit,
+        long maxPayloadBytes,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(consumer);
+        ArgumentNullException.ThrowIfNull(resolveAfterSeq);
+        var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return opened switch
+        {
+            SqliteConnection conn => await RunReadLocalConsumerAndPullOpLogAsync(conn, databaseKey, consumer, resolveAfterSeq, Math.Max(1, limit), maxPayloadBytes, cancellationToken).ConfigureAwait(false),
             DatabaseNotLocal notLocal => notLocal,
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -130,6 +161,64 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private async ValueTask<LocalConsumerBatchOutcome> RunReadLocalConsumerAndPullOpLogAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string consumer,
+        Func<LocalConsumerPosition, long?> resolveAfterSeq,
+        int limit,
+        long maxPayloadBytes,
+        CancellationToken cancellationToken)
+    {
+        await using (conn)
+        {
+            await using var tx = conn.BeginTransaction(deferred: true);
+            var rows = await SqliteAdapter.QueryAsync(
+                conn,
+                tx,
+                ReadLocalConsumerSql,
+                [("@consumer", consumer), ("@node", nodeId)],
+                static reader => new LocalConsumerMark(reader.GetInt64(0), reader.GetInt64(1), reader.GetString(2), QueryCompiler.ParseTimestamp(reader.GetString(3))),
+                cancellationToken).ConfigureAwait(false);
+            var epoch = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            LocalConsumerReadOutcome readOutcome = rows switch
+            {
+                IReadOnlyList<LocalConsumerMark> marks => epoch switch
+                {
+                    long restoreEpoch => new LocalConsumerPosition(databaseKey, consumer, marks.Count > 0 ? marks[0] : null, restoreEpoch),
+                    StorageFailure failure => failure,
+                },
+                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+            };
+            if (readOutcome is not LocalConsumerPosition position)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return readOutcome switch
+                {
+                    DatabaseNotLocal notLocal => notLocal,
+                    StorageFailure failure => failure,
+                    LocalConsumerPosition => new StorageFailure("Local consumer position could not be resolved."),
+                };
+            }
+
+            var afterSeq = resolveAfterSeq(position);
+            if (afterSeq is not { } seq)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new LocalConsumerBatch(position, null);
+            }
+
+            var pulled = await ReadPullBatchAsync(conn, tx, databaseKey, seq, limit, maxPayloadBytes, cancellationToken).ConfigureAwait(false);
+            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+            return pulled switch
+            {
+                OpLogBatch batch => new LocalConsumerBatch(position, batch),
+                StorageFailure failure => failure,
+            };
+        }
+    }
+
     private async ValueTask<LocalConsumerAdvanceOutcome> RunAdvanceLocalConsumerAsync(SqliteConnection conn, LocalConsumerAdvance advance, CancellationToken cancellationToken)
     {
         await using (conn)
@@ -161,10 +250,21 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<LocalConsumerWriteOutcome> WriteLocalConsumerAsync(SqliteConnection conn, SqliteTransaction tx, LocalConsumerAdvance advance, CancellationToken cancellationToken)
     {
-        var forgotten = await SqliteAdapter.ExecuteAsync(conn, tx, ForgetForeignConsumersSql, [("@node", nodeId)], cancellationToken).ConfigureAwait(false);
-        if (MapReplicationWriteFailure(forgotten) is { } forgetFailure)
+        var forgetKey = string.Create(CultureInfo.InvariantCulture, $"{advance.DatabaseKey}\0{advance.RestoreEpoch}");
+        if (advance.Expected is null || !_foreignConsumersForgotten.ContainsKey(forgetKey))
         {
-            return forgetFailure;
+            var forgotten = await SqliteAdapter.ExecuteAsync(conn, tx, ForgetForeignConsumersSql, [("@node", nodeId)], cancellationToken).ConfigureAwait(false);
+            if (MapReplicationWriteFailure(forgotten) is { } forgetFailure)
+            {
+                return forgetFailure;
+            }
+
+            if (_foreignConsumersForgotten.Count >= MaxForgottenConsumersTracked)
+            {
+                _foreignConsumersForgotten.Clear();
+            }
+
+            _foreignConsumersForgotten.TryAdd(forgetKey, 0);
         }
 
         var written = await SqliteAdapter.ExecuteAsync(

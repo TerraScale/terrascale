@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Files.Catalog;
 
 namespace TerraScale.Server.Features.Replication;
@@ -82,6 +83,11 @@ public sealed partial class ReplicationCoordinator
             };
         }
 
+        if (_engine.HotCache.Peek(databaseKey) is { State: HotState.Hot } hotSlot)
+        {
+            return new RestoreEpochView(databaseKey, hotSlot.RestoreEpoch, authoritativeEpoch, LocallyCold: false, HasPendingTie(databaseKey, hotSlot.RestoreEpoch));
+        }
+
         if (_engine.DatabaseExists(databaseKey))
         {
             var local = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
@@ -119,17 +125,22 @@ public sealed partial class ReplicationCoordinator
         if (!IsTenantKey(batch.DatabaseKey))
         {
             var seq = 0L;
+            var maxHlc = 0L;
             for (var i = 0; i < batch.Entries.Count; i++)
             {
                 seq = Math.Max(seq, batch.Entries[i].Seq);
+                maxHlc = Math.Max(maxHlc, batch.Entries[i].Hlc);
             }
 
-            NoteSystemSeq(seq);
+            NoteSystemSummary(seq, maxHlc);
+            InvalidateRegionsIfSystemChanged(batch.Entries);
         }
         else if (!_unfinished.Contains(batch.DatabaseKey))
         {
             _index.NoteChange(batch.DatabaseKey, batch.Entries);
         }
+
+        Pulse(batch.DatabaseKey);
     }
 
     private void OnDatabaseOpened(DatabaseOpenedEvent opened)
@@ -159,6 +170,7 @@ public sealed partial class ReplicationCoordinator
         OpLogHolds.Forget(deleted.DatabaseKey);
         ForgetPendingTie(deleted.DatabaseKey);
         ForgetAwaitingAdoption(deleted.DatabaseKey);
+        InvalidateRegionCache(deleted.DatabaseKey);
         Pulse(deleted.DatabaseKey);
     }
 

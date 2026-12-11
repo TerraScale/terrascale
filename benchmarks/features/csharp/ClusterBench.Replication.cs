@@ -26,27 +26,31 @@ public sealed partial class ClusterBench
 
         await runner.RunSafeAsync("replication", "repl_causal_read", async () =>
         {
-            var count = env.W("replication", "causalReads");
-            var samples = new List<double>(count);
-            var started = Stopwatch.GetTimestamp();
-            for (var i = 0; i < count; i++)
+            async Task<double> RoundtripAsync(int i)
             {
                 var code = $"gru-{env.Slug}-{env.RunTag}-{i}";
                 var t0 = Stopwatch.GetTimestamp();
                 var created = Ok.Doc(await gruCol.InsertAsync(new ReplOrder(code, "gru", 100 + i)), $"gru insert {i}");
                 fra.SetBookmark(gru.LastBookmark);
                 var replicated = Ok.Doc(await fraCol.GetAsync(created.Id), $"fra causal get {i}");
-                samples.Add(Stats.Ms(t0));
+                var ms = Stats.Ms(t0);
                 Ok.Check(replicated.Data.Code == code, $"fra replicated mismatch {replicated.Data.Code}");
+                return ms;
             }
-            return Stats.Latency("replication", "repl_causal_read", samples, Stats.Ms(started), count, "roundtrips");
+            await BenchRunner.WarmAsync(2, k => RoundtripAsync(100_000 + k));
+            var count = env.W("replication", "causalReads");
+            var samples = new List<double>(count);
+            for (var i = 0; i < count; i++)
+            {
+                samples.Add(await RoundtripAsync(i));
+            }
+            return Stats.Latency("replication", "repl_causal_read", samples, samples.Sum(), count, "roundtrips");
         });
 
         await runner.RunSafeAsync("replication", "repl_bidirectional", async () =>
         {
             var count = env.W("replication", "bidirectional");
             var samples = new List<double>(count);
-            var started = Stopwatch.GetTimestamp();
             for (var i = 0; i < count; i++)
             {
                 var fromGru = i % 2 == 0;
@@ -60,7 +64,7 @@ public sealed partial class ClusterBench
                 samples.Add(Stats.Ms(t0));
                 Ok.Check(got.Data.Origin == origin, $"bi {origin} origin {got.Data.Origin}");
             }
-            return Stats.Latency("replication", "repl_bidirectional", samples, Stats.Ms(started), count, "roundtrips");
+            return Stats.Latency("replication", "repl_bidirectional", samples, samples.Sum(), count, "roundtrips");
         });
 
         await runner.RunSafeAsync("replication", "repl_lww_conflict", () => LwwConflictAsync(gruCol, fraCol, timeout));
@@ -107,7 +111,6 @@ public sealed partial class ClusterBench
         var gruWins = 0;
         var fraWins = 0;
         var polls = 0;
-        var started = Stopwatch.GetTimestamp();
         for (var i = 0; i < count; i++)
         {
             var code = $"lww-{env.Slug}-{env.RunTag}-{i}";
@@ -148,7 +151,7 @@ public sealed partial class ClusterBench
             "replication",
             "repl_lww_conflict",
             samples,
-            Stats.Ms(started),
+            samples.Sum(),
             count,
             "conflicts",
             new Dictionary<string, JsonNode?> { ["gruWins"] = gruWins, ["fraWins"] = fraWins, ["polls"] = polls });

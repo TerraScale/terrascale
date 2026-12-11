@@ -329,27 +329,31 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private const int ExclusiveRetryAttempts = 100;
+    private const int ExclusiveRetryMaxWaitMs = 2000;
 
-    private static readonly TimeSpan ExclusiveRetryDelay = TimeSpan.FromMilliseconds(20);
+    private const int ExclusiveRetryMaxDelayMs = 20;
 
     private readonly record struct ExclusiveSlot(bool Acquired, DbLeaseSlot? Slot, int ActiveReaders);
 
     private async ValueTask<ExclusiveSlot> BeginExclusiveAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        for (var attempt = 0; ; attempt++)
+        var waitedMs = 0;
+        var delayMs = 1;
+        while (true)
         {
             if (_hot.TryBeginEvict(databaseKey, out var slot))
             {
                 return new ExclusiveSlot(true, slot, 0);
             }
 
-            if (attempt >= ExclusiveRetryAttempts)
+            if (waitedMs >= ExclusiveRetryMaxWaitMs)
             {
                 return new ExclusiveSlot(false, null, slot?.ActiveReaders ?? 0);
             }
 
-            await Task.Delay(ExclusiveRetryDelay, timeProvider, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(delayMs), timeProvider, cancellationToken).ConfigureAwait(false);
+            waitedMs += delayMs;
+            delayMs = Math.Min(delayMs * 2, ExclusiveRetryMaxDelayMs);
         }
     }
 
@@ -368,9 +372,11 @@ public sealed partial class DocumentEngine
             var slot = evicted[i];
             if (_hot.Peek(slot.DatabaseKey) is { } current && !ReferenceEquals(current, slot))
             {
+                slot.DrainOpenConnections();
                 continue;
             }
 
+            slot.DrainOpenConnections();
             SqliteAdapter.ClearPool(slot.Path);
         }
     }
@@ -418,9 +424,15 @@ public sealed partial class DocumentEngine
         string databaseKey,
         SqliteConnection conn,
         SqliteTransaction? transaction,
+        CancellationToken cancellationToken) =>
+        LoadCatalogForSlotAsync(_hot.Peek(databaseKey), conn, transaction, cancellationToken);
+
+    internal static ValueTask<LoadCatalogOutcome> LoadCatalogForSlotAsync(
+        DbLeaseSlot? slot,
+        SqliteConnection conn,
+        SqliteTransaction? transaction,
         CancellationToken cancellationToken)
     {
-        var slot = _hot.Peek(databaseKey);
         if (slot?.Catalog is { } cached)
         {
             return ValueTask.FromResult<LoadCatalogOutcome>(cached);
@@ -591,21 +603,26 @@ public sealed partial class DocumentEngine
         var db = SqliteRaw.GetHandle(conn);
         var selectCols = DocumentCodec.BuildProjectedSelectColumns(plan, "t0");
         var sql = $"SELECT {selectCols} FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 LIMIT 1;";
-        if (SqliteRaw.Prepare(db, sql, out var stmt) is { } prepErr)
+        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
         {
             return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
         }
 
+        var healthy = false;
         try
         {
+            var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
             var rc = raw.sqlite3_step(stmt);
             if (rc == raw.SQLITE_ROW)
             {
-                return ValueTask.FromResult<FetchSingleOutcome>(DocumentCodec.ReadProjectedRowRaw(plan, stmt));
+                var doc = DocumentCodec.ReadProjectedRowRaw(plan, stmt);
+                healthy = true;
+                return ValueTask.FromResult<FetchSingleOutcome>(doc);
             }
             if (rc == raw.SQLITE_DONE)
             {
+                healthy = true;
                 return ValueTask.FromResult<FetchSingleOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
             }
 
@@ -613,32 +630,50 @@ public sealed partial class DocumentEngine
         }
         finally
         {
-            stmt.Dispose();
+            lease.Return(healthy);
         }
     }
 
-    private static async ValueTask<FetchVersionAndRowidOutcome> FetchVersionAndRowidAsync(
+    private static ValueTask<FetchVersionAndRowidOutcome> FetchVersionAndRowidAsync(
         SqliteConnection conn,
         SqliteTransaction? tx,
         CompiledCollection compiled,
         string id,
         CancellationToken cancellationToken)
     {
-        var query = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            $"SELECT _updated_at, rowid FROM {compiled.QuotedTable} WHERE id = @id LIMIT 1;",
-            [("@id", id)],
-            static reader => new VersionAndRowid(QueryCompiler.ParseTimestamp(reader.GetString(0)), reader.GetInt64(1)),
-            cancellationToken).ConfigureAwait(false);
-
-        return query switch
+        _ = tx;
+        cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(conn);
+        if (SqliteRaw.RentStatement(db, compiled.SelectVersionAndRowidPositionalSql, out var lease) is { } prepErr)
         {
-            IReadOnlyList<VersionAndRowid> rows when rows.Count > 0 => rows[0],
-            IReadOnlyList<VersionAndRowid> => new DocumentNotFound(compiled.Schema.Name, id),
-            SqliteBusy b => new StorageFailure(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
+            return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
+        }
+
+        var healthy = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                var updatedAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0));
+                var rowid = raw.sqlite3_column_int64(stmt, 1);
+                healthy = true;
+                return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new VersionAndRowid(updatedAt, rowid));
+            }
+            if (rc == raw.SQLITE_DONE)
+            {
+                healthy = true;
+                return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
+            }
+
+            return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
+        }
+        finally
+        {
+            lease.Return(healthy);
+        }
     }
 
     private static async ValueTask<FetchSingleOutcome> FetchSingleAsync(
@@ -672,6 +707,7 @@ public sealed partial class DocumentEngine
         var slot = _hot.Remove(databaseKey, finalState);
         if (slot is not null)
         {
+            slot.DrainOpenConnections();
             DeleteDatabaseFileSet(slot.Path);
         }
 

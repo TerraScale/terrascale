@@ -180,7 +180,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             _s3,
             snapshotKey,
             rawSnapshotPath,
-            new ObjectPutOptions(ContentType: SnapshotContentType, MaxBytes: _config.MaxSnapshotBytes),
+            new ObjectPutOptions(ContentType: SnapshotContentType, MaxBytes: _config.MaxSnapshotBytes, SkipSidecar: true),
             cancellationToken);
         return uploaded switch
         {
@@ -303,7 +303,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var manifestPut = await _s3.PutBytesAsync(
             ManifestKey(databaseKey),
             manifestBytes,
-            new ObjectPutOptions(ContentType: ManifestContentType),
+            new ObjectPutOptions(ContentType: ManifestContentType, SkipSidecar: true),
             cancellationToken);
         var manifestFailure = manifestPut switch
         {
@@ -375,7 +375,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return new TierAlreadyHot(databaseKey, destination);
         }
 
-        var manifestRead = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
+        var manifestRead = await _s3.GetBytesAsync(ManifestKey(databaseKey), MaxManifestBytes, skipSidecar: true, cancellationToken);
         return manifestRead switch
         {
             ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
@@ -403,7 +403,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return new TierNotInColdStore(databaseKey);
         }
 
-        var manifestRead = await _s3.GetBytesAsync(LegacyManifestKey(databaseKey), MaxManifestBytes, cancellationToken);
+        var manifestRead = await _s3.GetBytesAsync(LegacyManifestKey(databaseKey), MaxManifestBytes, skipSidecar: true, cancellationToken);
         return manifestRead switch
         {
             ObjectBytes bytes => await HydrateFromManifestAsync(databaseKey, destination, bytes.Content, LegacySnapshotKey(databaseKey), cancellationToken),
@@ -420,7 +420,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     private async ValueTask<ReadManifestOutcome> ReadManifestAsync(string manifestKey, string databaseKey, CancellationToken cancellationToken)
     {
-        var read = await _s3.GetBytesAsync(manifestKey, MaxManifestBytes, cancellationToken);
+        var read = await _s3.GetBytesAsync(manifestKey, MaxManifestBytes, skipSidecar: true, cancellationToken);
         return read switch
         {
             ObjectBytes bytes => ParseManifest(databaseKey, bytes.Content) is { } parsed
@@ -467,11 +467,11 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return stopped;
         }
 
-        var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
+        var epoch = await _backups.GetAuthoritativeEpochAsync(databaseKey, cancellationToken);
         TierHydrateOutcome? rejected = epoch switch
         {
-            RestoreEpochInfo current when current.Epoch > manifest.RestoreEpoch => new TierSnapshotStale(databaseKey, manifest.RestoreEpoch, current.Epoch),
-            RestoreEpochInfo => null,
+            long current when current > manifest.RestoreEpoch => new TierSnapshotStale(databaseKey, manifest.RestoreEpoch, current),
+            long => null,
             BackupStorageFailure epochFailure => new TierStorageFailure($"Reading the restore epoch failed: {epochFailure.Message}"),
         };
         if (rejected is { } stop)
@@ -488,6 +488,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             manifest.CompressedSha256,
             manifest.RawBytes,
             manifest.CompressedBytes,
+            durable: false,
             cancellationToken);
         return downloaded switch
         {

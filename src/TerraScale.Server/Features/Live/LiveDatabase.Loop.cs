@@ -10,6 +10,7 @@ public sealed partial class LiveDatabase
     private const double IntervalFactor = 2;
     private const double BackoffFactor = 4;
     private const double UnknownCostMs = 1;
+    private const double FastLightTickMs = 5.0;
 
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(60);
     private static readonly Dictionary<string, LiveQueryItemOutcome> NoResults = new(StringComparer.Ordinal);
@@ -124,11 +125,17 @@ public sealed partial class LiveDatabase
         Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _lastBroadcast == 0 ? 0 : _lastBroadcast + Ticks(_config.WatermarkInterval)),
         _retryAfter);
 
-    private long PromptDue() => Math.Max(Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _lastPrompt == 0 ? 0 : _lastPrompt + Ticks(_config.PromptInterval)), _retryAfter);
+    private long PromptDue() => CanZeroDelayTick()
+        ? Math.Max(_lastTickEnd, _retryAfter)
+        : Math.Max(
+            Math.Max(_lastTickEnd + Ticks(_config.MinTickInterval), _lastPrompt == 0 ? 0 : _lastPrompt + Ticks(_config.PromptInterval)),
+            _retryAfter);
 
     private long DueAt(LiveSharedQuery query, HashSet<LiveSharedQuery>? opening) => Heavy(query)
         ? Math.Max(Math.Max(query.NextDue, _heavyNotBefore), query.RetryAt)
-        : Math.Max(Urgent(query, opening) ? _lastTickEnd + Ticks(_config.MinTickInterval) : _lightNotBefore, query.RetryAt);
+        : Math.Max(Urgent(query, opening) ? (CanZeroDelayTick() ? _lastTickEnd : _lastTickEnd + Ticks(_config.MinTickInterval)) : _lightNotBefore, query.RetryAt);
+
+    private bool CanZeroDelayTick() => _lastTickEnd == 0 || _lightNotBefore <= _lastTickEnd;
 
     private bool Heavy(LiveSharedQuery query) => query.SteadyMs >= _config.TickSlice.TotalMilliseconds;
 
@@ -499,8 +506,15 @@ public sealed partial class LiveDatabase
         }
 
         _round = 0;
-        _lightEwmaMs = _lightEwmaMs == 0 ? _lightRoundMs : (EwmaWeight * _lightRoundMs) + ((1 - EwmaWeight) * _lightEwmaMs);
+        var roundMs = _lightRoundMs;
+        _lightEwmaMs = _lightEwmaMs == 0 ? roundMs : (EwmaWeight * roundMs) + ((1 - EwmaWeight) * _lightEwmaMs);
         _lightRoundMs = 0;
+        if (_dirty == 0 && roundMs < FastLightTickMs && _lightEwmaMs < FastLightTickMs)
+        {
+            _lightNotBefore = now;
+            return;
+        }
+
         _lightNotBefore = now + Ticks(Pace(_lightEwmaMs));
     }
 

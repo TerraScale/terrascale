@@ -196,25 +196,57 @@ public static class LiveWire
         var buffer = AcquireBuffer(256);
         try
         {
-            using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
-            {
-                WriteHead(writer, watermark, cuts, streamId);
-                for (var i = 0; i < entries.Count; i++)
-                {
-                    writer.WritePropertyName(entries[i].Alias);
-                    writer.WriteRawValue(entries[i].Value.Span, skipInputValidation: true);
-                }
-
-                writer.WriteEndObject();
-                writer.WriteEndObject();
-            }
-
+            WriteAssembledFrame(buffer, watermark, cuts, streamId, entries);
             return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
         finally
         {
             ReleaseBuffer(buffer);
         }
+    }
+
+    public static async ValueTask<long> SendAssembledFrameAsync(
+        SseClient sse,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        string? streamId,
+        IReadOnlyList<LiveFrameEntry> entries,
+        string? eventId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(sse);
+        ArgumentNullException.ThrowIfNull(watermark);
+        ArgumentNullException.ThrowIfNull(cuts);
+        ArgumentNullException.ThrowIfNull(entries);
+        var (rented, length) = SerializePooled(256, buffer => WriteAssembledFrame(buffer, watermark, cuts, streamId, entries));
+        try
+        {
+            await sse.SendEventUtf8Async(LiveEvents.Live, rented.AsMemory(0, length), eventId, cancellationToken: cancellationToken);
+            return EventBytes(LiveEvents.Live, eventId, length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static void WriteAssembledFrame(
+        ArrayBufferWriter<byte> buffer,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        string? streamId,
+        IReadOnlyList<LiveFrameEntry> entries)
+    {
+        using var writer = new Utf8JsonWriter(buffer, WriterOptions);
+        WriteHead(writer, watermark, cuts, streamId);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            writer.WritePropertyName(entries[i].Alias);
+            writer.WriteRawValue(entries[i].Value.Span, skipInputValidation: true);
+        }
+
+        writer.WriteEndObject();
+        writer.WriteEndObject();
     }
 
     public static long EmptyFrameBytes(LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string? streamId)

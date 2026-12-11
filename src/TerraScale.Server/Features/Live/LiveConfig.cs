@@ -49,7 +49,7 @@ public sealed record LiveConfig
 
     public TimeSpan WatermarkWaitTimeout { get; init; } = TimeSpan.FromMilliseconds(5);
 
-    public TimeSpan PromptInterval { get; init; } = TimeSpan.FromMilliseconds(25);
+    public TimeSpan PromptInterval { get; init; } = TimeSpan.FromMilliseconds(2);
 
     public TimeSpan SlowClientFlushTimeout { get; init; } = TimeSpan.FromSeconds(30);
 

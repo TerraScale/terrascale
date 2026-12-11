@@ -24,6 +24,10 @@ public sealed partial class TieredStorageService
 
     public static readonly TimeSpan MinimumHotResidency = TimeSpan.FromSeconds(60);
 
+    private static readonly TimeSpan OutboxHoldWaitBudget = TimeSpan.FromMilliseconds(200);
+
+    private static readonly TimeSpan OutboxHoldPollInterval = TimeSpan.FromMilliseconds(5);
+
     private const string PeersBehindMessage = "Peers have not caught up with this database yet; eviction deferred.";
 
     public const string PinnedMessage = "Live queries are open on this database; retry the eviction once they close.";
@@ -281,6 +285,22 @@ public sealed partial class TieredStorageService
             return PeersBehind(databaseKey, confirmation);
         }
 
+        if (!automatic && _livePins.IsHeld(databaseKey))
+        {
+            var started = _timeProvider.GetTimestamp();
+            while (_livePins.IsHeld(databaseKey))
+            {
+                var remaining = OutboxHoldWaitBudget - _timeProvider.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return new TierEvictConflict(databaseKey, OutboxHeldMessage);
+                }
+
+                var delay = remaining < OutboxHoldPollInterval ? remaining : OutboxHoldPollInterval;
+                await Task.Delay(delay, _timeProvider, cancellationToken);
+            }
+        }
+
         EvictDatabaseResponse? response = null;
         TierEvictOutcome? uploadFailure = null;
         var evicted = await _engine.EvictDatabaseAsync(
@@ -325,6 +345,7 @@ public sealed partial class TieredStorageService
                 uploadFailure = uploaded;
                 return new StorageFailure(DescribeEvict(uploaded));
             },
+            computeHash: false,
             cancellationToken);
 
         return evicted switch
@@ -352,10 +373,10 @@ public sealed partial class TieredStorageService
 
     private async ValueTask<RestoreEpochReadOutcome> ReadRestoreEpochAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        var epoch = await _backups.GetRestoreEpochAsync(databaseKey, cancellationToken);
+        var epoch = await _backups.GetAuthoritativeEpochAsync(databaseKey, cancellationToken);
         return epoch switch
         {
-            RestoreEpochInfo info => info.Epoch,
+            long value => value,
             BackupStorageFailure failure => new TierStorageFailure($"Reading the restore epoch failed: {failure.Message}"),
         };
     }

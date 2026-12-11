@@ -17,11 +17,17 @@ public static class CredentialAttribution
         UnauthorizedCaller => null,
     };
 
-    public static async ValueTask<string?> ResolveAsync(RequestAuth auth, HttpContext context, CancellationToken cancellationToken)
+    public static ValueTask<string?> ResolveAsync(RequestAuth auth, HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(auth);
-        return Of(await auth.ResolveCallerAsync(context, cancellationToken));
+        var callerTask = auth.ResolveCallerAsync(context, cancellationToken);
+        return callerTask.IsCompletedSuccessfully
+            ? ValueTask.FromResult(Of(callerTask.Result))
+            : FinishResolveAsync(callerTask);
     }
+
+    private static async ValueTask<string?> FinishResolveAsync(ValueTask<CallerIdentity> pending) =>
+        Of(await pending);
 }
 
 public sealed record CredentialAuthor(string Actor, string User, string? GrantId)

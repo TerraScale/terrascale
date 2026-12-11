@@ -142,6 +142,33 @@ public static class RealtimeCursorParser
     }
 }
 
+internal enum RealtimeTopicScope : byte
+{
+    Collection = 1,
+    Database = 2,
+    Project = 3,
+    System = 4,
+}
+
+internal readonly struct RealtimeTopicKey(RealtimeTopicScope scope, string primary, string secondary) : IEquatable<RealtimeTopicKey>
+{
+    public RealtimeTopicScope Scope { get; } = scope;
+
+    public string Primary { get; } = primary;
+
+    public string Secondary { get; } = secondary;
+
+    public bool Equals(RealtimeTopicKey other) =>
+        Scope == other.Scope
+        && string.Equals(Primary, other.Primary, StringComparison.Ordinal)
+        && string.Equals(Secondary, other.Secondary, StringComparison.Ordinal);
+
+    public override bool Equals(object? obj) => obj is RealtimeTopicKey other && Equals(other);
+
+    public override int GetHashCode() =>
+        HashCode.Combine((int)Scope, StringComparer.Ordinal.GetHashCode(Primary), StringComparer.Ordinal.GetHashCode(Secondary));
+}
+
 public sealed class RealtimeSubscription : IDisposable
 {
     private readonly Channel<RealtimeChangePayload> _channel;
@@ -153,9 +180,10 @@ public sealed class RealtimeSubscription : IDisposable
     private int _disposed;
     private RealtimeTermination? _termination;
 
-    internal RealtimeSubscription(string topic, int capacity, RealtimeSubscriberIdentity identity, Action<RealtimeSubscription> release)
+    internal RealtimeSubscription(string topic, RealtimeTopicKey topicKey, int capacity, RealtimeSubscriberIdentity identity, Action<RealtimeSubscription> release)
     {
         Topic = topic;
+        TopicKey = topicKey;
         Identity = identity;
         _release = release;
         _channel = Channel.CreateBounded<RealtimeChangePayload>(
@@ -169,6 +197,8 @@ public sealed class RealtimeSubscription : IDisposable
     }
 
     public string Topic { get; }
+
+    internal RealtimeTopicKey TopicKey { get; }
 
     public RealtimeSubscriberIdentity Identity { get; }
 

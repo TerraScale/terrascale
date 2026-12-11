@@ -54,8 +54,9 @@ public sealed partial class BackupService
             return new BackupCorrupt($"Backup '{info.Id}' has no recorded checksum.");
         }
 
-        Directory.CreateDirectory(_config.WorkDirectory);
-        var rawPath = Path.Combine(_config.WorkDirectory, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore.sqlite");
+        var targetDir = Path.GetDirectoryName(_engine.ResolveDatabasePath(info.DatabaseKey)) ?? _config.WorkDirectory;
+        Directory.CreateDirectory(targetDir);
+        var rawPath = Path.Combine(targetDir, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore.sqlite");
         try
         {
             var rawLimit = info.RawBytes > 0 ? info.RawBytes : _config.MaxBytes;
@@ -67,6 +68,7 @@ public sealed partial class BackupService
                 info.CompressedSha256,
                 rawLimit,
                 info.CompressedBytes,
+                durable: false,
                 cancellationToken);
             return downloaded switch
             {

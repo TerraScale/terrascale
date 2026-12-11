@@ -103,7 +103,12 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             return;
         }
 
-        var counter = _billable.GetOrAdd(new BillableKey(key.ProjectId, PeriodOf(key.MinuteEpoch)), static _ => new BillableCounter());
+        var billableKey = new BillableKey(key.ProjectId, PeriodOf(key.MinuteEpoch));
+        if (!_billable.TryGetValue(billableKey, out var counter))
+        {
+            counter = _billable.GetOrAdd(billableKey, static _ => new BillableCounter());
+        }
+
         Interlocked.Add(ref counter.Value, requests);
     }
 
@@ -297,66 +302,161 @@ public readonly record struct BillableDelta(string ProjectId, string Period, lon
 
 public sealed class MetricAccumulator
 {
-    private readonly Lock _gate = new();
-    private MetricTotals _totals = new();
+    private long _requests;
+    private long _status2xx;
+    private long _status4xx;
+    private long _status5xx;
+    private long _bytesIn;
+    private long _bytesOut;
+    private long _latencySumUs;
+    private long _maxLatencyUs;
+    private readonly long[] _histogram = new long[MetricTotals.HistogramBuckets];
 
     public void Add(int statusCode, long latencyUs, long bytesIn, long bytesOut, bool timed = true)
     {
-        lock (_gate)
+        Interlocked.Increment(ref _requests);
+        if (statusCode is >= 200 and < 300)
         {
-            var totals = _totals;
-            totals.Requests++;
-            if (statusCode is >= 200 and < 300)
+            Interlocked.Increment(ref _status2xx);
+        }
+        else if (statusCode is >= 400 and < 500)
+        {
+            Interlocked.Increment(ref _status4xx);
+        }
+        else if (statusCode >= 500)
+        {
+            Interlocked.Increment(ref _status5xx);
+        }
+
+        if (bytesIn > 0)
+        {
+            Interlocked.Add(ref _bytesIn, bytesIn);
+        }
+
+        if (bytesOut > 0)
+        {
+            Interlocked.Add(ref _bytesOut, bytesOut);
+        }
+
+        if (timed)
+        {
+            if (latencyUs > 0)
             {
-                totals.Status2xx++;
-            }
-            else if (statusCode is >= 400 and < 500)
-            {
-                totals.Status4xx++;
-            }
-            else if (statusCode >= 500)
-            {
-                totals.Status5xx++;
+                Interlocked.Add(ref _latencySumUs, latencyUs);
+                UpdateMaxLatency(latencyUs);
             }
 
-            totals.BytesIn += Math.Max(0, bytesIn);
-            totals.BytesOut += Math.Max(0, bytesOut);
-            if (timed)
-            {
-                totals.LatencySumUs += latencyUs;
-                totals.MaxLatencyUs = Math.Max(totals.MaxLatencyUs, latencyUs);
-                totals.Histogram[LatencyHistogram.IndexFor(latencyUs)]++;
-            }
+            Interlocked.Increment(ref _histogram[LatencyHistogram.IndexFor(latencyUs)]);
         }
     }
 
     public void Merge(MetricTotals totals)
     {
         ArgumentNullException.ThrowIfNull(totals);
-        lock (_gate)
+        if (totals.Requests != 0)
         {
-            _totals.Add(totals);
+            Interlocked.Add(ref _requests, totals.Requests);
+        }
+
+        if (totals.Status2xx != 0)
+        {
+            Interlocked.Add(ref _status2xx, totals.Status2xx);
+        }
+
+        if (totals.Status4xx != 0)
+        {
+            Interlocked.Add(ref _status4xx, totals.Status4xx);
+        }
+
+        if (totals.Status5xx != 0)
+        {
+            Interlocked.Add(ref _status5xx, totals.Status5xx);
+        }
+
+        if (totals.BytesIn != 0)
+        {
+            Interlocked.Add(ref _bytesIn, totals.BytesIn);
+        }
+
+        if (totals.BytesOut != 0)
+        {
+            Interlocked.Add(ref _bytesOut, totals.BytesOut);
+        }
+
+        if (totals.LatencySumUs != 0)
+        {
+            Interlocked.Add(ref _latencySumUs, totals.LatencySumUs);
+        }
+
+        if (totals.MaxLatencyUs > 0)
+        {
+            UpdateMaxLatency(totals.MaxLatencyUs);
+        }
+
+        for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
+        {
+            var count = totals.Histogram[i];
+            if (count != 0)
+            {
+                Interlocked.Add(ref _histogram[i], count);
+            }
         }
     }
 
     public MetricTotals Drain()
     {
-        lock (_gate)
+        var totals = new MetricTotals
         {
-            var drained = _totals;
-            _totals = new MetricTotals();
-            return drained;
+            Requests = Interlocked.Exchange(ref _requests, 0),
+            Status2xx = Interlocked.Exchange(ref _status2xx, 0),
+            Status4xx = Interlocked.Exchange(ref _status4xx, 0),
+            Status5xx = Interlocked.Exchange(ref _status5xx, 0),
+            BytesIn = Interlocked.Exchange(ref _bytesIn, 0),
+            BytesOut = Interlocked.Exchange(ref _bytesOut, 0),
+            LatencySumUs = Interlocked.Exchange(ref _latencySumUs, 0),
+            MaxLatencyUs = Interlocked.Exchange(ref _maxLatencyUs, 0),
+        };
+        for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
+        {
+            totals.Histogram[i] = Interlocked.Exchange(ref _histogram[i], 0);
         }
+
+        return totals;
     }
 
     public MetricTotals Peek()
     {
-        var copy = new MetricTotals();
-        lock (_gate)
+        var copy = new MetricTotals
         {
-            copy.Add(_totals);
+            Requests = Volatile.Read(ref _requests),
+            Status2xx = Volatile.Read(ref _status2xx),
+            Status4xx = Volatile.Read(ref _status4xx),
+            Status5xx = Volatile.Read(ref _status5xx),
+            BytesIn = Volatile.Read(ref _bytesIn),
+            BytesOut = Volatile.Read(ref _bytesOut),
+            LatencySumUs = Volatile.Read(ref _latencySumUs),
+            MaxLatencyUs = Volatile.Read(ref _maxLatencyUs),
+        };
+        for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
+        {
+            copy.Histogram[i] = Volatile.Read(ref _histogram[i]);
         }
 
         return copy;
+    }
+
+    private void UpdateMaxLatency(long latencyUs)
+    {
+        var current = Volatile.Read(ref _maxLatencyUs);
+        while (latencyUs > current)
+        {
+            var previous = Interlocked.CompareExchange(ref _maxLatencyUs, latencyUs, current);
+            if (previous == current)
+            {
+                return;
+            }
+
+            current = previous;
+        }
     }
 }

@@ -1,6 +1,6 @@
 using System.Buffers;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -9,7 +9,11 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    private const int AggregateBatchFlushBytes = 65536;
+
     private readonly record struct AggregateColumn(string Output, string Sql, bool IsBool);
+
+    private readonly record struct PendingAggregateCell(int RowIndex, string Output);
 
     private async ValueTask<AggregateDocumentsOutcome> LoadAndAggregateAsync(
         string databaseKey,
@@ -22,11 +26,19 @@ public sealed partial class DocumentEngine
         return loaded switch
         {
             StorageFailure f => f,
-            CompiledSchemaCatalog catalog => await ExecuteAggregateAsync(scope, collectionName, request, catalog.Schemas, cancellationToken).ConfigureAwait(false),
+            CompiledSchemaCatalog catalog => ExecuteAggregate(scope, collectionName, request, catalog.Schemas, cancellationToken),
         };
     }
 
-    private static async ValueTask<AggregateDocumentsOutcome> ExecuteAggregateAsync(
+    private static ValueTask<AggregateDocumentsOutcome> ExecuteAggregateAsync(
+        ReadScope scope,
+        string collectionName,
+        AggregateRequest request,
+        Dictionary<string, CollectionDefinition> schemas,
+        CancellationToken cancellationToken) =>
+        ValueTask.FromResult(ExecuteAggregate(scope, collectionName, request, schemas, cancellationToken));
+
+    private static AggregateDocumentsOutcome ExecuteAggregate(
         ReadScope scope,
         string collectionName,
         AggregateRequest request,
@@ -91,7 +103,7 @@ public sealed partial class DocumentEngine
         return whereOutcome switch
         {
             QueryCompileError err => new EngineValidationFailure(err.Message),
-            CompiledWhere compiled => await RunAggregateSqlAsync(scope, schema, compiled, columns, groupParts, cancellationToken).ConfigureAwait(false),
+            CompiledWhere compiled => RunAggregateSql(scope, schema, compiled, columns, groupParts, cancellationToken),
         };
     }
 
@@ -146,7 +158,7 @@ public sealed partial class DocumentEngine
         return null;
     }
 
-    private static async ValueTask<AggregateDocumentsOutcome> RunAggregateSqlAsync(
+    private static AggregateDocumentsOutcome RunAggregateSql(
         ReadScope scope,
         CollectionDefinition schema,
         CompiledWhere compiled,
@@ -154,120 +166,155 @@ public sealed partial class DocumentEngine
         List<string> groupParts,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var groupSql = groupParts.Count > 0 ? $" GROUP BY {string.Join(", ", groupParts)}" : string.Empty;
         var orderSql = groupParts.Count > 0 ? $" ORDER BY {string.Join(", ", groupParts)}" : string.Empty;
         var selectSql = string.Join(", ", columns.Select(static c => c.Sql));
         var sql = $"SELECT {selectSql} FROM {table} t0 WHERE {compiled.Sql}{groupSql}{orderSql} LIMIT {QueryLimits.MaxAggregateRows + 1};";
 
-        var rowsOutcome = await SqliteAdapter.QueryAsync<IReadOnlyDictionary<string, JsonElement>>(
-            scope.Conn,
-            scope.Tx,
-            sql,
-            compiled.Parameters,
-            reader => ReadAggregateRow(columns, reader),
-            cancellationToken).ConfigureAwait(false);
-
-        return rowsOutcome switch
+        var db = SqliteRaw.GetHandle(scope.Conn);
+        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
         {
-            IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows when rows.Count > QueryLimits.MaxAggregateRows =>
-                new EngineValidationFailure($"Aggregate produces more than {QueryLimits.MaxAggregateRows} rows; narrow the filter or group by fewer fields."),
-            IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows => new AggregateResponse(rows),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
+            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+        }
 
-    private static Dictionary<string, JsonElement> ReadAggregateRow(
-        List<AggregateColumn> columns,
-        SqliteDataReader reader)
-    {
         var count = columns.Count;
-        var row = new Dictionary<string, JsonElement>(count, StringComparer.Ordinal);
+        var rows = new List<Dictionary<string, JsonElement>>();
+        var pending = new List<PendingAggregateCell>();
         ArrayBufferWriter<byte>? buffer = null;
         Utf8JsonWriter? writer = null;
-        int[]? pendingCols = null;
-        var pendingCount = 0;
-
+        var healthy = false;
         try
         {
-            for (var i = 0; i < count; i++)
+            var stmt = lease.Stmt!;
+            SqliteRaw.BindNamedParameters(stmt, compiled.Parameters);
+            int rc;
+            while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
             {
-                if (reader.IsDBNull(i))
+                if (rows.Count >= QueryLimits.MaxAggregateRows)
                 {
-                    row[columns[i].Output] = EngineJson.NullElement;
-                    continue;
+                    healthy = true;
+                    return new EngineValidationFailure($"Aggregate produces more than {QueryLimits.MaxAggregateRows} rows; narrow the filter or group by fewer fields.");
                 }
 
-                var val = reader.GetValue(i);
-                if (columns[i].IsBool && val is long flag)
+                var rowIndex = rows.Count;
+                var row = new Dictionary<string, JsonElement>(count, StringComparer.Ordinal);
+                for (var i = 0; i < count; i++)
                 {
-                    row[columns[i].Output] = flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement;
-                    continue;
+                    var col = columns[i];
+                    var colType = raw.sqlite3_column_type(stmt, i);
+                    if (colType == raw.SQLITE_NULL)
+                    {
+                        row[col.Output] = EngineJson.NullElement;
+                        continue;
+                    }
+
+                    if (colType == raw.SQLITE_INTEGER)
+                    {
+                        var intVal = raw.sqlite3_column_int64(stmt, i);
+                        if (col.IsBool)
+                        {
+                            row[col.Output] = intVal != 0 ? EngineJson.TrueElement : EngineJson.FalseElement;
+                            continue;
+                        }
+
+                        if (writer is null)
+                        {
+                            buffer = EngineJson.AcquireBuffer();
+                            writer = new Utf8JsonWriter(buffer, EngineJson.FastWriterOptions);
+                            writer.WriteStartArray();
+                        }
+
+                        pending.Add(new PendingAggregateCell(rowIndex, col.Output));
+                        writer.WriteNumberValue(intVal);
+                        continue;
+                    }
+
+                    if (writer is null)
+                    {
+                        buffer = EngineJson.AcquireBuffer();
+                        writer = new Utf8JsonWriter(buffer, EngineJson.FastWriterOptions);
+                        writer.WriteStartArray();
+                    }
+
+                    pending.Add(new PendingAggregateCell(rowIndex, col.Output));
+                    if (colType == raw.SQLITE_FLOAT)
+                    {
+                        writer.WriteNumberValue(raw.sqlite3_column_double(stmt, i));
+                    }
+                    else if (colType == raw.SQLITE_TEXT)
+                    {
+                        writer.WriteStringValue(raw.sqlite3_column_blob(stmt, i));
+                    }
+                    else
+                    {
+                        writer.WriteStringValue(raw.sqlite3_column_text(stmt, i).utf8_to_string());
+                    }
                 }
 
-                if (val is bool b)
-                {
-                    row[columns[i].Output] = b ? EngineJson.TrueElement : EngineJson.FalseElement;
-                    continue;
-                }
+                rows.Add(row);
 
-                if (writer is null)
+                if (writer is not null && buffer is not null && buffer.WrittenCount >= AggregateBatchFlushBytes)
                 {
-                    buffer = EngineJson.AcquireBuffer();
-                    writer = new Utf8JsonWriter(buffer);
-                    writer.WriteStartArray();
-                    pendingCols = ArrayPool<int>.Shared.Rent(count - i);
-                }
-
-                pendingCols![pendingCount++] = i;
-                switch (val)
-                {
-                    case long l:
-                        writer.WriteNumberValue(l);
-                        break;
-                    case double d:
-                        writer.WriteNumberValue(d);
-                        break;
-                    case string s:
-                        writer.WriteStringValue(s);
-                        break;
-                    case int iv:
-                        writer.WriteNumberValue(iv);
-                        break;
-                    default:
-                        writer.WriteStringValue(val.ToString() ?? string.Empty);
-                        break;
+                    FlushPendingAggregateCells(writer, buffer, rows, pending, reopen: true);
                 }
             }
 
-            if (writer is not null && buffer is not null && pendingCols is not null)
+            if (rc != raw.SQLITE_DONE)
             {
-                writer.WriteEndArray();
-                writer.Dispose();
-                writer = null;
-
-                using var doc = JsonDocument.Parse(buffer.WrittenMemory);
-                var idx = 0;
-                foreach (var element in doc.RootElement.EnumerateArray())
+                if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested)
                 {
-                    row[columns[pendingCols[idx++]].Output] = element.Clone();
+                    cancellationToken.ThrowIfCancellationRequested();
                 }
+
+                var mapped = SqliteRaw.MapError(db, rc);
+                return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
             }
+
+            if (writer is not null && buffer is not null && pending.Count > 0)
+            {
+                FlushPendingAggregateCells(writer, buffer, rows, pending, reopen: false);
+            }
+
+            healthy = true;
+            return new AggregateResponse(rows);
         }
         finally
         {
             writer?.Dispose();
-            if (pendingCols is not null)
-            {
-                ArrayPool<int>.Shared.Return(pendingCols);
-            }
             if (buffer is not null)
             {
                 EngineJson.ReleaseBuffer(buffer);
             }
+            lease.Return(healthy);
+        }
+    }
+
+    private static void FlushPendingAggregateCells(
+        Utf8JsonWriter writer,
+        ArrayBufferWriter<byte> buffer,
+        List<Dictionary<string, JsonElement>> rowMaps,
+        List<PendingAggregateCell> pending,
+        bool reopen)
+    {
+        writer.WriteEndArray();
+        writer.Flush();
+
+        var root = EngineJson.ParseStandalone(buffer.WrittenSpan);
+        var idx = 0;
+        foreach (var element in root.EnumerateArray())
+        {
+            var cell = pending[idx++];
+            rowMaps[cell.RowIndex][cell.Output] = EngineJson.NormalizeDetached(element);
         }
 
-        return row;
+        pending.Clear();
+        buffer.ResetWrittenCount();
+        if (reopen)
+        {
+            writer.Reset(buffer);
+            writer.WriteStartArray();
+        }
     }
 }

@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
 
 namespace TerraScale.Storage;
 
@@ -15,6 +17,8 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
 
     private const int SmallStreamThresholdBytes = 262_144;
 
+    private const int MaxKnownDirectories = 8_192;
+
     private static readonly Dictionary<string, string> EmptyMetadata = new(StringComparer.Ordinal);
 
     private readonly string _bucketRoot;
@@ -23,6 +27,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
     private readonly string _multipartRoot;
     private readonly StorageConfig _config;
     private readonly TimeProvider _timeProvider;
+    private readonly ConcurrentDictionary<string, byte> _knownDirectories = new(StringComparer.Ordinal);
 
     public LocalDiskBackend(StorageConfig config, TimeProvider timeProvider)
     {
@@ -51,7 +56,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         ObjectPutOptions options,
         CancellationToken cancellationToken)
     {
-        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason))
+        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason, skipSidecar: options.SkipSidecar))
         {
             return StorageError.InvalidKey(reason);
         }
@@ -136,18 +141,12 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         var rented = ArrayPool<byte>.Shared.Rent(StorageStreams.BufferBytes);
         try
         {
-            DurableFiles.CreateDirectory(_stagingRoot);
+            EnsureDirectoryExists(_stagingRoot);
             long size = 0;
             uint crc32C = 0;
             string sha;
-            var prealloc = options.ContentLength is > 0 ? options.ContentLength.Value : 0L;
-            using (var handle = File.OpenHandle(
-                stagingPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                FileOptions.SequentialScan,
-                preallocationSize: prealloc))
+            var prealloc = options.ContentLength is > SmallStreamThresholdBytes ? options.ContentLength.Value : 0L;
+            using (var handle = OpenStagingWriteHandle(stagingPath, FileOptions.SequentialScan, prealloc))
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
                 if (!prefix.IsEmpty)
@@ -202,7 +201,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
             uint? finalCrc = options.ComputeCrc32C ? crc32C : null;
             if (options.SkipSidecar)
             {
-                DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
+                EnsureDirectoryExists(Path.GetDirectoryName(path) ?? _bucketRoot);
                 CommitDurable(stagingPath, path);
                 stagingMoved = true;
                 return new ObjectPutResult(key, size, QuoteETag(sha), sha, finalCrc);
@@ -217,8 +216,8 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
                 _timeProvider.GetUtcNow(),
                 options.Metadata is null ? [] : new Dictionary<string, string>(options.Metadata, StringComparer.Ordinal));
             await WriteSidecarAsync(metaStagingPath!, sidecar, cancellationToken).ConfigureAwait(false);
-            DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
-            DurableFiles.CreateDirectory(Path.GetDirectoryName(metaPath) ?? _metaRoot);
+            EnsureDirectoryExists(Path.GetDirectoryName(path) ?? _bucketRoot);
+            EnsureDirectoryExists(Path.GetDirectoryName(metaPath) ?? _metaRoot);
             StorageStreams.DeleteQuietly(metaPath);
             StorageStreams.DeleteQuietly(path + LegacySidecarSuffix);
             CommitDurable(stagingPath, path);
@@ -284,7 +283,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason))
+        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason, skipSidecar: options.SkipSidecar))
         {
             return StorageError.InvalidKey(reason);
         }
@@ -304,7 +303,9 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         ObjectGetOptions options,
         CancellationToken cancellationToken)
     {
-        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason))
+        var hasPreconditions = !string.IsNullOrEmpty(options.IfMatch) || !string.IsNullOrEmpty(options.IfNoneMatch);
+        var skipSidecar = options.SkipSidecar && !hasPreconditions;
+        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason, skipSidecar: skipSidecar))
         {
             return StorageError.InvalidKey(reason);
         }
@@ -326,10 +327,9 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
                 StorageStreams.BufferBytes,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             var totalLength = fileStream.Length;
-            var hasPreconditions = !string.IsNullOrEmpty(options.IfMatch) || !string.IsNullOrEmpty(options.IfNoneMatch);
             LocalSidecar? sidecar = null;
             string etag;
-            if (options.SkipSidecar && !hasPreconditions)
+            if (skipSidecar)
             {
                 etag = string.Empty;
             }
@@ -400,9 +400,10 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         string key,
         string objectKey,
         long maxBytes,
+        bool skipSidecar,
         CancellationToken cancellationToken)
     {
-        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason))
+        if (!TryResolve(objectKey, out var path, out var metaPath, out var reason, skipSidecar: skipSidecar))
         {
             return StorageError.InvalidKey(reason);
         }
@@ -419,6 +420,11 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
 
                 bytes = new byte[input.Length];
                 await input.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (skipSidecar)
+            {
+                return new ObjectBytes(key, bytes, StorageStreams.DefaultContentType, string.Empty);
             }
 
             var sidecar = await ReadSidecarWithLegacyFallbackAsync(metaPath, path, cancellationToken).ConfigureAwait(false);
@@ -539,7 +545,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         }
     }
 
-    internal bool TryResolve(string objectKey, out string fullPath, out string metaPath, out string reason)
+    internal bool TryResolve(string objectKey, out string fullPath, out string metaPath, out string reason, bool skipSidecar = false)
     {
         fullPath = string.Empty;
         metaPath = string.Empty;
@@ -556,17 +562,26 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         }
 
         var candidate = Path.GetFullPath(Path.Combine(_bucketRoot, objectKey));
-        var candidateMeta = Path.GetFullPath(Path.Combine(_metaRoot, objectKey + ".meta"));
-        if (!candidate.StartsWith(_bucketRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal)
-            || !candidateMeta.StartsWith(_metaRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        if (!candidate.StartsWith(_bucketRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
         {
             reason = $"Object key escapes bucket '{_config.Bucket}'.";
             return false;
         }
 
+        if (!skipSidecar)
+        {
+            var candidateMeta = Path.GetFullPath(Path.Combine(_metaRoot, objectKey + ".meta"));
+            if (!candidateMeta.StartsWith(_metaRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            {
+                reason = $"Object key escapes bucket '{_config.Bucket}'.";
+                return false;
+            }
+
+            metaPath = candidateMeta;
+        }
+
         reason = string.Empty;
         fullPath = candidate;
-        metaPath = candidateMeta;
         return true;
     }
 
@@ -605,7 +620,60 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         }
     }
 
-    private static void CommitDurable(string stagingPath, string destinationPath)
+    private void EnsureDirectoryExists(string directory)
+    {
+        if (_knownDirectories.ContainsKey(directory))
+        {
+            return;
+        }
+
+        DurableFiles.CreateDirectory(directory);
+        RememberDirectory(directory);
+    }
+
+    private void RecreateDirectory(string directory)
+    {
+        _knownDirectories.TryRemove(directory, out _);
+        DurableFiles.CreateDirectory(directory);
+        RememberDirectory(directory);
+    }
+
+    private void RememberDirectory(string directory)
+    {
+        if (_knownDirectories.Count >= MaxKnownDirectories)
+        {
+            _knownDirectories.Clear();
+        }
+
+        _knownDirectories.TryAdd(directory, 0);
+    }
+
+    private SafeFileHandle OpenStagingWriteHandle(string stagingPath, FileOptions options, long preallocationSize)
+    {
+        try
+        {
+            return File.OpenHandle(
+                stagingPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                options,
+                preallocationSize: preallocationSize);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            RecreateDirectory(_stagingRoot);
+            return File.OpenHandle(
+                stagingPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                options,
+                preallocationSize: preallocationSize);
+        }
+    }
+
+    private void CommitDurable(string stagingPath, string destinationPath)
     {
         try
         {
@@ -613,7 +681,7 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
         }
         catch (DirectoryNotFoundException)
         {
-            DurableFiles.CreateDirectory(Path.GetDirectoryName(destinationPath) ?? ".");
+            RecreateDirectory(Path.GetDirectoryName(destinationPath) ?? ".");
             DurableFiles.Commit(stagingPath, destinationPath);
         }
     }

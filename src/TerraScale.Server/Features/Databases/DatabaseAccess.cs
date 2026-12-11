@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -13,23 +15,95 @@ public readonly union DatabaseReadAccessOutcome(AuthorizedDocumentRead, AccessDe
 public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, EdgeReadToken edgeReadToken)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
+    private const int MaxCachedReadTokens = 16_384;
 
-    public async ValueTask<DatabaseAccessOutcome> AuthorizeAsync(HttpContext context, CancellationToken cancellationToken)
+    private static readonly object ResolvedDatabaseItem = new();
+
+    private readonly record struct CachedReadToken(string Token, DateTimeOffset RefreshAt);
+
+    private readonly ConcurrentDictionary<(string ProjectId, string CallerId), CachedReadToken> _readTokens =
+        new(OrdinalPairComparer.Instance);
+    private int _readTokenCount;
+
+    internal static void StashResolvedDatabase(HttpContext context, DatabaseInfo database) =>
+        context.Items[ResolvedDatabaseItem] = database;
+
+    internal static bool TryGetStashedDatabase(
+        HttpContext context,
+        string projectId,
+        string databaseName,
+        [NotNullWhen(true)] out DatabaseInfo? database)
+    {
+        if (context.Items.TryGetValue(ResolvedDatabaseItem, out var value)
+            && value is DatabaseInfo found
+            && string.Equals(found.ProjectId, projectId, StringComparison.Ordinal)
+            && string.Equals(found.Name, databaseName, StringComparison.Ordinal))
+        {
+            database = found;
+            return true;
+        }
+
+        database = null;
+        return false;
+    }
+
+    public ValueTask<DatabaseAccessOutcome> AuthorizeAsync(HttpContext context, CancellationToken cancellationToken)
     {
         var projectId = RouteValue(context, "projectId");
         var databaseName = RouteValue(context, "database");
-        var projectAccess = await auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
-        DatabaseAccessOutcome access = projectAccess switch
+        var projectTask = auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
+        if (!projectTask.IsCompletedSuccessfully)
         {
-            AccessDenied denied => denied,
-            AuthorizedProjectAccess ok => await ResolveDatabaseAsync(context, ok.Project, databaseName, cancellationToken),
+            return AuthorizeSlowAsync(context, projectTask, databaseName, cancellationToken);
+        }
+
+        return CompleteAuthorizeAfterProjectAsync(context, projectTask.Result, databaseName, cancellationToken);
+    }
+
+    private async ValueTask<DatabaseAccessOutcome> AuthorizeSlowAsync(
+        HttpContext context,
+        ValueTask<ProjectAccessOutcome> pendingProject,
+        string databaseName,
+        CancellationToken cancellationToken) =>
+        await CompleteAuthorizeAfterProjectAsync(context, await pendingProject, databaseName, cancellationToken);
+
+    private ValueTask<DatabaseAccessOutcome> CompleteAuthorizeAfterProjectAsync(
+        HttpContext context,
+        ProjectAccessOutcome projectAccess,
+        string databaseName,
+        CancellationToken cancellationToken) =>
+        projectAccess switch
+        {
+            AccessDenied denied => ValueTask.FromResult<DatabaseAccessOutcome>(denied),
+            AuthorizedProjectAccess ok => ResolveAndFinalizeDatabaseAsync(context, ok.Project, databaseName, cancellationToken),
         };
-        return access switch
+
+    private ValueTask<DatabaseAccessOutcome> ResolveAndFinalizeDatabaseAsync(
+        HttpContext context,
+        ProjectInfo project,
+        string databaseName,
+        CancellationToken cancellationToken)
+    {
+        var resolvedTask = ResolveDatabaseAsync(context, project, databaseName, cancellationToken);
+        if (resolvedTask.IsCompletedSuccessfully)
+        {
+            return ValueTask.FromResult(FinalizeDatabaseAccess(context, resolvedTask.Result));
+        }
+
+        return FinalizeDatabaseAccessSlowAsync(context, resolvedTask);
+    }
+
+    private static async ValueTask<DatabaseAccessOutcome> FinalizeDatabaseAccessSlowAsync(
+        HttpContext context,
+        ValueTask<DatabaseAccessOutcome> pendingAccess) =>
+        FinalizeDatabaseAccess(context, await pendingAccess);
+
+    private static DatabaseAccessOutcome FinalizeDatabaseAccess(HttpContext context, DatabaseAccessOutcome access) =>
+        access switch
         {
             AuthorizedDatabase granted => Stamp(context, granted),
             AccessDenied denied => denied,
         };
-    }
 
     public async ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadAsync(HttpContext context, CancellationToken cancellationToken)
     {
@@ -53,8 +127,7 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
             };
         }
 
-        if (RequestAuth.ExtractBearerToken(context) is { } bearer
-            && bearer.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal))
+        if (RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
         {
             var expectedProjectId = string.IsNullOrEmpty(projectId) ? null : projectId;
             return edgeReadToken.VerifyToken(bearer, expectedProjectId, EdgeReadToken.ReadScope) switch
@@ -78,29 +151,90 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
         };
     }
 
-    private async ValueTask<DatabaseReadAccessOutcome> CompleteCredentialReadAsync(
+    private ValueTask<DatabaseReadAccessOutcome> CompleteCredentialReadAsync(
         HttpContext context,
         AuthorizedDatabase db,
         CancellationToken cancellationToken)
     {
         ReadCacheHeaders.ApplyNoStore(context.Response);
-        if (edgeReadToken.IsConfigured && !PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        if (!edgeReadToken.IsConfigured || PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
         {
-            var callerId = await CredentialAttribution.ResolveAsync(auth, context, cancellationToken);
-            if (callerId is { Length: > 0 })
-            {
-                switch (edgeReadToken.Issue(db.Project.Id, callerId))
-                {
-                    case IssuedEdgeReadToken issued:
-                        context.Response.Headers[ReadCacheHeaders.ReadTokenHeader] = issued.Token;
-                        break;
-                    case EdgeReadTokenDisabled:
-                        break;
-                }
-            }
+            return ValueTask.FromResult<DatabaseReadAccessOutcome>(new AuthorizedDocumentRead(db.Project, db.Database, db.EngineKey, EdgeCacheable: false));
         }
 
+        var callerIdTask = CredentialAttribution.ResolveAsync(auth, context, cancellationToken);
+        if (callerIdTask.IsCompletedSuccessfully)
+        {
+            AttachCachedReadToken(context, db.Project.Id, callerIdTask.Result);
+            return ValueTask.FromResult<DatabaseReadAccessOutcome>(new AuthorizedDocumentRead(db.Project, db.Database, db.EngineKey, EdgeCacheable: false));
+        }
+
+        return CompleteCredentialReadSlowAsync(context, db, callerIdTask);
+    }
+
+    private async ValueTask<DatabaseReadAccessOutcome> CompleteCredentialReadSlowAsync(
+        HttpContext context,
+        AuthorizedDatabase db,
+        ValueTask<string?> pendingCallerId)
+    {
+        AttachCachedReadToken(context, db.Project.Id, await pendingCallerId);
         return new AuthorizedDocumentRead(db.Project, db.Database, db.EngineKey, EdgeCacheable: false);
+    }
+
+    private void AttachCachedReadToken(HttpContext context, string projectId, string? callerId)
+    {
+        if (callerId is not { Length: > 0 })
+        {
+            return;
+        }
+
+        if (GetOrIssueReadToken(projectId, callerId) is { } token)
+        {
+            context.Response.Headers[ReadCacheHeaders.ReadTokenHeader] = token;
+        }
+    }
+
+    private string? GetOrIssueReadToken(string projectId, string callerId)
+    {
+        var now = edgeReadToken.TimeProvider.GetUtcNow();
+        var key = (projectId, callerId);
+        if (_readTokens.TryGetValue(key, out var cached) && cached.RefreshAt > now)
+        {
+            return cached.Token;
+        }
+
+        return edgeReadToken.Issue(projectId, callerId) switch
+        {
+            IssuedEdgeReadToken issued => CacheIssuedReadToken(key, now, issued),
+            EdgeReadTokenDisabled => null,
+        };
+    }
+
+    private string CacheIssuedReadToken((string ProjectId, string CallerId) key, DateTimeOffset now, IssuedEdgeReadToken issued)
+    {
+        var refreshAt = now + TimeSpan.FromTicks(Math.Max(0L, (issued.ExpiresAt - now).Ticks / 2));
+        StoreReadToken(key, new CachedReadToken(issued.Token, refreshAt));
+        return issued.Token;
+    }
+
+    private void StoreReadToken((string ProjectId, string CallerId) key, CachedReadToken entry)
+    {
+        if (_readTokens.TryAdd(key, entry))
+        {
+            if (Interlocked.Increment(ref _readTokenCount) > MaxCachedReadTokens)
+            {
+                _readTokens.Clear();
+                Volatile.Write(ref _readTokenCount, 0);
+                if (_readTokens.TryAdd(key, entry))
+                {
+                    Interlocked.Increment(ref _readTokenCount);
+                }
+            }
+
+            return;
+        }
+
+        _readTokens[key] = entry;
     }
 
     private async ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseAsync(
@@ -127,7 +261,21 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
         };
     }
 
-    private async ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseForProjectAsync(
+    private ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseForProjectAsync(
+        HttpContext context,
+        ProjectInfo project,
+        string databaseName,
+        CancellationToken cancellationToken)
+    {
+        if (TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
+        {
+            return ValueTask.FromResult<DatabaseReadAccessOutcome>(StampEdgeRead(context, project, stashed));
+        }
+
+        return ResolveEdgeReadDatabaseForProjectSlowAsync(context, project, databaseName, cancellationToken);
+    }
+
+    private async ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseForProjectSlowAsync(
         HttpContext context,
         ProjectInfo project,
         string databaseName,
@@ -178,7 +326,23 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
     public static string RouteValue(HttpContext context, string key) =>
         context.Request.RouteValues.TryGetValue(key, out var val) && val?.ToString() is { } text ? text : string.Empty;
 
-    private async ValueTask<DatabaseAccessOutcome> ResolveDatabaseAsync(
+    private ValueTask<DatabaseAccessOutcome> ResolveDatabaseAsync(
+        HttpContext context,
+        ProjectInfo project,
+        string databaseName,
+        CancellationToken cancellationToken)
+    {
+        if (!PlatformIdentity.IsSystemDatabase(project.Id, databaseName)
+            && TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
+        {
+            return ValueTask.FromResult<DatabaseAccessOutcome>(
+                new AuthorizedDatabase(project, stashed, SystemStore.ResolveEngineKey(project.Id, stashed.Name)));
+        }
+
+        return ResolveDatabaseSlowAsync(context, project, databaseName, cancellationToken);
+    }
+
+    private async ValueTask<DatabaseAccessOutcome> ResolveDatabaseSlowAsync(
         HttpContext context,
         ProjectInfo project,
         string databaseName,

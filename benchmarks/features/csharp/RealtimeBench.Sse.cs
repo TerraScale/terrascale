@@ -55,8 +55,12 @@ public sealed partial class RealtimeBench
         await using var sub = Ok.Sub(await _articles.SubscribeAsync(new SubscribeOptions(), cts.Token), "subscribe sse");
         var reader = Task.Run(async () =>
         {
-            await foreach (var change in sub.ReadAllAsync(cts.Token))
+            await foreach (var item in sub.ReadAllAsync(cts.Token))
             {
+                if (item is not CollectionChangeEvent<Article> change)
+                {
+                    continue;
+                }
                 if (change.DocumentId == probeId)
                 {
                     Volatile.Write(ref streamReady, 1);
@@ -108,9 +112,9 @@ public sealed partial class RealtimeBench
             await using var first = Ok.Sub(await _articles.SubscribeAsync(new SubscribeOptions(), cts.Token), "subscribe sse resume");
             var reader = Task.Run(async () =>
             {
-                await foreach (var change in first.ReadAllAsync(cts.Token))
+                await foreach (var item in first.ReadAllAsync(cts.Token))
                 {
-                    if (change.DocumentId == probeId)
+                    if (item is CollectionChangeEvent<Article> change && change.DocumentId == probeId)
                     {
                         Volatile.Write(ref lastEventId, change.Raw.EventId);
                         Volatile.Write(ref firstReady, 1);
@@ -148,9 +152,9 @@ public sealed partial class RealtimeBench
             "resubscribe sse with Last-Event-ID");
         var replay = Task.Run(async () =>
         {
-            await foreach (var change in resumed.ReadAllAsync(resumeCts.Token))
+            await foreach (var item in resumed.ReadAllAsync(resumeCts.Token))
             {
-                if (!change.DocumentId.StartsWith(prefix, StringComparison.Ordinal))
+                if (item is not CollectionChangeEvent<Article> change || !change.DocumentId.StartsWith(prefix, StringComparison.Ordinal))
                 {
                     continue;
                 }

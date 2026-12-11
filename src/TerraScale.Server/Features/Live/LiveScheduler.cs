@@ -19,10 +19,15 @@ public sealed class LiveScheduler
         _timeProvider = timeProvider;
     }
 
-    public async ValueTask<LiveSlot> AcquireAsync(string tenantId, CancellationToken cancellationToken)
+    public ValueTask<LiveSlot> AcquireAsync(string tenantId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(tenantId);
-        var waiter = new TaskCompletionSource<LiveSlot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return ValueTask.FromCanceled<LiveSlot>(cancellationToken);
+        }
+
+        TaskCompletionSource<LiveSlot> waiter;
         lock (_lock)
         {
             if (!_tenants.TryGetValue(tenantId, out var tenant))
@@ -36,11 +41,26 @@ public sealed class LiveScheduler
                 tenant.Used = Math.Max(tenant.Used, _floor);
             }
 
+            if (_free > 0 && _waiting.Count == 0)
+            {
+                _free--;
+                tenant.Held++;
+                _floor = Math.Max(_floor, tenant.Used);
+                tenant.Used += _chargeMs;
+                return ValueTask.FromResult(new LiveSlot(this, tenant, _timeProvider.GetTimestamp()));
+            }
+
+            waiter = new TaskCompletionSource<LiveSlot>(TaskCreationOptions.RunContinuationsAsynchronously);
             tenant.Waiters.Enqueue(waiter);
             _waiting.Add(tenant);
             DispatchLocked();
         }
 
+        return WaitForSlotAsync(waiter, cancellationToken);
+    }
+
+    private static async ValueTask<LiveSlot> WaitForSlotAsync(TaskCompletionSource<LiveSlot> waiter, CancellationToken cancellationToken)
+    {
         await using var registration = cancellationToken.Register(static state => ((TaskCompletionSource<LiveSlot>)state!).TrySetCanceled(), waiter);
         return await waiter.Task;
     }

@@ -57,10 +57,8 @@ public static class ServicesExtension
             ArgumentNullException.ThrowIfNull(config);
             var telemetry = TelemetryConfig.FromEnvironment();
             var proxies = trustedProxies ?? TrustedProxies.FromEnvironment();
-            var accessor = new HttpContextAccessor();
             builder.Services.AddSingleton(telemetry);
             builder.Services.AddSingleton(proxies);
-            builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
             builder.Services.Configure<ForwardedHeadersOptions>(options =>
             {
                 options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
@@ -69,6 +67,8 @@ public static class ServicesExtension
             ConfigureLogging(builder);
             if (telemetry.IsEnabled)
             {
+                var accessor = new HttpContextAccessor();
+                builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
                 var scrubber = new SentryEventScrubber(accessor);
                 builder.WebHost.UseSentry(options =>
                 {
@@ -140,6 +140,7 @@ public static class ServicesExtension
             services.AddSingleton<CloudflarePurgeQueue>();
             services.AddHostedService(static sp => sp.GetRequiredService<CloudflarePurgeQueue>());
             services.AddSingleton<DatabaseAccess>();
+            services.TryAddSingleton<DiscoverySnapshotCache>();
             services.AddSingleton(sp => new ReadinessProbe(
                 sp.GetRequiredService<ServerConfig>(),
                 sp.GetRequiredService<DocumentEngine>(),

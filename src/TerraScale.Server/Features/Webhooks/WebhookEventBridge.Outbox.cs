@@ -81,9 +81,11 @@ public sealed partial class WebhookEventBridge
         return true;
     }
 
+    private bool IsHeldNeeded(string databaseKey) => _dirty.ContainsKey(databaseKey) || HasPendingAdvance(databaseKey);
+
     private bool Settle(string databaseKey)
     {
-        _pins.Release(databaseKey, _dirty.ContainsKey);
+        _pins.Release(databaseKey, IsHeldNeeded);
         return true;
     }
 
@@ -101,12 +103,23 @@ public sealed partial class WebhookEventBridge
 
     private void OnDatabaseOpened(DatabaseOpenedEvent opened)
     {
+        if (!string.Equals(opened.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            _knownDatabases.TryAdd(opened.DatabaseKey, 0);
+        }
+
         if (TryGetProjectId(opened.DatabaseKey, out var projectId)
             && Volatile.Read(ref _activeProjects) is { } active
             && (opened.Hydrated || !active.GetAlternateLookup<ReadOnlySpan<char>>().Contains(projectId)))
         {
             MarkDirty(opened.DatabaseKey);
         }
+    }
+
+    private void OnEngineDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
+    {
+        _knownDatabases.TryRemove(deleted.DatabaseKey, out _);
+        ClearLastCommittedMark(deleted.DatabaseKey);
     }
 
     private async Task RunOutboxAsync(CancellationToken stoppingToken)
@@ -123,25 +136,28 @@ public sealed partial class WebhookEventBridge
             while (!stoppingToken.IsCancellationRequested)
             {
                 await AdvanceDirtyAsync(stoppingToken);
-                if (!_dirty.IsEmpty)
+                if (!_dirty.IsEmpty || (Volatile.Read(ref _hooksChanged) == 1 && time.GetUtcNow() >= _hooksRetryAt))
                 {
                     continue;
                 }
 
                 wake ??= _outboxWake.Reader.WaitToReadAsync(stoppingToken).AsTask();
-                if (NextOutboxTimer() is { } due)
+                if (!wake.IsCompleted)
                 {
-                    var remaining = due - time.GetUtcNow();
-                    if (remaining > TimeSpan.Zero)
+                    if (NextOutboxTimer() is { } due)
                     {
-                        using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                        await Task.WhenAny(wake, Task.Delay(remaining, time, delayCancellation.Token));
-                        await delayCancellation.CancelAsync();
+                        var remaining = due - time.GetUtcNow();
+                        if (remaining > TimeSpan.Zero)
+                        {
+                            using var delayCancellation = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                            await Task.WhenAny(wake, Task.Delay(remaining, time, delayCancellation.Token));
+                            await delayCancellation.CancelAsync();
+                        }
                     }
-                }
-                else
-                {
-                    await wake;
+                    else
+                    {
+                        await wake;
+                    }
                 }
 
                 if (wake.IsCompleted)
@@ -240,13 +256,64 @@ public sealed partial class WebhookEventBridge
 
         if (!_projects.TryGetValue(projectId, out var project) || project.OpLogHooks.Length == 0)
         {
+            await FlushPendingAdvanceAsync(databaseKey, cancellationToken);
             return await RetireCursorAsync(databaseKey, cancellationToken);
         }
 
-        var read = await engine.ReadLocalConsumerAsync(databaseKey, OutboxConsumer, cancellationToken);
-        return read switch
+        var usedAhead = false;
+        var needsFlush = false;
+        var pulled = await engine.ReadLocalConsumerAndPullOpLogAsync(
+            databaseKey,
+            OutboxConsumer,
+            position =>
+            {
+                var effective = EffectiveMark(position, out var epochMismatch);
+                if (epochMismatch)
+                {
+                    needsFlush = true;
+                    return null;
+                }
+
+                var rewind = RewindSince(effective, project.OpLogHooks, project.State, ProjectOpLogEvents);
+                if (rewind is not null)
+                {
+                    needsFlush = HasPendingAdvance(position.DatabaseKey);
+                    return null;
+                }
+
+                var ahead = AheadOf(position, rewinding: false);
+                if (ahead is { } aheadSeq)
+                {
+                    usedAhead = true;
+                    return aheadSeq;
+                }
+
+                if (TryGetPendingSeq(position.DatabaseKey, position.RestoreEpoch, project.State, out var pendingSeq, out var mismatch))
+                {
+                    return Math.Max(pendingSeq, position.Mark?.Seq ?? 0);
+                }
+
+                if (mismatch)
+                {
+                    needsFlush = true;
+                    return null;
+                }
+
+                return position.Mark?.Seq ?? 0;
+            },
+            OpLogPageSize,
+            ReplicationCompression.PullPagePayloadBytes(engine.MaxDocumentBytes),
+            cancellationToken);
+        if (needsFlush)
         {
-            LocalConsumerPosition position => await ScanProjectDatabaseAsync(position, projectId, database, project, cancellationToken),
+            await FlushPendingAdvanceAsync(databaseKey, cancellationToken);
+            return new OutboxMore();
+        }
+
+        return pulled switch
+        {
+            LocalConsumerBatch { Batch: { } batch } combined => await ApplyBatchAsync(combined.Position, batch, projectId, database, project, usedAhead, rewinding: false, cancellationToken),
+            LocalConsumerBatch combined => await ScanProjectDatabaseAsync(combined.Position, projectId, database, project, cancellationToken),
             DatabaseNotLocal => new OutboxDone(),
             TerraScale.Engine.StorageFailure failure => RetryLater(failure.Detail),
         };
@@ -332,7 +399,7 @@ public sealed partial class WebhookEventBridge
         }
 
         IReadOnlyList<OpLogEntry> entries = scanned == batch.Entries.Count ? batch.Entries : [.. batch.Entries.Take(scanned)];
-        return await QueueScannedAsync(position, entries, deliveries, entryOf, project.State, batch.HasMore || scanned < batch.Entries.Count, ahead, rewinding, cancellationToken);
+        return await QueueScannedAsync(position, entries, deliveries, entryOf, project.State, batch.HasMore || scanned < batch.Entries.Count, ahead, rewinding, cancellationToken, batch.LastSeq);
     }
 
     private async ValueTask<OutboxStep> AdvanceSystemAsync(CancellationToken cancellationToken)
@@ -348,11 +415,41 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask<OutboxStep> ScanSystemAsync(LocalConsumerPosition position, CancellationToken cancellationToken)
     {
-        var rewind = RewindSince(position.Mark, _databaseCreatedHooks, _systemState ?? string.Empty, DatabaseCreatedEvents);
+        var state = _systemState ?? string.Empty;
+        var effective = EffectiveMark(position, out var epochMismatch);
+        if (epochMismatch)
+        {
+            await FlushPendingAdvanceAsync(position.DatabaseKey, cancellationToken);
+            return new OutboxMore();
+        }
+
+        var rewind = RewindSince(effective, _databaseCreatedHooks, state, DatabaseCreatedEvents);
+        if (rewind is not null && HasPendingAdvance(position.DatabaseKey))
+        {
+            await FlushPendingAdvanceAsync(position.DatabaseKey, cancellationToken);
+            return new OutboxMore();
+        }
+
         var ahead = AheadOf(position, rewind is not null);
+        long? pendingStart = null;
+        if (rewind is null && ahead is null)
+        {
+            if (TryGetPendingSeq(position.DatabaseKey, position.RestoreEpoch, state, out var pendingSeq, out var mismatch))
+            {
+                pendingStart = Math.Max(pendingSeq, position.Mark?.Seq ?? 0);
+            }
+            else if (mismatch)
+            {
+                await FlushPendingAdvanceAsync(position.DatabaseKey, cancellationToken);
+                return new OutboxMore();
+            }
+        }
+
         LocalOpLogStartOutcome start = ahead is { } aheadSeq
             ? new OpLogStart(position.DatabaseKey, aheadSeq, position.RestoreEpoch)
-            : await ResumeAfterAsync(position, rewind, cancellationToken);
+            : pendingStart is { } pending
+                ? new OpLogStart(position.DatabaseKey, pending, position.RestoreEpoch)
+                : await ResumeAfterAsync(position, rewind, cancellationToken);
         var read = start switch
         {
             OpLogStart after => await engine.ReadChangeFeedSinceAsync(SystemStore.SystemDb, DatabasesCollection, after.AfterSeq, OpLogPageSize, cancellationToken),
@@ -428,6 +525,7 @@ public sealed partial class WebhookEventBridge
         var advanced = await engine.AdvanceLocalConsumerAsync(
             new LocalConsumerAdvance(position.DatabaseKey, OutboxConsumer, position.Mark, position.RestoreEpoch, seq, opId, state, _outboxStartedAt),
             cancellationToken);
+        ClearLastCommittedMark(position.DatabaseKey);
         return advanced switch
         {
             LocalConsumerAdvanced => hasMore ? new OutboxMore() : new OutboxDone(),
@@ -451,6 +549,7 @@ public sealed partial class WebhookEventBridge
 
     private async ValueTask<OutboxStep> DeleteCursorAsync(string databaseKey, CancellationToken cancellationToken)
     {
+        ClearLastCommittedMark(databaseKey);
         var retired = await engine.RetireLocalConsumerAsync(databaseKey, OutboxConsumer, cancellationToken);
         return retired switch
         {

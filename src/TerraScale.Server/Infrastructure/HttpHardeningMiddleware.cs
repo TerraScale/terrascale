@@ -168,17 +168,22 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             bodySize.MaxRequestBodySize = limit;
         }
 
-        if (IsNonHtmlApiRoute(path))
+        var isAlwaysNoStore = IsAlwaysNoStoreApiRoute(path);
+        if (isAlwaysNoStore
+            || path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/databases/", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("/buckets/", StringComparison.OrdinalIgnoreCase))
         {
             ApplyBaselineHeaders(context.Response, "strict-origin-when-cross-origin");
             var headers = context.Response.Headers;
             headers.XFrameOptions = "DENY";
             headers.ContentSecurityPolicy = FrameAncestorsNone;
-            if (HasAuthOrSessionCookie(request))
+            if (isAlwaysNoStore || HasAuthOrSessionCookie(request))
             {
                 headers.CacheControl = NoStore;
             }
-            else
+            else if (headers.CacheControl.Count == 0
+                || !string.Equals(headers.CacheControl[0], NoStore, StringComparison.OrdinalIgnoreCase))
             {
                 context.Response.OnStarting(static state =>
                 {
@@ -262,11 +267,8 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         }
     }
 
-    private static bool IsNonHtmlApiRoute(string path) =>
-        path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("/databases/", StringComparison.OrdinalIgnoreCase)
-        || path.StartsWith("/buckets/", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(path, "/discovery", StringComparison.OrdinalIgnoreCase)
+    private static bool IsAlwaysNoStoreApiRoute(string path) =>
+        string.Equals(path, "/discovery", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/health", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/ready", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/regions", StringComparison.OrdinalIgnoreCase);

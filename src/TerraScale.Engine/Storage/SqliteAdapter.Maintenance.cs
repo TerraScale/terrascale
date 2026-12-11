@@ -92,14 +92,19 @@ internal static partial class SqliteAdapter
         string sourceSnapshotPath,
         string targetDbPath,
         CancellationToken cancellationToken,
-        Func<SqliteConnection, CancellationToken, ValueTask<SqliteStorageFailure?>>? prepareTarget = null)
+        Func<SqliteConnection, CancellationToken, ValueTask<SqliteStorageFailure?>>? prepareTarget = null,
+        bool consumeSource = false)
     {
         if (ValidateSnapshotFile(sourceSnapshotPath) is { } invalid)
         {
             return invalid;
         }
 
-        SweepRestoreTempFiles(targetDbPath);
+        if (consumeSource && CanConsumeSourceInPlace(sourceSnapshotPath, targetDbPath))
+        {
+            return await RestoreByConsumingSourceAsync(sourceSnapshotPath, targetDbPath, prepareTarget, cancellationToken).ConfigureAwait(false);
+        }
+
         var tempPath = $"{targetDbPath}.restore-{Guid.NewGuid():N}.tmp";
         try
         {
@@ -108,6 +113,12 @@ internal static partial class SqliteAdapter
                 await using var target = new SqliteConnection(BuildDirectConnectionString(tempPath, SqliteOpenMode.ReadWriteCreate));
                 await source.OpenAsync(cancellationToken).ConfigureAwait(false);
                 await target.OpenAsync(cancellationToken).ConfigureAwait(false);
+                using (var prepPragma = target.CreateCommand())
+                {
+                    prepPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";
+                    await prepPragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 using (var check = source.CreateCommand())
                 {
                     check.CommandText = "PRAGMA quick_check;";
@@ -119,9 +130,18 @@ internal static partial class SqliteAdapter
                 }
 
                 source.BackupDatabase(target);
-                if (prepareTarget is not null && await prepareTarget(target, cancellationToken).ConfigureAwait(false) is { } prepareFailure)
+                if (prepareTarget is not null)
                 {
-                    return prepareFailure;
+                    using (var afterBackupPragma = target.CreateCommand())
+                    {
+                        afterBackupPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";
+                        await afterBackupPragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    }
+
+                    if (await prepareTarget(target, cancellationToken).ConfigureAwait(false) is { } prepareFailure)
+                    {
+                        return prepareFailure;
+                    }
                 }
 
                 using var pragma = target.CreateCommand();
@@ -129,19 +149,7 @@ internal static partial class SqliteAdapter
                 await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            FlushToDisk(tempPath);
-            ClearPool(targetDbPath);
-            if (await DrainTargetWalAsync(targetDbPath, cancellationToken).ConfigureAwait(false) is { } drainFailure)
-            {
-                return drainFailure;
-            }
-
-            DeleteSidecars(targetDbPath);
-            File.Move(tempPath, targetDbPath, overwrite: true);
-            DeleteSidecars(targetDbPath);
-            ClearPool(targetDbPath);
-            return new SqliteRestoreCompleted(targetDbPath);
+            return await CommitRestoredFileAsync(tempPath, targetDbPath, cancellationToken).ConfigureAwait(false);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
@@ -159,28 +167,97 @@ internal static partial class SqliteAdapter
         }
     }
 
-    private static void SweepRestoreTempFiles(string targetDbPath)
+    private static async ValueTask<SqliteRestoreOutcome> RestoreByConsumingSourceAsync(
+        string sourceSnapshotPath,
+        string targetDbPath,
+        Func<SqliteConnection, CancellationToken, ValueTask<SqliteStorageFailure?>>? prepareTarget,
+        CancellationToken cancellationToken)
     {
-        var directory = Path.GetDirectoryName(targetDbPath);
-        if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
-        {
-            return;
-        }
-
-        var prefix = $"{Path.GetFileName(targetDbPath)}.restore-";
         try
         {
-            foreach (var leftover in Directory.EnumerateFiles(directory, $"{prefix}*.tmp*"))
+            await using (var target = new SqliteConnection(BuildDirectConnectionString(sourceSnapshotPath, SqliteOpenMode.ReadWrite)))
             {
-                DeleteQuietly(leftover);
+                await target.OpenAsync(cancellationToken).ConfigureAwait(false);
+                using (var prepPragma = target.CreateCommand())
+                {
+                    prepPragma.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;";
+                    await prepPragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                using (var check = target.CreateCommand())
+                {
+                    check.CommandText = "PRAGMA quick_check;";
+                    if (await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string verdict
+                        || !string.Equals(verdict, "ok", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return new SqliteStorageFailure("Snapshot failed SQLite integrity check.");
+                    }
+                }
+
+                if (prepareTarget is not null && await prepareTarget(target, cancellationToken).ConfigureAwait(false) is { } prepareFailure)
+                {
+                    return prepareFailure;
+                }
+
+                using var pragma = target.CreateCommand();
+                pragma.CommandText = "PRAGMA journal_mode = DELETE;";
+                await pragma.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            return await CommitRestoredFileAsync(sourceSnapshotPath, targetDbPath, cancellationToken).ConfigureAwait(false);
         }
-        catch (IOException)
+        catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
+            return new SqliteBusy(ex.Message);
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
+            return new SqliteStorageFailure(ex.Message);
         }
+        finally
+        {
+            DeleteQuietly($"{sourceSnapshotPath}-journal");
+            DeleteSidecars(sourceSnapshotPath);
+        }
+    }
+
+    private static async ValueTask<SqliteRestoreOutcome> CommitRestoredFileAsync(
+        string stagedPath,
+        string targetDbPath,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        FlushToDisk(stagedPath);
+        ClearPool(targetDbPath);
+        if (await DrainTargetWalAsync(targetDbPath, cancellationToken).ConfigureAwait(false) is { } drainFailure)
+        {
+            return drainFailure;
+        }
+
+        DeleteSidecars(targetDbPath);
+        File.Move(stagedPath, targetDbPath, overwrite: true);
+        if (Path.GetDirectoryName(Path.GetFullPath(targetDbPath)) is { Length: > 0 } parentDir)
+        {
+            SyncDirectory(parentDir);
+        }
+
+        DeleteSidecars(targetDbPath);
+        ClearPool(targetDbPath);
+        return new SqliteRestoreCompleted(targetDbPath);
+    }
+
+    private static bool CanConsumeSourceInPlace(string sourcePath, string targetPath)
+    {
+        var fullSource = Path.GetFullPath(sourcePath);
+        var fullTarget = Path.GetFullPath(targetPath);
+        if (string.Equals(fullSource, fullTarget, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var sourceDir = Path.GetDirectoryName(fullSource);
+        var targetDir = Path.GetDirectoryName(fullTarget);
+        return !string.IsNullOrEmpty(sourceDir) && string.Equals(sourceDir, targetDir, StringComparison.Ordinal);
     }
 
     private static SqliteStorageFailure? ValidateSnapshotFile(string path)

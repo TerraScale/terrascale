@@ -8,6 +8,8 @@ public sealed partial class DocumentEngine
 {
     private const string FtsRowidLinkedMetaKey = "fts_rowid_linked";
 
+    private const long CurrentSchemaVersion = 1;
+
     private static readonly (string CountSql, string AlterSql)[] AddedColumns =
     [
         (ReplicationSchema.SupersededColumnCountSql, ReplicationSchema.AddSupersededColumnSql),
@@ -29,6 +31,33 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
+        var versionRead = await SqliteAdapter.ScalarAsync(conn, transaction: null, "PRAGMA user_version;", [], cancellationToken).ConfigureAwait(false);
+        if (MapScalarFailure(versionRead) is { } versionFailure)
+        {
+            return versionFailure;
+        }
+
+        var schemaVersion = versionRead is SqliteScalarValue { Value: long parsedVersion } ? parsedVersion : 0L;
+        if (schemaVersion >= CurrentSchemaVersion)
+        {
+            if (await RollbackSafeParkedAttemptsIfNeededAsync(conn, cancellationToken).ConfigureAwait(false) is { } attemptsFailure)
+            {
+                return attemptsFailure;
+            }
+
+            if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
+            {
+                return seedFailure;
+            }
+
+            if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } loadFailure)
+            {
+                return loadFailure;
+            }
+
+            return await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false);
+        }
+
         for (var i = 0; i < AddedColumns.Length; i++)
         {
             if (await EnsureColumnAsync(conn, AddedColumns[i].CountSql, AddedColumns[i].AlterSql, cancellationToken).ConfigureAwait(false) is { } columnFailure)
@@ -47,19 +76,19 @@ public sealed partial class DocumentEngine
                 transaction: null,
                 ReplicationSchema.RollbackSafeParkedAttemptsSql,
                 [("@attempts", RollbackSafeParkAttempts)],
-                cancellationToken).ConfigureAwait(false)) is { } attemptsFailure)
+                cancellationToken).ConfigureAwait(false)) is { } fullAttemptsFailure)
         {
-            return attemptsFailure;
+            return fullAttemptsFailure;
         }
 
-        if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
+        if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } fullSeedFailure)
         {
-            return seedFailure;
+            return fullSeedFailure;
         }
 
-        if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } loadFailure)
+        if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } fullLoadFailure)
         {
-            return loadFailure;
+            return fullLoadFailure;
         }
 
         if (await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false) is { } registryFailure)
@@ -67,7 +96,43 @@ public sealed partial class DocumentEngine
             return registryFailure;
         }
 
-        return await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false);
+        if (await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false) is { } relinkFailure)
+        {
+            return relinkFailure;
+        }
+
+        return MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+            conn,
+            transaction: null,
+            $"PRAGMA user_version = {CurrentSchemaVersion};",
+            [],
+            cancellationToken).ConfigureAwait(false));
+    }
+
+    private static async ValueTask<StorageFailure?> RollbackSafeParkedAttemptsIfNeededAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        var probe = await SqliteAdapter.ScalarAsync(
+            conn,
+            transaction: null,
+            "SELECT 1 FROM _ts_deferred_ops WHERE attempts >= 0 LIMIT 1;",
+            [],
+            cancellationToken).ConfigureAwait(false);
+        if (MapScalarFailure(probe) is { } probeFailure)
+        {
+            return probeFailure;
+        }
+
+        if (probe is SqliteScalarValue { Value: null or DBNull })
+        {
+            return null;
+        }
+
+        return MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
+            conn,
+            transaction: null,
+            ReplicationSchema.RollbackSafeParkedAttemptsSql,
+            [("@attempts", RollbackSafeParkAttempts)],
+            cancellationToken).ConfigureAwait(false));
     }
 
     private readonly record struct UnqueuedTombstone(string DatabaseKey, long Hlc, string OriginNode, string OpId);

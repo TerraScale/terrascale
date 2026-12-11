@@ -1,6 +1,7 @@
 using System.Globalization;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -27,6 +28,16 @@ public readonly union PeerConfirmationOutcome(PeersConfirmed, PeersUnconfirmed);
 
 public sealed partial class ReplicationCoordinator
 {
+    private static readonly TimeSpan PeerConfirmWaitBudget = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan PeerConfirmInitialBackoff = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan PeerConfirmBackoffStep = TimeSpan.FromMilliseconds(5);
+    private static readonly TimeSpan PeerConfirmMaxBackoff = TimeSpan.FromMilliseconds(25);
+
+    private readonly Lock _pushWaiterGate = new();
+    private readonly Dictionary<string, PulseSlot> _pushWaiters = new(StringComparer.Ordinal);
+
+    private readonly record struct PeerConfirmCheck(string? Reason, bool Retryable);
+
     public async ValueTask<ChangeIndexPageOutcome> ReadChangeIndexPageAsync(
         long since,
         int limit,
@@ -103,8 +114,63 @@ public sealed partial class ReplicationCoordinator
     private ChangeIndexPage KeyAnswer(ChangeIndexRow? row) =>
         new(_config.NodeId, _index.Incarnation, _index.DurableGeneration, row is null ? [] : [row], false) { Certain = true };
 
+    public bool TryGetPushSummary(string databaseKey, ApplyRemoteBatchResult result, out long lastSeq, out long maxHlc)
+    {
+        var appliedSeq = 0L;
+        var appliedHlc = 0L;
+        var entries = result.AppliedEntries;
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Seq > appliedSeq)
+            {
+                appliedSeq = entries[i].Seq;
+            }
+
+            if (entries[i].Hlc > appliedHlc)
+            {
+                appliedHlc = entries[i].Hlc;
+            }
+        }
+
+        if (result.LastOutcome is RemoteOpApplied applied && applied.LocalSeq > appliedSeq)
+        {
+            appliedSeq = applied.LocalSeq;
+        }
+
+        if (IsTenantKey(databaseKey))
+        {
+            if (_index.Get(databaseKey) is { Cold: false } row && (row.LastSeq > 0 || appliedSeq > 0))
+            {
+                lastSeq = Math.Max(row.LastSeq, appliedSeq);
+                maxHlc = Math.Max(row.MaxHlc, appliedHlc);
+                return true;
+            }
+        }
+        else if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            var sysSeq = Interlocked.Read(ref _systemSeq);
+            var sysHlc = Interlocked.Read(ref _systemMaxHlc);
+            if (sysSeq >= 0 && (sysHlc > 0 || appliedSeq > 0))
+            {
+                lastSeq = Math.Max(sysSeq, appliedSeq);
+                maxHlc = Math.Max(sysHlc, appliedHlc);
+                return true;
+            }
+        }
+
+        lastSeq = 0;
+        maxHlc = 0;
+        return false;
+    }
+
     public void NoteHeldSummary(DatabaseReplicationSummary summary)
     {
+        if (string.Equals(summary.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            NoteSystemSummary(summary.LastSeq, summary.MaxHlc);
+            return;
+        }
+
         if (IsTenantKey(summary.DatabaseKey) && !_unfinished.Contains(summary.DatabaseKey) && _engine.DatabaseExists(summary.DatabaseKey))
         {
             NoteHeld(summary);
@@ -142,42 +208,159 @@ public sealed partial class ReplicationCoordinator
         }
 
         var peers = await FilterPeersForDatabaseAsync(databaseKey, _discovery.GetPeers(), cancellationToken);
-        var answers = new string?[peers.Count];
-        await Parallel.ForAsync(
-            0,
-            peers.Count,
-            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
-            async (i, token) => answers[i] = _discovery.IsReachable(peers[i].Node)
-                ? await ConfirmPeerAsync(peers[i], summary, token)
-                : null);
-        for (var i = 0; i < answers.Length; i++)
+        var pending = new List<PeerDescriptor>(peers.Count);
+        for (var i = 0; i < peers.Count; i++)
         {
-            if (answers[i] is { } reason)
+            if (_discovery.IsReachable(peers[i].Node))
             {
-                return new PeersUnconfirmed(reason);
+                pending.Add(peers[i]);
+            }
+        }
+
+        if (pending.Count == 0)
+        {
+            return new PeersConfirmed(summary.LastSeq);
+        }
+
+        var started = _timeProvider.GetTimestamp();
+        var backoff = PeerConfirmInitialBackoff;
+        var checks = new PeerConfirmCheck[pending.Count];
+        while (pending.Count > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var pushWaiter = RegisterPushWaiter(databaseKey);
+            try
+            {
+                if (pending.Count == 1)
+                {
+                    checks[0] = _discovery.IsReachable(pending[0].Node)
+                        ? await ConfirmPeerAsync(pending[0], summary, cancellationToken)
+                        : default;
+                }
+                else
+                {
+                    await Parallel.ForAsync(
+                        0,
+                        pending.Count,
+                        new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
+                        async (i, token) => checks[i] = _discovery.IsReachable(pending[i].Node)
+                            ? await ConfirmPeerAsync(pending[i], summary, token)
+                            : default);
+                }
+
+                string? lastReason = null;
+                var nextCount = 0;
+                for (var i = 0; i < pending.Count; i++)
+                {
+                    var check = checks[i];
+                    if (check.Reason is null)
+                    {
+                        continue;
+                    }
+
+                    if (!check.Retryable)
+                    {
+                        return new PeersUnconfirmed(check.Reason);
+                    }
+
+                    lastReason ??= check.Reason;
+                    pending[nextCount++] = pending[i];
+                }
+
+                if (nextCount == 0)
+                {
+                    return new PeersConfirmed(summary.LastSeq);
+                }
+
+                if (nextCount < pending.Count)
+                {
+                    pending.RemoveRange(nextCount, pending.Count - nextCount);
+                }
+
+                var remaining = PeerConfirmWaitBudget - _timeProvider.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    return new PeersUnconfirmed(lastReason!);
+                }
+
+                if (!pushWaiter.Task.IsCompleted)
+                {
+                    var wait = backoff < remaining ? backoff : remaining;
+                    using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var delayTask = Task.Delay(wait, _timeProvider, delayCts.Token);
+                    var completed = await Task.WhenAny(pushWaiter.Task, delayTask);
+                    await delayCts.CancelAsync();
+                    if (!ReferenceEquals(completed, pushWaiter.Task) && backoff < PeerConfirmMaxBackoff)
+                    {
+                        var nextBackoff = backoff + PeerConfirmBackoffStep;
+                        backoff = nextBackoff < PeerConfirmMaxBackoff ? nextBackoff : PeerConfirmMaxBackoff;
+                    }
+                }
+            }
+            finally
+            {
+                ReleasePushWaiter(databaseKey, pushWaiter);
             }
         }
 
         return new PeersConfirmed(summary.LastSeq);
     }
 
-    private async ValueTask<string?> ConfirmPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary local, CancellationToken cancellationToken)
+    private PulseSlot RegisterPushWaiter(string databaseKey)
+    {
+        lock (_pushWaiterGate)
+        {
+            if (!_pushWaiters.TryGetValue(databaseKey, out var slot))
+            {
+                slot = new PulseSlot();
+                _pushWaiters[databaseKey] = slot;
+            }
+
+            slot.Waiters++;
+            return slot;
+        }
+    }
+
+    private void ReleasePushWaiter(string databaseKey, PulseSlot slot)
+    {
+        lock (_pushWaiterGate)
+        {
+            slot.Waiters--;
+            if (slot.Waiters <= 0 && _pushWaiters.TryGetValue(databaseKey, out var current) && ReferenceEquals(current, slot))
+            {
+                _pushWaiters.Remove(databaseKey);
+            }
+        }
+    }
+
+    private void SignalPushCompleted(string databaseKey)
+    {
+        PulseSlot? slot;
+        lock (_pushWaiterGate)
+        {
+            _pushWaiters.Remove(databaseKey, out slot);
+        }
+
+        slot?.Completion.TrySetResult();
+    }
+
+    private async ValueTask<PeerConfirmCheck> ConfirmPeerAsync(PeerDescriptor peer, DatabaseReplicationSummary local, CancellationToken cancellationToken)
     {
         var answered = await _client.GetChangeIndexAsync(peer, ChangeIndexQuery.ForKey(local.DatabaseKey), cancellationToken);
         return answered switch
         {
             ChangeIndexPage page when string.Equals(page.Node, peer.Node, StringComparison.Ordinal) =>
                 CompareConfirmation(peer.Node, local, page.Rows.Count > 0 ? page.Rows[0] : null),
-            ChangeIndexPage page => $"Peer {peer.Node} answered as {page.Node}.",
+            ChangeIndexPage page => new PeerConfirmCheck($"Peer {peer.Node} answered as {page.Node}.", Retryable: false),
             PeerUnreachable unreachable => SkipUnreachable(peer, unreachable),
-            PeerRejected rejected => ConfirmationRejected(peer, rejected),
+            PeerRejected rejected => new PeerConfirmCheck(ConfirmationRejected(peer, rejected), Retryable: false),
         };
     }
 
-    private string? SkipUnreachable(PeerDescriptor peer, PeerUnreachable unreachable)
+    private PeerConfirmCheck SkipUnreachable(PeerDescriptor peer, PeerUnreachable unreachable)
     {
         RecordUnreachable(unreachable);
-        return null;
+        return default;
     }
 
     private string ConfirmationRejected(PeerDescriptor peer, PeerRejected rejected)
@@ -186,26 +369,26 @@ public sealed partial class ReplicationCoordinator
         return $"Peer {peer.Node} could not confirm: {Describe(rejected)}";
     }
 
-    private string? CompareConfirmation(string peerNode, DatabaseReplicationSummary local, ChangeIndexRow? remote)
+    private PeerConfirmCheck CompareConfirmation(string peerNode, DatabaseReplicationSummary local, ChangeIndexRow? remote)
     {
         if (remote is null)
         {
-            return $"Peer {peerNode} does not hold {local.DatabaseKey} yet.";
+            return new PeerConfirmCheck($"Peer {peerNode} does not hold {local.DatabaseKey} yet.", Retryable: true);
         }
 
         if (remote.Cold)
         {
-            return null;
+            return default;
         }
 
         if (remote.RestoreEpoch != local.RestoreEpoch)
         {
-            return $"Peer {peerNode} is at restore epoch {remote.RestoreEpoch}, not {local.RestoreEpoch}.";
+            return new PeerConfirmCheck($"Peer {peerNode} is at restore epoch {remote.RestoreEpoch}, not {local.RestoreEpoch}.", Retryable: true);
         }
 
         var cursor = remote.CursorFor(_config.NodeId);
         return cursor >= local.LastSeq
-            ? null
-            : $"Peer {peerNode} holds {local.DatabaseKey} through seq {cursor} of {local.LastSeq}.";
+            ? default
+            : new PeerConfirmCheck($"Peer {peerNode} holds {local.DatabaseKey} through seq {cursor} of {local.LastSeq}.", Retryable: true);
     }
 }

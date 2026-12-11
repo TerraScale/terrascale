@@ -172,6 +172,23 @@ public sealed partial class PushReplicationOpsEndpoint(
 
     private async ValueTask<IResult> RespondAsync(string databaseKey, ApplyRemoteBatchResult result, CancellationToken cancellationToken)
     {
+        if (coordinator.TryGetPushSummary(databaseKey, result, out var lastSeq, out var maxHlc))
+        {
+            return ReplicationPayloadResult.Create(
+                HttpContext,
+                new ReplicationPushResponse(
+                    config.NodeId,
+                    databaseKey,
+                    result.AppliedCount,
+                    result.DuplicateCount,
+                    result.SupersededCount,
+                    result.DeferredCount,
+                    lastSeq,
+                    maxHlc),
+                ReplicationWireKind.Control,
+                metrics);
+        }
+
         var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
         return summary switch
         {

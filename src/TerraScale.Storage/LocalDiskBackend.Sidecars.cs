@@ -37,12 +37,12 @@ internal sealed partial class LocalDiskBackend
         var metaStagingMoved = false;
         try
         {
-            DurableFiles.CreateDirectory(_stagingRoot);
+            EnsureDirectoryExists(_stagingRoot);
             WriteFileDirect(stagingPath, payload.Span);
 
             if (options.SkipSidecar)
             {
-                DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
+                EnsureDirectoryExists(Path.GetDirectoryName(path) ?? _bucketRoot);
                 CommitDurable(stagingPath, path);
                 stagingMoved = true;
                 return new ObjectPutResult(key, payload.Length, QuoteETag(sha), sha, finalCrc);
@@ -58,8 +58,8 @@ internal sealed partial class LocalDiskBackend
                 options.Metadata is null ? [] : new Dictionary<string, string>(options.Metadata, StringComparer.Ordinal));
 
             await WriteSidecarAsync(metaStagingPath!, meta, cancellationToken).ConfigureAwait(false);
-            DurableFiles.CreateDirectory(Path.GetDirectoryName(path) ?? _bucketRoot);
-            DurableFiles.CreateDirectory(Path.GetDirectoryName(metaPath) ?? _metaRoot);
+            EnsureDirectoryExists(Path.GetDirectoryName(path) ?? _bucketRoot);
+            EnsureDirectoryExists(Path.GetDirectoryName(metaPath) ?? _metaRoot);
             StorageStreams.DeleteQuietly(metaPath);
             StorageStreams.DeleteQuietly(path + LegacySidecarSuffix);
             CommitDurable(stagingPath, path);
@@ -86,15 +86,10 @@ internal sealed partial class LocalDiskBackend
         }
     }
 
-    private static void WriteFileDirect(string stagingPath, ReadOnlySpan<byte> data)
+    private void WriteFileDirect(string stagingPath, ReadOnlySpan<byte> data)
     {
-        using var handle = File.OpenHandle(
-            stagingPath,
-            FileMode.CreateNew,
-            FileAccess.Write,
-            FileShare.None,
-            FileOptions.None,
-            preallocationSize: data.Length);
+        var prealloc = data.Length > SmallStreamThresholdBytes ? data.Length : 0L;
+        using var handle = OpenStagingWriteHandle(stagingPath, FileOptions.None, prealloc);
         if (!data.IsEmpty)
         {
             RandomAccess.Write(handle, data, 0);
@@ -205,7 +200,7 @@ internal sealed partial class LocalDiskBackend
         }
     }
 
-    private static void PruneEmptyParentDirectories(string? directory, string stopAtRoot)
+    private void PruneEmptyParentDirectories(string? directory, string stopAtRoot)
     {
         var normalizedStop = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stopAtRoot));
         var current = directory;
@@ -226,6 +221,7 @@ internal sealed partial class LocalDiskBackend
                 }
 
                 Directory.Delete(normalized, recursive: false);
+                _knownDirectories.TryRemove(normalized, out _);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

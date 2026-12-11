@@ -18,6 +18,11 @@ public sealed partial class WebhookStore
 
     private static readonly string[] IdOnlySelect = ["id"];
 
+    private readonly Lock _syncGate = new();
+    private long _syncSequence;
+    private long _syncedSequence;
+    private WebhookStorageFailure? _lastSyncFailure;
+
     public async ValueTask<WebhookDeliveryOutcome> InsertDeliveryAsync(NewWebhookDelivery delivery, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(delivery);
@@ -187,6 +192,31 @@ public sealed partial class WebhookStore
     }
 
     public WebhookStorageFailure? SyncDeliveriesToDisk()
+    {
+        var target = Interlocked.Increment(ref _syncSequence);
+        lock (_syncGate)
+        {
+            if (_syncedSequence >= target && _lastSyncFailure is null)
+            {
+                return null;
+            }
+
+            var currentTarget = Volatile.Read(ref _syncSequence);
+            var failure = FlushWalToDisk();
+            _lastSyncFailure = failure;
+            if (failure is null)
+            {
+                _syncedSequence = currentTarget;
+            }
+
+            return failure;
+        }
+    }
+
+    public Task<WebhookStorageFailure?> SyncDeliveriesToDiskAsync(CancellationToken cancellationToken) =>
+        Task.Run(SyncDeliveriesToDisk, cancellationToken);
+
+    private WebhookStorageFailure? FlushWalToDisk()
     {
         var wal = $"{engine.ResolveDatabasePath(SystemStore.SystemDb)}-wal";
         try

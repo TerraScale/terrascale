@@ -35,7 +35,7 @@ public sealed class ObjectStoreClient : IDisposable
             return false;
         }
 
-        return local.TryResolve(objectKey, out localPath, out _, out _);
+        return local.TryResolve(objectKey, out localPath, out _, out _, skipSidecar: true);
     }
     public ValueTask<ObjectPutOutcome> PutStreamAsync(
         string key,
@@ -89,12 +89,19 @@ public sealed class ObjectStoreClient : IDisposable
     public ValueTask<ObjectBytesOutcome> GetBytesAsync(
         string key,
         long maxBytes,
+        CancellationToken cancellationToken = default) =>
+        GetBytesAsync(key, maxBytes, skipSidecar: false, cancellationToken);
+
+    public ValueTask<ObjectBytesOutcome> GetBytesAsync(
+        string key,
+        long maxBytes,
+        bool skipSidecar,
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maxBytes);
         return Prepare(key, out var backend, out var objectKey) is { } error
             ? ValueTask.FromResult<ObjectBytesOutcome>(error)
-            : backend.GetBytesAsync(key, objectKey, maxBytes, cancellationToken);
+            : backend.GetBytesAsync(key, objectKey, maxBytes, skipSidecar, cancellationToken);
     }
 
     public ValueTask<ObjectHeadOutcome> HeadAsync(string key, CancellationToken cancellationToken = default) =>
@@ -170,10 +177,54 @@ public sealed class ObjectStoreClient : IDisposable
         }
     }
 
-    private static string NormalizeContentType(string? contentType) =>
-        !string.IsNullOrWhiteSpace(contentType) && MediaTypeHeaderValue.TryParse(contentType, out var parsed)
+    private static string NormalizeContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            return StorageStreams.DefaultContentType;
+        }
+
+        if (IsSimpleMediaType(contentType))
+        {
+            return contentType;
+        }
+
+        return MediaTypeHeaderValue.TryParse(contentType, out var parsed)
             ? parsed.ToString()
             : StorageStreams.DefaultContentType;
+    }
+
+    private static bool IsSimpleMediaType(string value)
+    {
+        var slashIndex = -1;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c == '/')
+            {
+                if (slashIndex >= 0 || i == 0 || i == value.Length - 1)
+                {
+                    return false;
+                }
+
+                slashIndex = i;
+                continue;
+            }
+
+            if (!IsHttpTokenChar(c))
+            {
+                return false;
+            }
+        }
+
+        return slashIndex > 0;
+    }
+
+    private static bool IsHttpTokenChar(char c) =>
+        c is (>= 'a' and <= 'z')
+            or (>= 'A' and <= 'Z')
+            or (>= '0' and <= '9')
+            or '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
 
     private StorageError? Prepare(string key, out ObjectBackend backend, out string objectKey)
     {
@@ -196,7 +247,18 @@ public sealed class ObjectStoreClient : IDisposable
         out ObjectPutOptions effective)
     {
         var supplied = options ?? ObjectPutOptions.Default;
-        effective = supplied with { ContentType = NormalizeContentType(supplied.ContentType) };
+        if (supplied.SkipSidecar && _config.Mode == StorageBackendMode.LocalDisk)
+        {
+            effective = supplied;
+        }
+        else
+        {
+            var normalized = NormalizeContentType(supplied.ContentType);
+            effective = ReferenceEquals(normalized, supplied.ContentType)
+                ? supplied
+                : supplied with { ContentType = normalized };
+        }
+
         if (Prepare(key, out backend, out objectKey) is { } error)
         {
             return error;

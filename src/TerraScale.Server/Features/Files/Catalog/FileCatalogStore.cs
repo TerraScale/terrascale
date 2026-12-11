@@ -63,6 +63,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private long _catalogCacheEpoch;
     private int _cachedObjectCount;
     private bool _tombstonesTracked;
+    private bool _hasBucketTombstones;
     private IDisposable? _eventSubscription;
     private Action? _jobSignal;
     private Action<CausalBookmark>? _localCommitListener;

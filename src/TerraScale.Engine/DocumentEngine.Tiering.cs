@@ -165,9 +165,16 @@ public sealed partial class DocumentEngine
         };
     }
 
+    public ValueTask<EvictDatabaseOutcome> EvictDatabaseAsync(
+        string databaseKey,
+        Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,
+        CancellationToken cancellationToken = default) =>
+        EvictDatabaseAsync(databaseKey, upload, computeHash: true, cancellationToken);
+
     public async ValueTask<EvictDatabaseOutcome> EvictDatabaseAsync(
         string databaseKey,
         Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,
+        bool computeHash,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(upload);
@@ -191,7 +198,7 @@ public sealed partial class DocumentEngine
         var evicted = false;
         try
         {
-            var outcome = await EvictLockedAsync(databaseKey, path, upload, cancellationToken).ConfigureAwait(false);
+            var outcome = await EvictLockedAsync(databaseKey, path, upload, computeHash, cancellationToken).ConfigureAwait(false);
             evicted = outcome switch
             {
                 DatabaseEvicted => true,
@@ -264,7 +271,8 @@ public sealed partial class DocumentEngine
                 sourcePath,
                 targetPath,
                 cancellationToken,
-                (conn, ct) => PrepareRestoredTargetAsync(conn, restoreEpoch, admission, ct)).ConfigureAwait(false);
+                (conn, ct) => PrepareRestoredTargetAsync(conn, restoreEpoch, admission, ct),
+                consumeSource: true).ConfigureAwait(false);
             if (restored is SqliteRestoreCompleted)
             {
                 ForgetReplicationBacklog(databaseKey);
@@ -287,17 +295,17 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<PeerCursorOutcome> ReadReplacedEpochAsync(string targetPath, ExclusiveSlot exclusive, CancellationToken cancellationToken)
     {
-        var slotEpoch = exclusive.Slot?.RestoreEpoch ?? -1L;
-        if (!File.Exists(targetPath))
+        if (exclusive.Slot is { } slot)
         {
-            return slotEpoch;
+            return slot.RestoreEpoch;
         }
 
-        return await ReadFileEpochAsync(targetPath, cancellationToken).ConfigureAwait(false) switch
+        if (!File.Exists(targetPath))
         {
-            long fileEpoch => Math.Max(fileEpoch, slotEpoch),
-            StorageFailure failure => failure,
-        };
+            return -1L;
+        }
+
+        return await ReadFileEpochAsync(targetPath, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<PeerCursorOutcome> ReadFileEpochAsync(string targetPath, CancellationToken cancellationToken)
@@ -546,12 +554,13 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string path,
         Func<string, SnapshotExportMeta, CancellationToken, ValueTask<EvictUploadOutcome>> upload,
+        bool computeHash,
         CancellationToken cancellationToken)
     {
         var tempPath = Path.Combine(TieringTempDirectory, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.evict");
         try
         {
-            var exported = await ExportForEvictionAsync(databaseKey, path, tempPath, cancellationToken).ConfigureAwait(false);
+            var exported = await ExportForEvictionAsync(databaseKey, path, tempPath, computeHash, cancellationToken).ConfigureAwait(false);
             return exported switch
             {
                 SnapshotExportMeta meta => await UploadAndDropAsync(databaseKey, path, tempPath, meta, upload, cancellationToken).ConfigureAwait(false),
@@ -566,41 +575,32 @@ public sealed partial class DocumentEngine
 
     private readonly union EvictionExportOutcome(SnapshotExportMeta, StorageFailure);
 
-    private static async ValueTask<EvictionExportOutcome> ExportForEvictionAsync(string databaseKey, string path, string tempPath, CancellationToken cancellationToken)
+    private async ValueTask<EvictionExportOutcome> ExportForEvictionAsync(
+        string databaseKey,
+        string path,
+        string tempPath,
+        bool computeHash,
+        CancellationToken cancellationToken)
     {
         SqliteAdapter.ClearPool(path);
         var opened = await SqliteAdapter.OpenDirectAsync(path, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => await CheckpointAndExportAsync(conn, databaseKey, tempPath, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await CheckpointAndExportAsync(conn, databaseKey, tempPath, computeHash, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    private static async ValueTask<EvictionExportOutcome> CheckpointAndExportAsync(SqliteConnection conn, string databaseKey, string tempPath, CancellationToken cancellationToken)
+    private async ValueTask<EvictionExportOutcome> CheckpointAndExportAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        string tempPath,
+        bool computeHash,
+        CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var checkpoint = await SqliteAdapter.QueryAsync(
-                conn,
-                transaction: null,
-                "PRAGMA wal_checkpoint(TRUNCATE);",
-                [],
-                static reader => reader.GetInt64(0),
-                cancellationToken).ConfigureAwait(false);
-            var checkpointFailure = checkpoint switch
-            {
-                IReadOnlyList<long> rows when rows.Count > 0 && rows[0] != 0 => (StorageFailure?)new StorageFailure("WAL checkpoint could not complete; database is busy."),
-                IReadOnlyList<long> => null,
-                SqliteBusy b => new StorageFailure(b.Detail),
-                SqliteStorageFailure f => new StorageFailure(f.Detail),
-            };
-            if (checkpointFailure is { } failed)
-            {
-                return failed;
-            }
-
             var epochRead = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
             var restoredRead = await ReadMetaLongAsync(conn, null, RestoredHlcMetaKey, cancellationToken).ConfigureAwait(false);
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
@@ -618,7 +618,14 @@ public sealed partial class DocumentEngine
             {
                 OpLogStats s => epochRead switch
                 {
-                    long epoch => await BackupForEvictionAsync(conn, databaseKey, tempPath, s with { MaxHlc = Math.Max(s.MaxHlc, restored) }, epoch, cancellationToken).ConfigureAwait(false),
+                    long epoch => await BackupForEvictionAsync(
+                        conn,
+                        databaseKey,
+                        tempPath,
+                        s with { MaxHlc = Math.Max(s.MaxHlc, restored) },
+                        epoch,
+                        computeHash,
+                        cancellationToken).ConfigureAwait(false),
                     StorageFailure f => f,
                 },
                 StorageFailure f => f,
@@ -626,15 +633,16 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static async ValueTask<EvictionExportOutcome> BackupForEvictionAsync(
+    private async ValueTask<EvictionExportOutcome> BackupForEvictionAsync(
         SqliteConnection conn,
         string databaseKey,
         string tempPath,
         OpLogStats stats,
         long epoch,
+        bool computeHash,
         CancellationToken cancellationToken)
     {
-        var backup = await SqliteAdapter.BackupToFileAsync(conn, tempPath, cancellationToken).ConfigureAwait(false);
+        var backup = await SqliteAdapter.BackupSteppedAsync(conn, tempPath, timeProvider, durable: false, cancellationToken).ConfigureAwait(false);
         return backup switch
         {
             SqliteBackupCompleted done => new SnapshotExportMeta(
@@ -643,7 +651,7 @@ public sealed partial class DocumentEngine
                 stats.LastSeq,
                 stats.MaxHlc,
                 epoch,
-                await HashFileAsync(done.FilePath, cancellationToken).ConfigureAwait(false)),
+                computeHash ? await HashFileAsync(done.FilePath, cancellationToken).ConfigureAwait(false) : string.Empty),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -678,7 +686,8 @@ public sealed partial class DocumentEngine
         Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>> hydrator,
         CancellationToken cancellationToken)
     {
-        var tempPath = Path.Combine(TieringTempDirectory, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.hydrate");
+        var targetDir = Path.GetDirectoryName(path) ?? TieringTempDirectory;
+        var tempPath = Path.Combine(targetDir, $"{SafeFileName(databaseKey)}.{Ulid.NewUlid(timeProvider.GetUtcNow())}.hydrate.tmp");
         try
         {
             if (EnsureParentDirectory(tempPath) is { } tempFailure)
@@ -724,7 +733,7 @@ public sealed partial class DocumentEngine
             return new StorageFailure(directoryFailure.Detail);
         }
 
-        var installed = await SqliteAdapter.RestoreFromFileAsync(tempPath, path, cancellationToken).ConfigureAwait(false);
+        var installed = await SqliteAdapter.RestoreFromFileAsync(tempPath, path, cancellationToken, consumeSource: true).ConfigureAwait(false);
         return installed switch
         {
             SqliteRestoreCompleted => hydrated,

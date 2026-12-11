@@ -15,6 +15,11 @@ public readonly union CatalogUploadTargetOutcome(
 
 public sealed partial class FileCatalogStore
 {
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? _payloadBuffer;
+
+    private const int MaxPooledPayloadBufferCapacity = 65_536;
+
     private const string SelectObjectColumns = """
         SELECT o.id, o.bucket_id, b.project_id, b.name, o.object_key, o.version_id, o.blob_id, bl.storage_key,
                o.content_type, o.size_bytes, o.sha256, o.etag, o.custom_meta, o.created_at_ms, o.updated_at_ms
@@ -37,7 +42,7 @@ public sealed partial class FileCatalogStore
             ? input.Sha256Bytes
             : Convert.FromHexString(input.Sha256Hex);
         var sha256Hex = input.Sha256Hex.Length > 0
-            ? input.Sha256Hex.ToLowerInvariant()
+            ? NormalizeHexLower(input.Sha256Hex)
             : Convert.ToHexStringLower(sha256Bytes);
         var customMetaBytes = input.CustomMetaJson is null ? null : Encoding.UTF8.GetBytes(input.CustomMetaJson);
         var blobState = input.StoredRemotely ? BlobStateRemote : BlobStateLocal;
@@ -84,7 +89,7 @@ public sealed partial class FileCatalogStore
                 }
 
                 var needsTombstoneDelete = !_tombstonesTracked || _tombstones.Contains((input.BucketId, input.Key));
-                if (needsTombstoneDelete || cachedBucket is not { ObjectsComplete: true })
+                if (_hasBucketTombstones || needsTombstoneDelete || cachedBucket is not { ObjectsComplete: true })
                 {
                     await PurgeCoveredObjectLockedAsync(conn, tx, input.BucketId, input.Key, nowMs, ct);
                 }
@@ -161,43 +166,31 @@ public sealed partial class FileCatalogStore
 
                 if (isFreshBlob && existingId is null && !needsTombstoneDelete)
                 {
-                    using var batchCmd = conn.CreateCommand();
-                    batchCmd.Transaction = tx;
-                    batchCmd.CommandText =
-                        """
-                        INSERT INTO blobs (blob_id, project_id, storage_key, sha256, crc32c, size_bytes, state, ref_count, created_at_ms)
-                        VALUES (@blobId, @projectId, @storageKey, @sha256, @crc32c, @sizeBytes, @state, 1, @nowMs);
-                        INSERT INTO objects (bucket_id, object_key, id, version_id, blob_id, content_type, size_bytes, sha256, etag, custom_meta, created_at_ms, updated_at_ms, hlc, origin_node, gen_hlc, gen_origin)
-                        VALUES (@bucketId, @objectKey, @id, @versionId, @blobId, @contentType, @sizeBytes, @sha256, @etag, @customMeta, @createdAtMs, @updatedAtMs, @hlc, @originNode, @genHlc, @genOrigin);
-                        INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json, catalog_format)
-                        VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson, @catalogFormat);
-                        SELECT last_insert_rowid();
-                        """;
-                    batchCmd.Parameters.AddWithValue("@blobId", input.BlobId);
-                    batchCmd.Parameters.AddWithValue("@projectId", resolvedProjectId);
-                    batchCmd.Parameters.AddWithValue("@storageKey", input.StorageKey);
-                    batchCmd.Parameters.AddWithValue("@sha256", sha256Bytes);
-                    batchCmd.Parameters.AddWithValue("@crc32c", input.Crc32C is { } crc ? (long)crc : DBNull.Value);
-                    batchCmd.Parameters.AddWithValue("@sizeBytes", input.SizeBytes);
-                    batchCmd.Parameters.AddWithValue("@state", blobState);
-                    batchCmd.Parameters.AddWithValue("@nowMs", nowMs);
-                    batchCmd.Parameters.AddWithValue("@bucketId", input.BucketId);
-                    batchCmd.Parameters.AddWithValue("@objectKey", input.Key);
-                    batchCmd.Parameters.AddWithValue("@id", objectId);
-                    batchCmd.Parameters.AddWithValue("@versionId", versionId);
-                    batchCmd.Parameters.AddWithValue("@contentType", input.ContentType);
-                    batchCmd.Parameters.AddWithValue("@etag", input.ETag);
-                    batchCmd.Parameters.AddWithValue("@customMeta", customMetaBytes is null ? DBNull.Value : customMetaBytes);
-                    batchCmd.Parameters.AddWithValue("@createdAtMs", createdAtMs);
-                    batchCmd.Parameters.AddWithValue("@updatedAtMs", nowMs);
-                    batchCmd.Parameters.AddWithValue("@hlc", hlc);
-                    batchCmd.Parameters.AddWithValue("@originNode", _nodeId);
-                    batchCmd.Parameters.AddWithValue("@genHlc", genHlc);
-                    batchCmd.Parameters.AddWithValue("@genOrigin", genOrigin);
-                    batchCmd.Parameters.AddWithValue("@opKind", (int)FileOpKind.ObjectPut);
-                    batchCmd.Parameters.AddWithValue("@payloadJson", payloadJson);
-                    batchCmd.Parameters.AddWithValue("@catalogFormat", CurrentCatalogFormat);
-                    opSeq = Convert.ToInt64(batchCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+                    opSeq = _db.ExecuteFastObjectCommit(
+                        conn,
+                        input.BlobId,
+                        resolvedProjectId,
+                        input.StorageKey,
+                        sha256Bytes,
+                        input.Crc32C,
+                        input.SizeBytes,
+                        blobState,
+                        nowMs,
+                        input.BucketId,
+                        input.Key,
+                        objectId,
+                        versionId,
+                        input.ContentType,
+                        input.ETag,
+                        customMetaBytes,
+                        createdAtMs,
+                        hlc,
+                        _nodeId,
+                        genHlc,
+                        genOrigin,
+                        (int)FileOpKind.ObjectPut,
+                        payloadJson,
+                        CurrentCatalogFormat);
                     tx.Commit();
                 }
                 else
@@ -553,6 +546,19 @@ public sealed partial class FileCatalogStore
             DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(14)));
     }
 
+    private static string NormalizeHexLower(string hex)
+    {
+        for (var i = 0; i < hex.Length; i++)
+        {
+            if ((uint)(hex[i] - 'A') <= 'Z' - 'A')
+            {
+                return hex.ToLowerInvariant();
+            }
+        }
+
+        return hex;
+    }
+
     private static string SerializeObjectPutPayload(
         string id,
         string versionId,
@@ -569,33 +575,53 @@ public sealed partial class FileCatalogStore
         long genHlc,
         string genOrigin)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        using var writer = new Utf8JsonWriter(buffer);
-        writer.WriteStartObject();
-        writer.WriteString("id", id);
-        writer.WriteString("versionId", versionId);
-        writer.WriteString("contentType", contentType);
-        writer.WriteNumber("sizeBytes", sizeBytes);
-        writer.WriteString("sha256", sha256Hex);
-        writer.WriteString("etag", etag);
-        if (crc32c is { } crc)
+        var buffer = _payloadBuffer;
+        if (buffer is null)
         {
-            writer.WriteNumber("crc32c", crc);
+            buffer = new ArrayBufferWriter<byte>(512);
+            _payloadBuffer = buffer;
+        }
+        else
+        {
+            buffer.ResetWrittenCount();
         }
 
-        writer.WriteBoolean("storedRemotely", storedRemotely);
-        if (customMetaJson is not null)
+        try
         {
-            writer.WriteString("customMetaJson", customMetaJson);
-        }
+            using var writer = new Utf8JsonWriter(buffer);
+            writer.WriteStartObject();
+            writer.WriteString("id", id);
+            writer.WriteString("versionId", versionId);
+            writer.WriteString("contentType", contentType);
+            writer.WriteNumber("sizeBytes", sizeBytes);
+            writer.WriteString("sha256", sha256Hex);
+            writer.WriteString("etag", etag);
+            if (crc32c is { } crc)
+            {
+                writer.WriteNumber("crc32c", crc);
+            }
 
-        writer.WriteNumber("createdAtMs", createdAtMs);
-        writer.WriteNumber("updatedAtMs", updatedAtMs);
-        writer.WriteString("bucketName", bucketName);
-        writer.WriteNumber("genHlc", genHlc);
-        writer.WriteString("genOrigin", genOrigin);
-        writer.WriteEndObject();
-        writer.Flush();
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+            writer.WriteBoolean("storedRemotely", storedRemotely);
+            if (customMetaJson is not null)
+            {
+                writer.WriteString("customMetaJson", customMetaJson);
+            }
+
+            writer.WriteNumber("createdAtMs", createdAtMs);
+            writer.WriteNumber("updatedAtMs", updatedAtMs);
+            writer.WriteString("bucketName", bucketName);
+            writer.WriteNumber("genHlc", genHlc);
+            writer.WriteString("genOrigin", genOrigin);
+            writer.WriteEndObject();
+            writer.Flush();
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        }
+        finally
+        {
+            if (buffer.Capacity > MaxPooledPayloadBufferCapacity)
+            {
+                _payloadBuffer = null;
+            }
+        }
     }
 }

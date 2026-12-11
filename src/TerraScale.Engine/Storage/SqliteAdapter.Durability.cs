@@ -1,3 +1,7 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 
@@ -5,26 +9,99 @@ namespace TerraScale.Engine.Storage;
 
 internal sealed class CommandDeadline : IDisposable
 {
+    private static readonly int MaxPooledTimers = Math.Max(8, Environment.ProcessorCount * 4);
+    private static readonly ConcurrentBag<CancellationTokenSource> TimerPool = [];
+    private static int _pooledTimers;
+
     private readonly CancellationTokenSource _timer;
-    private readonly CancellationTokenSource _linked;
+    private readonly CancellationTokenSource? _linked;
+    private readonly CancellationToken _token;
     private readonly CancellationTokenRegistration _registration;
+    private readonly bool _pooledTimer;
+    private bool _disposed;
 
     public CommandDeadline(SqliteConnection connection, TimeSpan timeout, TimeProvider timeProvider, CancellationToken cancellationToken = default)
     {
-        _timer = new CancellationTokenSource(timeout, timeProvider);
-        _linked = CancellationTokenSource.CreateLinkedTokenSource(_timer.Token, cancellationToken);
-        _registration = _linked.Token.Register(static state => Interrupt(state as SqliteConnection), connection);
+        if (ReferenceEquals(timeProvider, TimeProvider.System))
+        {
+            _timer = RentTimer(timeout);
+            _pooledTimer = true;
+        }
+        else
+        {
+            _timer = new CancellationTokenSource(timeout, timeProvider);
+            _pooledTimer = false;
+        }
+
+        if (cancellationToken.CanBeCanceled)
+        {
+            _linked = CancellationTokenSource.CreateLinkedTokenSource(_timer.Token, cancellationToken);
+            _token = _linked.Token;
+        }
+        else
+        {
+            _linked = null;
+            _token = _timer.Token;
+        }
+
+        _registration = _token.Register(static state => Interrupt(state as SqliteConnection), connection);
     }
 
-    public CancellationToken Token => _linked.Token;
+    public CancellationToken Token => _token;
 
     public bool Expired => _timer.IsCancellationRequested;
 
     public void Dispose()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _registration.Dispose();
-        _linked.Dispose();
-        _timer.Dispose();
+        _linked?.Dispose();
+        if (_pooledTimer)
+        {
+            ReturnTimer(_timer);
+        }
+        else
+        {
+            _timer.Dispose();
+        }
+    }
+
+    private static CancellationTokenSource RentTimer(TimeSpan timeout)
+    {
+        CancellationTokenSource cts;
+        if (TimerPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledTimers);
+            cts = pooled;
+        }
+        else
+        {
+            cts = new CancellationTokenSource();
+        }
+
+        cts.CancelAfter(timeout);
+        return cts;
+    }
+
+    private static void ReturnTimer(CancellationTokenSource cts)
+    {
+        if (cts.TryReset())
+        {
+            if (Interlocked.Increment(ref _pooledTimers) <= MaxPooledTimers)
+            {
+                TimerPool.Add(cts);
+                return;
+            }
+
+            Interlocked.Decrement(ref _pooledTimers);
+        }
+
+        cts.Dispose();
     }
 
     private static void Interrupt(SqliteConnection? connection)
@@ -38,7 +115,7 @@ internal sealed class CommandDeadline : IDisposable
 
 internal static partial class SqliteAdapter
 {
-    private const int BackupPagesPerStep = 1024;
+    private const int BackupPagesPerStep = 4096;
 
     private const int BackupBusyRetries = 500;
 
@@ -48,6 +125,187 @@ internal static partial class SqliteAdapter
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
         stream.Flush(flushToDisk: true);
+    }
+
+    private const int LinuxReadOnlyCloseOnExec = 0x80000;
+    private const int MaxCachedDirectoryStates = 4096;
+
+    private static readonly ConcurrentDictionary<string, DirectorySyncState> DirectoryStates = new(StringComparer.Ordinal);
+    private static int _directoryPruning;
+
+    public static void SyncDirectory(string directory)
+    {
+        int flags;
+        if (OperatingSystem.IsLinux())
+        {
+            flags = LinuxReadOnlyCloseOnExec;
+        }
+        else if (OperatingSystem.IsMacOS() || OperatingSystem.IsFreeBSD())
+        {
+            flags = 0;
+        }
+        else
+        {
+            return;
+        }
+
+        var key = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var state = DirectoryStates.GetOrAdd(key, static _ => new DirectorySyncState());
+        state.Sync(key, flags);
+
+        if (DirectoryStates.Count > MaxCachedDirectoryStates)
+        {
+            PruneIdleDirectoryStates();
+        }
+    }
+
+    private static void PruneIdleDirectoryStates()
+    {
+        if (Interlocked.CompareExchange(ref _directoryPruning, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var entry in DirectoryStates)
+            {
+                if (entry.Value.IsIdle)
+                {
+                    DirectoryStates.TryRemove(entry);
+                }
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _directoryPruning, 0);
+        }
+    }
+
+    private static void FsyncDirectory(string directory, int flags)
+    {
+        var fd = OpenDirectory(directory, flags);
+        if (fd < 0)
+        {
+            throw new IOException($"Cannot open directory '{directory}' to sync it (errno {Marshal.GetLastPInvokeError().ToString(CultureInfo.InvariantCulture)}).");
+        }
+
+        try
+        {
+            if (FsyncFd(fd) != 0)
+            {
+                throw new IOException($"Cannot sync directory '{directory}' (errno {Marshal.GetLastPInvokeError().ToString(CultureInfo.InvariantCulture)}).");
+            }
+        }
+        finally
+        {
+            _ = CloseFd(fd);
+        }
+    }
+
+    [SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Engine project does not enable unsafe code blocks.")]
+    [DllImport("libc", EntryPoint = "open", ExactSpelling = true, SetLastError = true)]
+    private static extern int OpenDirectory([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Engine project does not enable unsafe code blocks.")]
+    [DllImport("libc", EntryPoint = "fsync", ExactSpelling = true, SetLastError = true)]
+    private static extern int FsyncFd(int fd);
+
+    [SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Engine project does not enable unsafe code blocks.")]
+    [DllImport("libc", EntryPoint = "close", ExactSpelling = true)]
+    private static extern int CloseFd(int fd);
+
+    private sealed class DirectorySyncState
+    {
+        private readonly object _monitor = new();
+        private long _startedEpoch;
+        private long _finishedEpoch;
+        private long _lastSuccessEpoch;
+        private Exception? _lastError;
+        private bool _syncing;
+        private int _active;
+
+        public bool IsIdle => Volatile.Read(ref _active) == 0;
+
+        public void Sync(string directory, int flags)
+        {
+            Interlocked.Increment(ref _active);
+            try
+            {
+                long myEpoch;
+                var isLeader = false;
+                lock (_monitor)
+                {
+                    if (!_syncing)
+                    {
+                        _syncing = true;
+                        myEpoch = ++_startedEpoch;
+                        isLeader = true;
+                    }
+                    else
+                    {
+                        var neededEpoch = _startedEpoch + 1;
+                        myEpoch = neededEpoch;
+                        while (_finishedEpoch < neededEpoch)
+                        {
+                            if (!_syncing)
+                            {
+                                _syncing = true;
+                                myEpoch = ++_startedEpoch;
+                                isLeader = true;
+                                break;
+                            }
+
+                            Monitor.Wait(_monitor);
+                        }
+
+                        if (!isLeader)
+                        {
+                            if (_lastSuccessEpoch >= neededEpoch)
+                            {
+                                return;
+                            }
+
+                            throw new IOException(_lastError?.Message ?? $"Cannot sync directory '{directory}'.", _lastError);
+                        }
+                    }
+                }
+
+                Exception? failure = null;
+                try
+                {
+                    FsyncDirectory(directory, flags);
+                }
+                catch (Exception ex)
+                {
+                    failure = ex;
+                    throw;
+                }
+                finally
+                {
+                    lock (_monitor)
+                    {
+                        _finishedEpoch = myEpoch;
+                        if (failure is null)
+                        {
+                            _lastSuccessEpoch = myEpoch;
+                            _lastError = null;
+                        }
+                        else
+                        {
+                            _lastError = failure;
+                        }
+
+                        _syncing = false;
+                        Monitor.PulseAll(_monitor);
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _active);
+            }
+        }
     }
 
     public static async ValueTask<bool> CheckpointTruncateQuietlyAsync(string path, CancellationToken cancellationToken)
@@ -90,10 +348,9 @@ internal static partial class SqliteAdapter
             await using var connection = new SqliteConnection(BuildDirectConnectionString(targetDbPath, SqliteOpenMode.ReadWrite));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA wal_checkpoint(TRUNCATE);";
-            using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            var blocked = await reader.ReadAsync(cancellationToken).ConfigureAwait(false) && !reader.IsDBNull(0) && reader.GetInt64(0) != 0;
-            return blocked ? new SqliteBusy("The live database WAL could not be checkpointed before restore; it is still in use.") : null;
+            command.CommandText = "PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE; ROLLBACK;";
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            return null;
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
@@ -135,7 +392,7 @@ internal static partial class SqliteAdapter
                 if (!durable)
                 {
                     using var syncOff = destination.CreateCommand();
-                    syncOff.CommandText = "PRAGMA synchronous = OFF;";
+                    syncOff.CommandText = "PRAGMA synchronous = OFF; PRAGMA journal_mode = OFF;";
                     await syncOff.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
 

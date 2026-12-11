@@ -148,7 +148,7 @@ public sealed partial class WebhookEventBridge
                 .Select(static pair => pair.Key))];
         if (changed.Count > 0)
         {
-            foreach (var key in engine.ListDatabaseKeys())
+            foreach (var key in KnownDatabaseKeys())
             {
                 if (TryParseDatabaseKey(key, out var projectId, out _) && changed.Contains(projectId))
                 {
@@ -158,6 +158,22 @@ public sealed partial class WebhookEventBridge
         }
 
         return true;
+    }
+
+    private IEnumerable<string> KnownDatabaseKeys()
+    {
+        if (Interlocked.CompareExchange(ref _knownDatabasesSeeded, 1, 0) == 0)
+        {
+            foreach (var key in engine.ListDatabaseKeys())
+            {
+                if (!string.Equals(key, SystemStore.SystemDb, StringComparison.Ordinal))
+                {
+                    _knownDatabases.TryAdd(key, 0);
+                }
+            }
+        }
+
+        return _knownDatabases.Keys;
     }
 
     private static long? RewindSince(LocalConsumerMark? mark, IReadOnlyList<WebhookRecord> hooks, string state, IReadOnlyList<string> eventTypes)

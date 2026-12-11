@@ -220,11 +220,13 @@ public sealed partial class WebhookDispatcher
 
     private void Release(List<WebhookDueDelivery> reserved)
     {
+        var now = _time.GetUtcNow();
         lock (_inFlightGate)
         {
             foreach (var row in reserved)
             {
                 _inFlight.Remove(row.Id);
+                RecordEndedLocked(row.Id, row.Record?.CreatedAt ?? now);
             }
         }
     }
@@ -242,7 +244,7 @@ public sealed partial class WebhookDispatcher
         {
             foreach (var row in reserved)
             {
-                ScheduleLocked(row.WebhookId, row.ProjectId, row.NextAttemptAt ?? now, FoundOpen);
+                ScheduleLocked(row.WebhookId, row.ProjectId, row.NextAttemptAt ?? now, FoundOpen, needsStoreScan: true);
             }
         }
 

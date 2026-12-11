@@ -31,6 +31,35 @@ public sealed class SearchDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEng
 
     private async ValueTask<IResult> SearchAsync(string dbKey, string collection, SearchRequest request, CancellationToken cancellationToken)
     {
+        if (request is not { Include.Count: > 0 })
+        {
+            var buffer = DirectJson.RentRawBuffer();
+            var handedOff = false;
+            try
+            {
+                var rawRes = await engine.SearchJsonAsync(dbKey, collection, request, buffer, cancellationToken);
+                switch (rawRes)
+                {
+                    case RawJsonWritten:
+                        handedOff = true;
+                        return DirectJson.RawBytes(buffer);
+                    case CollectionNotFound nf:
+                        return RequestAuth.MapEngineError(nf);
+                    case EngineValidationFailure v:
+                        return RequestAuth.MapEngineError(v);
+                    case StorageFailure s:
+                        return RequestAuth.MapEngineError(s);
+                }
+            }
+            finally
+            {
+                if (!handedOff)
+                {
+                    DirectJson.ReturnRawBuffer(buffer);
+                }
+            }
+        }
+
         var res = await engine.SearchAsync(dbKey, collection, request, cancellationToken);
         return res switch
         {

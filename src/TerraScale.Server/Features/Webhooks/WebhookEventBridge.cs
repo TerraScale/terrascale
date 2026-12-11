@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
@@ -33,8 +34,10 @@ public sealed partial class WebhookEventBridge(
     });
     private readonly Lock _subscriptionGate = new();
     private readonly List<IDisposable> _subscriptions = [];
+    private readonly ConcurrentDictionary<string, byte> _knownDatabases = new(StringComparer.Ordinal);
     private static readonly TimeSpan SystemScanNudge = TimeSpan.FromMinutes(1);
 
+    private int _knownDatabasesSeeded;
     private long _dropped;
     private long _systemScanNudgedAt;
     private long _queued;
@@ -53,6 +56,7 @@ public sealed partial class WebhookEventBridge(
                 _subscriptions.Add(engine.AddLocalCommitListener(OnLocalCommit));
                 _subscriptions.Add(engine.AddRemoteApplyListener(OnRemoteApply));
                 _subscriptions.Add(engine.AddDatabaseOpenedListener(OnDatabaseOpened));
+                _subscriptions.Add(engine.AddDatabaseDeletedListener(OnEngineDatabaseDeleted));
                 _subscriptions.Add(bus.Subscribe(OnPlatformEvent));
             }
         }
@@ -87,7 +91,11 @@ public sealed partial class WebhookEventBridge(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var outboxToken = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _outboxStop.Token);
-        await Task.WhenAll(RunPlatformAsync(stoppingToken), RunOutboxAsync(outboxToken.Token), RunHydrationsAsync(outboxToken.Token));
+        await Task.WhenAll(
+            RunPlatformAsync(stoppingToken),
+            RunOutboxAsync(outboxToken.Token),
+            RunAdvanceSyncLoopAsync(outboxToken.Token),
+            RunHydrationsAsync(outboxToken.Token));
     }
 
     private async Task RunPlatformAsync(CancellationToken stoppingToken)
@@ -130,6 +138,7 @@ public sealed partial class WebhookEventBridge(
                 return;
             }
 
+            _knownDatabases.TryAdd(batch.DatabaseKey, 0);
             MarkCommitted(batch.DatabaseKey);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -156,6 +165,10 @@ public sealed partial class WebhookEventBridge(
                 {
                     MarkDirty(batch.DatabaseKey);
                 }
+            }
+            else
+            {
+                _knownDatabases.TryAdd(batch.DatabaseKey, 0);
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -388,7 +401,15 @@ public sealed partial class WebhookEventBridge(
         }
 
         Interlocked.Add(ref _queued, inserted.Inserted);
-        dispatcher.Schedule(deliveries);
+        if (inserted.Records is { Count: > 0 } records && inserted.Inserted == deliveries.Count)
+        {
+            dispatcher.ScheduleCreated(records);
+        }
+        else
+        {
+            dispatcher.Schedule(deliveries);
+        }
+
         return inserted;
     }
 

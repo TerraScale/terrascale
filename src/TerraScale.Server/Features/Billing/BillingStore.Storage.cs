@@ -41,7 +41,23 @@ public sealed partial class BillingStore
         private const int MaxOwners = 16_384;
         private const int MaxDbOwnerEntries = 65_536;
 
+        private const long MaxStorageQuotaHeadroomBudgetBytes = 4L * 1024 * 1024;
+        private const long MinBatchEstimateBytes = 512L;
+
         private readonly record struct CachedQuota(QuotaCheckOutcome Outcome, DateTimeOffset ExpiresAt);
+
+        private sealed class StorageQuotaEntry(QuotaCheckOutcome outcome, DateTimeOffset expiresAt, long remainingBudgetBytes)
+        {
+            private long _remainingBudget = remainingBudgetBytes;
+
+            public QuotaCheckOutcome Outcome { get; } = outcome;
+
+            public DateTimeOffset ExpiresAt { get; } = expiresAt;
+
+            public bool HasBudget => Volatile.Read(ref _remainingBudget) >= 0;
+
+            public bool TryConsume(long bytes) => Interlocked.Add(ref _remainingBudget, -bytes) > 0;
+        }
 
         private readonly TimeProvider _timeProvider;
         private readonly EventInvalidatedCache<string, PlanInfo> _planBySlug = new(MaxPlans, StringComparer.Ordinal);
@@ -50,7 +66,7 @@ public sealed partial class BillingStore
         private readonly ConcurrentDictionary<string, string> _ownerByDbKey = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<(string OwnerId, string ProjectId), CachedQuota> _requestQuota =
             new(OrdinalPairComparer.Instance);
-        private readonly ConcurrentDictionary<string, CachedQuota> _storageQuota = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, StorageQuotaEntry> _storageQuota = new(StringComparer.Ordinal);
         private readonly IDisposable _localCommitSub;
         private readonly IDisposable _remoteApplySub;
         private readonly IDisposable _restoredSub;
@@ -144,7 +160,9 @@ public sealed partial class BillingStore
 
         public bool TryGetStorageQuota(string ownerId, out QuotaCheckOutcome outcome)
         {
-            if (_storageQuota.TryGetValue(ownerId, out var cached) && cached.ExpiresAt > _timeProvider.GetUtcNow())
+            if (_storageQuota.TryGetValue(ownerId, out var cached)
+                && cached.ExpiresAt > _timeProvider.GetUtcNow()
+                && (cached.Outcome is not QuotaAvailable || cached.HasBudget))
             {
                 outcome = cached.Outcome;
                 return true;
@@ -161,7 +179,15 @@ public sealed partial class BillingStore
                 return;
             }
 
-            StoreQuota(_storageQuota, ref _storageQuotaCount, ownerId, new CachedQuota(outcome, expiresAt));
+            var remainingBudget = outcome switch
+            {
+                QuotaAvailable avail => Math.Min(
+                    MaxStorageQuotaHeadroomBudgetBytes,
+                    (avail.Limit > avail.Used ? avail.Limit - avail.Used : 0L) / 2),
+                PlanLimitExceeded => 0L,
+                BillingStorageError => 0L,
+            };
+            StoreQuota(_storageQuota, ref _storageQuotaCount, ownerId, new StorageQuotaEntry(outcome, expiresAt, remainingBudget));
             Thread.MemoryBarrier();
             if (Volatile.Read(ref _storageQuotaEpoch) != epoch && _storageQuota.TryRemove(ownerId, out _))
             {
@@ -183,6 +209,14 @@ public sealed partial class BillingStore
             {
                 if (_ownerByDbKey.TryGetValue(batch.DatabaseKey, out var ownerId))
                 {
+                    if (_storageQuota.TryGetValue(ownerId, out var cached)
+                        && cached.Outcome is QuotaAvailable
+                        && cached.ExpiresAt > _timeProvider.GetUtcNow()
+                        && cached.TryConsume(EstimateBatchBytes(batch)))
+                    {
+                        return;
+                    }
+
                     _ownerStorage.Invalidate(ownerId);
                     InvalidateStorageQuota(ownerId);
                 }
@@ -322,11 +356,24 @@ public sealed partial class BillingStore
             }
         }
 
-        private static void StoreQuota<TKey>(
-            ConcurrentDictionary<TKey, CachedQuota> cache,
+        private static long EstimateBatchBytes(CommittedOpBatch batch)
+        {
+            var bytes = 0L;
+            var entries = batch.Entries;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var payloadLength = entries[i].Payload?.Length ?? 0;
+                bytes += (payloadLength * 2L) + MinBatchEstimateBytes;
+            }
+
+            return Math.Max(bytes, MinBatchEstimateBytes);
+        }
+
+        private static void StoreQuota<TKey, TValue>(
+            ConcurrentDictionary<TKey, TValue> cache,
             ref int count,
             TKey key,
-            CachedQuota entry)
+            TValue entry)
             where TKey : notnull
         {
             if (cache.TryAdd(key, entry))

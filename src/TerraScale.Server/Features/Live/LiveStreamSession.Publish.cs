@@ -52,7 +52,7 @@ public sealed partial class LiveStreamSession
 
             if (update.Error is { } error)
             {
-                if (!await SendAsync(sse, LiveEvents.Error, LiveWire.Error(update.Alias, error), null, countFrame: true, cancellationToken))
+                if (!await SendErrorAsync(sse, update.Alias, error, cancellationToken))
                 {
                     return false;
                 }
@@ -72,7 +72,7 @@ public sealed partial class LiveStreamSession
             var (watermark, cuts) = CutsOf(view, held);
             var changed = initial || queries.Count > 0;
             return !(changed || !LiveWire.SameWatermark(_sentWatermark, watermark) || CutsChanged(cuts))
-                || await SendFrameAsync(sse, watermark, cuts, LiveWire.LiveFrame(watermark, cuts, streamId, queries), changed, cancellationToken);
+                || await SendLiveFrameAsync(sse, watermark, cuts, streamId, queries, changed, cancellationToken);
         }
 
         var all = (LiveWatermark?[])held.Clone();
@@ -88,7 +88,7 @@ public sealed partial class LiveStreamSession
         if (LiveWire.EventBytes(LiveEvents.Live, LiveWire.EventId(fullWatermark), build.Buffer.WrittenCount) + sse.PendingRetryBytes <= limit)
         {
             Release(view, held, pending, 0, pending.Count);
-            return await SendFrameAsync(sse, fullWatermark, fullCuts, build.Text, anyChange, cancellationToken);
+            return await SendFrameUtf8Async(sse, fullWatermark, fullCuts, build.Buffer.WrittenMemory, anyChange, cancellationToken);
         }
 
         var fullHead = LiveWire.EmptyFrameBytes(fullWatermark, fullCuts, streamId);
@@ -168,8 +168,7 @@ public sealed partial class LiveStreamSession
             }
 
             Release(view, held, pending, next, next + take);
-            var text = LiveWire.AssembleFrame(frameWatermark, frameCuts, streamId, entries[next..(next + take)]);
-            if (!await SendFrameAsync(sse, frameWatermark, frameCuts, text, countFrame: true, cancellationToken))
+            if (!await SendAssembledFrameAsync(sse, frameWatermark, frameCuts, streamId, entries[next..(next + take)], countFrame: true, cancellationToken))
             {
                 return false;
             }
@@ -181,7 +180,7 @@ public sealed partial class LiveStreamSession
 
         var (finalWatermark, finalCuts) = CutsOf(view, held);
         return !((initial && !sent) || !LiveWire.SameWatermark(_sentWatermark, finalWatermark) || CutsChanged(finalCuts))
-            || await SendFrameAsync(sse, finalWatermark, finalCuts, LiveWire.LiveFrame(finalWatermark, finalCuts, streamId, []), initial && !sent, cancellationToken);
+            || await SendLiveFrameAsync(sse, finalWatermark, finalCuts, streamId, [], initial && !sent, cancellationToken);
     }
 
     private async ValueTask<bool> RejectOversizeAsync(SseClient sse, int index, long limit, CancellationToken cancellationToken)
@@ -196,7 +195,7 @@ public sealed partial class LiveStreamSession
         slot.Through = null;
         slot.Rows = 0;
         slot.Bytes = 0;
-        return repeated || await SendAsync(sse, LiveEvents.Error, LiveWire.Error(slot.Alias, error), null, countFrame: true, cancellationToken);
+        return repeated || await SendErrorAsync(sse, slot.Alias, error, cancellationToken);
     }
 
     private async ValueTask<bool> PublishDatastarAsync(SseClient sse, LiveDatastarFormatter datastar, LiveView view, List<LiveQueryUpdate> updates, CancellationToken cancellationToken)
@@ -323,9 +322,83 @@ public sealed partial class LiveStreamSession
         return false;
     }
 
-    private async ValueTask<bool> SendFrameAsync(SseClient sse, LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, string data, bool countFrame, CancellationToken cancellationToken)
+    private async ValueTask<bool> SendLiveFrameAsync(
+        SseClient sse,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        string? streamId,
+        IReadOnlyList<LiveFrameQuery> queries,
+        bool countFrame,
+        CancellationToken cancellationToken)
     {
-        if (!await SendAsync(sse, LiveEvents.Live, data, LiveWire.EventId(watermark), countFrame, cancellationToken))
+        var eventId = LiveWire.EventId(watermark);
+        using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        long bytes;
+        try
+        {
+            bytes = await LiveWire.SendLiveFrameAsync(sse, watermark, cuts, streamId, queries, eventId, linked.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return CompleteFrameSend(sse, watermark, cuts, bytes, countFrame);
+    }
+
+    private async ValueTask<bool> SendAssembledFrameAsync(
+        SseClient sse,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        string? streamId,
+        IReadOnlyList<LiveFrameEntry> entries,
+        bool countFrame,
+        CancellationToken cancellationToken)
+    {
+        var eventId = LiveWire.EventId(watermark);
+        using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        long bytes;
+        try
+        {
+            bytes = await LiveWire.SendAssembledFrameAsync(sse, watermark, cuts, streamId, entries, eventId, linked.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return CompleteFrameSend(sse, watermark, cuts, bytes, countFrame);
+    }
+
+    private async ValueTask<bool> SendFrameUtf8Async(
+        SseClient sse,
+        LiveWatermark watermark,
+        IReadOnlyList<LiveCut> cuts,
+        ReadOnlyMemory<byte> dataUtf8,
+        bool countFrame,
+        CancellationToken cancellationToken)
+    {
+        var eventId = LiveWire.EventId(watermark);
+        using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            await sse.SendEventUtf8Async(LiveEvents.Live, dataUtf8, eventId, cancellationToken: linked.Token);
+        }
+        catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        return CompleteFrameSend(sse, watermark, cuts, LiveWire.EventBytes(LiveEvents.Live, eventId, dataUtf8.Length), countFrame);
+    }
+
+    private bool CompleteFrameSend(SseClient sse, LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, long bytes, bool countFrame)
+    {
+        RecordUsage(bytes, countFrame);
+        if (sse.IsClosed)
         {
             return false;
         }
@@ -340,20 +413,26 @@ public sealed partial class LiveStreamSession
         return true;
     }
 
-    private async ValueTask<bool> SendAsync(SseClient sse, string eventType, string data, string? eventId, bool countFrame, CancellationToken cancellationToken)
+    private async ValueTask<bool> SendErrorAsync(SseClient sse, string alias, LiveQueryError error, CancellationToken cancellationToken)
     {
         using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        long bytes;
         try
         {
-            await sse.SendEventAsync(eventType, [data], eventId, cancellationToken: linked.Token);
+            bytes = await LiveWire.SendErrorAsync(sse, alias, error, linked.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return false;
         }
 
-        var bytes = LiveWire.FrameBytes(eventType, eventId, data);
+        RecordUsage(bytes, countFrame: true);
+        return !sse.IsClosed;
+    }
+
+    private void RecordUsage(long bytes, bool countFrame)
+    {
         if (countFrame)
         {
             _request.Options.Usage.AddFrame(bytes);
@@ -362,7 +441,5 @@ public sealed partial class LiveStreamSession
         {
             _request.Options.Usage.AddBytes(bytes);
         }
-
-        return !sse.IsClosed;
     }
 }

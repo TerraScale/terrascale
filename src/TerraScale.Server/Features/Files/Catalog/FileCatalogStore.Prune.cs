@@ -328,7 +328,7 @@ public sealed partial class FileCatalogStore
 
     private async ValueTask SeedClockAsync(CancellationToken cancellationToken)
     {
-        var (maxHlc, hasTombstones) = await _db.ReadAsync<(long, bool)>(
+        var (maxHlc, hasBucketOrProjectTombstones, objectTombstones) = await _db.ReadAsync<(long, bool, List<(string BucketId, string Key)>?)>(
             async (conn, ct) =>
             {
                 long hlc;
@@ -339,29 +339,54 @@ public sealed partial class FileCatalogStore
                     hlc = await cmd.ExecuteScalarAsync(ct) is long value ? value : 0L;
                 }
 
-                var tombstonesPresent = true;
+                var bucketOrProjectPresent = true;
                 await using (var tombCmd = conn.CreateCommand())
                 {
                     tombCmd.CommandText =
                         """
-                        SELECT EXISTS(SELECT 1 FROM object_tombstones LIMIT 1)
-                            OR EXISTS(SELECT 1 FROM bucket_tombstones LIMIT 1)
+                        SELECT EXISTS(SELECT 1 FROM bucket_tombstones LIMIT 1)
                             OR EXISTS(SELECT 1 FROM project_tombstones LIMIT 1);
                         """;
                     var tombScalar = await tombCmd.ExecuteScalarAsync(ct);
-                    tombstonesPresent = tombScalar is not null and not DBNull
+                    bucketOrProjectPresent = tombScalar is not null and not DBNull
                         && Convert.ToInt64(tombScalar, System.Globalization.CultureInfo.InvariantCulture) != 0;
                 }
 
-                return (hlc, tombstonesPresent);
+                var loaded = new List<(string BucketId, string Key)>();
+                await using (var objCmd = conn.CreateCommand())
+                {
+                    objCmd.CommandText = "SELECT bucket_id, object_key FROM object_tombstones LIMIT @limit;";
+                    objCmd.Parameters.AddWithValue("@limit", MaxTrackedTombstones + 1);
+                    await using var reader = await objCmd.ExecuteReaderAsync(ct);
+                    while (await reader.ReadAsync(ct))
+                    {
+                        loaded.Add((reader.GetString(0), reader.GetString(1)));
+                    }
+                }
+
+                return (hlc, bucketOrProjectPresent, loaded);
             },
-            static _ => (0L, true),
+            static _ => (0L, true, null),
             cancellationToken);
         if (maxHlc > 0)
         {
             _clock.SeedFrom(maxHlc);
         }
 
-        _tombstonesTracked = !hasTombstones;
+        _hasBucketTombstones = hasBucketOrProjectTombstones;
+        _tombstones.Clear();
+        if (objectTombstones is not null && objectTombstones.Count <= MaxTrackedTombstones)
+        {
+            for (var i = 0; i < objectTombstones.Count; i++)
+            {
+                _tombstones.Add(objectTombstones[i]);
+            }
+
+            _tombstonesTracked = true;
+        }
+        else
+        {
+            _tombstonesTracked = false;
+        }
     }
 }

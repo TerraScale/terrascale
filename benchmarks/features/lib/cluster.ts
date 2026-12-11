@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ClusterNode } from "../../../e2e/src/cluster.ts";
-import { freePort, resolveDotnetRoot, resolveServerBinary } from "../../../e2e/src/server.ts";
+import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../../../e2e/src/server.ts";
 
 export type RegionNodeInfo = {
   readonly name: string;
@@ -82,11 +82,9 @@ export class BenchCluster {
 
     const masterKey = `bench-master-${randomBytes(24).toString("hex")}`;
     const peerSecret = `bench-peer-${randomBytes(24).toString("hex")}`;
-    const ports = new Set<number>();
-    while (ports.size < 4) {
-      ports.add(await freePort());
-    }
-    const [p1, i1, p2, i2] = [...ports];
+    const reserved = await reservePorts(4);
+    const [p1, i1, p2, i2] = reserved.ports;
+    await reserved.release();
     if (p1 === undefined || i1 === undefined || p2 === undefined || i2 === undefined) {
       throw new Error("failed to allocate four distinct TCP ports for cluster");
     }
@@ -113,6 +111,7 @@ export class BenchCluster {
       TS_SMTP_CAPTURE_DIR: mailDir,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: "10000",
       TS_MAX_OBJECT_BYTES: "10485760",
+      TS_OIDC_ISSUER: "https://bench.terrascale.local",
     };
 
     const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {

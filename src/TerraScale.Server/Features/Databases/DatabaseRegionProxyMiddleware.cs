@@ -25,7 +25,7 @@ public sealed class DatabaseRegionProxyMiddleware(
 
     private readonly record struct DatabaseRouteTarget(string? ProjectId, string DatabaseName);
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (HttpMethods.IsOptions(context.Request.Method)
@@ -33,25 +33,107 @@ public sealed class DatabaseRegionProxyMiddleware(
             || TryParseDatabaseRoute(context.Request.Path) is not { } target
             || !CarriesAnyCredential(context.Request))
         {
-            await next(context);
-            return;
+            return next(context);
         }
 
         var cancellationToken = context.RequestAborted;
-        var projectId = target.ProjectId ?? await ResolveShortProjectIdAsync(context, cancellationToken);
-        if (string.IsNullOrEmpty(projectId) || PlatformIdentity.IsSystemDatabase(projectId, target.DatabaseName))
+        string? projectId;
+        if (target.ProjectId is { } explicitProjectId)
+        {
+            projectId = explicitProjectId;
+        }
+        else
+        {
+            var projectTask = ResolveShortProjectIdAsync(context, cancellationToken);
+            if (!projectTask.IsCompletedSuccessfully)
+            {
+                return InvokeAfterProjectTaskAsync(context, target.DatabaseName, projectTask, cancellationToken);
+            }
+
+            projectId = projectTask.Result;
+        }
+
+        return ContinueAfterProjectId(context, projectId, target.DatabaseName, cancellationToken);
+    }
+
+    private Task ContinueAfterProjectId(HttpContext context, string? projectId, string databaseName, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(projectId) || PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        {
+            return next(context);
+        }
+
+        var dbTask = systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
+        if (dbTask.IsCompletedSuccessfully)
+        {
+            var lookup = dbTask.Result;
+            if (lookup is DatabaseInfo cachedDb)
+            {
+                if (DatabaseRegions.AllowsRegion(cachedDb.Regions, config.Region))
+                {
+                    DatabaseAccess.StashResolvedDatabase(context, cachedDb);
+                    return next(context);
+                }
+
+                return ProxyWrongRegionAsync(context, projectId, cachedDb, cancellationToken);
+            }
+
+            return InvokeSlowLookupResultAsync(context, projectId, databaseName, lookup, cancellationToken);
+        }
+
+        return InvokeSlowLookupAsync(context, projectId, databaseName, dbTask, cancellationToken);
+    }
+
+    private async Task InvokeAfterProjectTaskAsync(
+        HttpContext context,
+        string databaseName,
+        ValueTask<string?> pendingProject,
+        CancellationToken cancellationToken)
+    {
+        var projectId = await pendingProject;
+        await ContinueAfterProjectId(context, projectId, databaseName, cancellationToken);
+    }
+
+    private async Task InvokeSlowLookupAsync(
+        HttpContext context,
+        string projectId,
+        string databaseName,
+        ValueTask<DatabaseLookupOutcome> pendingLookup,
+        CancellationToken cancellationToken)
+    {
+        await InvokeSlowLookupResultAsync(context, projectId, databaseName, await pendingLookup, cancellationToken);
+    }
+
+    private async Task InvokeSlowLookupResultAsync(
+        HttpContext context,
+        string projectId,
+        string databaseName,
+        DatabaseLookupOutcome lookup,
+        CancellationToken cancellationToken)
+    {
+        var db = await FinishLookupDatabaseAsync(context, projectId, databaseName, lookup, cancellationToken);
+        if (db is null)
         {
             await next(context);
             return;
         }
 
-        var db = await LookupDatabaseAsync(context, projectId, target.DatabaseName, cancellationToken);
-        if (db is null || DatabaseRegions.AllowsRegion(db.Regions, config.Region))
+        if (DatabaseRegions.AllowsRegion(db.Regions, config.Region))
         {
+            DatabaseAccess.StashResolvedDatabase(context, db);
             await next(context);
             return;
         }
 
+        await ProxyWrongRegionAsync(context, projectId, db, cancellationToken);
+    }
+
+    private async Task ProxyWrongRegionAsync(
+        HttpContext context,
+        string projectId,
+        DatabaseInfo db,
+        CancellationToken cancellationToken)
+    {
         if (await AuthorizeForWrongRegionAsync(context, projectId, cancellationToken) is { } denied)
         {
             ReadCacheHeaders.ApplyNoStore(context.Response);
@@ -116,13 +198,13 @@ public sealed class DatabaseRegionProxyMiddleware(
             $"Could not reach any peer for database '{db.Name}' in region(s) [{string.Join(", ", regions)}]: {lastError ?? "peer unreachable"}");
     }
 
-    private async ValueTask<DatabaseInfo?> LookupDatabaseAsync(
+    private async ValueTask<DatabaseInfo?> FinishLookupDatabaseAsync(
         HttpContext context,
         string projectId,
         string databaseName,
+        DatabaseLookupOutcome lookup,
         CancellationToken cancellationToken)
     {
-        var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
         if (lookup is DatabaseInfo found)
         {
             return found;
@@ -148,54 +230,64 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
 
         if (context.Request.Headers.TryGetValue(ReplicationBookmarkMiddleware.BookmarkHeader, out var bookmarkValues)
-            && bookmarkValues.Count > 0
-            && bookmarkValues.ToString() is { Length: > 0 } raw
-            && CausalBookmark.TryParse(raw, out var bookmark)
-            && coordinator.ShouldWaitForBookmark(SystemStore.SystemDb, bookmark))
+            && bookmarkValues.Count > 0)
         {
-            var waited = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken);
-            if (waited is BookmarkReached)
+            var raw = bookmarkValues.Count == 1 ? bookmarkValues[0] : bookmarkValues.ToString();
+            if (raw is { Length: > 0 }
+                && CausalBookmark.TryParse(raw, out var bookmark)
+                && coordinator.ShouldWaitForBookmark(SystemStore.SystemDb, bookmark))
             {
-                RequestAuth.InvalidateCallerCache(context);
-                var retried = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
-                return retried switch
+                var waited = await coordinator.WaitForBookmarkAsync(SystemStore.SystemDb, bookmark, cancellationToken);
+                if (waited is BookmarkReached)
                 {
-                    DatabaseInfo synced => synced,
-                    SystemNotFound => null,
-                    SystemStorageError => null,
-                };
+                    RequestAuth.InvalidateCallerCache(context);
+                    var retried = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
+                    return retried switch
+                    {
+                        DatabaseInfo synced => synced,
+                        SystemNotFound => null,
+                        SystemStorageError => null,
+                    };
+                }
             }
         }
 
         return null;
     }
 
-    private async ValueTask<string?> ResolveShortProjectIdAsync(HttpContext context, CancellationToken cancellationToken)
+    private ValueTask<string?> ResolveShortProjectIdAsync(HttpContext context, CancellationToken cancellationToken)
     {
         if (edgeReadToken.IsConfigured
             && context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
             && edgeAuthValues.Count == 1
             && edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], string.Empty, context.Request.Path.Value ?? string.Empty) is EdgeAuthVerified verified)
         {
-            return verified.ProjectId;
+            return ValueTask.FromResult<string?>(verified.ProjectId);
         }
 
         if (edgeReadToken.IsConfigured
-            && RequestAuth.ExtractBearerToken(context) is { } bearer
-            && bearer.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal)
+            && RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer)
             && edgeReadToken.VerifyToken(bearer, null, EdgeReadToken.ReadScope) is EdgeReadTokenClaims claims)
         {
-            return claims.ProjectId;
+            return ValueTask.FromResult<string?>(claims.ProjectId);
         }
 
-        var caller = await auth.ResolveCallerAsync(context, cancellationToken);
-        return caller switch
+        var callerTask = auth.ResolveCallerAsync(context, cancellationToken);
+        return callerTask.IsCompletedSuccessfully
+            ? ValueTask.FromResult(ProjectIdForCaller(callerTask.Result))
+            : FinishResolveShortProjectIdAsync(callerTask);
+    }
+
+    private static async ValueTask<string?> FinishResolveShortProjectIdAsync(ValueTask<CallerIdentity> pendingCaller) =>
+        ProjectIdForCaller(await pendingCaller);
+
+    private static string? ProjectIdForCaller(CallerIdentity caller) =>
+        caller switch
         {
             AuthenticatedApiKey key => key.ProjectId,
             AuthenticatedUser => null,
             UnauthorizedCaller => null,
         };
-    }
 
     private async ValueTask<AccessDenied?> AuthorizeForWrongRegionAsync(
         HttpContext context,
@@ -219,8 +311,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         }
 
         if (edgeReadToken.IsConfigured
-            && RequestAuth.ExtractBearerToken(context) is { } bearer
-            && bearer.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal))
+            && RequestAuth.TryExtractBearerTokenWithPrefix(context, EdgeTokenPrefix, out var bearer))
         {
             return edgeReadToken.VerifyToken(bearer, projectId, EdgeReadToken.ReadScope) switch
             {
@@ -282,7 +373,7 @@ public sealed class DatabaseRegionProxyMiddleware(
     private static bool HasHopHeader(HttpRequest request) =>
         request.Headers.TryGetValue(DatabaseRegions.RegionHopHeader, out var values)
         && values.Count > 0
-        && !string.IsNullOrWhiteSpace(values.ToString());
+        && !string.IsNullOrWhiteSpace(values.Count == 1 ? values[0] : values.ToString());
 
     private static bool CarriesAnyCredential(HttpRequest request) =>
         ReplicationBookmarkMiddleware.CarriesCredentials(request)

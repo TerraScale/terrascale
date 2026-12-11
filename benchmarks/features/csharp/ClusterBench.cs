@@ -12,7 +12,8 @@ public sealed partial class ClusterBench(
     TerraScaleClient gru,
     TerraScaleClient fra,
     TerraScaleClient edgeGru,
-    TerraScaleClient edgeFra)
+    TerraScaleClient edgeFra,
+    TerraScaleClient anon)
 {
     public async Task RunAsync()
     {
@@ -164,23 +165,22 @@ public sealed partial class ClusterBench(
         {
             var count = env.W("platform", "logins");
             var samples = new List<double>(count);
-            var started = Stopwatch.GetTimestamp();
             for (var i = 0; i < count; i++)
             {
                 var t0 = Stopwatch.GetTimestamp();
-                var auth = Ok.Login(await gru.Auth.LoginAsync(env.Email, env.Password, persistToken: false), $"login {i}");
+                var auth = Ok.Login(await anon.Auth.LoginAsync(env.Email, env.Password, persistToken: false), $"login {i}");
                 samples.Add(Stats.Ms(t0));
                 Ok.Check(auth.Token.Length > 0, $"login {i} empty token");
             }
-            return Stats.Latency("platform", "auth_login", samples, Stats.Ms(started), count, "logins");
+            return Stats.Latency("platform", "auth_login", samples, samples.Sum(), count, "logins");
         });
 
         await runner.RunSafeAsync("platform", "discovery_read", async () =>
         {
+            await BenchRunner.WarmAsync(2, async k => Ok.Discovery(await gru.Discovery.GetDiscoveryAsync(), $"warm discovery {k}"));
             var count = env.W("platform", "discoveryCount");
             var samples = new List<double>(count);
             var regions = 0;
-            var started = Stopwatch.GetTimestamp();
             for (var i = 0; i < count; i++)
             {
                 var t0 = Stopwatch.GetTimestamp();
@@ -193,7 +193,7 @@ public sealed partial class ClusterBench(
                 "platform",
                 "discovery_read",
                 samples,
-                Stats.Ms(started),
+                samples.Sum(),
                 count,
                 "reads",
                 new Dictionary<string, JsonNode?> { ["regions"] = regions });
@@ -201,9 +201,9 @@ public sealed partial class ClusterBench(
 
         await runner.RunSafeAsync("platform", "analytics_read", async () =>
         {
+            await BenchRunner.WarmAsync(2, async k => Ok.Analytics(await gru.Analytics.GetAnalyticsAsync(env.ProjectId, AnalyticsRange.LastHour), $"warm analytics {k}"));
             var count = env.W("platform", "analyticsCount");
             var samples = new List<double>(count);
-            var started = Stopwatch.GetTimestamp();
             for (var i = 0; i < count; i++)
             {
                 var t0 = Stopwatch.GetTimestamp();
@@ -211,7 +211,7 @@ public sealed partial class ClusterBench(
                 samples.Add(Stats.Ms(t0));
                 Ok.Check(an.ProjectId == env.ProjectId, $"analytics {i} project mismatch {an.ProjectId}");
             }
-            return Stats.Latency("platform", "analytics_read", samples, Stats.Ms(started), count, "reads");
+            return Stats.Latency("platform", "analytics_read", samples, samples.Sum(), count, "reads");
         });
     }
 
@@ -229,17 +229,19 @@ public sealed partial class ClusterBench(
 
         await runner.RunSafeAsync("atlas_edge", "edge_sdk_write", async () =>
         {
+            await BenchRunner.WarmAsync(2, async k =>
+                Ok.Doc(await gruCol.InsertAsync(new ReplOrder($"edge-warm-{env.Slug}-{env.RunTag}-{k}", "edge-gru", k)), $"warm edge write {k}"));
             var writes = env.W("atlas", "edgeSdkWrites");
             var samples = new List<double>(writes);
-            var started = Stopwatch.GetTimestamp();
             for (var i = 0; i < writes; i++)
             {
+                var order = new ReplOrder($"edge-{env.Slug}-{env.RunTag}-{i}", "edge-gru", i);
                 var t0 = Stopwatch.GetTimestamp();
-                var doc = Ok.Doc(await gruCol.InsertAsync(new ReplOrder($"edge-{env.Slug}-{env.RunTag}-{i}", "edge-gru", i)), $"edge write {i}");
+                var doc = Ok.Doc(await gruCol.InsertAsync(order), $"edge write {i}");
                 samples.Add(Stats.Ms(t0));
                 ids.Add(doc.Id);
             }
-            return Stats.Latency("atlas_edge", "edge_sdk_write", samples, Stats.Ms(started), writes, "writes");
+            return Stats.Latency("atlas_edge", "edge_sdk_write", samples, samples.Sum(), writes, "writes");
         });
 
         await runner.RunSafeAsync("atlas_edge", "edge_sdk_read", async () =>
@@ -247,10 +249,11 @@ public sealed partial class ClusterBench(
             Ok.Check(ids.Count > 0, "edge_sdk_read needs docs from edge_sdk_write");
             var reads = env.W("atlas", "edgeSdkReads");
             edgeFra.SetBookmark(edgeGru.LastBookmark);
+            await BenchRunner.WarmAsync(2, async k =>
+                Ok.Doc(await (k % 2 == 0 ? gruCol : fraCol).GetAsync(ids[0]), $"warm edge read {k}"));
             var samples = new List<double>(reads);
             var gruReads = 0;
             var fraReads = 0;
-            var started = Stopwatch.GetTimestamp();
             for (var i = 0; i < reads; i++)
             {
                 var id = ids[i % ids.Count];
@@ -267,7 +270,7 @@ public sealed partial class ClusterBench(
                 "atlas_edge",
                 "edge_sdk_read",
                 samples,
-                Stats.Ms(started),
+                samples.Sum(),
                 reads,
                 "reads",
                 new Dictionary<string, JsonNode?> { ["gruReads"] = gruReads, ["fraReads"] = fraReads });

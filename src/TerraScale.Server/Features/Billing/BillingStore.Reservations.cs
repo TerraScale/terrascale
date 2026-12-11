@@ -4,22 +4,31 @@ namespace TerraScale.Server.Features.Billing;
 
 public sealed class StorageReservation : IDisposable
 {
-    private Action? _release;
+    private BillingStore? _store;
+    private readonly string? _ownerId;
 
     public StorageReservation(long bytes)
-        : this(bytes, null)
-    {
-    }
-
-    internal StorageReservation(long bytes, Action? release)
     {
         Bytes = bytes;
-        _release = release;
+    }
+
+    internal StorageReservation(BillingStore store, string ownerId, long bytes)
+    {
+        _store = store;
+        _ownerId = ownerId;
+        Bytes = bytes;
     }
 
     public long Bytes { get; }
 
-    public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
+    public void Dispose()
+    {
+        var store = Interlocked.Exchange(ref _store, null);
+        if (store is not null && _ownerId is not null)
+        {
+            store.Release(_ownerId, Bytes);
+        }
+    }
 }
 
 public readonly record struct UploadStorageReservation(
@@ -259,7 +268,7 @@ public sealed partial class BillingStore : IDisposable
         }
 
         _reservedBytes[ownerId] = reserved + reserveBytes;
-        var reservation = new StorageReservation(reserveBytes, () => Release(ownerId, reserveBytes));
+        var reservation = new StorageReservation(this, ownerId, reserveBytes);
         return new UploadStorageReservation(reservation, StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse);
     }
 
@@ -289,10 +298,10 @@ public sealed partial class BillingStore : IDisposable
         }
 
         _reservedBytes[ownerId] = reserved + bytes;
-        return new StorageReservation(bytes, () => Release(ownerId, bytes));
+        return new StorageReservation(this, ownerId, bytes);
     }
 
-    private void Release(string ownerId, long bytes)
+    internal void Release(string ownerId, long bytes)
     {
         lock (_reservationLock)
         {

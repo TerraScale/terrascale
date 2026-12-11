@@ -48,9 +48,15 @@ public sealed class SnapshotStreamCodec
 
     private const long SmallSnapshotFastPathBytes = 4L * 1024 * 1024;
 
+    private const ulong ContentSizeUnknown = unchecked((ulong)-1);
+
+    private const ulong ContentSizeError = unchecked((ulong)-2);
+
     private static readonly int MaxPooledCompressors = Math.Max(2, Environment.ProcessorCount);
     private static readonly ConcurrentBag<Compressor> CompressorPool = [];
+    private static readonly ConcurrentBag<Decompressor> DecompressorPool = [];
     private static int _pooledCompressors;
+    private static int _pooledDecompressors;
 
     private readonly TimeProvider _timeProvider;
 
@@ -88,7 +94,7 @@ public sealed class SnapshotStreamCodec
 
         if (info.Length <= SmallSnapshotFastPathBytes)
         {
-            return await CompressAndUploadSmallAsync(store, key, rawPath, options ?? ObjectPutOptions.Default, cancellationToken)
+            return await CompressAndUploadSmallAsync(store, key, rawPath, (int)info.Length, options ?? ObjectPutOptions.Default, cancellationToken)
                 .ConfigureAwait(false);
         }
 
@@ -146,72 +152,120 @@ public sealed class SnapshotStreamCodec
         ObjectStoreClient store,
         string key,
         string rawPath,
+        int expectedLength,
         ObjectPutOptions options,
         CancellationToken cancellationToken)
     {
-        byte[] rawBytes;
-        try
-        {
-            rawBytes = await File.ReadAllBytesAsync(rawPath, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new SnapshotCodecError(ex.Message);
-        }
-
-        if (rawBytes.Length < MagicLength)
+        if (expectedLength < MagicLength)
         {
             return new SnapshotCodecError("Snapshot source is shorter than the SQLite header.");
         }
 
-        if (!rawBytes.AsSpan(0, MagicLength).SequenceEqual(SqliteMagic))
-        {
-            return new SnapshotCodecError("Snapshot source is not a SQLite database.");
-        }
-
-        var rawSha = SigV4Signer.HexSha256(rawBytes);
-        var maxCompressed = Compressor.GetCompressBound(rawBytes.Length);
-        var rented = ArrayPool<byte>.Shared.Rent(maxCompressed);
+        var rawRented = ArrayPool<byte>.Shared.Rent(expectedLength);
         try
         {
-            int compressedLength;
-            var compressor = RentCompressor();
+            int rawLength;
             try
             {
-                compressedLength = compressor.Wrap(rawBytes, rented);
+                using var handle = File.OpenHandle(rawPath, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan);
+                rawLength = 0;
+                while (rawLength < expectedLength)
+                {
+                    var read = RandomAccess.Read(handle, rawRented.AsSpan(rawLength, expectedLength - rawLength), rawLength);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    rawLength += read;
+                }
             }
-            catch (ZstdException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 return new SnapshotCodecError(ex.Message);
             }
-            finally
+
+            if (rawLength < MagicLength)
             {
-                ReturnCompressor(compressor);
+                return new SnapshotCodecError("Snapshot source is shorter than the SQLite header.");
             }
 
-            var putOutcome = await store.PutBytesAsync(
-                key,
-                rented.AsMemory(0, compressedLength),
-                options with { ContentLength = compressedLength },
-                cancellationToken).ConfigureAwait(false);
-            return putOutcome switch
+            var rawSpan = rawRented.AsSpan(0, rawLength);
+            if (!rawSpan[..MagicLength].SequenceEqual(SqliteMagic))
             {
-                ObjectPutResult ok => new UploadedSnapshotInfo(
-                    ok.Key,
-                    ok.ETag,
-                    rawBytes.Length,
-                    ok.SizeBytes,
-                    rawSha,
-                    ok.Sha256,
-                    ok.Crc32C),
-                StorageError err => err,
-            };
+                return new SnapshotCodecError("Snapshot source is not a SQLite database.");
+            }
+
+            Span<byte> shaBytes = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(rawSpan, shaBytes);
+            var rawSha = Convert.ToHexStringLower(shaBytes);
+            var maxCompressed = Compressor.GetCompressBound(rawLength);
+            var rented = ArrayPool<byte>.Shared.Rent(maxCompressed);
+            try
+            {
+                int compressedLength;
+                var compressor = RentCompressor();
+                try
+                {
+                    compressedLength = compressor.Wrap(rawSpan, rented);
+                }
+                catch (ZstdException ex)
+                {
+                    return new SnapshotCodecError(ex.Message);
+                }
+                finally
+                {
+                    ReturnCompressor(compressor);
+                }
+
+                var putOutcome = await store.PutBytesAsync(
+                    key,
+                    rented.AsMemory(0, compressedLength),
+                    options with { ContentLength = compressedLength },
+                    cancellationToken).ConfigureAwait(false);
+                return putOutcome switch
+                {
+                    ObjectPutResult ok => new UploadedSnapshotInfo(
+                        ok.Key,
+                        ok.ETag,
+                        rawLength,
+                        ok.SizeBytes,
+                        rawSha,
+                        ok.Sha256,
+                        ok.Crc32C),
+                    StorageError err => err,
+                };
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(rented);
+            ArrayPool<byte>.Shared.Return(rawRented);
         }
     }
+
+    public ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressAsync(
+        ObjectStoreClient store,
+        string key,
+        string destPath,
+        string? expectedRawSha256,
+        string? expectedCompressedSha256,
+        long maxRawBytes,
+        long maxCompressedBytes,
+        CancellationToken cancellationToken = default) =>
+        DownloadAndDecompressAsync(
+            store,
+            key,
+            destPath,
+            expectedRawSha256,
+            expectedCompressedSha256,
+            maxRawBytes,
+            maxCompressedBytes,
+            durable: true,
+            cancellationToken);
 
     public async ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressAsync(
         ObjectStoreClient store,
@@ -221,6 +275,7 @@ public sealed class SnapshotStreamCodec
         string? expectedCompressedSha256,
         long maxRawBytes,
         long maxCompressedBytes,
+        bool durable,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -258,75 +313,37 @@ public sealed class SnapshotStreamCodec
 
         var destination = Path.GetFullPath(destPath);
         var tempPath = $"{destination}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.tmp";
-        var rented = ArrayPool<byte>.Shared.Rent(BufferBytes);
         await using (reader)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(destination) ?? ".");
-                long rawBytes = 0;
-                long compressedBytes;
-                string rawSha;
-                string compressedSha;
-                await using (var hashingCompressed = new HashingReadStream(reader.Content, maxCompressedBytes, leaveOpen: true))
-                await using (var decompressor = CreateBoundedDecompressionStream(hashingCompressed, BufferBytes, leaveOpen: true))
-                await using (var output = new FileStream(
+                if (reader.Head.SizeBytes > 0
+                    && reader.Head.SizeBytes <= SmallSnapshotFastPathBytes
+                    && reader.Head.SizeBytes <= maxCompressedBytes)
+                {
+                    return await DownloadAndDecompressSmallAsync(
+                        reader.Content,
+                        destination,
+                        tempPath,
+                        expectedRawSha256,
+                        expectedCompressedSha256,
+                        maxRawBytes,
+                        maxCompressedBytes,
+                        durable,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                return await DownloadAndDecompressStreamAsync(
+                    reader.Content,
+                    destination,
                     tempPath,
-                    FileMode.CreateNew,
-                    FileAccess.Write,
-                    FileShare.None,
-                    BufferBytes,
-                    useAsync: true))
-                using (var rawHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
-                {
-                    int read;
-                    while ((read = await decompressor.ReadAsync(rented.AsMemory(0, BufferBytes), cancellationToken)
-                        .ConfigureAwait(false)) > 0)
-                    {
-                        if (read > maxRawBytes - rawBytes)
-                        {
-                            return new SnapshotCorrupt(
-                                $"Decompressed snapshot exceeds the {maxRawBytes.ToString(CultureInfo.InvariantCulture)}-byte limit.");
-                        }
-
-                        if (rawBytes < MagicLength && !MagicPrefixMatches(rented.AsSpan(0, read), rawBytes))
-                        {
-                            return new SnapshotCorrupt("Decompressed snapshot is missing the SQLite header.");
-                        }
-
-                        rawHash.AppendData(rented, 0, read);
-                        await output.WriteAsync(rented.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                        rawBytes += read;
-                    }
-
-                    await output.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    output.Flush(flushToDisk: true);
-                    rawSha = Convert.ToHexStringLower(rawHash.GetCurrentHash());
-                    compressedBytes = hashingCompressed.BytesRead;
-                    compressedSha = hashingCompressed.HashHex();
-                }
-
-                if (rawBytes < MagicLength)
-                {
-                    return new SnapshotCorrupt("Decompressed snapshot is shorter than the SQLite header.");
-                }
-
-                if (!string.IsNullOrEmpty(expectedCompressedSha256)
-                    && !string.Equals(compressedSha, expectedCompressedSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return new SnapshotCorrupt(
-                        $"Compressed snapshot SHA-256 {compressedSha} does not match expected {expectedCompressedSha256}.");
-                }
-
-                if (!string.IsNullOrEmpty(expectedRawSha256)
-                    && !string.Equals(rawSha, expectedRawSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    return new SnapshotCorrupt(
-                        $"Decompressed snapshot SHA-256 {rawSha} does not match expected {expectedRawSha256}.");
-                }
-
-                DurableFiles.Commit(tempPath, destination);
-                return new DecompressedSnapshotInfo(destination, rawBytes, compressedBytes, rawSha, compressedSha);
+                    expectedRawSha256,
+                    expectedCompressedSha256,
+                    maxRawBytes,
+                    maxCompressedBytes,
+                    durable,
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (StorageLimitExceededException ex)
             {
@@ -350,9 +367,280 @@ public sealed class SnapshotStreamCodec
             }
             finally
             {
-                ArrayPool<byte>.Shared.Return(rented);
                 StorageStreams.DeleteQuietly(tempPath);
             }
+        }
+    }
+
+    private static async ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressSmallAsync(
+        Stream source,
+        string destination,
+        string tempPath,
+        string? expectedRawSha256,
+        string? expectedCompressedSha256,
+        long maxRawBytes,
+        long maxCompressedBytes,
+        bool durable,
+        CancellationToken cancellationToken)
+    {
+        var readCap = (int)Math.Min(maxCompressedBytes, SmallSnapshotFastPathBytes);
+        var bufferLimit = readCap + 1;
+        var compressedBuf = ArrayPool<byte>.Shared.Rent(bufferLimit);
+        try
+        {
+            var compressedLen = 0;
+            while (compressedLen < bufferLimit)
+            {
+                var read = await source.ReadAsync(compressedBuf.AsMemory(compressedLen, bufferLimit - compressedLen), cancellationToken)
+                    .ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                compressedLen += read;
+            }
+
+            if (compressedLen > maxCompressedBytes)
+            {
+                return StorageError.TooLarge(maxCompressedBytes);
+            }
+
+            if (compressedLen == bufferLimit)
+            {
+                await using var combined = new PrefixReadStream(compressedBuf.AsMemory(0, compressedLen), source);
+                return await DownloadAndDecompressStreamAsync(
+                    combined,
+                    destination,
+                    tempPath,
+                    expectedRawSha256,
+                    expectedCompressedSha256,
+                    maxRawBytes,
+                    maxCompressedBytes,
+                    durable,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            if (compressedLen == 0)
+            {
+                return new SnapshotCorrupt("Decompressed snapshot is shorter than the SQLite header.");
+            }
+
+            var compressedSpan = compressedBuf.AsSpan(0, compressedLen);
+            var frameSize = Decompressor.GetDecompressedSize(compressedSpan);
+            if (frameSize == ContentSizeError)
+            {
+                return new SnapshotCorrupt("Invalid zstd frame header.");
+            }
+
+            if (frameSize != ContentSizeUnknown)
+            {
+                if (frameSize > (ulong)maxRawBytes)
+                {
+                    return new SnapshotCorrupt(
+                        $"Decompressed snapshot exceeds the {maxRawBytes.ToString(CultureInfo.InvariantCulture)}-byte limit.");
+                }
+
+                if (frameSize <= (ulong)SmallSnapshotFastPathBytes)
+                {
+                    var rawBuf = ArrayPool<byte>.Shared.Rent(Math.Max(1, (int)frameSize));
+                    try
+                    {
+                        var unwrapped = false;
+                        var rawLen = 0;
+                        var decompressor = RentDecompressor();
+                        var returnToPool = true;
+                        try
+                        {
+                            unwrapped = decompressor.TryUnwrap(compressedSpan, rawBuf.AsSpan(0, (int)frameSize), out rawLen);
+                        }
+                        catch (ZstdException ex)
+                        {
+                            returnToPool = false;
+                            decompressor.Dispose();
+                            return new SnapshotCorrupt(ex.Message);
+                        }
+                        finally
+                        {
+                            if (returnToPool)
+                            {
+                                ReturnDecompressor(decompressor);
+                            }
+                        }
+
+                        if (unwrapped)
+                        {
+                            if (rawLen < MagicLength)
+                            {
+                                return new SnapshotCorrupt("Decompressed snapshot is shorter than the SQLite header.");
+                            }
+
+                            var rawSpan = rawBuf.AsSpan(0, rawLen);
+                            if (!rawSpan[..MagicLength].SequenceEqual(SqliteMagic))
+                            {
+                                return new SnapshotCorrupt("Decompressed snapshot is missing the SQLite header.");
+                            }
+
+                            Span<byte> hashBytes = stackalloc byte[SHA256.HashSizeInBytes];
+                            SHA256.HashData(compressedSpan, hashBytes);
+                            var compressedSha = Convert.ToHexStringLower(hashBytes);
+                            if (!string.IsNullOrEmpty(expectedCompressedSha256)
+                                && !string.Equals(compressedSha, expectedCompressedSha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return new SnapshotCorrupt(
+                                    $"Compressed snapshot SHA-256 {compressedSha} does not match expected {expectedCompressedSha256}.");
+                            }
+
+                            SHA256.HashData(rawSpan, hashBytes);
+                            var rawSha = Convert.ToHexStringLower(hashBytes);
+                            if (!string.IsNullOrEmpty(expectedRawSha256)
+                                && !string.Equals(rawSha, expectedRawSha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return new SnapshotCorrupt(
+                                    $"Decompressed snapshot SHA-256 {rawSha} does not match expected {expectedRawSha256}.");
+                            }
+
+                            using (var handle = File.OpenHandle(
+                                tempPath,
+                                FileMode.CreateNew,
+                                FileAccess.Write,
+                                FileShare.None,
+                                FileOptions.None,
+                                preallocationSize: 0))
+                            {
+                                RandomAccess.Write(handle, rawSpan, 0);
+                                if (durable)
+                                {
+                                    RandomAccess.FlushToDisk(handle);
+                                }
+                            }
+
+                            CommitDestination(tempPath, destination, durable);
+                            return new DecompressedSnapshotInfo(destination, rawLen, compressedLen, rawSha, compressedSha);
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(rawBuf);
+                    }
+                }
+            }
+
+            await using var memory = new MemoryStream(compressedBuf, 0, compressedLen, writable: false);
+            return await DownloadAndDecompressStreamAsync(
+                memory,
+                destination,
+                tempPath,
+                expectedRawSha256,
+                expectedCompressedSha256,
+                maxRawBytes,
+                maxCompressedBytes,
+                durable,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(compressedBuf);
+        }
+    }
+
+    private static async ValueTask<DownloadSnapshotOutcome> DownloadAndDecompressStreamAsync(
+        Stream source,
+        string destination,
+        string tempPath,
+        string? expectedRawSha256,
+        string? expectedCompressedSha256,
+        long maxRawBytes,
+        long maxCompressedBytes,
+        bool durable,
+        CancellationToken cancellationToken)
+    {
+        var rented = ArrayPool<byte>.Shared.Rent(BufferBytes);
+        try
+        {
+            long rawBytes = 0;
+            long compressedBytes;
+            string rawSha;
+            string compressedSha;
+            await using (var hashingCompressed = new HashingReadStream(source, maxCompressedBytes, leaveOpen: true))
+            await using (var decompressor = CreateBoundedDecompressionStream(hashingCompressed, BufferBytes, leaveOpen: true))
+            await using (var output = new FileStream(
+                tempPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                BufferBytes,
+                useAsync: true))
+            using (var rawHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                int read;
+                while ((read = await decompressor.ReadAsync(rented.AsMemory(0, BufferBytes), cancellationToken)
+                    .ConfigureAwait(false)) > 0)
+                {
+                    if (read > maxRawBytes - rawBytes)
+                    {
+                        return new SnapshotCorrupt(
+                            $"Decompressed snapshot exceeds the {maxRawBytes.ToString(CultureInfo.InvariantCulture)}-byte limit.");
+                    }
+
+                    if (rawBytes < MagicLength && !MagicPrefixMatches(rented.AsSpan(0, read), rawBytes))
+                    {
+                        return new SnapshotCorrupt("Decompressed snapshot is missing the SQLite header.");
+                    }
+
+                    rawHash.AppendData(rented, 0, read);
+                    await output.WriteAsync(rented.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                    rawBytes += read;
+                }
+
+                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (durable)
+                {
+                    output.Flush(flushToDisk: true);
+                }
+
+                rawSha = Convert.ToHexStringLower(rawHash.GetCurrentHash());
+                compressedBytes = hashingCompressed.BytesRead;
+                compressedSha = hashingCompressed.HashHex();
+            }
+
+            if (rawBytes < MagicLength)
+            {
+                return new SnapshotCorrupt("Decompressed snapshot is shorter than the SQLite header.");
+            }
+
+            if (!string.IsNullOrEmpty(expectedCompressedSha256)
+                && !string.Equals(compressedSha, expectedCompressedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return new SnapshotCorrupt(
+                    $"Compressed snapshot SHA-256 {compressedSha} does not match expected {expectedCompressedSha256}.");
+            }
+
+            if (!string.IsNullOrEmpty(expectedRawSha256)
+                && !string.Equals(rawSha, expectedRawSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                return new SnapshotCorrupt(
+                    $"Decompressed snapshot SHA-256 {rawSha} does not match expected {expectedRawSha256}.");
+            }
+
+            CommitDestination(tempPath, destination, durable);
+            return new DecompressedSnapshotInfo(destination, rawBytes, compressedBytes, rawSha, compressedSha);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    private static void CommitDestination(string tempPath, string destination, bool durable)
+    {
+        if (durable)
+        {
+            DurableFiles.Commit(tempPath, destination);
+        }
+        else
+        {
+            File.Move(tempPath, destination, overwrite: true);
         }
     }
 
@@ -450,6 +738,31 @@ public sealed class SnapshotStreamCodec
 
         Interlocked.Decrement(ref _pooledCompressors);
         compressor.Dispose();
+    }
+
+    private static Decompressor RentDecompressor()
+    {
+        if (DecompressorPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledDecompressors);
+            return pooled;
+        }
+
+        var decompressor = new Decompressor();
+        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxWindowLog);
+        return decompressor;
+    }
+
+    private static void ReturnDecompressor(Decompressor decompressor)
+    {
+        if (Interlocked.Increment(ref _pooledDecompressors) <= MaxPooledCompressors)
+        {
+            DecompressorPool.Add(decompressor);
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledDecompressors);
+        decompressor.Dispose();
     }
 
     private static bool MagicPrefixMatches(ReadOnlySpan<byte> chunk, long offset)

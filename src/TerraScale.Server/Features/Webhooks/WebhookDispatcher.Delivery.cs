@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
@@ -6,6 +7,8 @@ namespace TerraScale.Server.Features.Webhooks;
 
 public sealed partial class WebhookDispatcher
 {
+    private const int MaxDrainBytes = 4096;
+
     private static readonly int[] FailFastStatuses = [400, 401, 403, 404, 410, 422];
 
     public static bool IsPermanentStatus(int statusCode) => FailFastStatuses.Contains(statusCode);
@@ -79,14 +82,15 @@ public sealed partial class WebhookDispatcher
         }
         finally
         {
-            EndFlight(delivery);
-            FollowUp(delivery, outcome);
+            EndFlightAndFollowUp(delivery, outcome);
         }
     }
 
     private async ValueTask<WebhookDeliveryOutcome> DispatchAsync(WebhookDueDelivery candidate, CancellationToken cancellationToken)
     {
-        var current = await _store.GetDeliveryAsync(candidate.Id, cancellationToken);
+        var current = candidate.Record is { } prefetched
+            ? (WebhookDeliveryOutcome)prefetched
+            : await _store.GetDeliveryAsync(candidate.Id, cancellationToken);
         var now = _time.GetUtcNow();
         return current switch
         {
@@ -131,6 +135,11 @@ public sealed partial class WebhookDispatcher
 
     private WebhookRecord? TryGetCachedWebhook(string projectId, string webhookId)
     {
+        if (_store.TryGetCachedById(webhookId, out var byId))
+        {
+            return byId;
+        }
+
         if (!_store.TryGetCached(projectId, out var hooks))
         {
             return null;
@@ -241,6 +250,7 @@ public sealed partial class WebhookDispatcher
             else
             {
                 _inFlight.Remove(deliveryId);
+                RecordEndedLocked(deliveryId, _time.GetUtcNow());
             }
         }
     }
@@ -250,12 +260,27 @@ public sealed partial class WebhookDispatcher
         WebhookRecord hook,
         CancellationToken cancellationToken)
     {
+        if (_store.TryGetRevealedSecret(hook.SecretEnc, out var cachedSecret))
+        {
+            return await RecordAsync(delivery, await SendAsync(hook.Url, delivery, cachedSecret, PreviousSecret(hook), cancellationToken));
+        }
+
         var secret = _signer.Reveal(hook.SecretEnc);
         return secret switch
         {
-            string value => await RecordAsync(delivery, await SendAsync(hook.Url, delivery, value, PreviousSecret(hook), cancellationToken)),
+            string value => await RecordAsync(delivery, await SendWithCachedSecretAsync(hook, delivery, value, cancellationToken)),
             WebhookSecretUnavailable unavailable => await AbandonAsync(delivery, $"Webhook secret unavailable: {unavailable.Reason}"),
         };
+    }
+
+    private ValueTask<WebhookAttemptOutcome> SendWithCachedSecretAsync(
+        WebhookRecord hook,
+        WebhookDeliveryRecord delivery,
+        string revealed,
+        CancellationToken cancellationToken)
+    {
+        _store.CacheRevealedSecret(hook.SecretEnc, revealed);
+        return SendAsync(hook.Url, delivery, revealed, PreviousSecret(hook), cancellationToken);
     }
 
     private string? PreviousSecret(WebhookRecord hook)
@@ -267,11 +292,22 @@ public sealed partial class WebhookDispatcher
             return null;
         }
 
-        return _signer.Reveal(encrypted) switch
+        if (_store.TryGetRevealedSecret(encrypted, out var cached))
+        {
+            return cached;
+        }
+
+        var revealed = _signer.Reveal(encrypted) switch
         {
             string value => value,
             WebhookSecretUnavailable => null,
         };
+        if (revealed is not null)
+        {
+            _store.CacheRevealedSecret(encrypted, revealed);
+        }
+
+        return revealed;
     }
 
     private ValueTask<WebhookDeliveryOutcome> RecordAsync(WebhookDeliveryRecord delivery, WebhookAttemptOutcome outcome)
@@ -388,7 +424,9 @@ public sealed partial class WebhookDispatcher
             var status = (int)response.StatusCode;
             if (status is >= 200 and < 300)
             {
-                return new WebhookAttemptDelivered(status, ElapsedMs(started));
+                var elapsed = ElapsedMs(started);
+                await DrainSmallBodyAsync(response, linked.Token);
+                return new WebhookAttemptDelivered(status, elapsed);
             }
 
             if (status is >= 300 and < 400)
@@ -433,6 +471,47 @@ public sealed partial class WebhookDispatcher
 
     private static bool IsSsrfBlock(string described) =>
         described.Contains(WebhookSsrfGuard.BlockedPrefix, StringComparison.Ordinal);
+
+    private static async ValueTask DrainSmallBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var contentLength = response.Content.Headers.ContentLength;
+        if (contentLength is 0 or > MaxDrainBytes)
+        {
+            return;
+        }
+
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxDrainBytes);
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var total = 0;
+            while (total < MaxDrainBytes)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(0, MaxDrainBytes - total), cancellationToken);
+                if (read == 0)
+                {
+                    return;
+                }
+
+                total += read;
+            }
+
+            _ = await stream.ReadAsync(buffer.AsMemory(0, 1), cancellationToken);
+        }
+        catch (IOException)
+        {
+        }
+        catch (HttpRequestException)
+        {
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 
     private static async ValueTask<string> ReadPrefixAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {

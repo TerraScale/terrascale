@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Routing;
 using TerraScale.Server.Features.Projects.Members;
 
@@ -127,14 +128,71 @@ public static class ProjectAccessPolicy
     private static readonly FrozenDictionary<string, ProjectAccessRule> Rules =
         Table.ToFrozenDictionary(static rule => Key(rule.Method, rule.Route), StringComparer.Ordinal);
 
+    private static readonly FrozenDictionary<string, FrozenDictionary<string, ProjectAccessRule>> RulesByRoute =
+        Table.GroupBy(static rule => rule.Route, StringComparer.Ordinal)
+            .ToFrozenDictionary(
+                static group => group.Key,
+                static group => group.ToFrozenDictionary(static rule => rule.Method, StringComparer.OrdinalIgnoreCase),
+                StringComparer.Ordinal);
+
+    private static readonly ConditionalWeakTable<Endpoint, EndpointRuleEntry> EndpointRules = [];
+
+    private static readonly EndpointRuleEntry UnlistedEntry = new(null, Unlisted, null);
+
     public static ProjectAccessRule For(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return context.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: { } route }
-            && Relative(route) is { } relative
-            && Rules.TryGetValue(Key(context.Request.Method, relative), out var rule)
+        if (context.GetEndpoint() is not { } endpoint)
+        {
+            return Unlisted;
+        }
+
+        var entry = EndpointRules.GetValue(endpoint, CreateEntry);
+        return entry.Resolve(context.Request.Method);
+    }
+
+    private static EndpointRuleEntry CreateEntry(Endpoint endpoint)
+    {
+        if (endpoint is not RouteEndpoint { RoutePattern.RawText: { } route }
+            || Relative(route) is not { } relative
+            || !RulesByRoute.TryGetValue(relative, out var byMethod))
+        {
+            return UnlistedEntry;
+        }
+
+        var methods = endpoint.Metadata.GetMetadata<IHttpMethodMetadata>()?.HttpMethods;
+        if (methods is [var onlyMethod] && byMethod.TryGetValue(onlyMethod, out var onlyRule))
+        {
+            return new EndpointRuleEntry(onlyRule.Method, onlyRule, byMethod);
+        }
+
+        if (byMethod.Count == 1)
+        {
+            foreach (var pair in byMethod)
+            {
+                return new EndpointRuleEntry(pair.Value.Method, pair.Value, byMethod);
+            }
+        }
+
+        return new EndpointRuleEntry(null, Unlisted, byMethod);
+    }
+
+    private sealed class EndpointRuleEntry(
+        string? singleMethod,
+        ProjectAccessRule singleRule,
+        FrozenDictionary<string, ProjectAccessRule>? byMethod)
+    {
+        public ProjectAccessRule Resolve(string method)
+        {
+            if (singleMethod is not null && string.Equals(method, singleMethod, StringComparison.Ordinal))
+            {
+                return singleRule;
+            }
+
+            return byMethod is not null && byMethod.TryGetValue(method, out var rule)
                 ? rule
                 : Unlisted;
+        }
     }
 
     public static bool IsListed(string method, string route) =>

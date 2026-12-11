@@ -75,7 +75,7 @@ public sealed partial class WebhookEventBridge
 
             earliest = earliest is { } known && known < window ? known : window;
             more |= await CoverSystemAsync(origin, window, cancellationToken);
-            foreach (var key in engine.ListDatabaseKeys())
+            foreach (var key in KnownDatabaseKeys())
             {
                 if (TryParseDatabaseKey(key, out var projectId, out var database)
                     && _projects.TryGetValue(projectId, out var project)

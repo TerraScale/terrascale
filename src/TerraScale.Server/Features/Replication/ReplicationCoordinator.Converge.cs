@@ -44,6 +44,7 @@ public sealed partial class ReplicationCoordinator
     private int _catalogCurrent;
     private int _recoveryStarted;
     private long _systemSeq = -1;
+    private long _systemMaxHlc;
 
     public bool InitialSyncComplete
     {
@@ -130,6 +131,22 @@ public sealed partial class ReplicationCoordinator
         while (seq > current)
         {
             var observed = Interlocked.CompareExchange(ref _systemSeq, seq, current);
+            if (observed == current)
+            {
+                return;
+            }
+
+            current = observed;
+        }
+    }
+
+    private void NoteSystemSummary(long seq, long maxHlc)
+    {
+        NoteSystemSeq(seq);
+        var current = Interlocked.Read(ref _systemMaxHlc);
+        while (maxHlc > current)
+        {
+            var observed = Interlocked.CompareExchange(ref _systemMaxHlc, maxHlc, current);
             if (observed == current)
             {
                 return;
@@ -234,7 +251,7 @@ public sealed partial class ReplicationCoordinator
         };
         if (summary is DatabaseReplicationSummary known)
         {
-            NoteSystemSeq(known.LastSeq);
+            NoteSystemSummary(known.LastSeq, known.MaxHlc);
         }
 
         lock (_settleLock)

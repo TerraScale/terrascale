@@ -79,6 +79,8 @@ internal static class SdkPath
 
 internal sealed class PooledJsonContent : HttpContent
 {
+    private static readonly MediaTypeHeaderValue JsonContentType = new(SdkTransport.JsonMediaType);
+
     private readonly PooledBufferWriter _buffer;
     private int _references = 1;
     private int _disposed;
@@ -86,7 +88,7 @@ internal sealed class PooledJsonContent : HttpContent
     public PooledJsonContent(PooledBufferWriter buffer)
     {
         _buffer = buffer;
-        Headers.ContentType = new MediaTypeHeaderValue(SdkTransport.JsonMediaType);
+        Headers.ContentType = JsonContentType;
     }
 
     protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
@@ -197,7 +199,16 @@ internal sealed class SdkSession(
     EdgeReadTokenCache? readTokens = null,
     bool exclusiveToken = false)
 {
+    private sealed class CachedBearer(string token, AuthenticationHeaderValue header)
+    {
+        public string Token { get; } = token;
+
+        public AuthenticationHeaderValue Header { get; } = header;
+    }
+
     private string? _token = token;
+    private CachedBearer? _cachedBearer = token is { Length: > 0 } ? new CachedBearer(token, new AuthenticationHeaderValue("Bearer", token)) : null;
+    private CachedBearer? _cachedAltBearer;
 
     public string? Token
     {
@@ -205,8 +216,33 @@ internal sealed class SdkSession(
         set
         {
             Volatile.Write(ref _token, value);
+            Volatile.Write(ref _cachedBearer, value is { Length: > 0 } ? new CachedBearer(value, new AuthenticationHeaderValue("Bearer", value)) : null);
             ReadTokens.Clear();
         }
+    }
+
+    public AuthenticationHeaderValue BearerHeader(string bearer)
+    {
+        var primary = Volatile.Read(ref _cachedBearer);
+        if (primary is not null && (ReferenceEquals(primary.Token, bearer) || string.Equals(primary.Token, bearer, StringComparison.Ordinal)))
+        {
+            return primary.Header;
+        }
+        var alt = Volatile.Read(ref _cachedAltBearer);
+        if (alt is not null && (ReferenceEquals(alt.Token, bearer) || string.Equals(alt.Token, bearer, StringComparison.Ordinal)))
+        {
+            return alt.Header;
+        }
+        var created = new CachedBearer(bearer, new AuthenticationHeaderValue("Bearer", bearer));
+        if (string.Equals(bearer, Volatile.Read(ref _token), StringComparison.Ordinal))
+        {
+            Volatile.Write(ref _cachedBearer, created);
+        }
+        else
+        {
+            Volatile.Write(ref _cachedAltBearer, created);
+        }
+        return created.Header;
     }
 
     public BookmarkTracker Bookmarks { get; } = bookmarks;

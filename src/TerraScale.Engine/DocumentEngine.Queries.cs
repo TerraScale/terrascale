@@ -41,16 +41,16 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure(includeError);
         }
 
-        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn when include is { Count: > 0 } => await RunReadAsync<GetDocumentOutcome>(
-                conn,
+            HotConnectionScope connScope when include is { Count: > 0 } => await RunReadAsync<GetDocumentOutcome>(
+                connScope,
                 scope => LoadAndGetDocumentAsync(databaseKey, scope, collectionName, id, include, select, scope.Token),
                 static failure => failure,
                 cancellationToken).ConfigureAwait(false),
-            SqliteConnection conn => await RunSingleReadAsync<GetDocumentOutcome>(
-                conn,
+            HotConnectionScope connScope => await RunSingleReadAsync<GetDocumentOutcome>(
+                connScope,
                 scope => LoadAndGetDocumentAsync(databaseKey, scope, collectionName, id, include, select, scope.Token),
                 static failure => failure,
                 useDeadline: false,
@@ -72,18 +72,18 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure(invalid);
         }
 
-        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var singleStatement = !request.IncludeTotal && request.Include is not { Count: > 0 };
         return openOutcome switch
         {
-            SqliteConnection conn when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                conn,
+            HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
+                connScope,
                 scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token),
                 static failure => failure,
                 useDeadline: true,
                 cancellationToken).ConfigureAwait(false),
-            SqliteConnection conn => await RunReadAsync<QueryDocumentsOutcome>(
-                conn,
+            HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
+                connScope,
                 scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token),
                 static failure => failure,
                 cancellationToken).ConfigureAwait(false),
@@ -104,11 +104,11 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure("Aggregate request and collection are required.");
         }
 
-        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunSingleReadAsync<AggregateDocumentsOutcome>(
-                conn,
+            HotConnectionScope connScope => await RunSingleReadAsync<AggregateDocumentsOutcome>(
+                connScope,
                 scope => LoadAndAggregateAsync(databaseKey, scope, collectionName, request, scope.Token),
                 static failure => failure,
                 useDeadline: true,
@@ -140,18 +140,18 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure(SearchTokensExceededMessage);
         }
 
-        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var singleStatement = request.Include is not { Count: > 0 } && (!request.IncludeTotal || request.Offset == 0);
         return openOutcome switch
         {
-            SqliteConnection conn when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                conn,
+            HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
+                connScope,
                 scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery.Expression, scope.Token),
                 static failure => failure,
                 useDeadline: true,
                 cancellationToken).ConfigureAwait(false),
-            SqliteConnection conn => await RunReadAsync<QueryDocumentsOutcome>(
-                conn,
+            HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
+                connScope,
                 scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery.Expression, scope.Token),
                 static failure => failure,
                 cancellationToken).ConfigureAwait(false),
@@ -547,13 +547,15 @@ public sealed partial class DocumentEngine
     {
         cancellationToken.ThrowIfCancellationRequested();
         var db = SqliteRaw.GetHandle(scope.Conn);
-        if (SqliteRaw.Prepare(db, sql, out var stmt) is { } prepErr)
+        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
         {
             return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
         }
 
+        var healthy = false;
         try
         {
+            var stmt = lease.Stmt!;
             SqliteRaw.BindNamedParameters(stmt, parameters);
             var rc = DocumentCodec.ReadRowsBatchRaw(
                 schema,
@@ -573,11 +575,12 @@ public sealed partial class DocumentEngine
                 return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
             }
 
+            healthy = true;
             return new PagedRows(docs, lastKeys);
         }
         finally
         {
-            stmt.Dispose();
+            lease.Return(healthy);
         }
     }
 

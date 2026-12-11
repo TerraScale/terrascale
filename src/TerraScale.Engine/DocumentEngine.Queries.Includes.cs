@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -329,7 +330,7 @@ public sealed partial class DocumentEngine
             return null;
         }
 
-        var fetched = await FetchRelatedAsync(scope, plan, localValues, budget, catalog, cancellationToken).ConfigureAwait(false);
+        var fetched = FetchRelated(scope, plan, localValues, budget, catalog, cancellationToken);
         return fetched switch
         {
             StorageFailure f => (LevelOutcome?)f,
@@ -339,7 +340,7 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private static async ValueTask<FetchRelatedOutcome> FetchRelatedAsync(
+    private static FetchRelatedOutcome FetchRelated(
         ReadScope scope,
         IncludePlan plan,
         List<IncludeKey> keys,
@@ -353,23 +354,29 @@ public sealed partial class DocumentEngine
         var sizeExpr = DocumentCodec.BuildStoredSizeExpression(plan.TargetSchema, "t0");
         var rankOrdinal = targetCompiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(plan.TargetSchema);
         var collected = new List<FetchedRow>();
+        var db = SqliteRaw.GetHandle(scope.Conn);
         var isDirectPkLookup = !plan.Relation.Many && string.Equals(plan.Relation.TargetField, "id", StringComparison.Ordinal);
         var hasWhere = !string.Equals(plan.Where.Sql, "1 = 1", StringComparison.Ordinal);
 
         for (var offset = 0; offset < keys.Count; offset += IncludeKeyBatchSize)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var count = Math.Min(IncludeKeyBatchSize, keys.Count - offset);
+            var isSingleKeyDirect = !isDirectPkLookup && count == 1;
             var parameters = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + count + (isDirectPkLookup ? 0 : 1));
             parameters.AddRange(plan.Where.Parameters);
             if (!isDirectPkLookup)
             {
                 parameters.Add(("@_ilimit", plan.PerParentLimit));
             }
-            var placeholders = new string[count];
+            var placeholders = isSingleKeyDirect ? null : new string[count];
             for (var i = 0; i < count; i++)
             {
                 var pName = $"@_k{i}";
-                placeholders[i] = pName;
+                if (placeholders is not null)
+                {
+                    placeholders[i] = pName;
+                }
                 parameters.Add((pName, keys[offset + i].Value));
             }
 
@@ -377,8 +384,14 @@ public sealed partial class DocumentEngine
             if (isDirectPkLookup)
             {
                 sql = hasWhere
-                    ? $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE t0.id IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql});"
-                    : $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE t0.id IN ({string.Join(", ", placeholders)});";
+                    ? $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE t0.id IN ({string.Join(", ", placeholders!)}) AND ({plan.Where.Sql});"
+                    : $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE t0.id IN ({string.Join(", ", placeholders!)});";
+            }
+            else if (isSingleKeyDirect)
+            {
+                sql = hasWhere
+                    ? $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE {plan.TargetExpression} = @_k0 AND ({plan.Where.Sql}) ORDER BY {plan.OrderBy} LIMIT @_ilimit;"
+                    : $"SELECT {selectCols}, 1, {sizeExpr} FROM {targetTable} t0 WHERE {plan.TargetExpression} = @_k0 ORDER BY {plan.OrderBy} LIMIT @_ilimit;";
             }
             else
             {
@@ -386,7 +399,7 @@ public sealed partial class DocumentEngine
                     WITH _ts_ranked AS (
                         SELECT t0.id AS _ts_id, ROW_NUMBER() OVER (PARTITION BY {plan.TargetExpression} ORDER BY {plan.OrderBy}) AS _ts_rn
                         FROM {targetTable} t0
-                        WHERE {plan.TargetExpression} IN ({string.Join(", ", placeholders)}) AND ({plan.Where.Sql})
+                        WHERE {plan.TargetExpression} IN ({string.Join(", ", placeholders!)}) AND ({plan.Where.Sql})
                     )
                     SELECT {selectCols}, r._ts_rn, {sizeExpr}
                     FROM _ts_ranked r CROSS JOIN {targetTable} t0
@@ -394,40 +407,62 @@ public sealed partial class DocumentEngine
                     """;
             }
 
-            var batch = await SqliteAdapter.QueryAsync(
-                scope.Conn,
-                scope.Tx,
-                sql,
-                parameters,
-                reader => new FetchedRow(DocumentCodec.ReadRow(plan.TargetSchema, reader), reader.GetInt64(rankOrdinal), reader.GetInt64(rankOrdinal + 1)),
-                row =>
-                {
-                    budget.Fetched += row.Bytes + plan.DocumentCharge;
-                    return budget.Fetched <= QueryLimits.MaxIncludedBytes;
-                },
-                cancellationToken).ConfigureAwait(false);
-
-            switch (batch)
+            if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
             {
-                case IReadOnlyList<FetchedRow> rows:
+                return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            }
+
+            var batchRows = isDirectPkLookup || isSingleKeyDirect ? null : new List<FetchedRow>();
+            var healthy = false;
+            try
+            {
+                var stmt = lease.Stmt!;
+                SqliteRaw.BindNamedParameters(stmt, parameters);
+                int rc;
+                while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+                {
+                    var doc = DocumentCodec.ReadRowRaw(plan.TargetSchema, stmt);
+                    var rank = raw.sqlite3_column_int64(stmt, rankOrdinal);
+                    var bytes = raw.sqlite3_column_int64(stmt, rankOrdinal + 1);
+                    var row = new FetchedRow(doc, rank, bytes);
+                    budget.Fetched += bytes + plan.DocumentCharge;
                     if (budget.Fetched > QueryLimits.MaxIncludedBytes)
                     {
+                        healthy = true;
                         return IncludeBudgetExceeded(budget.Fetched, atLeast: true);
                     }
 
-                    if (isDirectPkLookup)
+                    if (batchRows is not null)
                     {
-                        collected.AddRange(rows);
+                        batchRows.Add(row);
                     }
                     else
                     {
-                        collected.AddRange(rows.OrderBy(static row => row.Rank));
+                        collected.Add(row);
                     }
-                    break;
-                case SqliteBusy b:
-                    return StorageFailure.Busy(b.Detail);
-                case SqliteStorageFailure f:
-                    return new StorageFailure(f.Detail);
+                }
+
+                if (rc != raw.SQLITE_DONE)
+                {
+                    if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                    }
+
+                    var mapped = SqliteRaw.MapError(db, rc);
+                    return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+                }
+
+                healthy = true;
+            }
+            finally
+            {
+                lease.Return(healthy);
+            }
+
+            if (batchRows is not null)
+            {
+                collected.AddRange(batchRows.OrderBy(static row => row.Rank));
             }
         }
 
@@ -543,18 +578,29 @@ public sealed partial class DocumentEngine
             return new IncludeKey(systemKey, systemKey);
         }
 
-        var segments = fieldPath.Split('.');
-        if (!doc.Data.TryGetValue(segments[0], out var current))
+        JsonElement current;
+        if (!fieldPath.Contains('.'))
         {
-            return null;
-        }
-        for (var i = 1; i < segments.Length; i++)
-        {
-            if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segments[i], out var next))
+            if (!doc.Data.TryGetValue(fieldPath, out current))
             {
                 return null;
             }
-            current = next;
+        }
+        else
+        {
+            var segments = fieldPath.Split('.');
+            if (!doc.Data.TryGetValue(segments[0], out current))
+            {
+                return null;
+            }
+            for (var i = 1; i < segments.Length; i++)
+            {
+                if (current.ValueKind != JsonValueKind.Object || !current.TryGetProperty(segments[i], out var next))
+                {
+                    return null;
+                }
+                current = next;
+            }
         }
 
         if (current.ValueKind == JsonValueKind.String && current.GetString() is { } text)

@@ -295,9 +295,9 @@ function runnerEnv(
   };
 }
 
-async function warmupServer(cluster: BenchCluster, atlas: WorkerdAtlas): Promise<Record<string, number>> {
+async function warmupServer(cluster: BenchCluster, atlas: WorkerdAtlas | null): Promise<Record<string, number>> {
   const started = performance.now();
-  const tenant = await createFeatureTenant(cluster.gruInfo.url, cluster.fraInfo.url, atlas.edgeUrl, atlas.atlasUrl, "warmup");
+  const tenant = await createFeatureTenant(cluster.gruInfo.url, cluster.fraInfo.url, atlas?.edgeUrl ?? cluster.gruInfo.url, atlas?.atlasUrl ?? "", "warmup");
   const login = await apiCall(tenant.url, "POST", "/auth/login", null, { email: tenant.email, password: tenant.password });
   if (login.status >= 300) {
     throw new Error(`warmup login -> ${login.status}: ${login.text.slice(0, 200)}`);
@@ -485,11 +485,13 @@ async function warmupServer(cluster: BenchCluster, atlas: WorkerdAtlas): Promise
       await expectApi(tenant.peerUrl, "POST", `${col}/documents`, tenant.apiKey, 201, { id: `wf_${i}`, n: i });
       await expectApi(tenant.peerUrl, "GET", `${col}/documents/wf_${i}`, tenant.apiKey, 200);
     }
-    for (let i = 0; i < 10; i++) {
-      const res = await fetch(`${atlas.edgeUrl}/ready`, { headers: { "X-Debug-Cf-Colo": "GRU", "X-Debug-Cf-Lat": "-23.55", "X-Debug-Cf-Lon": "-46.63" }, signal: AbortSignal.timeout(5_000) });
-      await res.arrayBuffer();
-      if (res.status !== 200) {
-        throw new Error(`warmup edge /ready -> ${res.status}`);
+    if (atlas !== null) {
+      for (let i = 0; i < 10; i++) {
+        const res = await fetch(`${atlas.edgeUrl}/ready`, { headers: { "X-Debug-Cf-Colo": "GRU", "X-Debug-Cf-Lat": "-23.55", "X-Debug-Cf-Lon": "-46.63" }, signal: AbortSignal.timeout(5_000) });
+        await res.arrayBuffer();
+        if (res.status !== 200) {
+          throw new Error(`warmup edge /ready -> ${res.status}`);
+        }
       }
     }
   } finally {
@@ -555,20 +557,29 @@ async function main(): Promise<number> {
     const csharpDll = opts.sdks.includes("csharp") ? prepareCsharp(dotnet) : "";
 
     cluster = await BenchCluster.create();
-    atlas = await WorkerdAtlas.create(opts.workerDir);
+    const hasWorker = fs.existsSync(path.join(opts.workerDir, "package.json"));
+    atlas = hasWorker ? await WorkerdAtlas.create(opts.workerDir) : null;
     const c = cluster;
     const a = atlas;
-    workerdVersion = a.workerdVersion;
-    await Promise.all([c.start(30_000), a.start(20_000)]);
-    console.log(`  cluster gru=${c.gruInfo.url} fra=${c.fraInfo.url}`);
-    console.log(`  atlas   ${a.atlasUrl}  edge=${a.edgeUrl}  (${a.workerdVersion})`);
-    await a.publish({ topology: a.buildTopology(c.gruInfo, c.fraInfo) });
+    if (a !== null) {
+      workerdVersion = a.workerdVersion;
+      await Promise.all([c.start(30_000), a.start(20_000)]);
+      console.log(`  cluster gru=${c.gruInfo.url} fra=${c.fraInfo.url}`);
+      console.log(`  atlas   ${a.atlasUrl}  edge=${a.edgeUrl}  (${a.workerdVersion})`);
+      await a.publish({ topology: a.buildTopology(c.gruInfo, c.fraInfo) });
+    } else {
+      await c.start(30_000);
+      console.log(`  cluster gru=${c.gruInfo.url} fra=${c.fraInfo.url} (direct, no worker atlas)`);
+    }
 
-    console.log("\n▶ server warmup (throwaway tenant: inserts, gets, queries, bulk, tx, live + SSE, replication, edge)");
+    console.log("\n▶ server warmup (throwaway tenant: inserts, gets, queries, bulk, tx, live + SSE, replication)");
     warmup = await warmupServer(c, a);
     console.log(`  warmup completed in ${warmup["warmupMs"] ?? 0}ms`);
 
     let lastTenant: Tenant | null = null;
+    const effectiveFeatures = a === null && opts.features.length === 0
+      ? "doc_api,query_search,transactions,realtime,backups,tiering,files,webhooks,replication,platform"
+      : opts.features;
     for (let run = 1; run <= opts.runs; run++) {
       const order = opts.alternate && run % 2 === 0 ? [...opts.sdks].reverse() : [...opts.sdks];
       orders.push(order);
@@ -577,13 +588,15 @@ async function main(): Promise<number> {
       }
       for (const sdk of order) {
         const tag = `${sdk.replace(/[^a-z0-9]/g, "_")}_r${run}`;
-        const tenant = await createFeatureTenant(c.gruInfo.url, c.fraInfo.url, a.edgeUrl, a.atlasUrl, tag);
+        const tenant = await createFeatureTenant(c.gruInfo.url, c.fraInfo.url, a?.edgeUrl ?? c.gruInfo.url, a?.atlasUrl ?? c.gruInfo.url, tag);
         lastTenant = tenant;
-        const updated = Math.floor(Date.now() / 1000) + 1;
-        await a.publish({
-          placements: [tenant.mainDb, tenant.backupDb, tenant.tieringDb].map((database) => ({ project: tenant.projectId, database, region: "gru", updated })),
-        });
-        const env = runnerEnv(sdk === "csharp" ? dotnet : process.env, tenant, sdk, workloadPath, opts.features);
+        if (a !== null) {
+          const updated = Math.floor(Date.now() / 1000) + 1;
+          await a.publish({
+            placements: [tenant.mainDb, tenant.backupDb, tenant.tieringDb].map((database) => ({ project: tenant.projectId, database, region: "gru", updated })),
+          });
+        }
+        const env = runnerEnv(sdk === "csharp" ? dotnet : process.env, tenant, sdk, workloadPath, effectiveFeatures);
         const label = opts.runs > 1 ? `${sdk}#${run}` : sdk;
         const res =
           sdk === "csharp"
@@ -608,11 +621,11 @@ async function main(): Promise<number> {
       }
     }
 
-    const wantAtlas = wanted(opts.features, "atlas");
+    const wantAtlas = a !== null && wanted(opts.features, "atlas");
     const wantCatchup = wanted(opts.features, "replication");
     if (wantAtlas || wantCatchup) {
-      const harnessTenant = lastTenant ?? (await createFeatureTenant(c.gruInfo.url, c.fraInfo.url, a.edgeUrl, a.atlasUrl, "atlas"));
-      if (wantAtlas) {
+      const harnessTenant = lastTenant ?? (await createFeatureTenant(c.gruInfo.url, c.fraInfo.url, a?.edgeUrl ?? c.gruInfo.url, a?.atlasUrl ?? c.gruInfo.url, "atlas"));
+      if (wantAtlas && a !== null) {
         try {
           await a.publish({ topology: a.buildTopology(c.gruInfo, c.fraInfo) });
           const atlasReport = await runAtlasBenchmarks(a, c, harnessTenant, atlasWorkloadOf(workload["atlas"]));

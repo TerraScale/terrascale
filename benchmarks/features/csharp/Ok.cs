@@ -165,6 +165,7 @@ public static class Ok
         MutationSettled settled => settled,
         MutationRejected rejected => throw Fail(label, rejected.Failure),
         MutationTimedOut timedOut => throw new BenchFailure($"{label}: timed out ({timedOut.Id})"),
+        MutationOutcomeUnknown unknown => throw new BenchFailure($"{label}: unknown outcome ({unknown.Id})"),
     };
 
     public static long LiveAgg(LiveAggregateResult result, string alias)
@@ -206,9 +207,9 @@ public static class Ok
         ApiFailure failure => throw Fail(label, failure),
     };
 
-    public static IReadOnlyList<BackupInfo> Backups(ListBackupsOutcome outcome, string label) => outcome switch
+    public static IReadOnlyList<BackupInfo> Backups(GetBackupListOutcome outcome, string label) => outcome switch
     {
-        IReadOnlyList<BackupInfo> list => list,
+        BackupList list => list.Items,
         ApiFailure failure => throw Fail(label, failure),
     };
 

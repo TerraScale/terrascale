@@ -150,7 +150,25 @@ public sealed class TieredStorageStore(DocumentEngine engine)
 
     public async ValueTask<TierStateWriteOutcome> MarkHotAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        _cache.Remove(LocalDocumentId(databaseKey));
+        if (!Identifiers.IsValidDocumentId(databaseKey))
+        {
+            return new TierStateSaved(databaseKey);
+        }
+
+        var documentId = LocalDocumentId(databaseKey);
+        if (_cache.TryGet(documentId, out var cached))
+        {
+            if (cached.State is { Tier: StorageTier.Hot, Legacy: false })
+            {
+                return new TierStateSaved(databaseKey);
+            }
+
+            if (cached.State is null && _cache.TryGet($"legacy:{databaseKey}", out var cachedLegacy) && cachedLegacy.State is null)
+            {
+                return new TierStateSaved(databaseKey);
+            }
+        }
+
         var current = await GetAsync(databaseKey, cancellationToken);
         return current switch
         {

@@ -246,7 +246,10 @@ public sealed record NewWebhookDelivery(
 
 public sealed record WebhookHookRef(string WebhookId, string ProjectId);
 
-public sealed record WebhookDueDelivery(string Id, string WebhookId, string ProjectId, DateTimeOffset? NextAttemptAt);
+public sealed record WebhookDueDelivery(string Id, string WebhookId, string ProjectId, DateTimeOffset? NextAttemptAt)
+{
+    public WebhookDeliveryRecord? Record { get; init; }
+}
 
 public sealed record WebhookAttemptUpdate(
     string Status,
@@ -327,7 +330,10 @@ public readonly union WebhookPruneOutcome(int, WebhookStorageFailure);
 
 public readonly union WebhookBatchOutcome(int, WebhookStorageFailure);
 
-public readonly record struct WebhookDeliveriesInserted(int Inserted, int Rejected, string? Rejection);
+public readonly record struct WebhookDeliveriesInserted(int Inserted, int Rejected, string? Rejection)
+{
+    public IReadOnlyList<WebhookDeliveryRecord>? Records { get; init; }
+}
 
 public readonly union WebhookInsertOutcome(WebhookDeliveriesInserted, WebhookStorageFailure);
 

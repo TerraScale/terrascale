@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Projects.Members;
 
@@ -156,20 +157,42 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     {
         ArgumentNullException.ThrowIfNull(context);
         var authValues = context.Request.Headers.Authorization;
+        if (authValues.Count == 0)
+        {
+            return null;
+        }
+
+        var raw = authValues.Count == 1 ? authValues[0] : authValues.ToString();
+        if (raw is not { Length: > 7 } || !raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var token = raw.AsSpan(7).Trim();
+        return token.Length > 0 ? token.ToString() : null;
+    }
+
+    public static bool TryExtractBearerTokenWithPrefix(HttpContext context, string prefix, [NotNullWhen(true)] out string? token)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrEmpty(prefix);
+        var authValues = context.Request.Headers.Authorization;
         if (authValues.Count > 0)
         {
-            var header = authValues.ToString();
-            if (header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            var raw = authValues.Count == 1 ? authValues[0] : authValues.ToString();
+            if (raw is { Length: > 7 } && raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             {
-                var token = header.AsSpan("Bearer ".Length).Trim();
-                if (token.Length > 0)
+                var span = raw.AsSpan(7).Trim();
+                if (span.StartsWith(prefix, StringComparison.Ordinal))
                 {
-                    return token.ToString();
+                    token = span.ToString();
+                    return true;
                 }
             }
         }
 
-        return null;
+        token = null;
+        return false;
     }
 
     public static string? ExtractToken(HttpContext context)

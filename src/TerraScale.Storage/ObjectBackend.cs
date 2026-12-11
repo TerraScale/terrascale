@@ -33,6 +33,7 @@ internal abstract class ObjectBackend
         string key,
         string objectKey,
         long maxBytes,
+        bool skipSidecar,
         CancellationToken cancellationToken);
 
     public abstract ValueTask<ObjectHeadOutcome> HeadAsync(string key, string objectKey, CancellationToken cancellationToken);

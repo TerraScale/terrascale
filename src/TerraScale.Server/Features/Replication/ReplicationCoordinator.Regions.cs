@@ -1,4 +1,6 @@
 using TerraScale.Engine;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Infrastructure;
 
@@ -6,6 +8,12 @@ namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationCoordinator
 {
+    private sealed record CachedDatabaseRegions(IReadOnlyList<string>? Regions);
+
+    private readonly Lock _regionCacheLock = new();
+    private readonly BoundedLruCache<CachedDatabaseRegions> _regionCache = new(BoundedLruCache<CachedDatabaseRegions>.DefaultCapacity);
+    private long _regionCacheVersion;
+
     public string? ResolvePeerRegion(string? peerNode)
     {
         if (string.IsNullOrWhiteSpace(peerNode))
@@ -33,7 +41,12 @@ public sealed partial class ReplicationCoordinator
             return false;
         }
 
-        var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
+        if (_regionCache.TryGet(databaseKey, out var cached))
+        {
+            return !DatabaseRegions.AllowsRegion(cached.Regions, region);
+        }
+
+        var recorded = await LookupRegionsAsync(databaseKey, cancellationToken);
         return recorded switch
         {
             DatabaseRecorded record => !DatabaseRegions.AllowsRegion(record.Regions, region),
@@ -49,7 +62,12 @@ public sealed partial class ReplicationCoordinator
             return true;
         }
 
-        var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
+        if (_regionCache.TryGet(databaseKey, out var cached))
+        {
+            return DatabaseRegions.AllowsRegion(cached.Regions, peerRegion);
+        }
+
+        var recorded = await LookupRegionsAsync(databaseKey, cancellationToken);
         return recorded switch
         {
             DatabaseRecorded record => DatabaseRegions.AllowsRegion(record.Regions, peerRegion),
@@ -81,13 +99,70 @@ public sealed partial class ReplicationCoordinator
             return peers;
         }
 
-        var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
+        if (_regionCache.TryGet(databaseKey, out var cached))
+        {
+            return FilterPeersForRegions(peers, cached.Regions);
+        }
+
+        var recorded = await LookupRegionsAsync(databaseKey, cancellationToken);
         return recorded switch
         {
             DatabaseRecorded record => FilterPeersForRegions(peers, record.Regions),
             DatabaseUnrecorded => [],
             StorageFailure => [],
         };
+    }
+
+    private async ValueTask<DatabaseRecordOutcome> LookupRegionsAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        long version;
+        lock (_regionCacheLock)
+        {
+            version = _regionCacheVersion;
+        }
+
+        var recorded = await CheckRecordedAsync(databaseKey, cancellationToken);
+        if (recorded is DatabaseRecorded found)
+        {
+            lock (_regionCacheLock)
+            {
+                if (version == _regionCacheVersion)
+                {
+                    _regionCache.Set(databaseKey, new CachedDatabaseRegions(found.Regions));
+                }
+            }
+        }
+
+        return recorded;
+    }
+
+    private void InvalidateRegionsIfSystemChanged(IReadOnlyList<OpLogEntry> entries)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            if (entry.Collection is "databases" or "projects" || string.Equals(entry.Kind, OpLogKinds.DatabaseDelete, StringComparison.Ordinal))
+            {
+                InvalidateRegionCache();
+                return;
+            }
+        }
+    }
+
+    private void InvalidateRegionCache(string? databaseKey = null)
+    {
+        lock (_regionCacheLock)
+        {
+            _regionCacheVersion++;
+            if (databaseKey is null)
+            {
+                _regionCache.Clear();
+            }
+            else
+            {
+                _regionCache.Remove(databaseKey);
+            }
+        }
     }
 
     private static IReadOnlyList<PeerDescriptor> FilterPeersForRegions(

@@ -13,8 +13,11 @@ internal sealed class RegionHintCache
     private readonly Lock _gate = new();
     private readonly Dictionary<string, RegionHintEntry> _entries = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _order = new();
+    private volatile bool _hasEntries;
 
     private readonly record struct RegionHintEntry(Uri Origin, long ExpiresAt, LinkedListNode<string> Node);
+
+    public bool HasEntries => _hasEntries;
 
     public RegionHintCache(Uri baseAddress, IReadOnlyDictionary<string, Uri>? regionUrls)
     {
@@ -34,6 +37,10 @@ internal sealed class RegionHintCache
 
     public Uri? TryGet(string dbKey, TimeProvider timeProvider)
     {
+        if (!_hasEntries)
+        {
+            return null;
+        }
         var now = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         lock (_gate)
         {
@@ -49,6 +56,7 @@ internal sealed class RegionHintCache
 
             _entries.Remove(dbKey);
             _order.Remove(entry.Node);
+            _hasEntries = _entries.Count > 0;
             return null;
         }
     }
@@ -74,6 +82,7 @@ internal sealed class RegionHintCache
                 _order.Remove(existing.Node);
                 var moved = _order.AddLast(dbKey);
                 _entries[dbKey] = new RegionHintEntry(origin, expiresAt, moved);
+                _hasEntries = true;
                 return;
             }
 
@@ -89,17 +98,23 @@ internal sealed class RegionHintCache
 
             var node = _order.AddLast(dbKey);
             _entries[dbKey] = new RegionHintEntry(origin, expiresAt, node);
+            _hasEntries = true;
         }
     }
 
     public void Evict(string dbKey, Uri origin)
     {
+        if (!_hasEntries)
+        {
+            return;
+        }
         lock (_gate)
         {
             if (_entries.TryGetValue(dbKey, out var existing) && existing.Origin == origin)
             {
                 _entries.Remove(dbKey);
                 _order.Remove(existing.Node);
+                _hasEntries = _entries.Count > 0;
             }
         }
     }

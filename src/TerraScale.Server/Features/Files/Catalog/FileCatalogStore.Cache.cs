@@ -446,6 +446,8 @@ public sealed partial class FileCatalogStore
         {
             _tombstones.RemoveWhere(item => string.Equals(item.BucketId, bucketId, StringComparison.Ordinal));
         }
+
+        _hasBucketTombstones = true;
     }
 
     private void InvalidateProjectCachesLocked(string projectId)
@@ -473,6 +475,7 @@ public sealed partial class FileCatalogStore
         }
 
         _tombstonesTracked = false;
+        _hasBucketTombstones = true;
         _tombstones.Clear();
     }
 
@@ -482,6 +485,7 @@ public sealed partial class FileCatalogStore
         _projectStatsCache.Clear();
         ClearMetadataCachesOnly();
         _tombstonesTracked = false;
+        _hasBucketTombstones = true;
         _tombstones.Clear();
     }
 

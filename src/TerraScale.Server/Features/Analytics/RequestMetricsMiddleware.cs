@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
@@ -13,6 +14,11 @@ public sealed class RequestMetricsMiddleware(
     TimeProvider timeProvider,
     DashboardOptions? dashboard = null)
 {
+    private const int MaxPooledFeatures = 128;
+
+    private readonly ConcurrentStack<CountingResponseBodyFeature> _featurePool = new();
+    private int _featurePoolCount;
+
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -22,6 +28,34 @@ public sealed class RequestMetricsMiddleware(
         }
 
         return InvokeMeteredAsync(context, route);
+    }
+
+    private CountingResponseBodyFeature RentFeature(IHttpResponseBodyFeature original, HttpResponse response)
+    {
+        if (_featurePool.TryPop(out var feature))
+        {
+            Interlocked.Decrement(ref _featurePoolCount);
+            feature.Init(original, response);
+            return feature;
+        }
+
+        return new CountingResponseBodyFeature(original, response);
+    }
+
+    private void ReturnFeature(CountingResponseBodyFeature feature)
+    {
+        if (!feature.TryReset())
+        {
+            return;
+        }
+
+        if (Interlocked.Increment(ref _featurePoolCount) <= MaxPooledFeatures)
+        {
+            _featurePool.Push(feature);
+            return;
+        }
+
+        Interlocked.Decrement(ref _featurePoolCount);
     }
 
     private async Task InvokeMeteredAsync(HttpContext context, ParsedMetricsRoute route)
@@ -39,7 +73,7 @@ public sealed class RequestMetricsMiddleware(
         CountingResponseBodyFeature? countingFeature = null;
         if (originalBody is not null)
         {
-            countingFeature = new CountingResponseBodyFeature(originalBody);
+            countingFeature = RentFeature(originalBody, context.Response);
             context.Features.Set<IHttpResponseBodyFeature>(countingFeature);
         }
 
@@ -57,9 +91,11 @@ public sealed class RequestMetricsMiddleware(
         }
         finally
         {
+            var bytesOut = countingFeature?.BytesWritten ?? 0;
             if (countingFeature is not null && originalBody is not null)
             {
                 context.Features.Set(originalBody);
+                ReturnFeature(countingFeature);
             }
 
             var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
@@ -67,7 +103,6 @@ public sealed class RequestMetricsMiddleware(
                 && AuthorizedProject(context, route) is { } projectId)
             {
                 var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
-                var bytesOut = countingFeature?.BytesWritten ?? 0;
                 if (bytesOut == 0)
                 {
                     bytesOut = context.Response.ContentLength ?? 0;
@@ -183,24 +218,69 @@ public sealed class RequestMetricsMiddleware(
         HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
 }
 
-public sealed class CountingResponseBodyFeature(IHttpResponseBodyFeature original) : IHttpResponseBodyFeature
+public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
 {
+    private IHttpResponseBodyFeature _original;
+    private HttpResponse? _response;
     private CountingPipeWriter? _writer;
     private CountingStream? _stream;
     private long _fileBytes;
+
+    public CountingResponseBodyFeature(IHttpResponseBodyFeature original)
+    {
+        _original = original;
+    }
+
+    internal CountingResponseBodyFeature(IHttpResponseBodyFeature original, HttpResponse response)
+    {
+        _original = original;
+        _response = response;
+    }
+
+    internal void Init(IHttpResponseBodyFeature original, HttpResponse response)
+    {
+        _original = original;
+        _response = response;
+    }
+
+    internal bool TryReset()
+    {
+        if (_writer is not null || _stream is not null || Interlocked.Read(ref _fileBytes) != 0)
+        {
+            return false;
+        }
+
+        _original = null!;
+        _response = null;
+        return true;
+    }
 
     public long FileBytes => Interlocked.Read(ref _fileBytes);
 
     public long BytesWritten =>
         (_writer?.BytesWritten ?? 0) + (_stream?.BytesWritten ?? 0) + Interlocked.Read(ref _fileBytes);
 
-    public Stream Stream => _stream ??= new CountingStream(original.Stream);
+    public Stream Stream => _stream ??= new CountingStream(_original.Stream);
 
-    public PipeWriter Writer => _writer ??= new CountingPipeWriter(original.Writer);
+    public PipeWriter Writer
+    {
+        get
+        {
+            if (_writer is null
+                && _stream is null
+                && _response?.ContentLength is >= 0
+                && !_response.Headers.ContainsKey("Content-Encoding"))
+            {
+                return _original.Writer;
+            }
 
-    public void DisableBuffering() => original.DisableBuffering();
+            return _writer ??= new CountingPipeWriter(_original.Writer);
+        }
+    }
 
-    public Task StartAsync(CancellationToken cancellationToken = default) => original.StartAsync(cancellationToken);
+    public void DisableBuffering() => _original.DisableBuffering();
+
+    public Task StartAsync(CancellationToken cancellationToken = default) => _original.StartAsync(cancellationToken);
 
     public async Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
     {
@@ -209,12 +289,12 @@ public sealed class CountingResponseBodyFeature(IHttpResponseBodyFeature origina
             await _writer.FlushAsync(cancellationToken);
         }
 
-        await original.SendFileAsync(path, offset, count, cancellationToken);
+        await _original.SendFileAsync(path, offset, count, cancellationToken);
         var sent = count ?? Math.Max(0, new FileInfo(path).Length - offset);
         Interlocked.Add(ref _fileBytes, sent);
     }
 
-    public Task CompleteAsync() => original.CompleteAsync();
+    public Task CompleteAsync() => _original.CompleteAsync();
 
     private sealed class CountingPipeWriter(PipeWriter inner) : PipeWriter
     {

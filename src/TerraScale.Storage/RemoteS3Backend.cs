@@ -75,6 +75,7 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
         string key,
         string objectKey,
         long maxBytes,
+        bool skipSidecar,
         CancellationToken cancellationToken) =>
         RunAsync<ObjectBytesOutcome>(
             token => _transport.WithDeadlineAsync(

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 
@@ -43,11 +44,17 @@ internal sealed record SdkPolicy(int MaxAttempts, TimeSpan Timeout, TimeSpan NoP
 
 internal sealed class SdkDeadline : IDisposable
 {
+    private const int MaxPooledTimers = 64;
+
+    private static readonly ConcurrentBag<CancellationTokenSource> TimerPool = [];
+    private static int s_pooledTimers;
+
     private readonly TimeProvider _time;
     private readonly CancellationToken _caller;
     private readonly long _started;
-    private CancellationTokenSource _timer;
-    private CancellationTokenSource _linked;
+    private CancellationTokenSource? _timer;
+    private CancellationTokenSource? _linked;
+    private bool _timedOut;
     private int _disposed;
 
     public SdkDeadline(TimeProvider time, SdkDuration duration, TimeSpan window, CancellationToken caller)
@@ -64,21 +71,23 @@ internal sealed class SdkDeadline : IDisposable
 
     public TimeSpan Window { get; }
 
-    public CancellationToken Token => _linked.Token;
+    public CancellationToken Token => _linked?.Token ?? _timer?.Token ?? _caller;
 
-    public bool TimedOut => _timer.IsCancellationRequested;
+    public bool TimedOut => _timedOut || (_timer?.IsCancellationRequested ?? false);
 
     private bool Enabled => Window > TimeSpan.Zero && Window != Timeout.InfiniteTimeSpan;
 
+    private bool CanPoolTimer => Duration == SdkDuration.Json && ReferenceEquals(_time, TimeProvider.System);
+
     public void Touch()
     {
-        if (Duration != SdkDuration.Long || !Enabled || Volatile.Read(ref _disposed) != 0)
+        if (Duration != SdkDuration.Long || _timer is not { } timer || Volatile.Read(ref _disposed) != 0)
         {
             return;
         }
         try
         {
-            _timer.CancelAfter(Window);
+            timer.CancelAfter(Window);
         }
         catch (ObjectDisposedException)
         {
@@ -87,7 +96,7 @@ internal sealed class SdkDeadline : IDisposable
 
     public bool TryRearm()
     {
-        if (!_timer.IsCancellationRequested)
+        if (_timer is null || !_timer.IsCancellationRequested)
         {
             return true;
         }
@@ -95,8 +104,8 @@ internal sealed class SdkDeadline : IDisposable
         {
             return false;
         }
-        _linked.Dispose();
-        _timer.Dispose();
+        Release();
+        _timedOut = false;
         (_timer, _linked) = Arm();
         return true;
     }
@@ -112,15 +121,77 @@ internal sealed class SdkDeadline : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _linked.Dispose();
-            _timer.Dispose();
+            Release();
         }
     }
 
-    private (CancellationTokenSource Timer, CancellationTokenSource Linked) Arm()
+    private (CancellationTokenSource? Timer, CancellationTokenSource? Linked) Arm()
     {
-        var timer = Enabled ? new CancellationTokenSource(Window, _time) : new CancellationTokenSource();
-        return (timer, CancellationTokenSource.CreateLinkedTokenSource(_caller, timer.Token));
+        if (!Enabled)
+        {
+            return (null, null);
+        }
+        var timer = CanPoolTimer
+            ? RentSystemTimer(Window)
+            : new CancellationTokenSource(Window, _time);
+        if (!_caller.CanBeCanceled)
+        {
+            return (timer, null);
+        }
+        try
+        {
+            return (timer, CancellationTokenSource.CreateLinkedTokenSource(_caller, timer.Token));
+        }
+        catch
+        {
+            ReleaseTimer(timer);
+            throw;
+        }
+    }
+
+    private void Release()
+    {
+        _linked?.Dispose();
+        _linked = null;
+        if (_timer is { } timer)
+        {
+            _timedOut |= timer.IsCancellationRequested;
+            _timer = null;
+            ReleaseTimer(timer);
+        }
+    }
+
+    private void ReleaseTimer(CancellationTokenSource timer)
+    {
+        if (CanPoolTimer && Volatile.Read(ref s_pooledTimers) < MaxPooledTimers && timer.TryReset())
+        {
+            if (Interlocked.Increment(ref s_pooledTimers) <= MaxPooledTimers)
+            {
+                TimerPool.Add(timer);
+                return;
+            }
+            Interlocked.Decrement(ref s_pooledTimers);
+        }
+        timer.Dispose();
+    }
+
+    private static CancellationTokenSource RentSystemTimer(TimeSpan window)
+    {
+        if (TimerPool.TryTake(out var cts))
+        {
+            Interlocked.Decrement(ref s_pooledTimers);
+            try
+            {
+                cts.CancelAfter(window);
+                return cts;
+            }
+            catch
+            {
+                cts.Dispose();
+                throw;
+            }
+        }
+        return new CancellationTokenSource(window);
     }
 }
 
@@ -192,6 +263,17 @@ internal sealed class ProgressStream(Stream inner, SdkDeadline deadline, bool ow
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
     {
         deadline.Touch();
+        if (!cancellationToken.CanBeCanceled)
+        {
+            try
+            {
+                return await inner.ReadAsync(buffer, deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (deadline.TimedOut)
+            {
+                throw Stalled(ex);
+            }
+        }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
@@ -215,6 +297,18 @@ internal sealed class ProgressStream(Stream inner, SdkDeadline deadline, bool ow
     public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
     {
         deadline.Touch();
+        if (!cancellationToken.CanBeCanceled)
+        {
+            try
+            {
+                await inner.WriteAsync(buffer, deadline.Token).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException ex) when (deadline.TimedOut)
+            {
+                throw Stalled(ex);
+            }
+        }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {

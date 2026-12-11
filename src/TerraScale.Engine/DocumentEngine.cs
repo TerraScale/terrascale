@@ -54,10 +54,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunInsertAsync(conn, databaseKey, collectionName, payload, explicitId, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunInsertAsync(connScope, databaseKey, collectionName, payload, explicitId, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -77,10 +77,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunUpdateAsync(conn, databaseKey, collectionName, id, payload, partial, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunUpdateAsync(connScope, databaseKey, collectionName, id, payload, partial, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -99,10 +99,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunUpsertAsync(conn, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunUpsertAsync(connScope, databaseKey, collectionName, id, payload, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -115,10 +115,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken = default)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunDeleteAsync(conn, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunDeleteAsync(connScope, databaseKey, collectionName, id, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -139,10 +139,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunTransactionAsync(conn, databaseKey, request, cancellationToken).ConfigureAwait(false),
+            HotConnectionScope connScope => await RunTransactionAsync(connScope, databaseKey, request, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -170,16 +170,17 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private async ValueTask<WriteDocumentOutcome> RunInsertAsync(
-        SqliteConnection conn,
+        HotConnectionScope connScope,
         string databaseKey,
         string collectionName,
         JsonElement payload,
         string? explicitId,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        using (connScope)
         {
-            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var conn = connScope.Connection;
+            var catalogOutcome = await LoadCatalogForSlotAsync(connScope.Slot ?? _hot.Peek(databaseKey), conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return catalogOutcome switch
             {
                 StorageFailure f => f,
@@ -209,7 +210,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private async ValueTask<WriteDocumentOutcome> RunUpdateAsync(
-        SqliteConnection conn,
+        HotConnectionScope connScope,
         string databaseKey,
         string collectionName,
         string id,
@@ -217,9 +218,10 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         bool partial,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        using (connScope)
         {
-            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var conn = connScope.Connection;
+            var catalogOutcome = await LoadCatalogForSlotAsync(connScope.Slot ?? _hot.Peek(databaseKey), conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return catalogOutcome switch
             {
                 StorageFailure f => f,
@@ -252,16 +254,17 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private async ValueTask<WriteDocumentOutcome> RunUpsertAsync(
-        SqliteConnection conn,
+        HotConnectionScope connScope,
         string databaseKey,
         string collectionName,
         string id,
         JsonElement payload,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        using (connScope)
         {
-            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var conn = connScope.Connection;
+            var catalogOutcome = await LoadCatalogForSlotAsync(connScope.Slot ?? _hot.Peek(databaseKey), conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return catalogOutcome switch
             {
                 StorageFailure f => f,
@@ -404,7 +407,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             StoredDocument doc => DocumentWriteOp(opKind, collectionName, doc) switch
             {
-                PendingOp op => await CommitDocumentAsync(conn, tx, databaseKey, op, doc, cancellationToken).ConfigureAwait(false),
+                PendingOp op => await CommitDocumentAsync(conn, tx, databaseKey, op, AttachPreSerializedData(doc, op.Payload), cancellationToken).ConfigureAwait(false),
                 EngineValidationFailure tooLarge => await RollbackWithAsync(tx, tooLarge).ConfigureAwait(false),
             },
             CollectionNotFound nf => await RollbackWithAsync(tx, nf).ConfigureAwait(false),
@@ -443,15 +446,16 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private async ValueTask<DeleteDocumentOutcome> RunDeleteAsync(
-        SqliteConnection conn,
+        HotConnectionScope connScope,
         string databaseKey,
         string collectionName,
         string id,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        using (connScope)
         {
-            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var conn = connScope.Connection;
+            var catalogOutcome = await LoadCatalogForSlotAsync(connScope.Slot ?? _hot.Peek(databaseKey), conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return catalogOutcome switch
             {
                 StorageFailure f => f,
@@ -497,14 +501,15 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     }
 
     private async ValueTask<TransactionOutcome> RunTransactionAsync(
-        SqliteConnection conn,
+        HotConnectionScope connScope,
         string databaseKey,
         TransactionRequest request,
         CancellationToken cancellationToken)
     {
-        await using (conn)
+        using (connScope)
         {
-            var catalogOutcome = await LoadCatalogAsync(databaseKey, conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            var conn = connScope.Connection;
+            var catalogOutcome = await LoadCatalogForSlotAsync(connScope.Slot ?? _hot.Peek(databaseKey), conn, transaction: null, cancellationToken).ConfigureAwait(false);
             return catalogOutcome switch
             {
                 StorageFailure f => f,
@@ -631,7 +636,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             StoredDocument doc => DocumentWriteOp(opKind, op.Collection, doc) switch
             {
-                PendingOp pending => AppendTxItem(results, pendingOps, pending with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, doc),
+                PendingOp pending => AppendTxItem(results, pendingOps, pending with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, AttachPreSerializedData(doc, pending.Payload)),
                 EngineValidationFailure tooLarge => tooLarge,
             },
             CollectionNotFound nf => nf,

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -44,6 +45,7 @@ public readonly union PeerDecodeOutcome(DecodedPayload, PeerRejected);
 public sealed class PeerHttpClient : IDisposable
 {
     private const string TimeoutReason = "Request timed out.";
+    private const int SmallJsonThreshold = 16384;
 
     private readonly HttpClient _http;
     private readonly ReplicationConfig _config;
@@ -111,12 +113,13 @@ public sealed class PeerHttpClient : IDisposable
                 return Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, started, token);
-            return decoded switch
-            {
-                DecodedPayload body => Receive<ReplicationPushResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
-                PeerRejected rejected => rejected,
-            };
+            return await ReadJsonResponseAsync<ReplicationPushResponse, PushOpsOutcome>(
+                peer,
+                response,
+                started,
+                static parsed => parsed,
+                static rejected => rejected,
+                token);
         }
         catch (HttpRequestException ex)
         {
@@ -166,12 +169,13 @@ public sealed class PeerHttpClient : IDisposable
                 return Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, started, token);
-            return decoded switch
-            {
-                DecodedPayload body => Receive<ReplicationPullResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
-                PeerRejected rejected => rejected,
-            };
+            return await ReadJsonResponseAsync<ReplicationPullResponse, PullOpsOutcome>(
+                peer,
+                response,
+                started,
+                static parsed => parsed,
+                static rejected => rejected,
+                token);
         }
         catch (HttpRequestException ex)
         {
@@ -226,12 +230,13 @@ public sealed class PeerHttpClient : IDisposable
                 return IsTerraScaleRouteMissing(response) ? new PeerRouteMissing(peer.Node) : Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, started, token);
-            return decoded switch
-            {
-                DecodedPayload body => Receive<FileOpLogPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
-                PeerRejected rejected => rejected,
-            };
+            return await ReadJsonResponseAsync<FileOpLogPageResponse, FileOpLogPullOutcome>(
+                peer,
+                response,
+                started,
+                static parsed => parsed,
+                static rejected => rejected,
+                token);
         }
         catch (HttpRequestException ex)
         {
@@ -291,12 +296,13 @@ public sealed class PeerHttpClient : IDisposable
                 return IsTerraScaleRouteMissing(response) ? new PeerRouteMissing(peer.Node) : Rejected(peer, response, started);
             }
 
-            var decoded = await DecodeAsync(peer, response, started, token);
-            return decoded switch
-            {
-                DecodedPayload body => Receive<FileSnapshotPageResponse>(body) is { } parsed ? parsed : EmptyBody(peer, response, started),
-                PeerRejected rejected => rejected,
-            };
+            return await ReadJsonResponseAsync<FileSnapshotPageResponse, FileSnapshotPullOutcome>(
+                peer,
+                response,
+                started,
+                static parsed => parsed,
+                static rejected => rejected,
+                token);
         }
         catch (HttpRequestException ex)
         {
@@ -362,12 +368,7 @@ public sealed class PeerHttpClient : IDisposable
                 return rejected(Rejected(peer, response, started));
             }
 
-            var decoded = await DecodeAsync(peer, response, started, token);
-            return decoded switch
-            {
-                DecodedPayload body => Receive<T>(body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response, started)),
-                PeerRejected refused => rejected(refused),
-            };
+            return await ReadJsonResponseAsync<T, TOutcome>(peer, response, started, found, rejected, token);
         }
         catch (HttpRequestException ex)
         {
@@ -612,13 +613,64 @@ public sealed class PeerHttpClient : IDisposable
             $"Unsupported Content-Encoding '{ReplicationCompression.DescribeEncoding(response.Content.Headers.ContentEncoding)}'.",
             started);
 
-    private async ValueTask<PeerDecodeOutcome> DecodeAsync(PeerDescriptor peer, HttpResponseMessage response, long started, CancellationToken cancellationToken)
+    private async ValueTask<TOutcome> ReadJsonResponseAsync<T, TOutcome>(
+        PeerDescriptor peer,
+        HttpResponseMessage response,
+        long started,
+        Func<T, TOutcome> found,
+        Func<PeerRejected, TOutcome> rejected,
+        CancellationToken cancellationToken)
+        where T : class
     {
         if (ResponseEncoding(response) is not { } encoding)
         {
-            return UnsupportedEncoding(peer, response, started);
+            return rejected(UnsupportedEncoding(peer, response, started));
         }
 
+        if (encoding == WireEncoding.Identity && response.Content.Headers.ContentLength is >= 0 and <= SmallJsonThreshold)
+        {
+            var expected = (int)response.Content.Headers.ContentLength.Value;
+            var rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, expected));
+            try
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                var total = 0;
+                while (total < expected)
+                {
+                    var read = await stream.ReadAsync(rented.AsMemory(total, expected - total), cancellationToken);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    total += read;
+                }
+
+                _metrics.RecordReceived(total, total);
+                var parsed = JsonSerializer.Deserialize<T>(rented.AsSpan(0, total), ServerJson.Options);
+                return parsed is not null ? found(parsed) : rejected(EmptyBody(peer, response, started));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        var decoded = await DecodeWithEncodingAsync(peer, response, encoding, started, cancellationToken);
+        return decoded switch
+        {
+            DecodedPayload body => Receive<T>(body) is { } parsed ? found(parsed) : rejected(EmptyBody(peer, response, started)),
+            PeerRejected refused => rejected(refused),
+        };
+    }
+
+    private async ValueTask<PeerDecodeOutcome> DecodeWithEncodingAsync(
+        PeerDescriptor peer,
+        HttpResponseMessage response,
+        WireEncoding encoding,
+        long started,
+        CancellationToken cancellationToken)
+    {
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
         await using var wire = new BoundedReadStream(source, long.MaxValue, _config.IdleReadTimeout, _timeProvider);
         var decoded = await ReplicationCompression.DecodeAsync(wire, encoding == WireEncoding.Zstd, ReplicationCompression.MaxControlBytes, cancellationToken);

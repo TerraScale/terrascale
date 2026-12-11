@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { freePort, LogBuffer } from "../../../e2e/src/server.ts";
+import { LogBuffer, reservePorts } from "../../../e2e/src/server.ts";
 import type { RegionNodeInfo } from "./cluster.ts";
 
 export type AtlasTopologyDoc = {
@@ -163,7 +163,12 @@ export class WorkerdAtlas {
     const pinKey = await generateEs256();
     const publishKey = await generateEs256();
     const publishJwks = JSON.stringify({ keys: [publishKey.publicJwk] });
-    const port = await freePort();
+    const reserved = await reservePorts(1);
+    const [port] = reserved.ports;
+    await reserved.release();
+    if (port === undefined) {
+      throw new Error("failed to allocate TCP port for workerd");
+    }
     const doDir = path.join(workDir, "do");
     const kvDir = path.join(workDir, "kv");
     fs.mkdirSync(doDir, { recursive: true });

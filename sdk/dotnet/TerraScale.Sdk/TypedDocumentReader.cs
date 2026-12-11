@@ -33,7 +33,8 @@ internal static class TypedDocumentReader
         {
             return new EmptyTypedBody();
         }
-        return ReadEntry(ref reader, utf8, typeInfo, codec);
+        byte[]? sharedCopy = null;
+        return ReadEntry(ref reader, utf8, ref sharedCopy, useSharedCopy: false, typeInfo, codec);
     }
 
     public static TypedPageRead<T> ReadQueryPage<T>(
@@ -186,6 +187,8 @@ internal static class TypedDocumentReader
     private static TypedDocumentRead<T> ReadEntry<T>(
         ref Utf8JsonReader reader,
         ReadOnlySpan<byte> utf8,
+        ref byte[]? sharedCopy,
+        bool useSharedCopy,
         JsonTypeInfo<T> typeInfo,
         ITerraScaleDocumentCodec<T>? codec)
     {
@@ -196,6 +199,8 @@ internal static class TypedDocumentReader
         var dataStart = -1;
         var dataEnd = -1;
         var dataInvalid = false;
+        T? decodedValue = default;
+        string? decodeError = null;
         while (NextProperty(ref reader))
         {
             if (reader.ValueTextEquals("id"u8))
@@ -219,22 +224,42 @@ internal static class TypedDocumentReader
                 if (token == JsonTokenType.Null)
                 {
                     dataStart = -1;
+                    dataEnd = -1;
                     dataInvalid = false;
+                    decodedValue = default;
+                    decodeError = null;
                     continue;
                 }
                 if (token != JsonTokenType.StartObject)
                 {
                     dataStart = -1;
+                    dataEnd = -1;
                     dataInvalid = true;
+                    decodedValue = default;
+                    decodeError = null;
                     if (token == JsonTokenType.StartArray)
                     {
                         reader.Skip();
                     }
                     continue;
                 }
+                dataInvalid = false;
                 dataStart = checked((int)reader.TokenStartIndex);
-                reader.Skip();
-                dataEnd = checked((int)reader.BytesConsumed);
+                var snapshot = reader;
+                try
+                {
+                    decodedValue = ReadCurrentValue(ref reader, typeInfo, codec);
+                    decodeError = null;
+                    dataEnd = checked((int)reader.BytesConsumed);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    reader = snapshot;
+                    reader.Skip();
+                    dataEnd = checked((int)reader.BytesConsumed);
+                    decodedValue = default;
+                    decodeError = ex.Message;
+                }
             }
             else
             {
@@ -253,25 +278,38 @@ internal static class TypedDocumentReader
         {
             return new InvalidTypedDocument(id, NullDataDetail);
         }
-        var raw = utf8[dataStart..dataEnd];
-        T? value;
-        try
+        if (decodeError is not null)
         {
-            value = ReadValue(raw, typeInfo, codec);
+            return new InvalidTypedDocument(id, decodeError);
         }
-        catch (JsonException ex)
-        {
-            return new InvalidTypedDocument(id, ex.Message);
-        }
-        catch (NotSupportedException ex)
-        {
-            return new InvalidTypedDocument(id, ex.Message);
-        }
-        if (value is null)
+        if (decodedValue is null)
         {
             return new InvalidTypedDocument(id, NullDataDetail);
         }
-        return new TypedDocument<T>(id, createdAt, updatedAt, value, new LazyJsonObjectDictionary(raw.ToArray()));
+        ReadOnlyMemory<byte> rawMemory = useSharedCopy
+            ? (sharedCopy ??= utf8.ToArray()).AsMemory(dataStart, dataEnd - dataStart)
+            : utf8[dataStart..dataEnd].ToArray();
+        return new TypedDocument<T>(id, createdAt, updatedAt, decodedValue, new LazyJsonObjectDictionary(rawMemory));
+    }
+
+    private static T? ReadCurrentValue<T>(ref Utf8JsonReader reader, JsonTypeInfo<T> typeInfo, ITerraScaleDocumentCodec<T>? codec)
+    {
+        if (codec is null)
+        {
+            return JsonSerializer.Deserialize(ref reader, typeInfo);
+        }
+        try
+        {
+            return codec.Read(ref reader);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw new JsonException(ex.Message, ex);
+        }
+        catch (FormatException ex)
+        {
+            throw new JsonException(ex.Message, ex);
+        }
     }
 
     private static void ReadItems<T>(
@@ -289,13 +327,14 @@ internal static class TypedDocumentReader
             return;
         }
         Expect(ref reader, JsonTokenType.StartArray);
+        byte[]? sharedCopy = null;
         while (Advance(ref reader) != JsonTokenType.EndArray)
         {
             if (reader.TokenType == JsonTokenType.Null)
             {
                 throw new JsonException("The query response contained a null document.");
             }
-            switch (ReadEntry(ref reader, utf8, typeInfo, codec))
+            switch (ReadEntry(ref reader, utf8, ref sharedCopy, useSharedCopy: true, typeInfo, codec))
             {
                 case TypedDocument<T> document:
                     items.Add(document);
@@ -360,11 +399,11 @@ internal static class TypedDocumentReader
     }
 }
 
-internal sealed class LazyJsonObjectDictionary(byte[] utf8) : IReadOnlyDictionary<string, JsonElement>
+internal sealed class LazyJsonObjectDictionary(ReadOnlyMemory<byte> utf8) : IReadOnlyDictionary<string, JsonElement>
 {
     private Dictionary<string, JsonElement>? _items;
 
-    internal ReadOnlySpan<byte> Utf8 => utf8;
+    internal ReadOnlySpan<byte> Utf8 => utf8.Span;
 
     public int Count => Items.Count;
 
@@ -386,7 +425,7 @@ internal sealed class LazyJsonObjectDictionary(byte[] utf8) : IReadOnlyDictionar
 
     private Dictionary<string, JsonElement> Materialize()
     {
-        var reader = new Utf8JsonReader(utf8);
+        var reader = new Utf8JsonReader(utf8.Span);
         var root = JsonElement.ParseValue(ref reader);
         var items = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var property in root.EnumerateObject())

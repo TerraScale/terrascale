@@ -127,7 +127,9 @@ public sealed partial class DocumentEngine
         long tombstoneHlc,
         CancellationToken cancellationToken)
     {
-        var held = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        PeerCursorOutcome held = _hot.Peek(databaseKey) is { State: HotState.Hot } hotSlot
+            ? hotSlot.RestoreEpoch
+            : await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
         var refused = held switch
         {
             long epoch when epoch == sourceRestoreEpoch => (ApplyRemoteBatchOutcome?)null,
@@ -465,6 +467,30 @@ public sealed partial class DocumentEngine
             : new PendingOp(kind, collection, doc.Id, snapshot.Json);
     }
 
+    private static StoredDocument AttachPreSerializedData(StoredDocument doc, string? snapshotJson)
+    {
+        if (snapshotJson is null || doc.Id is null || doc.Data is null)
+        {
+            return doc;
+        }
+
+        var dataStart = 102 + doc.Id.Length;
+        if (dataStart < snapshotJson.Length - 1
+            && snapshotJson[dataStart] == '{'
+            && snapshotJson[^1] == '}'
+            && snapshotJson.AsSpan(dataStart - 8, 8).SequenceEqual(",\"data\":"))
+        {
+            return doc with
+            {
+                PreSerializedSnapshot = snapshotJson,
+                PreSerializedDataStart = dataStart,
+                PreSerializedForData = doc.Data,
+            };
+        }
+
+        return doc;
+    }
+
     private static PendingOp DocumentDeleteOp(string collection, DocumentDeleted deleted, long hlc) =>
         new(OpLogKinds.DocumentDelete, collection, deleted.Id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(deleted.Id, deleted.Refs)), hlc);
 
@@ -552,16 +578,26 @@ public sealed partial class DocumentEngine
             }
         }
 
-        var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-        var (committedEpoch, epochFailure) = epochRead switch
+        long committedEpoch;
+        if (_hot.Peek(databaseKey) is { State: HotState.Hot } hotSlot)
         {
-            long epoch => (epoch, (StorageFailure?)null),
-            StorageFailure f => (0L, f),
-        };
-        if (epochFailure is { } unreadEpoch)
+            committedEpoch = hotSlot.RestoreEpoch;
+        }
+        else
         {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return new SqliteStorageFailure(unreadEpoch.Detail);
+            var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+            var (readEpoch, epochFailure) = epochRead switch
+            {
+                long epoch => (epoch, (StorageFailure?)null),
+                StorageFailure f => (0L, f),
+            };
+            if (epochFailure is { } unreadEpoch)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new SqliteStorageFailure(unreadEpoch.Detail);
+            }
+
+            committedEpoch = readEpoch;
         }
 
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);

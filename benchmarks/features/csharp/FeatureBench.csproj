@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>TerraScaleFeatureBench</RootNamespace>
     <AssemblyName>TerraScaleFeatureBench</AssemblyName>
-    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
     <IsAotCompatible>true</IsAotCompatible>

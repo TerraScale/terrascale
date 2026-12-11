@@ -12,6 +12,8 @@ public sealed partial class DocumentEngine
 
     private const int SkipLookupChunk = 400;
 
+    private const int MaxCleanBatchOps = 256;
+
     private async ValueTask<ApplyRemoteBatchOutcome> RunApplyRemoteBatchAsync(
         SqliteConnection conn,
         RemoteBatchTally tally,
@@ -25,10 +27,44 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
-            var backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, BatchStartRetryOps, cancellationToken).ConfigureAwait(false);
+            var slot = _hot.Peek(databaseKey);
+            RetryBacklog backlog;
+            if (slot?.DeferredOpsState == DeferredOpsState.None)
+            {
+                if (tombstoneHlc > 0 && await RaiseEpochFloorAsync(conn, tombstoneHlc, cancellationToken).ConfigureAwait(false) is { } floorFailure)
+                {
+                    tally.NoteRetryFailure(floorFailure);
+                }
+
+                backlog = new RetryBacklog(false, false, false);
+            }
+            else
+            {
+                backlog = await DrainRetryBacklogAsync(conn, databaseKey, tally, tombstoneHlc, BatchStartRetryOps, cancellationToken).ConfigureAwait(false);
+                var cleanBacklog = !backlog.Parked && !backlog.Waiting && !backlog.InvalidLetters && tally.RetryFailure is null && !tally.MoreDue;
+                slot?.SetDeferredOpsState(cleanBacklog ? DeferredOpsState.None : DeferredOpsState.Present);
+            }
+
+            if (CanTryCleanBatch(entries, tombstoneHlc, tally, backlog)
+                && await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, 0, entries.Count, sourcePeerNode, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false))
+            {
+                return tally.ToResult();
+            }
+
             var appliedBefore = tally.AppliedEntries.Count;
             for (var i = 0; i < entries.Count; i++)
             {
+                if (tombstoneHlc == 0 && !tally.Waiters && !backlog.Parked && !backlog.Waiting && !backlog.InvalidLetters && tally.RetryFailure is null)
+                {
+                    var runEnd = FindCleanDocumentRun(entries, i);
+                    if (runEnd - i >= 2
+                        && await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, i, runEnd, sourcePeerNode: null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false))
+                    {
+                        i = runEnd - 1;
+                        continue;
+                    }
+                }
+
                 if (entries[i] is not { } received)
                 {
                     continue;
@@ -86,7 +122,17 @@ public sealed partial class DocumentEngine
             var finalized = await FinalizeBatchAsync(conn, tally, sourcePeerNode, cursorSeq, cancellationToken).ConfigureAwait(false);
             failure ??= finalized;
             RecordStaleIncarnations(databaseKey, tally, finalized);
+            if (tally.ParkedCount > 0 || tally.DeadLetters.Count > 0 || tally.MoreDue)
+            {
+                slot?.SetDeferredOpsState(DeferredOpsState.Present);
+            }
+
             await RefreshDatabaseBacklogAsync(conn, databaseKey, tally, backlog, cancellationToken).ConfigureAwait(false);
+            if (!_databaseBacklogs.ContainsKey(databaseKey) && tally.ParkedCount == 0 && tally.DeadLetters.Count == 0 && !tally.MoreDue && !tally.Waiters && tally.RetryFailure is null)
+            {
+                slot?.SetDeferredOpsState(DeferredOpsState.None);
+            }
+
             var result = tally.ToResult();
             if (failure is not { } failed)
             {
@@ -95,6 +141,135 @@ public sealed partial class DocumentEngine
 
             return result.AppliedEntries.Count > 0 ? new ApplyRemoteBatchPartial(result, failed) : failed;
         }
+    }
+
+    private static int FindCleanDocumentRun(IReadOnlyList<OpLogEntry> entries, int start)
+    {
+        var limit = Math.Min(entries.Count, start + MaxCleanBatchOps);
+        var i = start;
+        while (i < limit)
+        {
+            if (entries[i] is { } received && (!IsDocumentKind(received.Kind) || OpLogApplier.Validate(OpLogApplier.WithPayloadEpoch(received)) is not null))
+            {
+                break;
+            }
+            i++;
+        }
+
+        return i;
+    }
+
+    private static bool CanTryCleanBatch(IReadOnlyList<OpLogEntry> entries, long tombstoneHlc, RemoteBatchTally tally, RetryBacklog backlog) =>
+        entries.Count is > 0 and <= MaxCleanBatchOps
+        && tombstoneHlc == 0
+        && !tally.Waiters
+        && !backlog.Parked
+        && !backlog.Waiting
+        && !backlog.InvalidLetters
+        && tally.RetryFailure is null
+        && FindCleanDocumentRun(entries, 0) == entries.Count;
+
+    private static async ValueTask<bool> RollbackCleanAsync(SqliteTransaction tx)
+    {
+        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+        return false;
+    }
+
+    private async ValueTask<bool> TryApplyCleanBatchAsync(
+        SqliteConnection conn,
+        RemoteBatchTally tally,
+        string databaseKey,
+        IReadOnlyList<OpLogEntry> entries,
+        int start,
+        int end,
+        string? sourcePeerNode,
+        PeerCursorAdvance cursorAdvance,
+        IReadOnlyList<OpLogSkip> skipped,
+        CancellationToken cancellationToken)
+    {
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        await using var tx = conn.BeginTransaction();
+        if (await LoadCatalogAsync(databaseKey, conn, tx, cancellationToken).ConfigureAwait(false) is not CompiledSchemaCatalog catalog)
+        {
+            return await RollbackCleanAsync(tx).ConfigureAwait(false);
+        }
+
+        var histories = HistoriesFor(databaseKey);
+        var staged = new List<(OpLogEntry Entry, ApplyRemoteOpOutcome Outcome)>(end - start);
+        long lastSourceSeq = 0;
+        var processedCount = 0;
+        for (var i = start; i < end; i++)
+        {
+            if (entries[i] is not { } received)
+            {
+                continue;
+            }
+
+            var entry = OpLogApplier.WithPayloadEpoch(received);
+            Clock.Observe(entry.Hlc);
+            var presence = await OpLogApplier.OpExistsAsync(conn, tx, entry.OpId, cancellationToken).ConfigureAwait(false);
+            if (presence is StorageFailure)
+            {
+                return await RollbackCleanAsync(tx).ConfigureAwait(false);
+            }
+
+            ApplyRemoteOpOutcome outcome = presence is bool exists && exists
+                ? new RemoteOpDuplicate(entry.OpId)
+                : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
+            if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate))
+            {
+                return await RollbackCleanAsync(tx).ConfigureAwait(false);
+            }
+
+            staged.Add((entry, outcome));
+            processedCount++;
+            lastSourceSeq = entry.Seq;
+        }
+
+        if (!string.IsNullOrEmpty(sourcePeerNode) && lastSourceSeq > 0)
+        {
+            var cursorTarget = cursorAdvance == PeerCursorAdvance.WhenContiguous
+                ? await ContiguousCursorAsync(conn, tx, sourcePeerNode, entries, skipped, processedCount, cancellationToken).ConfigureAwait(false)
+                : (PeerCursorOutcome)lastSourceSeq;
+            if (cursorTarget is not long cursorSeq)
+            {
+                return await RollbackCleanAsync(tx).ConfigureAwait(false);
+            }
+
+            if (cursorSeq > 0
+                && MapReplicationWriteFailure(await OpLogWriter.UpsertPeerCursorAsync(conn, tx, sourcePeerNode, cursorSeq, now, cancellationToken).ConfigureAwait(false)) is not null)
+            {
+                return await RollbackCleanAsync(tx).ConfigureAwait(false);
+            }
+        }
+
+        if (await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false) is not int)
+        {
+            return await RollbackCleanAsync(tx).ConfigureAwait(false);
+        }
+
+        for (var i = 0; i < staged.Count; i++)
+        {
+            var (entry, outcome) = staged[i];
+            if (outcome is RemoteOpApplied applied)
+            {
+                RefreshHotSlotForRemoteOp(databaseKey, entry, applied: true, applied.LocalSeq);
+                AppliedRemote(tally, entry, applied);
+            }
+            else if (outcome is RemoteOpSuperseded superseded)
+            {
+                RefreshHotSlotForRemoteOp(databaseKey, entry, applied: false, superseded.LocalSeq);
+                tally.Superseded(entry, superseded);
+            }
+            else if (outcome is RemoteOpDuplicate duplicate)
+            {
+                tally.Duplicate(entry, duplicate);
+            }
+        }
+
+        tally.AnnouncePending();
+        RecordStaleIncarnations(databaseKey, tally, null);
+        return true;
     }
 
     private static bool MovesCollectionEpoch(OpLogEntry entry) =>
@@ -230,27 +405,29 @@ public sealed partial class DocumentEngine
         PeerCursorAdvance cursorAdvance,
         CancellationToken cancellationToken) =>
         cursorAdvance == PeerCursorAdvance.WhenContiguous
-            ? await ContiguousCursorAsync(conn, sourcePeerNode, entries, skipped, tally.ProcessedCount, cancellationToken).ConfigureAwait(false)
+            ? await ContiguousCursorAsync(conn, null, sourcePeerNode, entries, skipped, tally.ProcessedCount, cancellationToken).ConfigureAwait(false)
             : tally.LastProcessedSourceSeq;
 
     private static async ValueTask<PeerCursorOutcome> ContiguousCursorAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         string sourcePeerNode,
         IReadOnlyList<OpLogEntry> entries,
         IReadOnlyList<OpLogSkip> skipped,
         int processedCount,
         CancellationToken cancellationToken)
     {
-        var current = await ReadPeerCursorAsync(conn, sourcePeerNode, cancellationToken).ConfigureAwait(false);
+        var current = await ReadPeerCursorAsync(conn, tx, sourcePeerNode, cancellationToken).ConfigureAwait(false);
         return current switch
         {
-            long cursor => await ContiguousFromCursorAsync(conn, sourcePeerNode, entries, skipped, processedCount, cursor, cancellationToken).ConfigureAwait(false),
+            long cursor => await ContiguousFromCursorAsync(conn, tx, sourcePeerNode, entries, skipped, processedCount, cursor, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
 
     private static async ValueTask<PeerCursorOutcome> ContiguousFromCursorAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         string sourcePeerNode,
         IReadOnlyList<OpLogEntry> entries,
         IReadOnlyList<OpLogSkip> skipped,
@@ -292,7 +469,12 @@ public sealed partial class DocumentEngine
             }
         }
 
-        var known = await KnownSkipsAsync(conn, sourcePeerNode, cursor, maxProcessedSeq, entrySeqs, seenOpIds, skipped, cancellationToken).ConfigureAwait(false);
+        if (skipped.Count == 0)
+        {
+            return ExtendContiguous(cursor, covered, Array.Empty<OpLogSkip>());
+        }
+
+        var known = await KnownSkipsAsync(conn, tx, sourcePeerNode, cursor, maxProcessedSeq, entrySeqs, seenOpIds, skipped, cancellationToken).ConfigureAwait(false);
         return known switch
         {
             IReadOnlyList<OpLogSkip> present => ExtendContiguous(cursor, covered, present),
@@ -302,6 +484,7 @@ public sealed partial class DocumentEngine
 
     private static async ValueTask<ReadOpLogSkipsOutcome> KnownSkipsAsync(
         SqliteConnection conn,
+        SqliteTransaction? tx,
         string sourcePeerNode,
         long cursor,
         long maxProcessedSeq,
@@ -342,7 +525,7 @@ public sealed partial class DocumentEngine
 
             var found = await SqliteAdapter.QueryAsync(
                 conn,
-                transaction: null,
+                transaction: tx,
                 $"SELECT op_id FROM _ts_oplog WHERE origin_node <> @sourcePeer AND op_id IN ({string.Join(", ", names)});",
                 parameters,
                 static reader => reader.GetString(0),

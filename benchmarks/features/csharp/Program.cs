@@ -8,6 +8,7 @@ var runner = new BenchRunner(env);
 
 using var gru = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = new Uri(env.Url), Token = env.ApiKey, ForwardBookmarks = true });
 using var fra = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = new Uri(env.PeerUrl), Token = env.ApiKey, ForwardBookmarks = true });
+using var anon = new TerraScaleClient(new TerraScaleClientOptions { BaseUrl = new Uri(env.Url) });
 using var edgeGru = new TerraScaleClient(new TerraScaleClientOptions
 {
     BaseUrl = new Uri(env.EdgeUrl),
@@ -47,7 +48,7 @@ try
     }
     if (env.Wants("webhooks") || env.Wants("replication") || env.Wants("platform") || env.Wants("atlas_edge"))
     {
-        await new ClusterBench(env, runner, gru, fra, edgeGru, edgeFra).RunAsync();
+        await new ClusterBench(env, runner, gru, fra, edgeGru, edgeFra, anon).RunAsync();
     }
 }
 catch (Exception ex) when (ex is not OutOfMemoryException)

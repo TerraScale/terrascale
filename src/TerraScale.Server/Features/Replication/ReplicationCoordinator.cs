@@ -394,11 +394,17 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         var last = batch.Entries[0];
+        var maxHlc = last.Hlc;
         for (var i = 1; i < batch.Entries.Count; i++)
         {
             if (batch.Entries[i].Seq > last.Seq)
             {
                 last = batch.Entries[i];
+            }
+
+            if (batch.Entries[i].Hlc > maxHlc)
+            {
+                maxHlc = batch.Entries[i].Hlc;
             }
         }
 
@@ -409,7 +415,8 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
         else
         {
-            NoteSystemSeq(last.Seq);
+            NoteSystemSummary(last.Seq, maxHlc);
+            InvalidateRegionsIfSystemChanged(batch.Entries);
         }
 
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
@@ -427,12 +434,21 @@ public sealed partial class ReplicationCoordinator : IDisposable
         List<OpLogEntry> entries,
         CancellationToken cancellationToken)
     {
-        var localEpoch = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        var appliedEpoch = localEpoch switch
+        long appliedEpoch;
+        if (_engine.HotCache.Peek(databaseKey) is { State: HotState.Hot } hotSlot)
         {
-            long epoch => epoch,
-            StorageFailure => -1L,
-        };
+            appliedEpoch = hotSlot.RestoreEpoch;
+        }
+        else
+        {
+            var localEpoch = await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
+            appliedEpoch = localEpoch switch
+            {
+                long epoch => epoch,
+                StorageFailure => -1L,
+            };
+        }
+
         if (appliedEpoch != committedEpoch)
         {
             if (appliedEpoch >= 0)
@@ -532,43 +548,50 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     private async ValueTask PushToPeersAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
     {
-        var peers = await FilterPeersForDatabaseAsync(request.DatabaseKey, _discovery.GetPeers(), cancellationToken);
-        PeerDescriptor? singleTarget = null;
-        List<PeerDescriptor>? multipleTargets = null;
-        for (var i = 0; i < peers.Count; i++)
+        try
         {
-            if (!_discovery.IsReachable(peers[i].Node))
+            var peers = await FilterPeersForDatabaseAsync(request.DatabaseKey, _discovery.GetPeers(), cancellationToken);
+            PeerDescriptor? singleTarget = null;
+            List<PeerDescriptor>? multipleTargets = null;
+            for (var i = 0; i < peers.Count; i++)
             {
-                continue;
+                if (!_discovery.IsReachable(peers[i].Node))
+                {
+                    continue;
+                }
+
+                if (singleTarget is null && multipleTargets is null)
+                {
+                    singleTarget = peers[i];
+                }
+                else
+                {
+                    multipleTargets ??= [singleTarget!];
+                    multipleTargets.Add(peers[i]);
+                    singleTarget = null;
+                }
             }
 
-            if (singleTarget is null && multipleTargets is null)
+            if (singleTarget is { } only)
             {
-                singleTarget = peers[i];
+                await PushToSinglePeerAsync(only, request, cancellationToken);
+                return;
             }
-            else
+
+            if (multipleTargets is null)
             {
-                multipleTargets ??= [singleTarget!];
-                multipleTargets.Add(peers[i]);
-                singleTarget = null;
+                return;
             }
-        }
 
-        if (singleTarget is { } only)
+            await Parallel.ForEachAsync(
+                multipleTargets,
+                new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
+                async (peer, token) => await PushToSinglePeerAsync(peer, request, token));
+        }
+        finally
         {
-            await PushToSinglePeerAsync(only, request, cancellationToken);
-            return;
+            SignalPushCompleted(request.DatabaseKey);
         }
-
-        if (multipleTargets is null)
-        {
-            return;
-        }
-
-        await Parallel.ForEachAsync(
-            multipleTargets,
-            new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
-            async (peer, token) => await PushToSinglePeerAsync(peer, request, token));
     }
 
     private async ValueTask PushToSinglePeerAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken token)

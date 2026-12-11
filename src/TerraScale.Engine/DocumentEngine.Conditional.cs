@@ -322,31 +322,43 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(conn);
+        if (SqliteRaw.RentStatement(db, compiled.SelectByIdPositionalSql, out var lease) is { } prepErr)
+        {
+            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(prepErr));
+        }
+
+        var healthy = false;
         try
         {
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = compiled.SelectByIdSql;
-            cmd.CommandTimeout = SqliteAdapter.CommandTimeoutSeconds;
-            cmd.Parameters.AddWithValue("@id", id);
-            using var reader = cmd.ExecuteReader();
-            if (!reader.Read())
+            var stmt = lease.Stmt!;
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_DONE)
             {
+                healthy = true;
                 return new DocumentNotFound(compiled.Schema.Name, id);
             }
+            if (rc != raw.SQLITE_ROW)
+            {
+                var mapped = SqliteRaw.MapError(db, rc);
+                return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(mapped));
+            }
 
-            var updatedAt = QueryCompiler.ParseTimestamp(reader.GetString(2));
+            var updatedAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 2));
             if (expected is DateTimeOffset want && !MatchesUpdatedAt(updatedAt, want))
             {
+                healthy = true;
                 return new PreconditionFailed(compiled.Schema.Name, id, updatedAt);
             }
 
-            var rowId = reader.GetString(0);
-            var createdAt = QueryCompiler.ParseTimestamp(reader.GetString(1));
-            return DocumentCodec.ReadRowAfterTimestamps(compiled.Schema, reader, rowId, createdAt, updatedAt);
+            var doc = DocumentCodec.ReadRowRaw(compiled.Schema, stmt);
+            healthy = true;
+            return doc;
         }
-        catch (SqliteException ex)
+        finally
         {
-            return SqliteAdapter.MapWriteError(ex) is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ex.Message);
+            lease.Return(healthy);
         }
     }
 
@@ -358,23 +370,27 @@ public sealed partial class DocumentEngine
     {
         cancellationToken.ThrowIfCancellationRequested();
         var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.Prepare(db, compiled.SelectVersionAndRowidPositionalSql, out var stmt) is { } prepErr)
+        if (SqliteRaw.RentStatement(db, compiled.SelectVersionAndRowidPositionalSql, out var lease) is { } prepErr)
         {
             return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(prepErr));
         }
 
+        var healthy = false;
         try
         {
+            var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
             var rc = raw.sqlite3_step(stmt);
             if (rc == raw.SQLITE_ROW)
             {
-                var updatedAt = QueryCompiler.ParseTimestamp(raw.sqlite3_column_text(stmt, 0).utf8_to_string());
+                var updatedAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0));
                 var rowid = raw.sqlite3_column_int64(stmt, 1);
+                healthy = true;
                 return new VersionAndRowid(updatedAt, rowid);
             }
             if (rc == raw.SQLITE_DONE)
             {
+                healthy = true;
                 return new DocumentNotFound(compiled.Schema.Name, id);
             }
 
@@ -383,7 +399,7 @@ public sealed partial class DocumentEngine
         }
         finally
         {
-            stmt.Dispose();
+            lease.Return(healthy);
         }
     }
 

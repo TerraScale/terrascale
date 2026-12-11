@@ -18,13 +18,15 @@ public sealed partial class ChangeStreamHub : IDisposable
     private const string TopicSeparatorText = "\u001f";
     private const int MaxRetainedBufferBytes = 64 * 1024;
 
+    private static readonly RealtimeTopicKey SystemTopicKey = new(RealtimeTopicScope.System, string.Empty, string.Empty);
+
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? _tlsSerializeBuffer;
 
     private readonly RealtimeAdmission _admission;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ChangeStreamHub> _logger;
-    private readonly ConcurrentDictionary<string, RealtimeSubscription[]> _topics = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<RealtimeTopicKey, RealtimeSubscription[]> _topics = new();
     private readonly Lock _topicLock = new();
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
@@ -90,19 +92,19 @@ public sealed partial class ChangeStreamHub : IDisposable
     public long ListenerFailures => Interlocked.Read(ref _listenerFailures);
 
     public SubscribeOutcome SubscribeCollection(string databaseKey, string collection, RealtimeSubscriberIdentity identity) =>
-        Subscribe(CollectionTopic(databaseKey, collection), identity);
+        Subscribe(CollectionTopic(databaseKey, collection), new RealtimeTopicKey(RealtimeTopicScope.Collection, databaseKey, collection), identity);
 
     public SubscribeOutcome SubscribeDatabase(string databaseKey, RealtimeSubscriberIdentity identity) =>
-        Subscribe(DatabaseTopic(databaseKey), identity);
+        Subscribe(DatabaseTopic(databaseKey), new RealtimeTopicKey(RealtimeTopicScope.Database, databaseKey, string.Empty), identity);
 
     public SubscribeOutcome SubscribeProject(string projectId) =>
-        Subscribe(ProjectTopic(projectId), RealtimeSubscriberIdentity.DashboardFeed);
+        Subscribe(ProjectTopic(projectId), new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty), RealtimeSubscriberIdentity.DashboardFeed);
 
     public SubscribeOutcome SubscribeProject(string projectId, RealtimeSubscriberIdentity identity) =>
-        Subscribe(ProjectTopic(projectId), identity);
+        Subscribe(ProjectTopic(projectId), new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty), identity);
 
     public SubscribeOutcome SubscribeSystem() =>
-        Subscribe(SystemTopic(), RealtimeSubscriberIdentity.DashboardFeed);
+        Subscribe(SystemTopic(), SystemTopicKey, RealtimeSubscriberIdentity.DashboardFeed);
 
     public void BeginShutdown() => _admission.BeginShutdown();
 
@@ -222,14 +224,14 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
-    private SubscribeOutcome Subscribe(string topic, RealtimeSubscriberIdentity identity)
+    private SubscribeOutcome Subscribe(string topic, RealtimeTopicKey topicKey, RealtimeSubscriberIdentity identity)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
             return Reject(new RealtimeCapacityExceeded(Config.MaxSubscribers, RealtimeAdmission.CapacityRetryAfter));
         }
 
-        var subscription = new RealtimeSubscription(topic, Config.SubscriberBuffer, identity, Release);
+        var subscription = new RealtimeSubscription(topic, topicKey, Config.SubscriberBuffer, identity, Release);
         return _admission.TryAcquire(identity, subscription.Terminate, subscription.RequestReauthorization) switch
         {
             RealtimeLease lease => Attach(subscription, lease),
@@ -239,13 +241,13 @@ public sealed partial class ChangeStreamHub : IDisposable
 
     private SubscribeOutcome Attach(RealtimeSubscription subscription, RealtimeLease lease)
     {
-        var topic = subscription.Topic;
+        var key = subscription.TopicKey;
         lock (_topicLock)
         {
             subscription.Lease = lease;
             Interlocked.Increment(ref _activeSubscribers);
-            AdjustScopeCount(topic, 1);
-            _topics[topic] = _topics.TryGetValue(topic, out var existing) ? [.. existing, subscription] : [subscription];
+            AdjustScopeCount(key.Scope, 1);
+            _topics[key] = _topics.TryGetValue(key, out var existing) ? [.. existing, subscription] : [subscription];
             if (Volatile.Read(ref _disposed) != 0)
             {
                 subscription.Close();
@@ -265,23 +267,24 @@ public sealed partial class ChangeStreamHub : IDisposable
     private void Release(RealtimeSubscription subscription)
     {
         RealtimeLease? lease;
+        var key = subscription.TopicKey;
         lock (_topicLock)
         {
             lease = subscription.Lease;
             subscription.Lease = null;
-            if (_topics.TryGetValue(subscription.Topic, out var existing))
+            if (_topics.TryGetValue(key, out var existing))
             {
                 var index = Array.IndexOf(existing, subscription);
                 if (index >= 0)
                 {
-                    AdjustScopeCount(subscription.Topic, -1);
+                    AdjustScopeCount(key.Scope, -1);
                     if (existing.Length == 1)
                     {
-                        _topics.TryRemove(subscription.Topic, out _);
+                        _topics.TryRemove(key, out _);
                     }
                     else
                     {
-                        _topics[subscription.Topic] = [.. existing[..index], .. existing[(index + 1)..]];
+                        _topics[key] = [.. existing[..index], .. existing[(index + 1)..]];
                     }
                 }
             }
@@ -373,9 +376,11 @@ public sealed partial class ChangeStreamHub : IDisposable
     {
         var databaseKey = batch.DatabaseKey;
         var hasCollectionSubscribers = Volatile.Read(ref _collectionSubscribers) > 0;
-        var databaseSubscribers = Volatile.Read(ref _databaseSubscribers) > 0 ? Lookup(DatabaseTopic(databaseKey)) : null;
+        var databaseSubscribers = Volatile.Read(ref _databaseSubscribers) > 0
+            ? Lookup(new RealtimeTopicKey(RealtimeTopicScope.Database, databaseKey, string.Empty))
+            : null;
         var projectSubscribers = Volatile.Read(ref _projectSubscribers) > 0 && ProjectIdOf(databaseKey) is { } projectId
-            ? Lookup(ProjectTopic(projectId))
+            ? Lookup(new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty))
             : null;
         if (!hasCollectionSubscribers && databaseSubscribers is null && projectSubscribers is null)
         {
@@ -390,7 +395,9 @@ public sealed partial class ChangeStreamHub : IDisposable
                 continue;
             }
 
-            var collectionSubscribers = hasCollectionSubscribers ? Lookup(CollectionTopic(databaseKey, entry.Collection)) : null;
+            var collectionSubscribers = hasCollectionSubscribers
+                ? Lookup(new RealtimeTopicKey(RealtimeTopicScope.Collection, databaseKey, entry.Collection))
+                : null;
             if (collectionSubscribers is null && databaseSubscribers is null && projectSubscribers is null)
             {
                 continue;
@@ -430,9 +437,11 @@ public sealed partial class ChangeStreamHub : IDisposable
             _admission.HandleSystemChanges(batch, () => _authCache.InvalidateFor(batch, item.Remote));
         }
 
-        var databaseSubscribers = isSystem ? null : Lookup(DatabaseTopic(databaseKey));
-        var projectSubscribers = isSystem || ProjectIdOf(databaseKey) is not { } projectId ? null : Lookup(ProjectTopic(projectId));
-        var systemSubscribers = isSystem ? Lookup(SystemTopic()) : null;
+        var databaseSubscribers = isSystem ? null : Lookup(new RealtimeTopicKey(RealtimeTopicScope.Database, databaseKey, string.Empty));
+        var projectSubscribers = isSystem || ProjectIdOf(databaseKey) is not { } projectId
+            ? null
+            : Lookup(new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty));
+        var systemSubscribers = isSystem ? Lookup(SystemTopicKey) : null;
         foreach (var entry in batch.Entries)
         {
             if (MapEventType(entry.Kind) is null)
@@ -440,7 +449,7 @@ public sealed partial class ChangeStreamHub : IDisposable
                 continue;
             }
 
-            var collectionSubscribers = isSystem ? null : Lookup(CollectionTopic(databaseKey, entry.Collection));
+            var collectionSubscribers = isSystem ? null : Lookup(new RealtimeTopicKey(RealtimeTopicScope.Collection, databaseKey, entry.Collection));
             if (collectionSubscribers is null && databaseSubscribers is null && projectSubscribers is null && systemSubscribers is null)
             {
                 continue;
@@ -477,8 +486,8 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
-    private RealtimeSubscription[]? Lookup(string topic) =>
-        _topics.TryGetValue(topic, out var subscribers) && subscribers.Length > 0 ? subscribers : null;
+    private RealtimeSubscription[]? Lookup(RealtimeTopicKey key) =>
+        _topics.TryGetValue(key, out var subscribers) && subscribers.Length > 0 ? subscribers : null;
 
     private DateTimeOffset ParseTimestamp(string createdAt) =>
         DateTimeOffset.TryParse(createdAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
@@ -644,22 +653,17 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
     }
 
-    private void AdjustScopeCount(string topic, int delta)
+    private void AdjustScopeCount(RealtimeTopicScope scope, int delta)
     {
-        if (topic.Length == 0)
+        switch (scope)
         {
-            return;
-        }
-
-        switch (topic[0])
-        {
-            case 'c':
+            case RealtimeTopicScope.Collection:
                 Interlocked.Add(ref _collectionSubscribers, delta);
                 break;
-            case 'd':
+            case RealtimeTopicScope.Database:
                 Interlocked.Add(ref _databaseSubscribers, delta);
                 break;
-            case 'p':
+            case RealtimeTopicScope.Project:
                 Interlocked.Add(ref _projectSubscribers, delta);
                 break;
         }

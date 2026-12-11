@@ -4,7 +4,7 @@ using SQLitePCL;
 
 namespace TerraScale.Server.Features.Files.Catalog;
 
-public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
+public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
 {
     public const int SqliteConstraintCode = 19;
     public const int SqliteConstraintUnique = 2067;
@@ -19,7 +19,7 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
         "PRAGMA journal_mode = WAL;";
 
     private const string ConnectionPragmas =
-        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768; PRAGMA mmap_size = 268435456; PRAGMA wal_autocheckpoint = 1000; PRAGMA journal_size_limit = 67108864;";
+        "PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -32768; PRAGMA mmap_size = 268435456; PRAGMA wal_autocheckpoint = 4000; PRAGMA journal_size_limit = 67108864;";
 
     private const string WriteOnlyPragmas =
         "PRAGMA recursive_triggers = OFF;";
@@ -521,6 +521,7 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
                 return;
             }
 
+            DisposeFastCommitStatements();
             if (_writeConnection is { } conn)
             {
                 _writeConnection = null;
@@ -550,6 +551,7 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
                 return;
             }
 
+            DisposeFastCommitStatements();
             if (_writeConnection is { } conn)
             {
                 _writeConnection = null;
@@ -630,6 +632,7 @@ public sealed class FileCatalogDb : IDisposable, IAsyncDisposable
 
     private async ValueTask ResetWriteConnectionLockedAsync()
     {
+        DisposeFastCommitStatements();
         if (_writeConnection is { } conn)
         {
             _writeConnection = null;

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
@@ -42,6 +43,8 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
 
     private readonly Lock _cacheGate = new();
     private readonly BoundedLruCache<WebhookRecord[]> _cache = new(CacheCapacity);
+    private readonly BoundedLruCache<WebhookRecord> _byIdCache = new(CacheCapacity);
+    private readonly ConcurrentDictionary<string, string> _revealedSecrets = new(StringComparer.Ordinal);
     private long _cacheVersion;
 
     public async ValueTask<WebhookStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
@@ -84,12 +87,42 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
 
     public bool TryGetCached(string projectId, out WebhookRecord[] records) => _cache.TryGet(projectId, out records);
 
+    public bool TryGetCachedById(string webhookId, [NotNullWhen(true)] out WebhookRecord? record)
+    {
+        if (_byIdCache.TryGet(webhookId, out var found) && !revoked.IsWebhookRevoked(webhookId))
+        {
+            record = found;
+            return true;
+        }
+
+        record = null;
+        return false;
+    }
+
+    public bool TryGetRevealedSecret(string secretEnc, [NotNullWhen(true)] out string? secret) =>
+        _revealedSecrets.TryGetValue(secretEnc, out secret);
+
+    public void CacheRevealedSecret(string secretEnc, string secret)
+    {
+        lock (_cacheGate)
+        {
+            if (_revealedSecrets.Count >= CacheCapacity * 2)
+            {
+                _revealedSecrets.Clear();
+            }
+
+            _revealedSecrets[secretEnc] = secret;
+        }
+    }
+
     public void Invalidate(string projectId)
     {
         lock (_cacheGate)
         {
             _cacheVersion++;
             _cache.Remove(projectId);
+            _byIdCache.Clear();
+            _revealedSecrets.Clear();
         }
     }
 
@@ -99,6 +132,8 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         {
             _cacheVersion++;
             _cache.Clear();
+            _byIdCache.Clear();
+            _revealedSecrets.Clear();
         }
     }
 
@@ -192,8 +227,19 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             return await UnlessRevokedAsync(await ResolveAsync(webhookId, cancellationToken), cancellationToken);
         }
 
+        if (_byIdCache.TryGet(webhookId, out var cached))
+        {
+            return await UnlessRevokedAsync(cached, cancellationToken);
+        }
+
+        long version;
+        lock (_cacheGate)
+        {
+            version = _cacheVersion;
+        }
+
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, WebhooksCollection, webhookId, cancellationToken: cancellationToken);
-        return found switch
+        var outcome = found switch
         {
             StoredDocument document => await UnlessRevokedAsync(ToWebhook(document, null, false), cancellationToken),
             DocumentNotFound => new WebhookNotFound($"Webhook '{webhookId}' not found."),
@@ -201,13 +247,33 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             EngineValidationFailure => new WebhookNotFound($"Webhook '{webhookId}' not found."),
             StorageFailure s => new WebhookStorageFailure(s.Detail),
         };
+        if (outcome is WebhookRecord record)
+        {
+            CacheById(version, record);
+        }
+
+        return outcome;
     }
 
     public ValueTask<WebhookRecordsOutcome> ListWebhookRecordsAsync(string projectId, CancellationToken cancellationToken) =>
         ListMatchingWebhookRecordsAsync(Eq("project_id", projectId), cancellationToken);
 
-    public ValueTask<WebhookRecordsOutcome> ListAllWebhookRecordsAsync(CancellationToken cancellationToken) =>
-        ListMatchingWebhookRecordsAsync(null, cancellationToken);
+    public async ValueTask<WebhookRecordsOutcome> ListAllWebhookRecordsAsync(CancellationToken cancellationToken)
+    {
+        long version;
+        lock (_cacheGate)
+        {
+            version = _cacheVersion;
+        }
+
+        var listed = await ListMatchingWebhookRecordsAsync(null, cancellationToken);
+        if (listed is IReadOnlyList<WebhookRecord> records)
+        {
+            CacheAll(version, records);
+        }
+
+        return listed;
+    }
 
     private async ValueTask<WebhookRecordsOutcome> ListMatchingWebhookRecordsAsync(FilterNode? where, CancellationToken cancellationToken)
     {
@@ -385,10 +451,59 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             if (version == _cacheVersion)
             {
                 _cache.Set(projectId, snapshot);
+                for (var i = 0; i < snapshot.Length; i++)
+                {
+                    _byIdCache.Set(snapshot[i].Id, snapshot[i]);
+                }
             }
         }
 
         return snapshot;
+    }
+
+    private void CacheById(long version, WebhookRecord record)
+    {
+        lock (_cacheGate)
+        {
+            if (version == _cacheVersion)
+            {
+                _byIdCache.Set(record.Id, record);
+            }
+        }
+    }
+
+    private void CacheAll(long version, IReadOnlyList<WebhookRecord> records)
+    {
+        var grouped = new Dictionary<string, List<WebhookRecord>>(StringComparer.Ordinal);
+        for (var i = 0; i < records.Count; i++)
+        {
+            var record = records[i];
+            if (!grouped.TryGetValue(record.ProjectId, out var list))
+            {
+                list = [];
+                grouped[record.ProjectId] = list;
+            }
+
+            list.Add(record);
+        }
+
+        lock (_cacheGate)
+        {
+            if (version != _cacheVersion)
+            {
+                return;
+            }
+
+            foreach (var (projectId, list) in grouped)
+            {
+                _cache.Set(projectId, [.. list]);
+            }
+
+            for (var i = 0; i < records.Count; i++)
+            {
+                _byIdCache.Set(records[i].Id, records[i]);
+            }
+        }
     }
 
     private async ValueTask<WebhookStorageFailure?> EnsureAsync(CreateCollectionRequest request, CancellationToken cancellationToken)

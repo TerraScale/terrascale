@@ -156,12 +156,12 @@ public sealed partial class DocumentEngine
         _ = tx;
         cancellationToken.ThrowIfCancellationRequested();
 
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        var utcNow = timeProvider.GetUtcNow().ToUniversalTime();
+        var now = QueryCompiler.FormatTimestamp(utcNow);
         var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.RentStatement(db, compiled.InsertReturningPositionalSql, out var lease) is { } prepErr)
-        {
-            return MapWriteError(prepErr);
-        }
+        var useDirect = prepared.MaterializedData is not null;
+        var sql = useDirect ? compiled.InsertPositionalSql : compiled.InsertReturningPositionalSql;
+        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr) { return MapWriteError(prepErr); }
 
         StoredDocument? stored;
         long rowid;
@@ -173,24 +173,18 @@ public sealed partial class DocumentEngine
             raw.sqlite3_bind_text(stmt, 2, now);
             raw.sqlite3_bind_text(stmt, 3, now);
             BindPreparedColumns(stmt, compiled, prepared, startIndex: 4);
-
-            if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr)
+            if (useDirect)
             {
-                return MapWriteError(stepErr);
+                if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return MapWriteError(stepErr); }
+                rowid = compiled.HasSearchableFields ? raw.sqlite3_last_insert_rowid(db) : 0;
+                stored = new StoredDocument(prepared.Id, utcNow, utcNow, prepared.MaterializedData!);
             }
-
+            else if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
             healthy = true;
         }
-        finally
-        {
-            lease.Return(healthy);
-        }
+        finally { lease.Return(healthy); }
 
-        if (stored is null)
-        {
-            return new StorageFailure("Document insert did not return the stored row.");
-        }
-
+        if (stored is null) { return new StorageFailure("Document insert did not return the stored row."); }
         if (compiled.HasSearchableFields && prepared.SearchText.Length > 0 && ExecuteFtsUpsertRaw(db, compiled, rowid, prepared.Id, prepared.SearchText) is { } ftsErr)
         {
             return MapWriteError(ftsErr);
@@ -355,15 +349,17 @@ public sealed partial class DocumentEngine
 
         var sql = $"UPDATE {compiled.QuotedTable} SET {setSql} WHERE id = ?1 RETURNING {compiled.ReturningColumns}, rowid;";
         var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.Prepare(db, sql, out var stmt) is { } prepErr)
+        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
         {
             return MapWriteError(prepErr);
         }
 
         StoredDocument? stored;
         long rowid;
+        var healthy = false;
         try
         {
+            var stmt = lease.Stmt!;
             raw.sqlite3_bind_text(stmt, 1, id);
             raw.sqlite3_bind_text(stmt, 2, now);
             var idx = 3;
@@ -380,10 +376,12 @@ public sealed partial class DocumentEngine
             {
                 return MapWriteError(stepErr);
             }
+
+            healthy = true;
         }
         finally
         {
-            stmt.Dispose();
+            lease.Return(healthy);
         }
 
         if (stored is null)
@@ -650,6 +648,7 @@ public sealed partial class DocumentEngine
             return DeleteFastRaw(conn, compiled, id, knownRowid, cancellationToken);
         }
 
+        var db = SqliteRaw.GetHandle(conn);
         long liveRowid;
         if (knownRowid is { } providedRowid)
         {
@@ -657,31 +656,37 @@ public sealed partial class DocumentEngine
         }
         else
         {
-            var rowidLookup = await SqliteAdapter.QueryAsync(
-                conn,
-                tx,
-                compiled.LookupRowidSql,
-                [("@id", id)],
-                static reader => reader.GetInt64(0),
-                cancellationToken).ConfigureAwait(false);
-            var rowid = rowidLookup switch
+            cancellationToken.ThrowIfCancellationRequested();
+            if (SqliteRaw.RentStatement(db, compiled.LookupRowidSql, out var lookupLease) is { } prepErr)
             {
-                IReadOnlyList<long> found when found.Count > 0 => found[0],
-                IReadOnlyList<long> => (long?)null,
-                SqliteBusy => null,
-                SqliteStorageFailure => null,
-            };
-            if (rowid is not { } foundRowid)
-            {
-                return rowidLookup switch
-                {
-                    SqliteBusy b => StorageFailure.Busy(b.Detail),
-                    SqliteStorageFailure f => new StorageFailure(f.Detail),
-                    IReadOnlyList<long> => new DocumentNotFound(compiled.Schema.Name, id),
-                };
+                return MapDeleteError(prepErr);
             }
 
-            liveRowid = foundRowid;
+            var healthy = false;
+            try
+            {
+                var stmt = lookupLease.Stmt!;
+                raw.sqlite3_bind_text(stmt, 1, id);
+                var rc = raw.sqlite3_step(stmt);
+                if (rc == raw.SQLITE_ROW)
+                {
+                    liveRowid = raw.sqlite3_column_int64(stmt, 0);
+                    healthy = true;
+                }
+                else if (rc == raw.SQLITE_DONE)
+                {
+                    healthy = true;
+                    return new DocumentNotFound(compiled.Schema.Name, id);
+                }
+                else
+                {
+                    return MapDeleteError(SqliteRaw.MapError(db, rc));
+                }
+            }
+            finally
+            {
+                lookupLease.Return(healthy);
+            }
         }
 
         DisplacedRow? releasedRow = null;
@@ -718,7 +723,6 @@ public sealed partial class DocumentEngine
             return cascadeFailure;
         }
 
-        var db = SqliteRaw.GetHandle(conn);
         if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, liveRowid) is { } ftsErr)
         {
             return MapDeleteError(ftsErr);

@@ -16,10 +16,18 @@ internal sealed class EdgeReadTokenCache
 
     private readonly Dictionary<string, CachedReadToken> _entries = new(StringComparer.Ordinal);
 
+    private volatile bool _hasEntries;
+
     private readonly record struct CachedReadToken(string Token, long ExpiresAt);
+
+    public bool HasEntries => _hasEntries;
 
     public string? TryGet(string projectKey, TimeProvider timeProvider)
     {
+        if (!_hasEntries)
+        {
+            return null;
+        }
         var minExpiry = timeProvider.GetUtcNow().ToUnixTimeSeconds() + RefreshMarginSeconds;
         lock (_gate)
         {
@@ -32,6 +40,7 @@ internal sealed class EdgeReadTokenCache
                 return entry.Token;
             }
             _entries.Remove(projectKey);
+            _hasEntries = _entries.Count > 0;
             return null;
         }
     }
@@ -55,11 +64,16 @@ internal sealed class EdgeReadTokenCache
             {
                 PutLocked(string.Empty, entry);
             }
+            _hasEntries = true;
         }
     }
 
     public void Evict(string projectKey, string token)
     {
+        if (!_hasEntries)
+        {
+            return;
+        }
         lock (_gate)
         {
             if (_entries.TryGetValue(projectKey, out var current) && string.Equals(current.Token, token, StringComparison.Ordinal))
@@ -83,20 +97,27 @@ internal sealed class EdgeReadTokenCache
                         _entries.Remove(key);
                     }
                 }
+                _hasEntries = _entries.Count > 0;
                 return;
             }
             if (_entries.TryGetValue(string.Empty, out var inferred) && string.Equals(inferred.Token, token, StringComparison.Ordinal))
             {
                 _entries.Remove(string.Empty);
             }
+            _hasEntries = _entries.Count > 0;
         }
     }
 
     public void Clear()
     {
+        if (!_hasEntries)
+        {
+            return;
+        }
         lock (_gate)
         {
             _entries.Clear();
+            _hasEntries = false;
         }
     }
 

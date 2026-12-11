@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
@@ -361,4 +363,140 @@ internal sealed partial class SdkTransport(
 
     private SdkDeadline Deadline(SdkCall call, CancellationToken cancellationToken) =>
         new(timeProvider, call.Duration, policy.WindowOf(call.Duration), cancellationToken);
+
+    private async Task<ApiFailure> ReadFailureAsync(HttpResponseMessage response, SdkCall call, SdkDeadline deadline, CancellationToken cancellationToken)
+    {
+        var status = (int)response.StatusCode;
+        var buffer = ArrayPool<byte>.Shared.Rent(MaxErrorBodyBytes);
+        string code;
+        string message;
+        string? requestId;
+        try
+        {
+            var total = await ReadErrorBytesAsync(response, buffer, MaxErrorBodyBytes, deadline, cancellationToken).ConfigureAwait(false);
+            var span = buffer.AsSpan(0, total);
+            var body = ParseErrorBody(span);
+            code = FirstText(body?.Code, body?.OAuthCode, body?.NestedCode) is { Length: > 0 } explicitCode ? explicitCode : ApiFailureExtensions.FallbackCode(status);
+            message = FirstText(body?.Message, body?.NestedMessage, body?.ErrorDescription, body?.Detail, body?.Title, response.ReasonPhrase)
+                ?? (PlainText(span) is { } plain ? plain : string.Create(CultureInfo.InvariantCulture, $"HTTP {status}"));
+            requestId = FirstText(body?.RequestId, RequestIdOf(response));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+        var retryAfter = RetryAfter(response) is { } after ? (int?)Math.Ceiling(after.TotalSeconds) : null;
+        return ApiFailureExtensions.FromStatus(status, code, message, requestId, retryAfter, call.Idempotent, RegionOf(response), FailoverOf(response));
+    }
+
+    private static string? RegionOf(HttpResponseMessage response) =>
+        response.Headers.TryGetValues(EdgeHeaders.Region, out var values)
+        && values.FirstOrDefault(static value => !string.IsNullOrWhiteSpace(value)) is { } region
+            ? region.Trim()
+            : null;
+
+    private static List<string>? FailoverOf(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(EdgeHeaders.Failover, out var values))
+        {
+            return null;
+        }
+        var regions = new List<string>();
+        foreach (var value in values)
+        {
+            foreach (var region in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                regions.Add(region);
+            }
+        }
+        return regions.Count > 0 ? regions : null;
+    }
+
+    private static async Task<bool> IsQueryTimeoutAsync(HttpResponseMessage response, SdkDeadline deadline)
+    {
+        if (response.StatusCode != HttpStatusCode.GatewayTimeout)
+        {
+            return false;
+        }
+        await response.Content.LoadIntoBufferAsync(deadline.Token).ConfigureAwait(false);
+        var buffered = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
+        var body = ParseErrorBody(buffered.AsSpan(0, Math.Min(buffered.Length, MaxErrorBodyBytes)));
+        return string.Equals(body?.Code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal);
+    }
+
+    private static async Task<int> ReadErrorBytesAsync(
+        HttpResponseMessage response,
+        byte[] buffer,
+        int maxBytes,
+        SdkDeadline deadline,
+        CancellationToken cancellationToken)
+    {
+        var total = 0;
+        try
+        {
+            var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
+            await using (stream.ConfigureAwait(false))
+            {
+                while (total < maxBytes)
+                {
+                    var read = await stream.ReadAsync(buffer.AsMemory(total, maxBytes - total), deadline.Token).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+                    total += read;
+                    deadline.Touch();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+        {
+        }
+        return total;
+    }
+
+    private static SdkErrorBody? ParseErrorBody(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.Length == 0 || utf8[0] != (byte)'{')
+        {
+            return null;
+        }
+        try
+        {
+            return JsonSerializer.Deserialize(utf8, SdkWireJsonContext.Default.SdkErrorBody);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? PlainText(ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.IsEmpty)
+        {
+            return null;
+        }
+        var trimmed = Encoding.UTF8.GetString(utf8).Trim();
+        if (trimmed.Length == 0 || trimmed[0] == '<')
+        {
+            return null;
+        }
+        return trimmed.Length > MaxPlainErrorLength ? trimmed[..MaxPlainErrorLength] : trimmed;
+    }
+
+    private static string? FirstText(params ReadOnlySpan<string?> candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate))
+            {
+                return candidate;
+            }
+        }
+        return null;
+    }
 }

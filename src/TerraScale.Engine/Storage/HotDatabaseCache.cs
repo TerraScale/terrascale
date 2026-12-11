@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 
@@ -26,6 +29,7 @@ public sealed class DbLeaseSlot
 {
     private const int NotHotBit = 1 << 30;
     private const int ReaderCountMask = NotHotBit - 1;
+    private const int MaxCachedConnections = 8;
 
     private int _leaseState = NotHotBit;
     private int _state = (int)HotState.Unknown;
@@ -39,6 +43,9 @@ public sealed class DbLeaseSlot
     private readonly Lock _tombstoneLock = new();
     private ConcurrentDictionary<string, DatabaseTombstone>? _tombstones;
     private long _tombstoneVersion;
+    private readonly ConcurrentBag<SqliteConnection> _openConnections = [];
+    private int _openConnectionCount;
+    private int _cacheSizeKb = SqliteAdapter.CacheSizeKb;
 
     internal DbLeaseSlot(string databaseKey, string path)
     {
@@ -204,6 +211,69 @@ public sealed class DbLeaseSlot
 
     internal void ExitReader() => Interlocked.Decrement(ref _leaseState);
 
+    internal bool TryRentOpenConnection([NotNullWhen(true)] out SqliteConnection? connection)
+    {
+        var currentCacheKb = SqliteAdapter.CacheSizeKb;
+        if (Volatile.Read(ref _cacheSizeKb) != currentCacheKb)
+        {
+            DrainOpenConnections();
+            Volatile.Write(ref _cacheSizeKb, currentCacheKb);
+            connection = null;
+            return false;
+        }
+
+        while (_openConnections.TryTake(out var candidate))
+        {
+            Interlocked.Decrement(ref _openConnectionCount);
+            if (candidate.State == ConnectionState.Open
+                && candidate.Handle is { IsClosed: false, IsInvalid: false } handle
+                && raw.sqlite3_get_autocommit(handle) != 0)
+            {
+                connection = candidate;
+                return true;
+            }
+
+            candidate.Dispose();
+        }
+
+        connection = null;
+        return false;
+    }
+
+    internal void ReturnOpenConnection(SqliteConnection connection)
+    {
+        if (State == HotState.Hot
+            && (Volatile.Read(ref _leaseState) & NotHotBit) == 0
+            && Volatile.Read(ref _cacheSizeKb) == SqliteAdapter.CacheSizeKb
+            && connection.State == ConnectionState.Open
+            && connection.Handle is { IsClosed: false, IsInvalid: false } handle
+            && raw.sqlite3_get_autocommit(handle) != 0)
+        {
+            if (Interlocked.Increment(ref _openConnectionCount) <= MaxCachedConnections)
+            {
+                _openConnections.Add(connection);
+                if (State != HotState.Hot || (Volatile.Read(ref _leaseState) & NotHotBit) != 0)
+                {
+                    DrainOpenConnections();
+                }
+                return;
+            }
+
+            Interlocked.Decrement(ref _openConnectionCount);
+        }
+
+        connection.Dispose();
+    }
+
+    internal void DrainOpenConnections()
+    {
+        while (_openConnections.TryTake(out var connection))
+        {
+            Interlocked.Decrement(ref _openConnectionCount);
+            connection.Dispose();
+        }
+    }
+
     internal SqliteConnection Track(SqliteConnection connection)
     {
         var tracker = new ReaderTracker(this);
@@ -324,6 +394,7 @@ public sealed class HotDatabaseCache
             }
             else if (slot.State != HotState.Hot)
             {
+                slot.DrainOpenConnections();
                 slot.ResetTransientState();
             }
 
@@ -353,6 +424,7 @@ public sealed class HotDatabaseCache
             }
 
             slot.State = HotState.Evicting;
+            slot.DrainOpenConnections();
             return true;
         }
     }
@@ -387,6 +459,7 @@ public sealed class HotDatabaseCache
 
             slot.MarkNotHot();
             slot.State = finalState;
+            slot.DrainOpenConnections();
             slot.ResetTransientState();
             return slot;
         }
@@ -443,6 +516,7 @@ public sealed class HotDatabaseCache
                 candidate.Node = null;
                 _slots.TryRemove(candidate.DatabaseKey, out _);
                 candidate.State = HotState.Unknown;
+                candidate.DrainOpenConnections();
                 candidate.ResetTransientState();
                 evicted.Add(candidate);
                 Interlocked.Increment(ref _evictions);

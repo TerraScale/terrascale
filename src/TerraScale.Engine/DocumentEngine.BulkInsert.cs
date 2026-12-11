@@ -49,15 +49,26 @@ public sealed partial class DocumentEngine
             }
         }
 
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        var utcNow = timeProvider.GetUtcNow().ToUniversalTime();
+        var now = QueryCompiler.FormatTimestamp(utcNow);
         var db = SqliteRaw.GetHandle(conn);
         var schema = compiled.Schema;
         var needRowids = compiled.HasSearchableFields;
         var storedBatch = new StoredDocument[count];
         long[]? rowids = needRowids ? new long[count] : null;
         var hasFtsRows = false;
+        var allMaterialized = true;
+        for (var k = 0; k < count; k++)
+        {
+            if (preparedBatch[k].MaterializedData is null)
+            {
+                allMaterialized = false;
+                break;
+            }
+        }
 
-        if (SqliteRaw.RentStatement(db, compiled.InsertReturningPositionalSql, out var insertLease) is { } prepErr)
+        var insertSql = allMaterialized ? compiled.InsertPositionalSql : compiled.InsertReturningPositionalSql;
+        if (SqliteRaw.RentStatement(db, insertSql, out var insertLease) is { } prepErr)
         {
             return MapBulkCreateFailure(prepErr);
         }
@@ -80,13 +91,28 @@ public sealed partial class DocumentEngine
                 raw.sqlite3_bind_text(insertStmt, 1, p.Id);
                 BindPreparedColumns(insertStmt, compiled, p, startIndex: 4);
 
-                if (StepReturningRow(db, insertStmt, compiled, out var stored, out var rowid) is { } stepErr)
+                StoredDocument? stored;
+                long rowid;
+                if (allMaterialized)
                 {
-                    return MapBulkCreateFailure(stepErr);
+                    if (SqliteRaw.StepDone(db, insertStmt) is { } stepErr)
+                    {
+                        return MapBulkCreateFailure(stepErr);
+                    }
+
+                    stored = new StoredDocument(p.Id, utcNow, utcNow, p.MaterializedData!);
+                    rowid = needRowids && p.SearchText.Length > 0 ? raw.sqlite3_last_insert_rowid(db) : 0;
                 }
-                if (stored is null)
+                else
                 {
-                    return new StorageFailure("Document insert did not return the stored row.");
+                    if (StepReturningRow(db, insertStmt, compiled, out stored, out rowid) is { } stepErr)
+                    {
+                        return MapBulkCreateFailure(stepErr);
+                    }
+                    if (stored is null)
+                    {
+                        return new StorageFailure("Document insert did not return the stored row.");
+                    }
                 }
 
                 storedBatch[k] = stored;
@@ -154,7 +180,7 @@ public sealed partial class DocumentEngine
                 case EngineValidationFailure tooLarge:
                     return tooLarge;
                 case PendingOp pending:
-                    results.Add(new TransactionResultItem(TransactionOpKind.Create, collectionName, doc.Id, doc));
+                    results.Add(new TransactionResultItem(TransactionOpKind.Create, collectionName, doc.Id, AttachPreSerializedData(doc, pending.Payload)));
                     pendingOps.Add(pending with { Hlc = Clock.Next() });
                     break;
             }

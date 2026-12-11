@@ -18,15 +18,19 @@ public sealed class FileRouteGate(RequestDelegate next, FileCatalogStore catalog
 {
     private const int RetryAfterSeconds = 5;
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         if (catalog.FileRoutesOpenLatched || context.GetEndpoint()?.Metadata.GetMetadata<FileRouteMetadata>() is null)
         {
-            await next(context);
-            return;
+            return next(context);
         }
 
+        return InvokeSlowAsync(context);
+    }
+
+    private async Task InvokeSlowAsync(HttpContext context)
+    {
         var peers = discovery.GetPeers();
         var contacts = new FilePeerContact[peers.Count];
         for (var i = 0; i < peers.Count; i++)

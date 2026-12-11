@@ -184,21 +184,22 @@ public sealed class MetricTotals
 public static class LatencyHistogram
 {
     private static readonly double[] UpperBoundsMs = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000, 60000];
+    private static readonly long[] UpperBoundsUs = [1_000, 2_000, 5_000, 10_000, 25_000, 50_000, 100_000, 250_000, 500_000, 1_000_000, 2_500_000, 5_000_000, 10_000_000, 30_000_000, 60_000_000];
 
     public static IReadOnlyList<double> BoundsMs => UpperBoundsMs;
 
     public static int IndexFor(long latencyUs)
     {
-        var ms = latencyUs / 1000.0;
-        for (var i = 0; i < UpperBoundsMs.Length; i++)
+        var bounds = UpperBoundsUs;
+        for (var i = 0; i < bounds.Length; i++)
         {
-            if (ms <= UpperBoundsMs[i])
+            if (latencyUs <= bounds[i])
             {
                 return i;
             }
         }
 
-        return UpperBoundsMs.Length;
+        return bounds.Length;
     }
 
     public static double Percentile(long[] histogram, double quantile)

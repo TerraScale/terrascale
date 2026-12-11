@@ -21,6 +21,7 @@ public sealed partial class PeerDiscovery : IDisposable
     private long _fileLength = -1;
     private int _dirty = 1;
     private long _lastFileCheck;
+    private long _version;
     private string? _lastRejection;
 
     public PeerDiscovery(ReplicationConfig config, TimeProvider timeProvider, ILogger<PeerDiscovery> logger)
@@ -34,6 +35,15 @@ public sealed partial class PeerDiscovery : IDisposable
     }
 
     public bool IsConfigured => _config.PeersFilePath is not null || _config.PeersEnvRaw is not null;
+
+    public long Version
+    {
+        get
+        {
+            RefreshFromFileIfChanged();
+            return Interlocked.Read(ref _version);
+        }
+    }
 
     public IReadOnlyList<PeerDescriptor> GetPeers()
     {
@@ -89,6 +99,7 @@ public sealed partial class PeerDiscovery : IDisposable
         {
             var previous = _health.TryGetValue(node, out var current) ? current : new PeerHealth(true, null, null, long.MinValue);
             _health[node] = previous with { LastError = error };
+            Interlocked.Increment(ref _version);
         }
     }
 
@@ -98,11 +109,15 @@ public sealed partial class PeerDiscovery : IDisposable
         {
             if (issue is null)
             {
-                _streamIssues.Remove(node);
+                if (_streamIssues.Remove(node))
+                {
+                    Interlocked.Increment(ref _version);
+                }
             }
-            else
+            else if (!_streamIssues.TryGetValue(node, out var existing) || !string.Equals(existing, issue, StringComparison.Ordinal))
             {
                 _streamIssues[node] = issue;
+                Interlocked.Increment(ref _version);
             }
         }
     }
@@ -115,6 +130,7 @@ public sealed partial class PeerDiscovery : IDisposable
         {
             _firstContact.TryAdd(node, now);
             _health[node] = new PeerHealth(true, now, null, stamp);
+            Interlocked.Increment(ref _version);
         }
     }
 
@@ -129,6 +145,7 @@ public sealed partial class PeerDiscovery : IDisposable
                 && _timeProvider.GetElapsedTime(previous.LastSuccessStamp, startedAt) < FailureGrace
                 ? previous with { LastError = error }
                 : previous with { Reachable = false, LastError = error };
+            Interlocked.Increment(ref _version);
         }
     }
 
@@ -136,7 +153,10 @@ public sealed partial class PeerDiscovery : IDisposable
     {
         lock (_gate)
         {
-            _systemSynced.Add(node);
+            if (_systemSynced.Add(node))
+            {
+                Interlocked.Increment(ref _version);
+            }
         }
     }
 
@@ -281,6 +301,7 @@ public sealed partial class PeerDiscovery : IDisposable
             _merged = merged;
             _fileStamp = stamp;
             _fileLength = length;
+            Interlocked.Increment(ref _version);
         }
     }
 

@@ -464,7 +464,7 @@ public sealed partial class DocumentEngine
         sb.Append(" FROM ").Append(compiled.QuotedTable).Append(" t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND (").Append(clause.Sql).Append(") ORDER BY t0.id ASC LIMIT @bulkLimit;");
 
         var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.Prepare(db, sb.ToString(), out var selectStmt) is { } selectPrepErr)
+        if (SqliteRaw.RentStatement(db, sb.ToString(), out var selectLease) is { } selectPrepErr)
         {
             return new BulkApplied(MapBulkWriteError(selectPrepErr), []);
         }
@@ -474,9 +474,11 @@ public sealed partial class DocumentEngine
         var pending = new List<PendingOp>(128);
         ArrayBufferWriter<byte>? extraBuf = null;
         Utf8JsonWriter? extraWriter = null;
+        var healthy = false;
 
         try
         {
+            var selectStmt = selectLease.Stmt!;
             SqliteRaw.BindNamedParameters(selectStmt, clause.Parameters);
             var idsIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkIds");
             if (idsIdx > 0)
@@ -510,6 +512,7 @@ public sealed partial class DocumentEngine
             {
                 if (written.Count >= MaxBulkDocuments)
                 {
+                    healthy = true;
                     return new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []);
                 }
 
@@ -529,6 +532,7 @@ public sealed partial class DocumentEngine
                     var bytes = measured.DataBytes > _maxDocumentBytes ? EngineJson.DocumentValueBytes(parsedPayload, measured) : measured.DataBytes;
                     if (bytes > _maxDocumentBytes)
                     {
+                        healthy = true;
                         return new BulkApplied(new EngineValidationFailure($"Document '{id}': Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes."), []);
                     }
                 }
@@ -542,6 +546,8 @@ public sealed partial class DocumentEngine
             {
                 return new BulkApplied(MapBulkWriteError(SqliteRaw.MapError(db, rc)), []);
             }
+
+            healthy = true;
         }
         finally
         {
@@ -550,7 +556,7 @@ public sealed partial class DocumentEngine
             {
                 EngineJson.ReleaseBuffer(extraBuf);
             }
-            selectStmt.Dispose();
+            selectLease.Return(healthy);
         }
 
         if (written.Count == 0)

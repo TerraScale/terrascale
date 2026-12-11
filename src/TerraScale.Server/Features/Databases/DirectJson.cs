@@ -14,8 +14,8 @@ internal static class DirectJson
     public static readonly JsonWriterOptions WriterOptions = new() { SkipValidation = true };
 
     private const int InitialBufferCapacity = 4096;
-    private const int MaxPooledBufferCapacity = 65_536;
-    private const int PipeChunkSize = 4096;
+    private const int MaxPooledBufferCapacity = 131_072;
+    private const int PipeChunkSize = 65536;
 
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? s_sharedBuffer;
@@ -65,6 +65,16 @@ internal static class DirectJson
     public static IResult Deleted(string id) =>
         new DirectJsonResult<string>(id, DeletedWriter, StatusCodes.Status200OK);
 
+    public static ArrayBufferWriter<byte> RentRawBuffer() => RentBuffer();
+
+    public static void ReturnRawBuffer(ArrayBufferWriter<byte> buffer) => ReturnBuffer(buffer);
+
+    public static IResult RawBytes(ArrayBufferWriter<byte> buffer, int statusCode = StatusCodes.Status200OK) =>
+        new RawBytesResult(buffer, statusCode);
+
+    public static IResult CacheableRawBytes(ArrayBufferWriter<byte> buffer, ServerConfig config, string[] tags) =>
+        new CacheableRawBytesResult(buffer, config, tags);
+
     public static void WriteStoredDocument(Utf8JsonWriter writer, StoredDocument doc)
     {
         writer.WriteStartObject();
@@ -78,7 +88,14 @@ internal static class DirectJson
         if (doc.Data is not null)
         {
             writer.WritePropertyName("data"u8);
-            WriteObjectMap(writer, doc.Data);
+            if (doc.TryGetPreSerializedDataJson(out var preSerializedData))
+            {
+                writer.WriteRawValue(preSerializedData, skipInputValidation: true);
+            }
+            else
+            {
+                WriteObjectMap(writer, doc.Data);
+            }
         }
 
         writer.WriteEndObject();
@@ -388,6 +405,73 @@ internal static class DirectJson
             finally
             {
                 ReturnWriter(writer);
+                ReturnBuffer(buffer);
+            }
+
+            var flush = pipe.FlushAsync(httpContext.RequestAborted);
+            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+        }
+
+        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
+    }
+
+    private sealed class RawBytesResult(ArrayBufferWriter<byte> buffer, int statusCode) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            ArgumentNullException.ThrowIfNull(httpContext);
+            PipeWriter pipe;
+            try
+            {
+                var written = buffer.WrittenSpan;
+                var response = httpContext.Response;
+                response.StatusCode = statusCode;
+                response.ContentType = ContentType;
+                response.ContentLength = written.Length;
+                pipe = response.BodyWriter;
+                CopyToPipe(pipe, written);
+            }
+            finally
+            {
+                ReturnBuffer(buffer);
+            }
+
+            var flush = pipe.FlushAsync(httpContext.RequestAborted);
+            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+        }
+
+        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
+    }
+
+    private sealed class CacheableRawBytesResult(
+        ArrayBufferWriter<byte> buffer,
+        ServerConfig config,
+        string[] tags) : IResult
+    {
+        public Task ExecuteAsync(HttpContext httpContext)
+        {
+            ArgumentNullException.ThrowIfNull(httpContext);
+            PipeWriter pipe;
+            try
+            {
+                var written = buffer.WrittenSpan;
+                var etag = ReadCacheHeaders.ComputeWeakEtag(written);
+                var response = httpContext.Response;
+                ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
+                if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
+                {
+                    response.StatusCode = StatusCodes.Status304NotModified;
+                    return Task.CompletedTask;
+                }
+
+                response.StatusCode = StatusCodes.Status200OK;
+                response.ContentType = ContentType;
+                response.ContentLength = written.Length;
+                pipe = response.BodyWriter;
+                CopyToPipe(pipe, written);
+            }
+            finally
+            {
                 ReturnBuffer(buffer);
             }
 

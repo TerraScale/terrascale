@@ -547,33 +547,28 @@ internal static class LocalFileResponseWriter
         CancellationToken cancellationToken)
     {
         var writer = httpContext.Response.BodyWriter;
-        var rented = ArrayPool<byte>.Shared.Rent(length);
-        try
+        using (var handle = File.OpenHandle(
+            localPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read | FileShare.Delete,
+            FileOptions.SequentialScan))
         {
-            using var handle = File.OpenHandle(
-                localPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read | FileShare.Delete,
-                FileOptions.SequentialScan);
             var remaining = length;
             var fileOffset = offset;
             while (remaining > 0)
             {
-                var read = RandomAccess.Read(handle, rented.AsSpan(0, remaining), fileOffset);
+                var dest = writer.GetSpan(remaining);
+                var read = RandomAccess.Read(handle, dest[..remaining], fileOffset);
                 if (read <= 0)
                 {
                     break;
                 }
 
-                CopyToPipe(writer, rented.AsSpan(0, read));
+                writer.Advance(read);
                 fileOffset += read;
                 remaining -= read;
             }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(rented);
         }
 
         var flush = writer.FlushAsync(cancellationToken);

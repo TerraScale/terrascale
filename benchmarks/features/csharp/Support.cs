@@ -176,7 +176,17 @@ public static class Stats
 
 public sealed class BenchRunner(BenchEnv env)
 {
+    public const int WarmupRuns = 3;
+
     private readonly List<FeatureBenchRow> _rows = [];
+
+    public static async Task WarmAsync(int runs, Func<int, Task> fn)
+    {
+        for (var k = 0; k < runs; k++)
+        {
+            await fn(k);
+        }
+    }
 
     public IReadOnlyList<FeatureBenchRow> Rows => _rows;
 

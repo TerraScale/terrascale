@@ -81,7 +81,7 @@ public sealed partial class StorageBench(BenchEnv env, BenchRunner runner, Terra
                 totalCompressed += info.CompressedBytes;
                 ratioSum += (double)info.RawBytes / info.CompressedBytes;
             }
-            var listed = Ok.Backups(await backupDb.ListBackupsAsync(), "listBackups");
+            var listed = Ok.Backups(await backupDb.GetBackupListAsync(), "listBackups");
             Ok.Check(backups.All(b => listed.Any(l => l.Id == b.Id)), $"listBackups missing created backups ({listed.Count} listed)");
             return Stats.Latency(
                 "backups",

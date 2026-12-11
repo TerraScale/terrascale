@@ -14,7 +14,7 @@ internal enum OpLogStmtSlot
 
 internal sealed class RawHandleState(int cacheSizeKb, bool isPooled)
 {
-    private const int MaxCollectionStmts = 32;
+    private const int MaxCollectionStmts = 128;
 
     private readonly Lock _lock = new();
     private sqlite3_stmt? _insertOpLog;
