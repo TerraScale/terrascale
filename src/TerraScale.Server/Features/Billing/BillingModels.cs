@@ -105,6 +105,8 @@ public sealed record AccountUsageResponse(
     PlanLimits Limits,
     IReadOnlyList<ProjectUsageResponse> Items);
 
+public sealed record InvoiceReview(string InvoiceId, bool LiveMode, long Total, long AmountPaid, string? Currency);
+
 public sealed record VerifiedStripeEvent(
     string Id,
     string Type,
@@ -119,4 +121,5 @@ public sealed record VerifiedStripeEvent(
     bool? CancelAtPeriodEnd,
     string? PaymentStatus = null,
     DateTimeOffset? Created = null,
-    DateTimeOffset? SubscriptionCreated = null);
+    DateTimeOffset? SubscriptionCreated = null,
+    InvoiceReview? Invoice = null);

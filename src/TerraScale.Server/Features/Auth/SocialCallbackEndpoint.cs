@@ -104,6 +104,7 @@ public sealed class SocialCallbackEndpoint(
         return outcome switch
         {
             UserInfo user => await UnlessDeletedAsync(user, grant, cancellationToken),
+            PlatformFeatureDisabled => PlatformFeatures.Disabled(),
             SocialEmailUnverified unverified => RequestAuth.ErrorResult(
                 StatusCodes.Status403Forbidden,
                 "email_unverified",

@@ -33,6 +33,21 @@ public sealed partial class BillingStore
         VerifiedStripeEvent stripeEvent,
         CancellationToken cancellationToken)
     {
+        if (stripeEvent is { Type: InvoicePaidEvent, SubscriptionId.Length: > 0, Invoice: { } invoice })
+        {
+            var review = await QueueInvoiceReviewAsync(stripeEvent, invoice, cancellationToken);
+            return review switch
+            {
+                ReviewQueued => await ProcessRecordedEventAsync(stripeEvent, cancellationToken),
+                BillingStorageError failure => failure,
+            };
+        }
+
+        return await ProcessRecordedEventAsync(stripeEvent, cancellationToken);
+    }
+
+    private async ValueTask<WebhookProcessOutcome> ProcessRecordedEventAsync(VerifiedStripeEvent stripeEvent, CancellationToken cancellationToken)
+    {
         var seen = await HasBillingEventAsync(stripeEvent.Id, cancellationToken);
         return seen switch
         {

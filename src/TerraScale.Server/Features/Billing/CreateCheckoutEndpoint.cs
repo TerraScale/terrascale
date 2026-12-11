@@ -6,6 +6,7 @@ namespace TerraScale.Server.Features.Billing;
 
 public sealed class CreateCheckoutEndpoint(
     RequestAuth auth,
+    FeatureGateStore features,
     CheckoutGate gate,
     BillingStore billingStore,
     StripeAdapter stripe,
@@ -35,7 +36,8 @@ public sealed class CreateCheckoutEndpoint(
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await RequireVerifiedEmailAsync(user, request, cancellationToken),
+            AuthenticatedUser user => await PlatformFeatures.RunAsync(
+                features, PlatformFeatures.Checkout, user.UserId, () => RequireVerifiedEmailAsync(user, request, cancellationToken), cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
         };

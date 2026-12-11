@@ -182,6 +182,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         var options = new CheckoutSessionCreateOptions
         {
             Mode = "subscription",
+            BillingAddressCollection = "required",
+            CustomerUpdate = new() { Address = "auto", Name = "auto" },
+            TaxIdCollection = new() { Enabled = true },
             Customer = customerId,
             ClientReferenceId = userId,
             SuccessUrl = successUrl,
@@ -388,7 +391,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             successUrl,
             cancelUrl,
             window.ToString(CultureInfo.InvariantCulture));
-        return $"ts-checkout-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(material)))}";
+        return $"ts-checkout-v2-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(material)))}";
     }
 
     private static Dictionary<string, string> BuildMetadata(string userId, string planSlug) =>
@@ -483,6 +486,9 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         var details = invoice.Parent?.SubscriptionDetails;
         return bare with
         {
+            Invoice = invoice.Id is { Length: > 0 } id
+                ? new InvoiceReview(id, invoice.Livemode, invoice.Total, invoice.AmountPaid, NonEmpty(invoice.Currency))
+                : null,
             CustomerId = NonEmpty(invoice.CustomerId),
             SubscriptionId = details is { } d ? NonEmpty(d.SubscriptionId) : null,
             UserId = details is { } m ? Metadata(m.Metadata, UserIdMetadataKey) : null,

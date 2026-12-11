@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::bookmark::{BookmarkTracker, AFFINITY_HEADER, BOOKMARK_HEADER};
-use crate::error::{SdkError, SdkResult};
+use crate::error::{ErrorKind, SdkError, SdkResult};
 use crate::handler::{contained, Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
 use crate::models::{Page, PageEnvelope};
@@ -518,6 +518,14 @@ impl Transport {
             }
             tokio::time::sleep(delay).await;
             attempt = attempt.saturating_add(1);
+        }
+    }
+
+    pub(crate) async fn no_content(&self, call: Call<'_>) -> SdkResult<()> {
+        match self.execute(call, JSON_MEDIA_TYPE, Mode::Json).await? {
+            (Finished::Body { status: 204, .. }, _) => Ok(()),
+            (Finished::Body { status, .. }, _) => Err(SdkError::new(ErrorKind::Parse, "parse_error", "Expected HTTP 204 No Content.", Some(status))),
+            (Finished::Reply(_), _) => Err(SdkError::invalid_request("Expected a buffered response.")),
         }
     }
 

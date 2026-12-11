@@ -2,6 +2,11 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class AuthAndBillingSnippets
 {
+    public const string Features = """
+        curl -fsS -H "Authorization: Bearer $TS_READ_KEY" \
+          "https://terrascale.tech/projects/$PROJECT_ID/auth/features/exports?tenantId=org_42"
+        """;
+
     public const string S01 = """
         { "email": "ada@example.com", "password": "correct-horse-battery", "name": "Ada" }
         """;

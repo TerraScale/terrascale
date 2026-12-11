@@ -1,6 +1,7 @@
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use crate::auth_features::FeatureGates;
 use crate::error::{SdkError, SdkResult};
 use crate::models::{DeletedResponse, ItemsEnvelope};
 use crate::models_account::{
@@ -19,6 +20,10 @@ pub struct Auth {
 impl Auth {
     pub(crate) fn new(transport: Transport) -> Self {
         Self { transport }
+    }
+
+    pub fn features(&self, project_id: &str) -> FeatureGates {
+        FeatureGates::new(self.transport.clone(), project_id)
     }
 
     fn persist(&self, persist: bool, token: Option<&str>) -> SdkResult<()> {

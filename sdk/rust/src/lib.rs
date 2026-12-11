@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod auth_features;
 pub mod bookmark;
 mod canonical_query;
 pub mod client;
@@ -40,6 +41,7 @@ pub mod webhooks;
 mod tests;
 
 pub use auth::Auth;
+pub use auth_features::{FeatureEvaluation, FeatureGate, FeatureOverride, FeatureGates, FeatureSource};
 pub use bookmark::{
     BookmarkRef, BookmarkTracker, CausalBookmark, AFFINITY_HEADER, BOOKMARK_HEADER, FAILOVER_HEADER, LIVE_STREAM_HEADER, REGION_HEADER,
 };

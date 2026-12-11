@@ -1821,3 +1821,67 @@
   min-width: 200px;
   max-width: 280px;
 }
+
+.feature-gates .mono,
+.feature-gates .empty-state p {
+  overflow-wrap: anywhere;
+}
+
+.feature-gates .feature-state {
+  flex: 0 1 180px;
+}
+
+.feature-gates .table th {
+  font-family: var(--font-sans);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+@media (min-width: 761px) {
+  .feature-gates .table td:first-child {
+    width: 42%;
+  }
+}
+
+@media (max-width: 760px) {
+  .feature-gates .inline-form > .field,
+  .feature-gates .inline-form > .btn {
+    flex: 1 1 100%;
+  }
+
+  .feature-gates .table thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+
+  .feature-gates .table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .feature-gates .table tbody tr + tr {
+    border-top: 1px solid var(--border);
+  }
+
+  .feature-gates .table tbody td {
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .feature-gates .table td:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .feature-gates #feature-list td:last-child {
+    grid-column: 2;
+  }
+
+  .feature-gates .ts-row-actions {
+    flex-wrap: wrap;
+  }
+}

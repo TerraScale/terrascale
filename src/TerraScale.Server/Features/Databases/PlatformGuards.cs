@@ -18,6 +18,7 @@ public static class PlatformGuards
         if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name)
             || !(string.Equals(collection, AuthLedgerCollection, StringComparison.Ordinal)
                 || string.Equals(collection, ApiKeyLedgerCollection, StringComparison.Ordinal)
+                || string.Equals(collection, Auth.FeatureGateStore.Collection, StringComparison.Ordinal)
                 || string.Equals(collection, AuthFailuresCollection, StringComparison.Ordinal)))
         {
             return null;

@@ -5,6 +5,7 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class RegisterEndpoint(
     SystemStore systemStore,
+    FeatureGateStore features,
     DeletedAccounts deletedAccounts,
     AuthEmailService emails,
     PlatformBootstrap platformBootstrap,
@@ -20,6 +21,7 @@ public sealed partial class RegisterEndpoint(
         Description("Creates a user account and returns a session token, also set as the ts_session cookie. When the node has email delivery configured, a verification link that expires after 24 hours is emailed to the address. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
@@ -27,6 +29,11 @@ public sealed partial class RegisterEndpoint(
     public override async ValueTask<IResult> HandleAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        return await PlatformFeatures.RunAsync(features, PlatformFeatures.Signups, null, () => RegisterAsync(request, cancellationToken), cancellationToken);
+    }
+
+    private async ValueTask<IResult> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
+    {
         var outcome = await systemStore.RegisterAsync(request, cancellationToken);
         return outcome switch
         {

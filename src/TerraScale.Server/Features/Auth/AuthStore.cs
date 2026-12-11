@@ -41,7 +41,7 @@ public readonly record struct SocialEmailUnverified(string Provider);
 
 public readonly record struct SocialEmailConflict(string Provider, string Email);
 
-public readonly union SocialResolveOutcome(UserInfo, SocialEmailUnverified, SocialEmailConflict, SystemConflict, SystemValidation, SystemStorageError);
+public readonly union SocialResolveOutcome(UserInfo, PlatformFeatureDisabled, SocialEmailUnverified, SocialEmailConflict, SystemConflict, SystemValidation, SystemStorageError);
 
 public readonly union SocialIdentityListOutcome(IReadOnlyList<SocialIdentityInfo>, SystemStorageError);
 
@@ -62,6 +62,7 @@ public sealed partial class AuthStore(
     TimeProvider timeProvider,
     AuthHardeningConfig hardening,
     AuthLedger ledger,
+    FeatureGateStore features,
     RevokedCredentials revoked) : IDisposable, IServerInitializer
 {
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken) =>
@@ -102,6 +103,7 @@ public sealed partial class AuthStore(
     {
         CreateCollectionRequest[] collections =
         [
+            FeatureGateStore.Definition(),
             new(
                 SigningKeysCol,
                 CollectionMode.Schema,

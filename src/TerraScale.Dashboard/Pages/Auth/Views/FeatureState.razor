@@ -1,0 +1,6 @@
+<Badge Tone="@(Enabled ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@FeatureGatesModel.State(Enabled)" />
+
+@code {
+    [Parameter, EditorRequired]
+    public bool Enabled { get; set; }
+}

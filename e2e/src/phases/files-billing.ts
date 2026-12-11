@@ -42,10 +42,13 @@ const subscriptionEvent = (type: string, userId: string, customer: string, subsc
 const subscriptionCreated = (userId: string, customer: string, subscription: string): string =>
   subscriptionEvent("customer.subscription.created", userId, customer, subscription, "active");
 
-const invoiceEvent = (type: string, userId: string, customer: string, subscription: string, createdOffset = 0): string =>
+export const invoiceEvent = (type: string, userId: string, customer: string, subscription: string, createdOffset = 0): string =>
   stripeEvent(type, {
     id: `in_${randomUUID().replaceAll("-", "").slice(0, 14)}`,
     object: "invoice",
+    total: 2900,
+    amount_paid: type === "invoice.paid" ? 2900 : 0,
+    currency: "usd",
     customer,
     status: type === "invoice.paid" ? "paid" : "open",
     parent: { type: "subscription_details", subscription_details: { subscription, metadata: { userId, planSlug: "pro" } } },
@@ -84,7 +87,7 @@ const checkoutPayload = (userId: string, paymentStatus: string): string =>
     },
   });
 
-const postStripe = async (http: HttpClient, payload: string, label: string): Promise<void> => {
+export const postStripe = async (http: HttpClient, payload: string, label: string): Promise<void> => {
   expectJson(await http.send("POST", "/billing/webhook", { body: payload, contentType: "application/json", headers: { "stripe-signature": signStripe(payload) } }), 200, label);
 };
 

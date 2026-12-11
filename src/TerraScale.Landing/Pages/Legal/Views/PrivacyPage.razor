@@ -5,7 +5,7 @@
     <ul>
         <li><strong>Account data:</strong> your email address, name and password hash. Passwords are hashed with Argon2id and are never stored in plain text.</li>
         <li><strong>OAuth profile:</strong> when you sign in with Google or GitHub, we receive your provider account id, email address, verification status and display name. We do not receive your provider password.</li>
-        <li><strong>Usage and billing metadata:</strong> projects, databases and storage you create, request counts per project, plan and subscription status. Card details are collected and stored by Stripe, never by TerraScale.</li>
+        <li><strong>Usage and billing metadata:</strong> projects, databases and storage you create, request counts per project, plan and subscription status. Stripe collects billing names, addresses and any tax identifiers you provide for invoicing. Card details are collected and stored by Stripe, never by TerraScale.</li>
         <li><strong>Request telemetry:</strong> request ids, routes, status codes, latency and region, used for analytics, debugging and abuse prevention. Error reports are scrubbed of secrets, API keys, cookies and personal data before they leave our servers.</li>
         <li><strong>Customer Data:</strong> the content you store in your projects. We process it only to provide the Service, as described in the <a href="@DashboardUrls.Terms#customer-data">Terms of Service</a>.</li>
     </ul>
@@ -26,7 +26,7 @@
     <div class="table-wrap"><table class="table"><thead><tr><th>Provider</th><th>Purpose</th></tr></thead><tbody>
         <tr><td>Oracle Cloud Infrastructure</td><td>Compute, storage and backups in our hosting regions</td></tr>
         <tr><td>Cloudflare</td><td>DNS, TLS termination, edge network, DDoS protection and R2 storage for uploaded files</td></tr>
-        <tr><td>Stripe</td><td>Payments, subscriptions, invoices and tax</td></tr>
+        <tr><td>Stripe</td><td>Payments, subscriptions, billing details and receipts</td></tr>
         <tr><td>GlitchTip</td><td>Error and performance monitoring, with personal data scrubbed</td></tr>
     </tbody></table></div>
     <p>Where these providers process data outside your country, transfers are protected by Standard Contractual Clauses or an equivalent safeguard recognized under GDPR and LGPD. We never sell personal data.</p>

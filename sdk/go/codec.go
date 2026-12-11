@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -112,11 +113,14 @@ func FormatTime(t time.Time) string {
 }
 
 func decodeBody(data []byte, status int, out any) error {
+	if out == nil {
+		if status != http.StatusNoContent {
+			return NewSdkError(KindParse, CodeParseError, "Expected HTTP 204 No Content.", status, nil)
+		}
+		return nil
+	}
 	if isBlankJSON(data) {
 		return NewSdkError(KindParse, CodeEmptyResponse, "Expected a JSON response body but the body was empty.", status, nil)
-	}
-	if out == nil {
-		return nil
 	}
 	if raw, ok := out.(*json.RawMessage); ok {
 		if !json.Valid(data) {

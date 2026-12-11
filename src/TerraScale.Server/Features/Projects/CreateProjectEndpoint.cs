@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateProjectRequest, IResult>
+public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore features, SystemStore systemStore, BillingStore billingStore) : Endpoint<CreateProjectRequest, IResult>
 {
     public override void Configure()
     {
@@ -16,6 +17,8 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Produces<ProjectInfo>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
@@ -24,7 +27,8 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, SystemStore systemSt
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
         return caller switch
         {
-            AuthenticatedUser user => await CheckQuotaAsync(user.UserId, request.Name, cancellationToken),
+            AuthenticatedUser user => await PlatformFeatures.RunAsync(
+                features, PlatformFeatures.Projects, user.UserId, () => CheckQuotaAsync(user.UserId, request.Name, cancellationToken), cancellationToken),
             AuthenticatedApiKey => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "forbidden", "User session required to create projects."),
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
         };

@@ -184,6 +184,8 @@ public static class ServicesExtension
             services.AddSingleton<RequestAuth>();
             services.AddServerInitializer<AuthStore>();
             services.AddSingleton<InternalOAuthHelper>();
+            services.AddSingleton<FeatureGateStore>();
+            services.AddSingleton<FeatureGateAccess>();
             services.AddServerInitializer<MfaStore>();
             services.AddServerInitializer<TerraScale.Server.Features.Auth.Passkeys.PasskeyStore>();
             services.AddSingleton<AccountExportBuilder>();

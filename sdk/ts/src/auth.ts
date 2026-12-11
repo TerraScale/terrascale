@@ -1,3 +1,4 @@
+import { FeatureGatesClient } from './auth-features.js';
 import {
   getAccountSummary,
   listSocialIdentities,
@@ -50,6 +51,10 @@ export class AuthClient {
 
   constructor(transport: Transport) {
     this.#transport = transport;
+  }
+
+  features(projectId: string): FeatureGatesClient {
+    return new FeatureGatesClient(this.#transport, projectId);
   }
 
   async register(input: RegisterRequest, options?: SessionOptions): Promise<SdkResult<AuthResponse>> {

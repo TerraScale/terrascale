@@ -1,0 +1,108 @@
+<div class="stack-lg feature-gates" data-tab="auth" data-project="@Model.ProjectId">
+    @if (Model.Error is { NeedsAdminRole: true } && !Model.IsPlatform)
+    {
+        <AdminRoleNotice Id="features-admin-only" What="Feature gates and tenant overrides" />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.Page(Model.SelectedKey)" />
+    }
+    else if (Model.SelectedKey.Length > 0)
+    {
+        <div>
+            <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="btn btn-ghost btn-sm">@UiIcons.Svg("ArrowLeft", 14) All feature gates</a>
+        </div>
+        @if (Model.Selected is { } gate)
+        {
+            <FeatureGateDetail Model="@Model" Gate="@gate" />
+        }
+        else
+        {
+            <EmptyState Title="Gate not found" Message="This gate may have been deleted. Return to all feature gates to see what’s available." />
+        }
+    }
+    else
+    {
+        <section class="card stack">
+            <SectionHeader Title="@(Model.IsPlatform ? "Platform feature gates" : "Feature gates")" Subtitle="@(Model.IsPlatform ? "These controls affect TerraScale itself. Each built-in feature stays enabled until you configure it. Deleting its gate restores that behavior." : "Set a default for all tenants, then open a gate to make exceptions. Your backend checks the key before allowing access.")" />
+            @if (Model.IsPlatform)
+            {
+                <div class="alert alert-info stack-sm">
+                    <span><code>signups</code> controls registration globally.</span>
+                    <span>For <code>checkout</code>, <code>create-projects</code>, <code>create-databases</code> and <code>create-webhooks</code>, use the billing owner’s user ID to override the global default.</span>
+                </div>
+            }
+            @if (!Model.IsPlatform || AvailableKeys.Count > 0)
+            {
+                <form class="inline-form" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@CreateAction">
+                    <input type="hidden" name="operation" value="create" />
+                    <div class="field">
+                        <label class="field-label" for="feature-key">Feature key</label>
+                        @if (Model.IsPlatform)
+                        {
+                            <select id="feature-key" name="key" class="select" required>
+                                <option value="">Choose a feature</option>
+                                @foreach (var key in AvailableKeys)
+                                {
+                                    <option value="@key">@key</option>
+                                }
+                            </select>
+                        }
+                        else
+                        {
+                            <input id="feature-key" name="key" class="input mono" placeholder="beta-search" autocomplete="off" spellcheck="false" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores or hyphens." />
+                        }
+                    </div>
+                    <div class="field feature-state">
+                        <label class="field-label" for="feature-default">@Model.DefaultLabel</label>
+                        <select id="feature-default" name="enabled" class="select">
+                            <option value="false" selected="@(!Model.IsPlatform)">Disabled</option>
+                            <option value="true" selected="@Model.IsPlatform">Enabled</option>
+                        </select>
+                    </div>
+                    <SubmitButton Busy="@Model.Busy("create")">@UiIcons.Svg("Plus", 14) Create gate</SubmitButton>
+                </form>
+            }
+        </section>
+        <section class="stack">
+            @if (Model.Gates.Count > 0)
+            {
+                <div class="row-between">
+                    <h2 class="card-title">Configured gates <span class="ts-tab-count">@Model.Gates.Count</span></h2>
+                    <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" />
+                </div>
+            }
+            <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Caption="Configured feature gates" EmptyTitle="No gates configured" EmptyMessage="@(Model.IsPlatform ? "All built-in features are enabled." : "Create a disabled gate to try a feature with selected tenants first.")">
+                <Header>
+                    <th>Feature key</th>
+                    <th>@Model.DefaultLabel</th>
+                    <th>Overrides</th>
+                    <th><span class="sr-only">Actions</span></th>
+                </Header>
+                <Row Context="item">
+                    <tr data-filter-text="@DashboardFilter.Text(item.Key)" data-show="@DashboardFilter.Show(Model.Filter)">
+                        <td><a class="mono" href="@Model.Page(item.Key)" data-on:click="@Model.Navigate(item.Key)">@item.Key</a></td>
+                        <td><FeatureState Enabled="@item.Enabled" /></td>
+                        <td>@(Model.IsPlatform && item.Key == "signups" ? "Global only" : $"{DashboardFormat.Count(item.Overrides.Count)} {(item.Overrides.Count == 1 ? "override" : "overrides")}")</td>
+                        <td>
+                            <div class="ts-row-actions">
+                                <a class="btn btn-secondary btn-sm" aria-label="@($"Manage {item.Key}")" href="@Model.Page(item.Key)" data-on:click="@Model.Navigate(item.Key)">Manage @UiIcons.Svg("ChevronRight", 14)</a>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public FeatureGatesModel Model { get; set; } = default!;
+
+    private string CreateAction => Model.IsPlatform
+        ? ConsoleActions.ConfirmSubmit(Model.ChangeUrl, "A disabled gate turns the selected feature off across TerraScale immediately. An enabled gate keeps access unchanged.", "Set the global default?", "Create gate", danger: false)
+        : ConsoleActions.Submit(Model.ChangeUrl);
+
+    private IReadOnlyList<string> AvailableKeys => [.. FeatureGatesModel.PlatformKeys.Except(Model.Gates.Select(static gate => gate.Key), StringComparer.Ordinal)];
+}

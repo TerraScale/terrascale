@@ -310,6 +310,17 @@ export class Transport {
     return this.#call<T>(spec, JSON_MEDIA_TYPE, MODE_JSON, consumeJson);
   }
 
+  noContent(spec: CallSpec): Promise<SdkResult<void>> {
+    return this.#call<void>(spec, JSON_MEDIA_TYPE, null, async (opened) => {
+      const result = await consumeText(opened);
+      if (!result.ok) {
+        return result;
+      }
+      const status = opened.response.status;
+      return status === 204 ? ok(undefined) : fail(createSdkError('parse', 'parse_error', 'Expected HTTP 204 No Content.', status));
+    });
+  }
+
   text(spec: CallSpec): Promise<SdkResult<string>> {
     return this.#call<string>(spec, spec.accept ?? ANY_MEDIA_TYPE, MODE_TEXT, consumeText);
   }

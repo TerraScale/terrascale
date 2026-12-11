@@ -43,6 +43,8 @@ public static class TeamRoutes
         "api_key.rotated",
         "api_key.revoked",
         "project.updated",
+        "feature.set",
+        "feature.deleted",
         "database.created",
         "database.deleted",
         "backup.created",

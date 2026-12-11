@@ -73,6 +73,20 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("processed_at", FieldType.DateTime, Required: true),
                 new FieldDefinition(CompactedField, FieldType.Bool),
             ]), cancellationToken);
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            InvoiceReviewsCol,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("stripe_invoice_id", FieldType.Text, Required: true, Unique: true),
+                new FieldDefinition("stripe_event_id", FieldType.Text, Required: true),
+                new FieldDefinition("live_mode", FieldType.Bool, Required: true),
+                new FieldDefinition("total_minor", FieldType.Whole, Required: true),
+                new FieldDefinition("paid_minor", FieldType.Whole, Required: true),
+                new FieldDefinition("currency", FieldType.Text),
+                new FieldDefinition("event_at", FieldType.DateTime),
+                new FieldDefinition("review_status", FieldType.Text, Required: true),
+                new FieldDefinition("nfse_access_key", FieldType.Text),
+            ]), cancellationToken);
         await EnsureFieldAsync(BillingEventsCol, new FieldDefinition(CompactedField, FieldType.Bool), cancellationToken);
         FieldDefinition[] rowFields =
         [

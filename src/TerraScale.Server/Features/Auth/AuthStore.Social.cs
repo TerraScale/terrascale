@@ -168,6 +168,18 @@ public sealed partial class AuthStore
         string name,
         CancellationToken cancellationToken)
     {
+        var gate = await PlatformFeatures.CheckAsync(features, PlatformFeatures.Signups, null, cancellationToken);
+        return gate switch
+        {
+            PlatformFeatureEnabled => await InsertSocialUserAsync(provider, providerUserId, email, name, cancellationToken),
+            PlatformFeatureDisabled disabled => disabled,
+            SystemStorageError error => error,
+        };
+    }
+
+    private async ValueTask<SocialResolveOutcome> InsertSocialUserAsync(
+        string provider, string providerUserId, string email, string name, CancellationToken cancellationToken)
+    {
         var displayName = AccountRules.NormalizeDisplayName(name.Length > AccountRules.MaxDisplayNameLength ? name[..AccountRules.MaxDisplayNameLength] : name) ?? AccountRules.DefaultDisplayName(email);
         var payload = Payload(writer =>
         {

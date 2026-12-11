@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
@@ -7,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 namespace TerraScale.Server.Features.Databases;
 
 public sealed class CreateDatabaseEndpoint(
-    RequestAuth auth,
+    RequestAuth auth, FeatureGateStore features,
     SystemStore systemStore,
     BillingStore billingStore,
     AuditStore audit,
@@ -23,6 +24,8 @@ public sealed class CreateDatabaseEndpoint(
         Summary("Create database");
         Description("Creates a database in the project. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<DatabaseInfo>(StatusCodes.Status201Created);
     }
 
@@ -33,7 +36,8 @@ public sealed class CreateDatabaseEndpoint(
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await ValidateAndCheckQuotaAsync(granted.Project, request, cancellationToken),
+            AuthorizedProjectAccess granted => await PlatformFeatures.RunAsync(
+                features, PlatformFeatures.Databases, granted.Project.OwnerId, () => ValidateAndCheckQuotaAsync(granted.Project, request, cancellationToken), cancellationToken),
         };
     }
 

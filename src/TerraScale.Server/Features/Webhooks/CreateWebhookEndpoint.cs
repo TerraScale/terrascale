@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
@@ -15,7 +16,7 @@ public readonly union CreateWebhookResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class CreateWebhookEndpoint(RequestAuth auth, AuditStore audit, CredentialAuthors authors, WebhookService? webhooks = null)
+public sealed class CreateWebhookEndpoint(RequestAuth auth, FeatureGateStore features, AuditStore audit, CredentialAuthors authors, WebhookService? webhooks = null)
     : Endpoint<CreateWebhookRequest, CreateWebhookResult>
 {
     public override void Configure()
@@ -46,7 +47,12 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, AuditStore audit, Cr
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
             },
-            AuthorizedProjectAccess project => await CreateAsync(webhooks, project.Project.Id, request, cancellationToken),
+            AuthorizedProjectAccess project => await PlatformFeatures.CheckAsync(features, PlatformFeatures.Webhooks, project.Project.OwnerId, cancellationToken) switch
+            {
+                PlatformFeatureEnabled => await CreateAsync(webhooks, project.Project.Id, request, cancellationToken),
+                PlatformFeatureDisabled => new ApiForbidden("This feature is currently disabled.", "feature_disabled"),
+                SystemStorageError => new ApiServiceUnavailable("Feature availability could not be checked.", "feature_unavailable"),
+            },
         };
     }
 

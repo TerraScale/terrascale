@@ -40,6 +40,7 @@ public static class DashboardTabs
         new("explorer", "Document Explorer", WorkspaceSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
         new("files", "Files", WorkspaceSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
         new("keys", "API Keys & OAuth", WorkspaceSection, "KeyRound", "Project API keys and OAuth applications.", true),
+        new("auth", "Auth", WorkspaceSection, "ShieldCheck", "Manage feature gates and tenant overrides.", true, Live: false),
         new(Team, "Team & Audit", WorkspaceSection, "Users", "Project members, roles, invites and the audit log.", true),
         new("billing", "Billing & Usage", PlatformSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
         new("analytics", "Analytics", PlatformSection, "LineChart", "Request volume, latency and error rates per project.", true),

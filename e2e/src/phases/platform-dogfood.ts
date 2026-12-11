@@ -4,13 +4,14 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+import { invoiceEvent, postStripe } from "./files-billing.ts";
 import { PLATFORM_OWNER_EMAIL } from "../server.ts";
 
 const projectId = "00000000000000000000000001";
 const databaseId = "00000000000000000000000002";
 const project = `/projects/${projectId}`;
 const system = `${project}/databases/system`;
-const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans"];
+const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans", "auth_features"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -53,6 +54,50 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     }
   });
 
+  await step("Auth gates enforce platform defaults, account overrides and customer project isolation", async () => {
+    const gate = `${project}/auth/features/create-projects`;
+    const session = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    const key = await ctx.ensureApiKey();
+    const customerGate = `/projects/${a.id}/auth/features/create-projects`;
+    const customer = { token: session.token };
+    const read = { token: key.secret };
+    expectStatus(await http.send("PUT", customerGate, { ...customer, json: { enabled: true } }), 204, "customer default");
+    expectStatus(await http.send("PUT", customerGate, { ...read, json: { enabled: false } }), 403, "keys cannot manage gates");
+    expectStatus(await http.send("PUT", customerGate, { ...customer, json: { tenantId: "org:1", enabled: false } }), 204, "customer override");
+    equal(expectJson(await http.get(`${customerGate}?tenantId=org%3A1`, read), 200, "customer evaluation")["enabled"], false, "disabled tenant");
+    equal(expectJson(await http.get(`${customerGate}?tenantId=org2`, read), 200, "customer fallback")["enabled"], true, "other tenant");
+    expectStatus(await http.delete(`${customerGate}?tenantId=`, customer), 400, "empty tenant cannot remove entire gate");
+    expectStatus(await http.send("PUT", gate, { token, json: { enabled: false } }), 204, "platform default");
+    const checkout = `${project}/auth/features/checkout`;
+    expectStatus(await http.send("PUT", checkout, { token, json: { enabled: false } }), 204, "disable checkout");
+    equal(expectJson(await http.post("/billing/checkout", { planSlug: "pro" }, customer), 403, "disabled checkout")["code"], "feature_disabled", "block before Stripe");
+    expectStatus(await http.delete(checkout, { token }), 204, "restore checkout");
+    const create = () => http.post("/projects", { name: "gatecheck" }, customer);
+    equal(expectJson(await create(), 403, "gated project")["code"], "feature_disabled", "platform default wins over customer gate");
+    expectStatus(await http.send("PUT", gate, { token, json: { tenantId: session.userId, enabled: true } }), 204, "allow one account");
+    const created = expectJson(await create(), 201, "allowed project");
+    expectStatus(await http.delete(`/projects/${str(created["id"], "allowed id")}`, customer), 200, "delete allowed project");
+    expectStatus(await http.delete(`${gate}?tenantId=${session.userId}`, { token }), 204, "restore inheritance");
+    expectStatus(await create(), 403, "account inherits disabled default");
+    expectStatus(await http.delete(gate, { token }), 204, "restore normal provisioning");
+    expectStatus(await http.delete(customerGate, customer), 204, "remove customer gate");
+    equal(expectJson(await http.get(`${customerGate}?tenantId=org%3A1`, read), 200, "removed override")["source"], "missing", "no stale override");
+  });
+
+  await step("a paid invoice queues one fiscal review and replay preserves its status", async () => {
+    const payload = invoiceEvent("invoice.paid", ownerUserId, "cus_fiscal", "sub_fiscal");
+    const event = JSON.parse(payload) as { data: { object: { id: string } } };
+    const review = `${system}/collections/invoice_reviews/documents/${event.data.object.id}`;
+    const readReview = async () => obj(expectJson(await http.get(review, { token }), 200, "read review")["data"], "review");
+    await postStripe(http, payload, "paid invoice");
+    const pending = await readReview();
+    equal([pending["review_status"], pending["currency"], pending["paid_minor"], pending["live_mode"]], ["pending", "usd", 2900, false], "review details");
+    expectStatus(await http.send("PATCH", review, { token, json: { review_status: "reviewed" } }), 200, "record review");
+    await postStripe(http, payload, "invoice redelivery");
+    equal((await readReview())["review_status"], "reviewed", "preserve review");
+  });
+
   await step("mail_outbox records delivered mail in terrascale/system", async () => {
     const deadline = Date.now() + 3_000;
     let record: JsonObject | undefined;
@@ -88,6 +133,9 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
 
   await step("dashboard renders the platform workspace", async () => {
     const headers = { cookie: `ts_session=${token}`, "datastar-request": "true" };
+    const authTab = await http.get(`/app/_/tabs/auth?projectId=${projectId}`, { headers });
+    expectStatus(authTab, 200, "dashboard Auth tab");
+    ok(authTab.text.includes("Platform feature gates") && authTab.text.includes("create-databases"), "owner can manage platform gates through Auth");
     const dbsTab = await http.get(`/app/_/tabs/databases?projectId=${projectId}`, { headers });
     expectStatus(dbsTab, 200, "dashboard databases tab");
     ok(dbsTab.text.includes("Platform"), "databases tab shows the Platform badge");
@@ -110,6 +158,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
 
     const invite = expectJson(await http.post(`${project}/members/invite`, { email: outsiderEmail, role: "admin" }, { token }), 201, "invite non-owner admin");
     expectJson(await http.post("/projects/invites/accept", { token: str(invite["token"], "invite token") }, { token: outsiderToken }), 200, "accept platform invite");
+    expectStatus(await http.send("PUT", `${project}/auth/features/signups`, { token: outsiderToken, json: { enabled: false } }), 403, "platform gates require owner");
     const memberDbs = items(expectJson(await http.get(`${project}/databases`, { token: outsiderToken }), 200, "member list databases"), "member databases");
     ok(!memberDbs.some((d) => d["name"] === "system"), "non-owner member must not see system in database list");
     const memberDenied = expectJson(await http.get(`${system}/collections`, { token: outsiderToken }), 403, "non-owner member denied on system db");

@@ -1,5 +1,6 @@
 export { createClient, TerraScaleClient, type ClientOptions } from './client.js';
 export { AuthClient, type SessionOptions } from './auth.js';
+export { FeatureGatesClient, type FeatureGate, type FeatureOverride, type FeatureEvaluation, type FeatureSource } from './auth-features.js';
 export {
   isMfaChallenge,
   type AccountExport,

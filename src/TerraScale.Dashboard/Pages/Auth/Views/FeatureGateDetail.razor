@@ -1,0 +1,99 @@
+<section class="card stack">
+    <div class="row-between">
+        <h2 class="card-title mono">@Gate.Key</h2>
+        <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, $"This removes the gate and all tenant overrides. {Model.DeleteEffect}", $"Delete {Gate.Key}?", "Delete gate")">
+            <input type="hidden" name="operation" value="delete" />
+            <input type="hidden" name="key" value="@Gate.Key" />
+            <SubmitButton Busy="@Model.Busy("delete")" Class="btn btn-danger btn-sm">@UiIcons.Svg("Trash2", 14) Delete gate</SubmitButton>
+        </form>
+    </div>
+    <hr class="ts-divider" />
+    <div class="row-between">
+        <div class="stack-xs">
+            <div class="row">
+                <h3 class="card-title">@Model.DefaultLabel</h3>
+                <FeatureState Enabled="@Gate.Enabled" />
+            </div>
+            <p class="field-hint">@(Model.GlobalOnly ? "Signups apply to everyone. Tenant overrides are unavailable." : "Applies to every tenant without an override. Existing overrides keep their settings.")</p>
+        </div>
+        <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("default")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, DefaultEffect, $"{DefaultAction} {Gate.Key}?", DefaultAction, danger: Gate.Enabled)">
+            <input type="hidden" name="operation" value="default" />
+            <input type="hidden" name="key" value="@Gate.Key" />
+            <input type="hidden" name="enabled" value="@(Gate.Enabled ? "false" : "true")" />
+            <SubmitButton Busy="@Model.Busy("default")" Class="btn btn-secondary">@DefaultAction by default</SubmitButton>
+        </form>
+    </div>
+</section>
+@if (!Model.GlobalOnly)
+{
+    <section class="card stack">
+        <SectionHeader Title="Tenant overrides" Subtitle="@(Model.IsPlatform ? "Use the billing owner’s user ID. This setting applies only to that owner." : "Use the tenant ID your trusted backend supplies when checking this feature. An override takes priority over the project default.")" />
+        <form class="inline-form" id="@FeatureGatesModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+            <input type="hidden" name="operation" value="override" />
+            <input type="hidden" name="key" value="@Gate.Key" />
+            <div class="field">
+                <label class="field-label" for="feature-tenant">@(Model.IsPlatform ? "Billing owner user ID" : "Tenant ID")</label>
+                <input id="feature-tenant" class="input mono" name="tenantId" placeholder="@(Model.IsPlatform ? "User ID" : "org:acme")" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores, hyphens or colons." />
+            </div>
+            <div class="field feature-state">
+                <label class="field-label" for="feature-access">Override</label>
+                <select id="feature-access" name="enabled" class="select" required>
+                    <option value="">Choose a state</option>
+                    <option value="true">Enabled</option>
+                    <option value="false">Disabled</option>
+                </select>
+            </div>
+            <SubmitButton Busy="@Model.Busy("save")">Save override</SubmitButton>
+        </form>
+        @if (Gate.Overrides.Count > 0)
+        {
+            <TableFilter Signal="@Model.Filter" TableId="feature-overrides" Placeholder="Filter by tenant ID…" Label="Filter overrides by tenant ID" />
+        }
+        <DataTable TItem="FeatureOverride" Items="@Gate.Overrides" Id="feature-overrides" Caption="Tenant overrides" EmptyTitle="No tenant overrides" EmptyMessage="@($"All tenants inherit the default. {Gate.Key} is {(Gate.Enabled ? "enabled" : "disabled")} for everyone.")">
+            <Header>
+                <th>@(Model.IsPlatform ? "Billing owner" : "Tenant ID")</th>
+                <th>Override</th>
+                <th><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="item">
+                <tr data-filter-text="@DashboardFilter.Text(item.TenantId)" data-show="@DashboardFilter.Show(Model.Filter)">
+                    <td class="mono">@item.TenantId</td>
+                    <td><FeatureState Enabled="@item.Enabled" /></td>
+                    <td>
+                        <div class="ts-row-actions">
+                            <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("toggle", item.TenantId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+                                <input type="hidden" name="operation" value="override" />
+                                <input type="hidden" name="key" value="@Gate.Key" />
+                                <input type="hidden" name="tenantId" value="@item.TenantId" />
+                                <input type="hidden" name="enabled" value="@(item.Enabled ? "false" : "true")" />
+                                <SubmitButton Busy="@Model.Busy("toggle", item.TenantId)" Class="btn btn-secondary btn-sm" AriaLabel="@($"{ActionFor(item.Enabled)} for {item.TenantId}")">@ActionFor(item.Enabled)</SubmitButton>
+                            </form>
+                            <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("inherit", item.TenantId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, $"Remove the override for {item.TenantId}? This tenant will follow the default, currently {(Gate.Enabled ? "enabled" : "disabled")}.", "Inherit the default?", "Inherit default", danger: false)">
+                                <input type="hidden" name="operation" value="inherit" />
+                                <input type="hidden" name="key" value="@Gate.Key" />
+                                <input type="hidden" name="tenantId" value="@item.TenantId" />
+                                <SubmitButton Busy="@Model.Busy("inherit", item.TenantId)" Class="btn btn-ghost btn-sm" AriaLabel="@($"Inherit default for {item.TenantId}")">Inherit default</SubmitButton>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public FeatureGatesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public FeatureGate Gate { get; set; } = default!;
+
+    private string DefaultAction => ActionFor(Gate.Enabled);
+
+    private string DefaultEffect => Model.GlobalOnly
+        ? $"{DefaultAction} new signups across TerraScale."
+        : $"{DefaultAction} this feature for all tenants without an override.";
+
+    private static string ActionFor(bool enabled) => enabled ? "Disable" : "Enable";
+}
