@@ -530,6 +530,8 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .code-snippet {
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1087,6 +1089,8 @@ body:has(.modal-backdrop) .toast-region {
   display: flex;
   flex-direction: column;
   gap: 0;
+  min-width: 0;
+  max-width: 100%;
   margin: 4px 0;
   overflow: hidden;
   border: 1px solid var(--border);

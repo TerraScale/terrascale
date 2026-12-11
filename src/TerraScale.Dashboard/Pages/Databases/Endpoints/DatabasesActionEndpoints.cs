@@ -60,7 +60,11 @@ public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, Databases
         DatabasesViewModel.CreateAsync(
             scope.Client,
             projectId,
-            new CreateDatabaseInput(form["name"], view[DatabasesRoutes.DatabaseField]),
+            new CreateDatabaseInput(
+                form["name"],
+                view[DatabasesRoutes.DatabaseField],
+                form.All("regions"),
+                string.Equals(form["regionsSpecified"], "1", StringComparison.Ordinal)),
             cancellationToken);
 }
 

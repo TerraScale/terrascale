@@ -10,6 +10,26 @@ public sealed class DashboardForm(IFormCollection? form)
     public string Raw(string name) =>
         form is not null && form.TryGetValue(name, out var values) && values.Count > 0 && values[0] is { } value ? value : string.Empty;
 
+    public IReadOnlyList<string> All(string name)
+    {
+        if (form is null || !form.TryGetValue(name, out var values) || values.Count == 0)
+        {
+            return [];
+        }
+
+        var result = new List<string>(values.Count);
+        foreach (var raw in values)
+        {
+            var trimmed = raw?.Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+            {
+                result.Add(trimmed);
+            }
+        }
+
+        return result;
+    }
+
     public static async ValueTask<DashboardForm> ReadAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);

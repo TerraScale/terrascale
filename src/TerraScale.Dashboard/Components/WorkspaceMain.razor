@@ -32,6 +32,11 @@
                     <a class="ts-menu-item" href="@DashboardTabs.PageUrl("projects", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("projects")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("FolderKanban", 15) New project</a>
                 </div>
             </details>
+            <select class="select input-sm theme-picker" aria-label="Theme" title="Color theme">
+                <option value="dark">Dark</option>
+                <option value="light">Light</option>
+                <option value="system">System</option>
+            </select>
             @if (NeedsProject)
             {
                 <span class="live-pill" role="status">

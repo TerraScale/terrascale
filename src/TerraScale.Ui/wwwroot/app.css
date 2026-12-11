@@ -137,6 +137,39 @@
   --transition: 150ms var(--ts-ease);
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ts-canvas: #ffffff;
+  --ts-surface: #fafafa;
+  --ts-surface-2: #f4f4f5;
+  --ts-surface-3: #e4e4e7;
+  --ts-hover: rgb(0 0 0 / 0.045);
+  --ts-selected: rgb(0 0 0 / 0.08);
+  --ts-scrim: rgb(0 0 0 / 0.42);
+  --ts-line: rgb(0 0 0 / 0.08);
+  --ts-line-strong: rgb(0 0 0 / 0.14);
+  --ts-control-line: rgb(0 0 0 / 0.34);
+  --ts-control-line-hover: rgb(0 0 0 / 0.52);
+  --ts-ink: #0a0a0a;
+  --ts-ink-2: #4d4d4d;
+  --ts-ink-3: #666666;
+  --ts-accent: #2158e8;
+  --ts-accent-soft: rgb(33 88 232 / 0.10);
+  --ts-accent-fill: #2158e8;
+  --ts-accent-fill-hover: #1a4bd0;
+  --ts-link: #1f52d9;
+  --ts-success: #1e7c48;
+  --ts-warning: #a35200;
+  --ts-danger: #c81e1e;
+  --ts-danger-solid: #c81e1e;
+  --ts-info: #1f52d9;
+  --ts-glass: rgb(255 255 255 / 0.84);
+  --ts-glass-strong: rgb(250 250 250 / 0.94);
+  --ts-shadow-bevel: inset 0 1px 0 rgb(255 255 255 / 0.25);
+  --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 16px 40px -12px rgb(0 0 0 / 0.18);
+  --shadow: 0 0 0 1px var(--ts-line), 0 12px 28px -12px rgb(0 0 0 / 0.12);
+}
+
 *,
 *::before,
 *::after {
@@ -210,10 +243,12 @@ code {
   background: var(--surface-2);
   color: var(--text);
   font-size: 0.88em;
+  overflow-wrap: anywhere;
 }
 
 pre {
   margin: 0;
+  max-width: 100%;
   overflow: auto;
   color: var(--text);
   font-size: 13px;
@@ -225,6 +260,7 @@ pre code {
   border: 0;
   background: transparent;
   font-size: inherit;
+  overflow-wrap: normal;
 }
 
 button,
@@ -295,24 +331,28 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
 }
 
 .stack-xs {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .stack-sm {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .stack-lg {
   display: flex;
   flex-direction: column;
   gap: 24px;
+  min-width: 0;
 }
 
 .row {
@@ -588,6 +628,7 @@ textarea {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  max-width: 100%;
   padding: 20px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -732,8 +773,12 @@ textarea {
 }
 
 .table-wrap {
+  position: relative;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
@@ -858,6 +903,8 @@ textarea {
 }
 
 .code-block {
+  max-width: 100%;
+  min-width: 0;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);

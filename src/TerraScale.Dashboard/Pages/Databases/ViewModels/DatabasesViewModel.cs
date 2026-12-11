@@ -7,6 +7,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
 {
     private DiscoveryCapabilities? capabilities;
 
+    private IReadOnlyList<RegionPeer>? regions;
+
     public async ValueTask<DatabasesModel> LoadAsync(
         TerraScaleClient sdk,
         string projectId,
@@ -23,11 +25,13 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         var now = timeProvider.GetUtcNow();
         if (projectId.Length == 0)
         {
-            return new DatabasesModel(projectId, [], null, actionError, now, trigger, null);
+            return new DatabasesModel(projectId, [], null, actionError, now, trigger, null, regions);
         }
 
         var listedTask = PagedListing.DatabasesAsync(sdk, projectId, cancellationToken);
-        var known = capabilities ?? await CapabilitiesAsync(sdk, cancellationToken);
+        var (known, knownRegions) = capabilities is not null && regions is not null
+            ? (capabilities, regions)
+            : await DiscoveryAsync(sdk, cancellationToken);
         return await listedTask switch
         {
             IReadOnlyList<DatabaseInfo> databases => new DatabasesModel(
@@ -37,20 +41,22 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
                 actionError,
                 now,
                 trigger,
-                known),
-            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, known),
+                known,
+                knownRegions),
+            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, known, knownRegions),
         };
     }
 
-    private async ValueTask<DiscoveryCapabilities?> CapabilitiesAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
+    private async ValueTask<(DiscoveryCapabilities? Capabilities, IReadOnlyList<RegionPeer> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
     {
-        var discovered = await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
+        var result = await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
         {
-            DiscoveryResponse discovery => discovery.Capabilities,
-            ApiFailure => null,
+            DiscoveryResponse discovery => (discovery.Capabilities, discovery.Regions),
+            ApiFailure => ((DiscoveryCapabilities?)null, (IReadOnlyList<RegionPeer>)[]),
         };
-        capabilities = discovered;
-        return discovered;
+        capabilities = result.Item1;
+        regions = result.Item2;
+        return result;
     }
 
     public static async ValueTask<DatabaseCommandOutcome> CreateAsync(
@@ -66,7 +72,15 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             return new DatabaseValidationFailed("Database names start with a lowercase letter and use a-z, 0-9 or _.");
         }
 
-        return await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, cancellationToken) switch
+        if (input.RegionsSpecified && (input.Regions is null || input.Regions.Count == 0))
+        {
+            return new DatabaseValidationFailed("Select at least one region for the database.");
+        }
+
+        var outcome = input.Regions is { Count: > 0 } selectedRegions
+            ? await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, selectedRegions, cancellationToken)
+            : await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, cancellationToken);
+        return outcome switch
         {
             DatabaseInfo database => new DatabaseRedirected(DatabasesRoutes.SelectUrl(projectId, database.Name)),
             ApiFailure failure => new DatabaseApiFailed(input.SelectedDatabase, failure),

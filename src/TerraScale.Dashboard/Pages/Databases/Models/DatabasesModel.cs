@@ -33,8 +33,10 @@ public sealed record DatabasesModel(
     DashboardError? Error,
     DateTimeOffset RenderedAt,
     DashboardLiveEvent? LastEvent,
-    DiscoveryCapabilities? Capabilities)
+    DiscoveryCapabilities? Capabilities,
+    IReadOnlyList<RegionPeer>? AvailableRegions = null)
 {
+    public IReadOnlyList<RegionPeer> Regions => AvailableRegions ?? [];
     public static bool CanEvict(DatabaseStorageStatus? storage) =>
         storage is { TieringEnabled: true } && !string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 

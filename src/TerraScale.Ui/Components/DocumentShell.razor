@@ -22,11 +22,46 @@
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
     }
+    <script>
+    (function () {
+      var root = document.documentElement, saved = 'dark';
+      try { saved = localStorage.getItem('ts_auth_theme') || saved; } catch (e) {}
+      root.dataset.theme = saved === 'light' || saved === 'dark' ? saved : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    })();
+    </script>
     <script type="module" src="@StaticAssets[DashboardAssets.Datastar]"></script>
     @HeadContent
 </head>
 <body class="@BodyClass">
     @ChildContent
+    <script>
+    (function () {
+      var root = document.documentElement, osDark = window.matchMedia('(prefers-color-scheme: dark)');
+      function apply(choice) {
+        root.dataset.theme = choice === 'light' || choice === 'dark' ? choice : (osDark.matches ? 'dark' : 'light');
+      }
+      function read() {
+        var saved = 'dark';
+        try { saved = localStorage.getItem('ts_auth_theme') || saved; } catch (e) {}
+        return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'dark';
+      }
+      function sync(choice) {
+        document.querySelectorAll('select.theme-picker').forEach(function (el) { el.value = choice; });
+      }
+      var current = read();
+      apply(current);
+      sync(current);
+      document.addEventListener('change', function (evt) {
+        var t = evt.target;
+        if (!t || !t.matches || !t.matches('select.theme-picker')) return;
+        var val = t.value === 'light' || t.value === 'dark' || t.value === 'system' ? t.value : 'dark';
+        try { localStorage.setItem('ts_auth_theme', val); } catch (e) {}
+        apply(val);
+        sync(val);
+      });
+      osDark.addEventListener('change', function () { apply(read()); });
+    })();
+    </script>
 </body>
 </html>
 

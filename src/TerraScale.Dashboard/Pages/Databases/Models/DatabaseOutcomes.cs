@@ -2,7 +2,11 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
 
-public sealed record CreateDatabaseInput(string Name, string SelectedDatabase);
+public sealed record CreateDatabaseInput(
+    string Name,
+    string SelectedDatabase,
+    IReadOnlyList<string>? Regions = null,
+    bool RegionsSpecified = false);
 
 public sealed record CreateBackupInput(string Database, string Label);
 

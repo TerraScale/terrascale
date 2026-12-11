@@ -256,6 +256,24 @@
 }
 
 body.landing-page {
+  color-scheme: dark;
+  --bg: #0a0a0a;
+  --bg-elevated: #0a0a0a;
+  --surface: #141414;
+  --surface-2: #1a1a1a;
+  --surface-3: #262626;
+  --border: rgb(255 255 255 / 0.08);
+  --border-strong: rgb(255 255 255 / 0.14);
+  --text: #fafafa;
+  --text-secondary: #a3a3a3;
+  --muted: #8f8f8f;
+  --link: #7ea6ff;
+  --ts-hover: rgb(255 255 255 / 0.045);
+  --ts-selected: rgb(255 255 255 / 0.08);
+  --ts-glass: rgb(10 10 10 / 0.78);
+  --ts-glass-strong: rgb(20 20 20 / 0.88);
+  --ts-control-line: rgb(255 255 255 / 0.34);
+  --ts-control-line-hover: rgb(255 255 255 / 0.46);
   --p-bg: #0a0a0a;
   --p-surface: #141414;
   --p-ink: #fafafa;

@@ -12,10 +12,28 @@
         <div class="split-sidebar stack">
             <section class="card stack" id="databases-create">
                 <h3 class="card-title">Create database</h3>
-                <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="@DatabasesRoutes.CreateFormId" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+                <form action="@Model.ActionUrl("create")" method="post" class="stack-sm" id="@DatabasesRoutes.CreateFormId" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
                     <input type="hidden" name="db" value="@Model.Detail?.Name" />
-                    <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
-                    <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
+                    <div class="inline-form">
+                        <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
+                        <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
+                    </div>
+                    @if (Model.Regions.Count > 1)
+                    {
+                        <input type="hidden" name="regionsSpecified" value="1" />
+                        <fieldset class="field-group" id="databases-create-regions">
+                            <legend class="field-label">Regions</legend>
+                            <div class="region-picker">
+                                @foreach (var peer in Model.Regions)
+                                {
+                                    <label class="region-option" title="@peer.Name">
+                                        <input type="checkbox" name="regions" value="@peer.Region" checked />
+                                        <span class="mono">@peer.Region</span>
+                                    </label>
+                                }
+                            </div>
+                        </fieldset>
+                    }
                 </form>
                 <span class="field-hint">Lowercase letters, digits and underscores.</span>
             </section>
