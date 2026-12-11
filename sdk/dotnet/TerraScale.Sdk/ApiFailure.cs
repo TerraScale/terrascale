@@ -101,7 +101,7 @@ public readonly union ApiFailure(
     TransportFailure,
     RequestTimedOut);
 
-internal interface ISdkOutcome<TSelf>
+public interface ISdkOutcome<TSelf>
     where TSelf : ISdkOutcome<TSelf>
 {
     static abstract TSelf FromFailure(ApiFailure failure);
@@ -216,6 +216,19 @@ public static class ApiErrorCodes
     public const string RegionUnavailable = "region_unavailable";
     public const string UpstreamUnavailable = "upstream_unavailable";
     public const string UpstreamTimeout = "upstream_timeout";
+    public const string SignatureMissing = "signature_missing";
+    public const string SignatureMalformed = "signature_malformed";
+    public const string SignatureExpired = "signature_expired";
+    public const string SignatureMismatch = "signature_mismatch";
+    public const string InvalidQuery = "invalid_query";
+    public const string InvalidSpec = "invalid_spec";
+    public const string LimitExceeded = "limit_exceeded";
+    public const string StorageFailure = "storage_failure";
+    public const string UnsupportedRuntime = "unsupported_runtime";
+    public const string SettleTimeout = "settle_timeout";
+    public const string DigestMismatch = "digest_mismatch";
+    public const string InvalidBookmark = "invalid_bookmark";
+    public const string ProjectMismatch = "project_mismatch";
 }
 
 public static class ApiFailureExtensions

@@ -136,7 +136,19 @@ export type KnownErrorCode =
   | 'unknown_region'
   | 'region_unavailable'
   | 'upstream_unavailable'
-  | 'upstream_timeout';
+  | 'upstream_timeout'
+  | 'email_unverified'
+  | 'subscription_exists'
+  | 'invalid_mfa_code'
+  | 'invalid_mfa_challenge'
+  | 'last_auth_method'
+  | 'mfa_not_pending'
+  | 'social_identity_not_found'
+  | 'digest_mismatch'
+  | 'settle_timeout'
+  | 'invalid_bookmark'
+  | 'project_mismatch'
+  | 'query_timeout';
 
 export type SdkErrorCode = KnownErrorCode | (string & {});
 

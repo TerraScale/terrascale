@@ -189,7 +189,7 @@ func (p *ProjectsClient) CreateDatabase(ctx context.Context, projectID, name str
 
 func createDatabaseBody(name string, opts []CreateDatabaseOptions) map[string]any {
 	body := map[string]any{"name": name}
-	if len(opts) > 0 && len(opts[0].Regions) > 0 {
+	if len(opts) > 0 && opts[0].Regions != nil {
 		regions := make([]string, len(opts[0].Regions))
 		copy(regions, opts[0].Regions)
 		body["regions"] = regions

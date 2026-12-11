@@ -12,6 +12,8 @@ public sealed class TerraScaleClientOptions
 
     public string? Token { get; init; }
 
+    public string? ApiKey { get; init; }
+
     public TerraScaleTokenProvider? TokenProvider { get; init; }
 
     public HttpClient? HttpClient { get; init; }
@@ -234,7 +236,12 @@ public sealed class TerraScaleClient : IDisposable
             ArgumentNullException.ThrowIfNull(header.Value);
             headers.Add(header);
         }
-        var session = new SdkSession(options.Token, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null, new AffinityTracker(null));
+        if (options.Token is { Length: > 0 } && options.ApiKey is { Length: > 0 } && !string.Equals(options.Token, options.ApiKey, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Set either Token or ApiKey, not two different values.", nameof(options));
+        }
+        var credential = options.Token is { Length: > 0 } ? options.Token : options.ApiKey;
+        var session = new SdkSession(credential, new BookmarkTracker(options.Bookmark), headers.AsReadOnly(), options.ForwardBookmarks, options.TokenProvider is { } provider ? new SdkTokenSource(provider) : null, new AffinityTracker(null));
         var userJsonOptions = options.TypeInfoResolver is { } resolver ? SdkJson.CreateUserOptions(resolver) : null;
         var timeProvider = options.TimeProvider;
         var policy = SdkPolicy.Create(options.MaxAttempts, options.Timeout, options.NoProgressTimeout);

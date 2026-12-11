@@ -157,6 +157,15 @@ const (
 	CodeRegionUnavailable        = "region_unavailable"
 	CodeUpstreamUnavailable      = "upstream_unavailable"
 	CodeUpstreamTimeout          = "upstream_timeout"
+	CodeEmailUnverified          = "email_unverified"
+	CodeSubscriptionExists       = "subscription_exists"
+	CodeInvalidMfaCode           = "invalid_mfa_code"
+	CodeInvalidMfaChallenge      = "invalid_mfa_challenge"
+	CodeLastAuthMethod           = "last_auth_method"
+	CodeMfaNotPending            = "mfa_not_pending"
+	CodeSocialIdentityNotFound   = "social_identity_not_found"
+	CodeInvalidBookmark          = "invalid_bookmark"
+	CodeProjectMismatch          = "project_mismatch"
 )
 
 type SdkError struct {

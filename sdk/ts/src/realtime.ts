@@ -28,6 +28,7 @@ export interface SubscribeOptions {
   readonly maxEventBytes?: number;
   readonly signal?: AbortSignal;
   readonly headers?: HeadersInit;
+  readonly onOpen?: () => void;
 }
 
 export { DEFAULT_IDLE_TIMEOUT_MS } from './event-stream.js';
@@ -184,15 +185,21 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   #closed = false;
   #started = false;
   #detach: (() => void) | undefined;
+  readonly #ready: Promise<boolean>;
+  #resolveReady: ((opened: boolean) => void) | undefined;
 
   constructor(open: SubscriptionOpener, options: SubscribeOptions = {}, reauth?: () => Promise<boolean>) {
     this.#open = open;
     this.#options = options;
     this.#reauth = reauth;
     this.#lastEventId = options.lastEventId;
+    this.#ready = new Promise<boolean>((resolve) => {
+      this.#resolveReady = resolve;
+    });
     if (options.signal !== undefined) {
       if (options.signal.aborted) {
         this.#controller.abort(options.signal.reason);
+        this.#signalReady(false);
       } else {
         const signal = options.signal;
         const onAbort = (): void => this.close();
@@ -200,6 +207,16 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
         this.#detach = () => signal.removeEventListener('abort', onAbort);
       }
     }
+  }
+
+  get ready(): Promise<boolean> {
+    return this.#ready;
+  }
+
+  #signalReady(opened: boolean): void {
+    const resolve = this.#resolveReady;
+    this.#resolveReady = undefined;
+    resolve?.(opened);
   }
 
   get lastEventId(): string | undefined {
@@ -217,6 +234,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
   close(): void {
     this.#closed = true;
     this.#controller.abort();
+    this.#signalReady(false);
     this.#release();
   }
 
@@ -281,6 +299,10 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
           attempts = 0;
           this.#error = null;
         }
+        this.#signalReady(true);
+        try {
+          this.#options.onOpen?.();
+        } catch {}
         if (resynced !== null) {
           const change = resynced;
           resynced = null;
@@ -381,6 +403,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
       }
     } finally {
       this.#closed = true;
+      this.#signalReady(false);
       this.#release();
     }
   }
