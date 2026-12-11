@@ -51,7 +51,10 @@ public static class AuditActions
     public const string ProjectUpdated = "project.updated";
     public const string DatabaseCreated = "database.created";
     public const string DatabaseDeleted = "database.deleted";
+    public const string DatabaseEvicted = "database.evicted";
+    public const string DatabaseHydrated = "database.hydrated";
     public const string BackupCreated = "backup.created";
+    public const string BackupDownloaded = "backup.downloaded";
     public const string BackupRestored = "backup.restored";
     public const string BackupDeleted = "backup.deleted";
     public const string WebhookCreated = "webhook.created";
@@ -63,7 +66,9 @@ public static class AuditActions
     public const string OAuthClientUpdated = "oauth_client.updated";
     public const string OAuthClientSecretRotated = "oauth_client.secret_rotated";
     public const string OAuthClientDeleted = "oauth_client.deleted";
+    public const string BucketCreated = "bucket.created";
     public const string BucketDeleted = "bucket.deleted";
+    public const string CollectionCreated = "collection.created";
     public const string CollectionDeleted = "collection.deleted";
     public const string FieldDropped = "field.dropped";
     public const string IndexDropped = "index.dropped";

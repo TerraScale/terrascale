@@ -34,7 +34,8 @@ public sealed class CollectionEventsEndpoint(
     RequestAuth auth,
     DocumentEngine engine,
     TimeProvider timeProvider,
-    ChangeStreamHub? hub = null) : Endpoint<ChangeStreamRequest, CollectionEventsResult>
+    ChangeStreamHub? hub = null,
+    LiveDatabasePin? pins = null) : Endpoint<ChangeStreamRequest, CollectionEventsResult>
 {
     public const string LastEventIdHeader = RealtimeEndpointSupport.LastEventIdHeader;
 
@@ -125,18 +126,23 @@ public sealed class CollectionEventsEndpoint(
                 await RealtimeEndpointSupport.IdentifyAsync(auth, HttpContext, database.Project.Id, database.Database.Id, cancellationToken)) switch
             {
                 RealtimeCapacityExceeded full => RealtimeEndpointSupport.CapacityExceeded(full),
-                RealtimeSubscription subscription => Stream(changes, subscription, new RealtimeStreamScope(databaseKey, collection, filter, RealtimeEndpointSupport.EventLimit(HttpContext)), afterSeq),
+                RealtimeSubscription subscription => Stream(changes, database.Project.Id, subscription, new RealtimeStreamScope(databaseKey, collection, filter, RealtimeEndpointSupport.EventLimit(HttpContext)), afterSeq),
             },
         };
     }
 
     private RealtimeEventFeed Stream(
         ChangeStreamHub changes,
+        string projectId,
         RealtimeSubscription subscription,
         RealtimeStreamScope scope,
         RealtimeCursor? afterSeq)
     {
         HttpContext.Response.RegisterForDispose(subscription);
+        if (scope.DatabaseKey is { Length: > 0 } dbKey && pins?.PinLease(projectId, dbKey) is { } pinLease)
+        {
+            HttpContext.Response.RegisterForDispose(pinLease);
+        }
         var context = HttpContext;
         var session = new RealtimeStreamSession(engine, changes, subscription, scope, afterSeq, ct => ReauthorizeAsync(context, ct), timeProvider);
         return new RealtimeEventFeed(session.RunAsync);

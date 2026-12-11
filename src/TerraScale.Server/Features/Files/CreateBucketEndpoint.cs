@@ -2,11 +2,12 @@ using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Files;
 
-public sealed class CreateBucketEndpoint(RequestAuth auth, FileCatalogStore catalog, BillingStore billingStore) : Endpoint<CreateBucketRequest, IResult>
+public sealed class CreateBucketEndpoint(RequestAuth auth, FileCatalogStore catalog, BillingStore billingStore, AuditStore audit) : Endpoint<CreateBucketRequest, IResult>
 {
     public override void Configure()
     {
@@ -49,7 +50,13 @@ public sealed class CreateBucketEndpoint(RequestAuth auth, FileCatalogStore cata
         var res = await catalog.CreateBucketAsync(projectId, name, cancellationToken);
         return res switch
         {
-            FileBucketRecord b => Results.Json(b.ToBucketInfo(), ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            FileBucketRecord b => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(b.ToBucketInfo(), ServerJson.Options, statusCode: StatusCodes.Status201Created),
+                projectId,
+                AuditActions.BucketCreated,
+                AuditTargets.Bucket,
+                b.Name),
             FileCatalogConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             FileCatalogValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),

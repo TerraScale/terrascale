@@ -20,7 +20,8 @@ public sealed class DatabaseEventsEndpoint(
     RequestAuth auth,
     DocumentEngine engine,
     TimeProvider timeProvider,
-    ChangeStreamHub? hub = null) : Endpoint<ChangeStreamRequest, DatabaseEventsResult>
+    ChangeStreamHub? hub = null,
+    LiveDatabasePin? pins = null) : Endpoint<ChangeStreamRequest, DatabaseEventsResult>
 {
     public override void Configure()
     {
@@ -88,13 +89,17 @@ public sealed class DatabaseEventsEndpoint(
         return changes.SubscribeDatabase(database.EngineKey, identity) switch
         {
             RealtimeCapacityExceeded full => RealtimeEndpointSupport.CapacityExceeded(full),
-            RealtimeSubscription subscription => Stream(changes, subscription, new RealtimeStreamScope(database.EngineKey, null, filter, RealtimeEndpointSupport.EventLimit(HttpContext)), cursor),
+            RealtimeSubscription subscription => Stream(changes, database.Project.Id, subscription, new RealtimeStreamScope(database.EngineKey, null, filter, RealtimeEndpointSupport.EventLimit(HttpContext)), cursor),
         };
     }
 
-    private RealtimeEventFeed Stream(ChangeStreamHub changes, RealtimeSubscription subscription, RealtimeStreamScope scope, RealtimeCursor? cursor)
+    private RealtimeEventFeed Stream(ChangeStreamHub changes, string projectId, RealtimeSubscription subscription, RealtimeStreamScope scope, RealtimeCursor? cursor)
     {
         HttpContext.Response.RegisterForDispose(subscription);
+        if (scope.DatabaseKey is { Length: > 0 } dbKey && pins?.PinLease(projectId, dbKey) is { } pinLease)
+        {
+            HttpContext.Response.RegisterForDispose(pinLease);
+        }
         var context = HttpContext;
         var session = new RealtimeStreamSession(engine, changes, subscription, scope, cursor, ct => ReauthorizeAsync(context, ct), timeProvider);
         return new RealtimeEventFeed(session.RunAsync);

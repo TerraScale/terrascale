@@ -4,13 +4,14 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Health;
 
-public sealed record ReadyResponse(string Status, string Region, string Node, IReadOnlyList<ReadyDegradation>? Degraded);
+public sealed record ReadyResponse(string Status, string Region, string Node, IReadOnlyList<ReadyDegradation>? Degraded = null);
 
 public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
-        Get("/ready");
+        Verbs(HttpMethods.Get, HttpMethods.Head);
+        Route("/ready");
         AllowAnonymous();
         Tags("Health");
         Summary("Readiness check");

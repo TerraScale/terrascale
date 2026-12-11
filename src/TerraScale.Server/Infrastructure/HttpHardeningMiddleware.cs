@@ -169,10 +169,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         }
 
         var isAlwaysNoStore = IsAlwaysNoStoreApiRoute(path);
-        if (isAlwaysNoStore
-            || path.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith("/databases/", StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith("/buckets/", StringComparison.OrdinalIgnoreCase))
+        if (isAlwaysNoStore || IsProtectedApiRoute(path))
         {
             ApplyBaselineHeaders(context.Response, "strict-origin-when-cross-origin");
             var headers = context.Response.Headers;
@@ -273,6 +270,22 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
         || string.Equals(path, "/ready", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/regions", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsProtectedApiRoute(string path) =>
+        MatchesApiRoot(path, "/projects")
+        || MatchesApiRoot(path, "/databases")
+        || MatchesApiRoot(path, "/buckets")
+        || MatchesApiRoot(path, "/webhooks")
+        || MatchesApiRoot(path, "/audit")
+        || MatchesApiRoot(path, "/events")
+        || MatchesApiRoot(path, "/billing")
+        || MatchesApiRoot(path, "/analytics");
+
+    private static bool MatchesApiRoot(string path, string root) =>
+        string.Equals(path, root, StringComparison.OrdinalIgnoreCase)
+        || (path.Length > root.Length
+            && path.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+            && path[root.Length] == '/');
+
     private static bool HasAuthOrSessionCookie(HttpRequest request) =>
         request.Headers.ContainsKey("Authorization")
         || request.Headers.ContainsKey(ReadCacheHeaders.EdgeAuthHeader)
@@ -318,6 +331,8 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     {
         context.Response.StatusCode = statusCode;
         context.Response.Headers.CacheControl = NoStore;
+        context.Response.Headers.XFrameOptions = "DENY";
+        context.Response.Headers.ContentSecurityPolicy = FrameAncestorsNone;
         ApplyBaselineHeaders(context.Response, ReferrerPolicyFor(context.Request.Path.Value ?? "/"));
         await context.Response.WriteAsJsonAsync(
             new ApiError(code, message, context.TraceIdentifier),

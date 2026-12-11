@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Net.Mail;
 using TerraScale.Server.Infrastructure;
 
@@ -9,6 +10,17 @@ public static class AccountRules
     public const int MaxLocalPartLength = 64;
     public const int MinPasswordLength = 8;
     public const int MaxDisplayNameLength = 120;
+
+    private static readonly FrozenSet<string> CommonPasswords = FrozenSet.ToFrozenSet(
+    [
+        "password", "password1", "password123", "passw0rd", "p@ssw0rd", "p@ssword",
+        "12345678", "123456789", "1234567890", "87654321", "00000000", "11111111",
+        "qwerty12", "qwerty123", "qwertyui", "letmein1", "welcome1", "admin123",
+        "iloveyou", "abc12345", "changeme", "terrascale", "trustno1", "football",
+        "baseball", "dragon12", "monkey12", "sunshine", "princess", "starwars",
+        "whatever", "qazwsxed", "asdfghjk", "zxcvbnm1",
+    ],
+    StringComparer.OrdinalIgnoreCase);
 
     public static string? NormalizeEmail(string? email)
     {
@@ -45,10 +57,44 @@ public static class AccountRules
     }
 
     public static string NewPasswordError =>
-        $"newPassword must be between {MinPasswordLength} and {SystemStore.MaxPasswordLength} characters.";
+        $"newPassword must be between {MinPasswordLength} and {SystemStore.MaxPasswordLength} characters and not a common or trivial password.";
 
     public static string? ValidNewPassword(string? password) =>
-        password is { Length: >= MinPasswordLength and <= SystemStore.MaxPasswordLength } ? password : null;
+        password is { Length: >= MinPasswordLength and <= SystemStore.MaxPasswordLength } candidate
+        && !IsWeakPassword(candidate)
+            ? candidate
+            : null;
+
+    public static bool IsWeakPassword(string password)
+    {
+        if (CommonPasswords.Contains(password))
+        {
+            return true;
+        }
+
+        var allSame = true;
+        var ascending = true;
+        var descending = true;
+        for (var i = 1; i < password.Length; i++)
+        {
+            if (password[i] != password[0])
+            {
+                allSame = false;
+            }
+
+            if (password[i] != password[i - 1] + 1)
+            {
+                ascending = false;
+            }
+
+            if (password[i] != password[i - 1] - 1)
+            {
+                descending = false;
+            }
+        }
+
+        return allSame || ascending || descending;
+    }
 
     public static string? NormalizeDisplayName(string? name)
     {

@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
@@ -21,7 +22,7 @@ public readonly union HydrateDatabaseResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorageService? tiering = null)
+public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, AuditStore audit, TieredStorageService? tiering = null)
     : EndpointWithoutRequest<HydrateDatabaseResult>
 {
     public override void Configure()
@@ -55,7 +56,7 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorage
         };
     }
 
-    private static async ValueTask<HydrateDatabaseResult> HydrateAsync(
+    private async ValueTask<HydrateDatabaseResult> HydrateAsync(
         TieredStorageService tiering,
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
@@ -69,7 +70,13 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, TieredStorage
         var hydrated = await tiering.HydrateDatabaseAsync(databaseKey, cancellationToken);
         return hydrated switch
         {
-            TierHydrated done => new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, true, done.RawBytes),
+            TierHydrated done => await audit.RecordedAsync<HydrateDatabaseResult>(
+                HttpContext,
+                new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, true, done.RawBytes),
+                database.Project.Id,
+                AuditActions.DatabaseHydrated,
+                AuditTargets.Database,
+                database.Database.Name),
             TierAlreadyHot hot => new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, false, tiering.LocalBytes(hot.DatabaseKey)),
             TierNotInColdStore => new ApiConflict("Database has no cold snapshot and no local data on this node.", "database_empty"),
             TierSnapshotCorrupt => new ApiInternalError("The cold snapshot failed verification.", "snapshot_corrupt"),

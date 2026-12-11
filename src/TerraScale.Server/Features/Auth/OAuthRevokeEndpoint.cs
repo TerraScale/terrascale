@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class OAuthRevokeEndpoint(AuthStore authStore) : Endpoint<OAuthRevokeRequest, IResult>
+public sealed class OAuthRevokeEndpoint(AuthStore authStore, OidcKeyService keys) : Endpoint<OAuthRevokeRequest, IResult>
 {
     private const string AccessTokenHint = "access_token";
     private const string RefreshTokenHint = "refresh_token";
@@ -65,15 +65,27 @@ public sealed class OAuthRevokeEndpoint(AuthStore authStore) : Endpoint<OAuthRev
 
     private async ValueTask<IResult> RevokeAsync(OAuthClientInfo client, string token, CancellationToken cancellationToken)
     {
-        if (!token.StartsWith("ts_rt_", StringComparison.Ordinal))
+        if (token.StartsWith("ts_rt_", StringComparison.Ordinal))
         {
-            return Results.Json(new OAuthRevokeResponse(true), ServerJson.Options);
+            var revoked = await authStore.RevokeRefreshTokenAsync(token, client.ClientId, cancellationToken);
+            return revoked switch
+            {
+                RefreshTokenRevoked => Results.Json(new OAuthRevokeResponse(true), ServerJson.Options),
+                SystemStorageError s => AuthHttp.OAuthError(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", s.Message),
+            };
         }
 
-        var revoked = await authStore.RevokeRefreshTokenAsync(token, client.ClientId, cancellationToken);
-        return revoked switch
+        var validated = await keys.ValidateAccessTokenAsync(token, cancellationToken);
+        return validated switch
         {
-            RefreshTokenRevoked => Results.Json(new OAuthRevokeResponse(true), ServerJson.Options),
+            ValidatedOidcToken valid when string.Equals(valid.ClientId, client.ClientId, StringComparison.Ordinal)
+                && valid.Family is { Length: > 0 } family => await authStore.RevokeFamilyByIdAsync(family, valid.Subject, cancellationToken) switch
+                {
+                    RefreshTokenRevoked => Results.Json(new OAuthRevokeResponse(true), ServerJson.Options),
+                    SystemStorageError s => AuthHttp.OAuthError(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", s.Message),
+                },
+            ValidatedOidcToken => Results.Json(new OAuthRevokeResponse(true), ServerJson.Options),
+            InvalidOidcToken => Results.Json(new OAuthRevokeResponse(true), ServerJson.Options),
             SystemStorageError s => AuthHttp.OAuthError(StatusCodes.Status503ServiceUnavailable, "temporarily_unavailable", s.Message),
         };
     }

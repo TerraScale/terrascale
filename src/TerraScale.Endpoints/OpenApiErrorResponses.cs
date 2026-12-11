@@ -39,6 +39,14 @@ internal static class OpenApiErrorResponses
         var retired = new HashSet<string>(StringComparer.Ordinal);
         foreach (var operation in TerraScaleOpenApi.Operations(document))
         {
+            if (operation.Security is { Count: > 0 }
+                && (operation.Responses is null || !operation.Responses.ContainsKey("401")))
+            {
+                var unauthorized = Shared[StatusCodes.Status401Unauthorized];
+                Register(document, components, unauthorized, envelope);
+                (operation.Responses ??= [])["401"] = new OpenApiResponseReference(unauthorized.Name, document);
+            }
+
             foreach (var (code, response) in operation.Responses?.ToArray() ?? [])
             {
                 if (int.TryParse(code, NumberStyles.None, CultureInfo.InvariantCulture, out var status)

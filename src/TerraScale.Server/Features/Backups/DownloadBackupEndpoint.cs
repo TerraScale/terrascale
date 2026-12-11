@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
@@ -14,7 +15,7 @@ public readonly union DownloadBackupResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class DownloadBackupEndpoint(DatabaseAccess access, BackupService? backups = null)
+public sealed class DownloadBackupEndpoint(DatabaseAccess access, AuditStore audit, BackupService? backups = null)
     : EndpointWithoutRequest<DownloadBackupResult>
 {
     public override void Configure()
@@ -57,7 +58,13 @@ public sealed class DownloadBackupEndpoint(DatabaseAccess access, BackupService?
         var opened = await backups.OpenBackupDownloadAsync(database.Project.Id, database.Database.Name, backupId, cancellationToken);
         return opened switch
         {
-            BackupDownload download => download,
+            BackupDownload download => await audit.RecordedAsync<DownloadBackupResult>(
+                HttpContext,
+                download,
+                database.Project.Id,
+                AuditActions.BackupDownloaded,
+                AuditTargets.Backup,
+                backupId),
             BackupNotFound missing => new ApiNotFound(missing.Message, "backup_not_found"),
             BackupConflict conflict => new ApiConflict(conflict.Message, "backup_conflict"),
             BackupCorrupt corrupt => new ApiInternalError(corrupt.Message, "backup_corrupt"),

@@ -63,7 +63,7 @@ public sealed partial class BackupService
             }
 
             pruned += await ApplyRetentionAsync(existing.Items, reserveSlot: true, cancellationToken);
-            var outcome = await CreateBackupAsync(target.ProjectId, target.DatabaseName, "scheduled", cancellationToken);
+            var outcome = await CreateBackupInternalAsync(target.ProjectId, target.DatabaseName, "scheduled", allowReservedLabel: true, cancellationToken);
             switch (outcome)
             {
                 case BackupInfo:

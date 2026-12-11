@@ -7,7 +7,8 @@ public sealed class HealthEndpoint(ServerConfig config) : EndpointWithoutRequest
 {
     public override void Configure()
     {
-        Get("/health");
+        Verbs(HttpMethods.Get, HttpMethods.Head);
+        Route("/health");
         AllowAnonymous();
         Tags("Health");
         Summary("Health check");

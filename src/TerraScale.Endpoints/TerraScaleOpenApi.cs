@@ -45,6 +45,26 @@ internal static class TerraScaleOpenApi
             Description = RequestIdDescription,
             Schema = new OpenApiSchema { Type = JsonSchemaType.String, MinLength = 26, MaxLength = 26 },
         };
+        document.Components.Headers["X-TerraScale-Bookmark"] = new OpenApiHeader
+        {
+            Description = "Causal replication bookmark (origin:seq:hlc) returned by mutating endpoints and accepted on subsequent requests for read-your-writes consistency.",
+            Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+        };
+        document.Components.Headers["X-TerraScale-Bookmark-Status"] = new OpenApiHeader
+        {
+            Description = "Result of causal bookmark synchronization on this node (reached, timeout, throttled, or error).",
+            Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+        };
+        document.Components.Headers["X-TerraScale-Regions"] = new OpenApiHeader
+        {
+            Description = "Comma-separated list of active regions serving the target database.",
+            Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+        };
+        document.Components.Headers["X-TerraScale-Read-Token"] = new OpenApiHeader
+        {
+            Description = "Short-lived signed read token (v0.<payload>.<signature>) issued for edge-cached read endpoints.",
+            Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+        };
 
         OpenApiShapes.Apply(document);
         var requestId = new OpenApiHeaderReference(RequestIdentity.Header, document);

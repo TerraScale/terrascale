@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<CreateCollectionRequest, IResult>
+public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit) : Endpoint<CreateCollectionRequest, IResult>
 {
     public override void Configure()
     {
@@ -24,16 +25,22 @@ public sealed class CreateCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await CreateAsync(db.EngineKey, request, cancellationToken),
+            AuthorizedDatabase db => await CreateAsync(db, request, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> CreateAsync(string dbKey, CreateCollectionRequest request, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateAsync(AuthorizedDatabase db, CreateCollectionRequest request, CancellationToken cancellationToken)
     {
-        var res = await engine.CreateCollectionAsync(dbKey, request, cancellationToken);
+        var res = await engine.CreateCollectionAsync(db.EngineKey, request, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Results.Json(def, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            CollectionDefinition def => await audit.RecordedAsync(
+                HttpContext,
+                Results.Json(def, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+                db.Project.Id,
+                AuditActions.CollectionCreated,
+                AuditTargets.Collection,
+                $"{db.Database.Name}/{def.Name}"),
             CollectionAlreadyExists ex => RequestAuth.MapEngineError(ex),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

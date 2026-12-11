@@ -104,16 +104,29 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         CancellationToken cancellationToken) =>
         _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
 
-    public async ValueTask<BackupCreateOutcome> CreateBackupAsync(
+    public ValueTask<BackupCreateOutcome> CreateBackupAsync(
         string projectId,
         string databaseName,
         string? label,
+        CancellationToken cancellationToken) =>
+        CreateBackupInternalAsync(projectId, databaseName, label, allowReservedLabel: false, cancellationToken);
+
+    private async ValueTask<BackupCreateOutcome> CreateBackupInternalAsync(
+        string projectId,
+        string databaseName,
+        string? label,
+        bool allowReservedLabel,
         CancellationToken cancellationToken)
     {
         var trimmedLabel = string.IsNullOrWhiteSpace(label) ? null : label.Trim();
         if (trimmedLabel is { Length: > MaxLabelLength } || (trimmedLabel?.Any(char.IsControl) ?? false))
         {
             return new BackupInvalid($"Label must be at most {MaxLabelLength} printable characters.");
+        }
+
+        if (!allowReservedLabel && string.Equals(trimmedLabel, "scheduled", StringComparison.OrdinalIgnoreCase))
+        {
+            return new BackupInvalid("Label 'scheduled' is reserved for automatic scheduled backups.");
         }
 
         if (PlatformIdentity.IsSystemDatabase(projectId, databaseName))
@@ -352,6 +365,11 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                 if (fileInfo.Length != info.CompressedBytes)
                 {
                     return new BackupCorrupt($"Backup object is {fileInfo.Length} bytes; expected {info.CompressedBytes}.");
+                }
+
+                if (!await BackupDownload.VerifyLocalFileAsync(localPath, info.CompressedBytes, expectedSha, cancellationToken))
+                {
+                    return new BackupCorrupt($"Backup object '{info.ObjectKey}' failed checksum verification.");
                 }
 
                 return BackupDownload.ForLocalFile(localPath, info.CompressedBytes, expectedSha, fileName);

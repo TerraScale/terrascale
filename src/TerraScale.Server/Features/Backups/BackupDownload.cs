@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Microsoft.Net.Http.Headers;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Files;
+using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Backups;
@@ -58,28 +59,89 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
         ArgumentNullException.ThrowIfNull(httpContext);
         await using (this)
         {
-            var response = httpContext.Response;
-            response.StatusCode = StatusCodes.Status200OK;
-            response.ContentType = ContentType;
-            response.ContentLength = Length;
-            response.Headers[Sha256Header] = Sha256;
-            response.Headers.CacheControl = "no-store";
-            response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
-            var disposition = new ContentDispositionHeaderValue("attachment");
-            disposition.SetHttpFileName(FileName);
-            response.Headers.ContentDisposition = disposition.ToString();
             if (LocalFilePath is { } localPath)
             {
+                if (!await VerifyLocalFileAsync(localPath, Length, Sha256, httpContext.RequestAborted))
+                {
+                    Verified = false;
+                    await RequestAuth.ErrorResult(
+                        StatusCodes.Status500InternalServerError,
+                        "backup_corrupt",
+                        "Backup artifact failed integrity verification.").ExecuteAsync(httpContext);
+                    return;
+                }
+
+                ApplyResponseHeaders(httpContext.Response);
                 await LocalFileResponseWriter.WriteAsync(httpContext, localPath, 0, Length, httpContext.RequestAborted);
                 Verified = true;
                 return;
             }
 
-            Verified = await CopyVerifiedAsync(response.Body, httpContext.RequestAborted);
+            ApplyResponseHeaders(httpContext.Response);
+            Verified = await CopyVerifiedAsync(httpContext.Response.Body, httpContext.RequestAborted);
             if (Verified != true)
             {
                 httpContext.Abort();
             }
+        }
+    }
+
+    private void ApplyResponseHeaders(HttpResponse response)
+    {
+        response.StatusCode = StatusCodes.Status200OK;
+        response.ContentType = ContentType;
+        response.ContentLength = Length;
+        response.Headers[Sha256Header] = Sha256;
+        response.Headers.CacheControl = "no-store";
+        response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
+        var disposition = new ContentDispositionHeaderValue("attachment");
+        disposition.SetHttpFileName(FileName);
+        response.Headers.ContentDisposition = disposition.ToString();
+    }
+
+    internal static async Task<bool> VerifyLocalFileAsync(string localPath, long expectedLength, string expectedSha256, CancellationToken cancellationToken)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferBytes);
+        try
+        {
+            await using var stream = new FileStream(
+                localPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read | FileShare.Delete,
+                StorageStreams.BufferBytes,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            long total = 0;
+            while (true)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(0, CopyBufferBytes), cancellationToken);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                total += read;
+                if (total > expectedLength)
+                {
+                    return false;
+                }
+
+                hash.AppendData(buffer, 0, read);
+            }
+
+            Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+            hash.GetHashAndReset(digest);
+            return total == expectedLength
+                && string.Equals(Convert.ToHexStringLower(digest), expectedSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

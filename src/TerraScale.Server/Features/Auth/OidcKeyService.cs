@@ -6,7 +6,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
 
-public readonly record struct ValidatedOidcToken(string Subject, string ClientId, string Scope);
+public readonly record struct ValidatedOidcToken(string Subject, string ClientId, string Scope, string? Family = null);
 
 public readonly record struct InvalidOidcToken(string Reason);
 
@@ -179,7 +179,7 @@ public sealed class OidcKeyService(
         return denied switch
         {
             bool revoked when revoked => new InvalidOidcToken("Access token was revoked."),
-            bool => new ValidatedOidcToken(subject, clientId, scope),
+            bool => new ValidatedOidcToken(subject, clientId, scope, family),
             SystemStorageError failure => failure,
         };
     }

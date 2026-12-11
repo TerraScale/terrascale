@@ -11,7 +11,7 @@ public sealed class ListInferredAuditLogsEndpoint(RequestAuth auth, AuditStore s
         AuthenticateInHandler();
         Tags(AuditLogQueries.Tag);
         Summary("List audit log for the API key's project");
-        Description("Lists the audit log of the project the API key belongs to, newest first, with optional action filter and limit/cursor paging. Requires an API key with the read scope; user sessions must use /projects/{projectId}/audit.");
+        Description("Lists the audit log of the project the API key belongs to, newest first, with optional action filter and limit/cursor paging. Requires an API key with the admin scope; user sessions must use /projects/{projectId}/audit.");
         Produces<AuditLogListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

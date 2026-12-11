@@ -58,10 +58,9 @@ public sealed partial class SystemStore
         {
             return new SystemValidation("currentPassword is required.");
         }
-        if (request.NewPassword is not { Length: >= AccountRules.MinPasswordLength and <= MaxPasswordLength } newPassword)
+        if (AccountRules.ValidNewPassword(request.NewPassword) is not { } newPassword)
         {
-            return new SystemValidation(
-                $"newPassword must be between {AccountRules.MinPasswordLength} and {MaxPasswordLength} characters.");
+            return new SystemValidation(AccountRules.NewPasswordError);
         }
 
         var user = await LoadUserDocAsync(userId, cancellationToken);

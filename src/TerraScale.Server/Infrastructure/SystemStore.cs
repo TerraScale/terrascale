@@ -115,6 +115,10 @@ public sealed partial class SystemStore(
         {
             return new SystemValidation($"Password must be at most {MaxPasswordLength} characters.");
         }
+        if (AccountRules.IsWeakPassword(password))
+        {
+            return new SystemValidation("Password is too common or trivial; choose a stronger password.");
+        }
         var name = string.IsNullOrWhiteSpace(request.Name) ? AccountRules.DefaultDisplayName(email) : AccountRules.NormalizeDisplayName(request.Name);
         if (name is null)
         {

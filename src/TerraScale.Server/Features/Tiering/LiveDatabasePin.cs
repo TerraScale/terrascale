@@ -121,4 +121,20 @@ public sealed class LiveDatabasePin
             return _holdAll || _held.Contains(databaseKey) || _references.ContainsKey(databaseKey);
         }
     }
+
+    public IDisposable? PinLease(string projectId, string databaseKey) =>
+        TryPin(projectId, databaseKey) ? new Lease(this, projectId, databaseKey) : null;
+
+    private sealed class Lease(LiveDatabasePin owner, string projectId, string databaseKey) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                owner.Unpin(projectId, databaseKey);
+            }
+        }
+    }
 }

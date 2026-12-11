@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Tiering;
@@ -14,7 +15,7 @@ public readonly union EvictDatabaseResult(
     ApiServiceUnavailable,
     ApiInternalError);
 
-public sealed class EvictDatabaseEndpoint(DatabaseAccess access, TieredStorageService? tiering = null)
+public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audit, TieredStorageService? tiering = null)
     : EndpointWithoutRequest<EvictDatabaseResult>
 {
     public override void Configure()
@@ -48,7 +49,7 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, TieredStorageSe
         };
     }
 
-    private static async ValueTask<EvictDatabaseResult> EvictAsync(
+    private async ValueTask<EvictDatabaseResult> EvictAsync(
         TieredStorageService tiering,
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
@@ -61,7 +62,13 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, TieredStorageSe
         var evicted = await tiering.EvictDatabaseNowAsync(database.Project.Id, database.Database.Name, cancellationToken);
         return evicted switch
         {
-            EvictDatabaseResponse response => response,
+            EvictDatabaseResponse response => await audit.RecordedAsync<EvictDatabaseResult>(
+                HttpContext,
+                response,
+                database.Project.Id,
+                AuditActions.DatabaseEvicted,
+                AuditTargets.Database,
+                database.Database.Name),
             TierNotFound missing => new ApiConflict(missing.Message, "database_empty"),
             TierEvictConflict conflict => new ApiConflict(conflict.Message, "eviction_conflict"),
             TierInvalidDatabase invalid => new ApiBadRequest(invalid.Message, "invalid_database"),

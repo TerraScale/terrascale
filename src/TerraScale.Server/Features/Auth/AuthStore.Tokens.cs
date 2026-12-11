@@ -242,6 +242,11 @@ public sealed partial class AuthStore
         CancellationToken cancellationToken)
     {
         var familyId = GetOptionalString(doc, FamilyIdField) is { Length: > 0 } assigned ? assigned : crypto.GenerateUrlSafeToken(16);
+        if (ValidateAuthCode(doc, clientId, redirectUri, codeVerifier, familyId) is AuthCodeInvalid invalidBeforeRedeem)
+        {
+            return invalidBeforeRedeem;
+        }
+
         var userId = GetString(doc, "user_id");
         var redemption = new Redemption(RedemptionKind.AuthCode, codeHash, userId, familyId, null, ParseExpiry(doc));
         var committed = await engine.ExecuteTransactionAsync(
@@ -450,7 +455,7 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<RefreshTokenRevokeOutcome> RevokeFamilyByIdAsync(string familyId, string userId, CancellationToken cancellationToken)
+    public async ValueTask<RefreshTokenRevokeOutcome> RevokeFamilyByIdAsync(string familyId, string userId, CancellationToken cancellationToken)
     {
         if (await ledger.WriteAsync([ledger.DenyFamily(familyId, userId)], cancellationToken) is { } failure)
         {
