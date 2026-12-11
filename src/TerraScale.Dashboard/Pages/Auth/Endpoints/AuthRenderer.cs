@@ -38,6 +38,16 @@ internal static class AuthRenderer
             DashboardResponses.Parameters((nameof(MfaChallengePage.Model), model)),
             model.Error?.StatusCode ?? StatusCodes.Status200OK));
 
+    public static IResult LoginCode(LoginCodePageModel model) =>
+        NoStore(RazorResults.Page<LoginCodePage>(
+            DashboardResponses.Parameters((nameof(LoginCodePage.Model), model)),
+            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+
+    public static IResult MagicLink(MagicLinkPageModel model) =>
+        NoStore(RazorResults.Page<MagicLinkPage>(
+            DashboardResponses.Parameters((nameof(MagicLinkPage.Model), model)),
+            model.Error?.StatusCode ?? StatusCodes.Status200OK));
+
     public static RazorComponentResult<ConsentPage> Consent(ConsentPageModel model) =>
         RazorResults.Page<ConsentPage>(DashboardResponses.Parameters((nameof(ConsentPage.Model), model)));
 

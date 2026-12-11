@@ -74,3 +74,23 @@ public sealed record ForgotPasswordResponse(bool Accepted, string Message);
 public sealed record ResetPasswordRequest(string Token, string NewPassword);
 
 public sealed record PasswordResetResponse(bool Reset, int RevokedSessions);
+
+public sealed record LoginCodeRequest(string Email);
+
+public sealed record LoginCodeRequestedResponse(bool Accepted, string Message);
+
+public sealed record VerifyLoginCodeRequest(string Email, string Code);
+
+public sealed record MagicLinkRequest(string Email);
+
+public sealed record MagicLinkRequestedResponse(bool Accepted, string Message);
+
+public sealed record VerifyMagicLinkRequest(string Token);
+
+public sealed record EmailChangeRequest(string NewEmail, string? Password = null, string? Code = null);
+
+public sealed record EmailChangePendingResponse(bool Pending, string NewEmail, DateTimeOffset ExpiresAt);
+
+public sealed record ConfirmEmailChangeRequest(string Code);
+
+public sealed record EmailChangedResponse(string Email, int RevokedSessions);

@@ -67,4 +67,24 @@ public static class AccountMfaViewModel
             ApiFailure failure => new AccountApiFailed(failure, RefreshTab: false),
         };
     }
+
+    public static async ValueTask<AccountCommandOutcome> RegenerateRecoveryCodesAsync(
+        TerraScaleClient sdk,
+        DisableMfaInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        var code = input.Code.Trim();
+        if (code.Length != 6 || !code.All(char.IsAsciiDigit))
+        {
+            return new AccountValidationFailed("Enter the 6-digit code from your authenticator app.");
+        }
+
+        return await sdk.Auth.RegenerateMfaRecoveryCodesAsync(input.Password.Length == 0 ? null : input.Password, code, cancellationToken) switch
+        {
+            MfaRecoveryCodes rotated => new AccountMfaRecoveryOpened(new MfaRecoveryModalModel(rotated.RecoveryCodes)),
+            ApiFailure failure => new AccountApiFailed(failure, RefreshTab: false),
+        };
+    }
 }

@@ -28,6 +28,16 @@ public sealed partial class AuthClient
             static body => body,
             cancellationToken);
 
+    public Task<RegenerateMfaRecoveryCodesOutcome> RegenerateMfaRecoveryCodesAsync(string? password, string code, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<MfaDisableRequest, MfaRecoveryCodes, RegenerateMfaRecoveryCodesOutcome>(
+            HttpMethod.Post,
+            "auth/mfa/recovery-codes",
+            new MfaDisableRequest(password, code),
+            SdkWireJsonContext.Default.MfaDisableRequest,
+            SdkWireJsonContext.Default.MfaRecoveryCodes,
+            static body => body,
+            cancellationToken);
+
     public Task<CompleteMfaChallengeOutcome> CompleteMfaChallengeAsync(
         string challengeToken,
         string code,

@@ -4,6 +4,7 @@ public sealed class AuthMailContent(ServerConfig config, IMailRenderer renderer)
 {
     public const string VerifyEmailPath = "/verify-email";
     public const string ResetPasswordPath = "/reset-password";
+    public const string MagicLinkPath = "/login/magic";
     public const string BillingPath = "/app/billing";
 
     public ValueTask<OutgoingMail> VerificationAsync(string to, string name, string token, CancellationToken cancellationToken) =>
@@ -11,6 +12,18 @@ public sealed class AuthMailContent(ServerConfig config, IMailRenderer renderer)
 
     public ValueTask<OutgoingMail> PasswordResetAsync(string to, string name, string token, CancellationToken cancellationToken) =>
         renderer.RenderAsync(new PasswordResetMail(to, name, Link(ResetPasswordPath, token)), cancellationToken);
+
+    public ValueTask<OutgoingMail> SignInCodeAsync(string to, string name, string code, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(new SignInCodeMail(to, name, code), cancellationToken);
+
+    public ValueTask<OutgoingMail> MagicLinkAsync(string to, string name, string token, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(new MagicLinkMail(to, name, Link(MagicLinkPath, token)), cancellationToken);
+
+    public ValueTask<OutgoingMail> EmailChangeCodeAsync(string to, string name, string newEmail, string code, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(new EmailChangeCodeMail(to, name, newEmail, code), cancellationToken);
+
+    public ValueTask<OutgoingMail> EmailChangeNoticeAsync(string to, string name, string newEmail, CancellationToken cancellationToken) =>
+        renderer.RenderAsync(new EmailChangeNoticeMail(to, name, newEmail), cancellationToken);
 
     public ValueTask<OutgoingMail> ProjectInviteAsync(
         string to,

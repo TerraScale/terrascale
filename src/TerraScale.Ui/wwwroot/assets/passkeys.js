@@ -1,0 +1,201 @@
+(function () {
+  function b64uToBytes(value) {
+    var base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+    while (base64.length % 4 !== 0) {
+      base64 += '=';
+    }
+    var bin = atob(base64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function bytesToB64u(buffer) {
+    var bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function setStatus(el, text, isError) {
+    if (!el) return;
+    el.textContent = text;
+    el.hidden = !text;
+    el.dataset.tone = isError ? 'err' : 'info';
+  }
+
+  async function runLogin(btn) {
+    var statusEl = document.getElementById('passkey-login-status');
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      setStatus(statusEl, 'Passkeys are not supported by this browser.', true);
+      return;
+    }
+    var emailInput = document.querySelector('input[name="email"]');
+    var email = emailInput ? emailInput.value.trim() : '';
+    var next = btn.getAttribute('data-next') || '/app';
+    btn.disabled = true;
+    btn.classList.add('is-loading');
+    setStatus(statusEl, '', false);
+    try {
+      var optRes = await fetch('/login/passkey/options', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email || null })
+      });
+      var opt = await optRes.json();
+      if (!optRes.ok) {
+        setStatus(statusEl, (opt && opt.message) || 'Could not start passkey sign-in.', true);
+        return;
+      }
+      var publicKey = {
+        challenge: b64uToBytes(opt.challenge),
+        rpId: opt.rpId,
+        timeout: opt.timeoutMs || 300000,
+        userVerification: opt.userVerification || 'preferred'
+      };
+      if (opt.allowCredentials && opt.allowCredentials.length > 0) {
+        publicKey.allowCredentials = opt.allowCredentials.map(function (c) {
+          var item = { id: b64uToBytes(c.id), type: c.type || 'public-key' };
+          if (c.transports && c.transports.length > 0) {
+            item.transports = c.transports;
+          }
+          return item;
+        });
+      }
+      var cred = await navigator.credentials.get({ publicKey: publicKey });
+      if (!cred || !cred.response) {
+        setStatus(statusEl, 'Passkey sign-in was cancelled.', true);
+        return;
+      }
+      var verifyRes = await fetch('/login/passkey/verify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          next: next,
+          challengeId: opt.challengeId,
+          credentialId: bytesToB64u(cred.rawId),
+          clientDataJson: bytesToB64u(cred.response.clientDataJSON),
+          authenticatorData: bytesToB64u(cred.response.authenticatorData),
+          signature: bytesToB64u(cred.response.signature),
+          userHandle: cred.response.userHandle ? bytesToB64u(cred.response.userHandle) : null
+        })
+      });
+      var verify = await verifyRes.json();
+      if (!verifyRes.ok) {
+        setStatus(statusEl, (verify && verify.message) || 'Passkey sign-in failed.', true);
+        return;
+      }
+      window.location.assign(verify.redirect || next);
+    } catch (err) {
+      if (err && err.name === 'NotAllowedError') {
+        setStatus(statusEl, 'Passkey prompt was dismissed or timed out.', true);
+      } else {
+        setStatus(statusEl, 'Passkey sign-in could not be completed.', true);
+      }
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove('is-loading');
+    }
+  }
+
+  async function runRegister(form) {
+    var statusEl = document.getElementById('account-passkey-status');
+    var btn = form.querySelector('button[type="submit"]');
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      setStatus(statusEl, 'Passkeys are not supported by this browser.', true);
+      return;
+    }
+    var nameInput = form.querySelector('input[name="name"]');
+    var label = nameInput ? nameInput.value.trim() : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('is-loading');
+    }
+    setStatus(statusEl, '', false);
+    try {
+      var optRes = await fetch('/auth/passkeys/register/options', {
+        method: 'POST',
+        credentials: 'same-origin'
+      });
+      var opt = await optRes.json();
+      if (!optRes.ok) {
+        setStatus(statusEl, (opt && opt.message) || 'Could not start passkey registration.', true);
+        return;
+      }
+      var publicKey = {
+        challenge: b64uToBytes(opt.challenge),
+        rp: { id: opt.rp.id, name: opt.rp.name },
+        user: {
+          id: b64uToBytes(opt.user.id),
+          name: opt.user.name,
+          displayName: opt.user.displayName
+        },
+        pubKeyCredParams: opt.pubKeyCredParams,
+        timeout: opt.timeoutMs || 300000,
+        attestation: opt.attestation || 'none',
+        authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' }
+      };
+      if (opt.excludeCredentials && opt.excludeCredentials.length > 0) {
+        publicKey.excludeCredentials = opt.excludeCredentials.map(function (c) {
+          return { id: b64uToBytes(c.id), type: c.type || 'public-key' };
+        });
+      }
+      var cred = await navigator.credentials.create({ publicKey: publicKey });
+      if (!cred || !cred.response) {
+        setStatus(statusEl, 'Passkey registration was cancelled.', true);
+        return;
+      }
+      var transports = typeof cred.response.getTransports === 'function' ? cred.response.getTransports() : null;
+      var verifyRes = await fetch('/auth/passkeys/register/verify', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeId: opt.challengeId,
+          name: label || 'Passkey',
+          credentialId: bytesToB64u(cred.rawId),
+          clientDataJson: bytesToB64u(cred.response.clientDataJSON),
+          attestationObject: bytesToB64u(cred.response.attestationObject),
+          transports: transports
+        })
+      });
+      var verify = await verifyRes.json();
+      if (!verifyRes.ok) {
+        setStatus(statusEl, (verify && verify.message) || 'Could not save passkey.', true);
+        return;
+      }
+      window.location.reload();
+    } catch (err) {
+      if (err && err.name === 'NotAllowedError') {
+        setStatus(statusEl, 'Passkey prompt was dismissed or timed out.', true);
+      } else {
+        setStatus(statusEl, 'Passkey registration could not be completed.', true);
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-loading');
+      }
+    }
+  }
+
+  document.addEventListener('click', function (evt) {
+    var btn = evt.target && evt.target.closest ? evt.target.closest('[data-passkey-login]') : null;
+    if (!btn) return;
+    evt.preventDefault();
+    runLogin(btn);
+  });
+
+  document.addEventListener('submit', function (evt) {
+    var form = evt.target && evt.target.matches && evt.target.matches('[data-passkey-register]') ? evt.target : null;
+    if (!form) return;
+    evt.preventDefault();
+    runRegister(form);
+  });
+})();

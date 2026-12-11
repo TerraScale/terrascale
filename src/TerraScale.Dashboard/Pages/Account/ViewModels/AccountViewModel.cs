@@ -14,13 +14,19 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(scope);
         var listedTask = scope.Client.Auth.ListSessionsAsync(cancellationToken);
         var mfaTask = scope.Client.Auth.GetMfaStatusAsync(cancellationToken);
+        var passkeysTask = scope.Client.Auth.ListPasskeysAsync(cancellationToken);
         var socialTask = scope.Client.Auth.ListSocialIdentitiesAsync(cancellationToken);
         var stepUpTask = scope.Client.Auth.GetStepUpRequirementsAsync(cancellationToken);
-        await Task.WhenAll(listedTask, mfaTask, socialTask, stepUpTask);
+        await Task.WhenAll(listedTask, mfaTask, passkeysTask, socialTask, stepUpTask);
         var (sessions, error) = UnwrapSessions(await listedTask, actionError);
         var mfa = await mfaTask switch
         {
             MfaStatus status => status,
+            ApiFailure => null,
+        };
+        var passkeys = await passkeysTask switch
+        {
+            IReadOnlyList<PasskeyInfo> items => items,
             ApiFailure => null,
         };
         var social = await socialTask switch
@@ -28,15 +34,18 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             SocialIdentityList identities => identities,
             ApiFailure => null,
         };
+        var stepUp = await stepUpTask;
         return new AccountTabModel(
             scope.User,
             scope.ProjectId,
             sessions,
             new EmailVerificationBannerModel(scope.User, scope.ProjectId),
             new MfaPanelModel(scope.User.Id, scope.ProjectId, mfa),
+            new PasskeysPanelModel(scope.User.Id, scope.ProjectId, passkeys),
             new ConnectedAccountsPanelModel(scope.User.Id, scope.ProjectId, social),
-            AccountStepUpViewModel.Model(AccountRoutes.DeleteSection, await stepUpTask, social, scope.ProjectId, stepUpRefused),
-            AccountStepUpViewModel.Model(AccountRoutes.ExportSection, await stepUpTask, social, scope.ProjectId, stepUpRefused),
+            AccountStepUpViewModel.Model(AccountRoutes.EmailChangeSection, stepUp, social, scope.ProjectId, stepUpRefused),
+            AccountStepUpViewModel.Model(AccountRoutes.DeleteSection, stepUp, social, scope.ProjectId, stepUpRefused),
+            AccountStepUpViewModel.Model(AccountRoutes.ExportSection, stepUp, social, scope.ProjectId, stepUpRefused),
             error,
             timeProvider.GetUtcNow());
     }
@@ -156,6 +165,66 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         return await sdk.Auth.LogoutAllAsync(cancellationToken) switch
         {
             SessionsRevokedResponse => new AccountRedirected(DashboardUrls.Login, SignOut: true),
+            ApiFailure failure => new AccountApiFailed(failure),
+        };
+    }
+
+    public static async ValueTask<AccountCommandOutcome> ConfirmEmailChangeAsync(
+        TerraScaleClient sdk,
+        string? projectId,
+        string rawCode,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(rawCode);
+        var code = rawCode.Trim();
+        if (code.Length == 0)
+        {
+            return new AccountValidationFailed("Enter the 6-digit code sent to your new email address.");
+        }
+
+        return await sdk.Auth.ConfirmEmailChangeAsync(code, cancellationToken) switch
+        {
+            EmailChangedResponse => new AccountRedirected(AccountRoutes.PageUrl(projectId)),
+            ApiFailure failure => new AccountApiFailed(failure, RefreshTab: false),
+        };
+    }
+
+    public static async ValueTask<AccountCommandOutcome> RenamePasskeyAsync(
+        TerraScaleClient sdk,
+        RenamePasskeyInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        var name = input.Name.Trim();
+        if (input.PasskeyId.Length == 0 || name.Length is 0 or > 80)
+        {
+            return new AccountValidationFailed("Passkey names use 1 to 80 characters.");
+        }
+
+        return await sdk.Auth.RenamePasskeyAsync(input.PasskeyId, name, cancellationToken) switch
+        {
+            PasskeyInfo => new AccountMutated("Passkey renamed", $"Updated passkey label to {name}."),
+            ApiFailure failure => new AccountApiFailed(failure),
+        };
+    }
+
+    public static async ValueTask<AccountCommandOutcome> DeletePasskeyAsync(
+        TerraScaleClient sdk,
+        string passkeyId,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(passkeyId);
+        if (passkeyId.Length == 0)
+        {
+            return new AccountValidationFailed("Choose a passkey to remove.");
+        }
+
+        return await sdk.Auth.DeletePasskeyAsync(passkeyId, cancellationToken) switch
+        {
+            PasskeyDeletedResponse => new AccountMutated("Passkey removed", "That passkey can no longer sign in to your account."),
             ApiFailure failure => new AccountApiFailed(failure),
         };
     }

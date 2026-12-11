@@ -2786,6 +2786,26 @@ body.auth-page {
   content: "";
 }
 
+.auth-alt-actions {
+  display: grid;
+  gap: 8px;
+}
+
+.auth-alt-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.auth-passkey-status {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--err);
+  text-align: center;
+}
+
 .auth-legal {
   color: var(--auth-ink-3);
   font-size: 12.5px;

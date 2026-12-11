@@ -37,6 +37,17 @@ internal static class AccountRenderer
             cancellationToken);
     }
 
+    public static ValueTask PatchMfaRecoveryAsync(DatastarWriter writer, MfaRecoveryModalModel model, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(model);
+        return writer.PatchComponentAsync<MfaRecoveryModal>(
+            DashboardResponses.Parameters((nameof(MfaRecoveryModal.Model), model)),
+            DashboardTabs.ModalSelector,
+            DatastarPatchMode.Inner,
+            cancellationToken);
+    }
+
     public static async ValueTask CloseMfaSetupAsync(DatastarWriter writer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);

@@ -1,4 +1,5 @@
-<AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale" Subtitle="Use your email and password or a linked provider.">
+@inject DashboardAssets StaticAssets
+<AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale" Subtitle="Use your email and password, a sign-in code, a passkey, or a linked provider.">
     <SocialButtons Options="@Model.Options" Next="@Model.Next" />
     <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Model.Error" />
@@ -26,7 +27,24 @@
         </div>
         <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Signing in…' : 'Sign in'">Sign in</button>
     </form>
+    <div class="auth-divider">or sign in without a password</div>
+    <div class="auth-alt-actions">
+        <a id="login-with-code" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)">
+            @UiIcons.Svg("Mail", 16)
+            <span>Email a sign-in code</span>
+        </a>
+        <a id="login-with-magic" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)">
+            @UiIcons.Svg("Link", 16)
+            <span>Email a sign-in link</span>
+        </a>
+        <button type="button" id="login-with-passkey" class="btn btn-secondary btn-block" data-passkey-login data-next="@Model.Next">
+            @UiIcons.Svg("KeyRound", 16)
+            <span>Sign in with a passkey</span>
+        </button>
+        <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
+    </div>
     <p class="auth-footer">Need an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create one</a></p>
+    <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
 </AuthLayout>
 
 @code {

@@ -86,6 +86,95 @@ public static class AuthViewModel
         };
     }
 
+    public static async ValueTask<PasswordlessRequestOutcome> RequestLoginCodeAsync(
+        TerraScaleClient client,
+        string email,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(email);
+        if (email.Length == 0)
+        {
+            return new AuthFailed(Missing("Enter the email address of your account."));
+        }
+
+        return await client.Auth.RequestLoginCodeAsync(email, cancellationToken) switch
+        {
+            LoginCodeRequestedResponse accepted => new PasswordlessRequestSent(accepted.Message),
+            ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
+        };
+    }
+
+    public static async ValueTask<LoginSubmitOutcome> VerifyLoginCodeAsync(
+        TerraScaleClient client,
+        string email,
+        string code,
+        string next,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(email);
+        ArgumentNullException.ThrowIfNull(code);
+        ArgumentNullException.ThrowIfNull(next);
+        if (email.Length == 0)
+        {
+            return new AuthFailed(Missing("Enter your email address."));
+        }
+
+        if (code.Length == 0)
+        {
+            return new AuthFailed(Missing("Enter the 6-digit code from your email."));
+        }
+
+        return await client.Auth.VerifyLoginCodeAsync(email, code, cancellationToken) switch
+        {
+            AuthResponse signedIn => new AuthSignedIn(signedIn.Token, next),
+            MfaChallengeRequired challenge => new AuthMfaRequired(challenge.ChallengeToken, next),
+            ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
+        };
+    }
+
+    public static async ValueTask<PasswordlessRequestOutcome> RequestMagicLinkAsync(
+        TerraScaleClient client,
+        string email,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(email);
+        if (email.Length == 0)
+        {
+            return new AuthFailed(Missing("Enter the email address of your account."));
+        }
+
+        return await client.Auth.RequestMagicLinkAsync(email, cancellationToken) switch
+        {
+            MagicLinkRequestedResponse accepted => new PasswordlessRequestSent(accepted.Message),
+            ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
+        };
+    }
+
+    public static async ValueTask<LoginSubmitOutcome> VerifyMagicLinkAsync(
+        TerraScaleClient client,
+        string token,
+        string next,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(token);
+        ArgumentNullException.ThrowIfNull(next);
+        if (token.Length == 0)
+        {
+            return new AuthFailed(Missing("Open the sign-in link from your email, or request a new one."));
+        }
+
+        return await client.Auth.VerifyMagicLinkAsync(token, cancellationToken) switch
+        {
+            AuthResponse signedIn => new AuthSignedIn(signedIn.Token, next),
+            MfaChallengeRequired challenge => new AuthMfaRequired(challenge.ChallengeToken, next),
+            ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
+        };
+    }
+
     public static async ValueTask<ResetPasswordFlowOutcome> ResetPasswordAsync(
         TerraScaleClient client,
         string token,

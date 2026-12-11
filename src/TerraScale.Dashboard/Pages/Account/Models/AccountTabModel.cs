@@ -19,11 +19,32 @@ public sealed record MfaPanelModel(string UserId, string? ProjectId, MfaStatus? 
 
     public string DisableUrl => AccountRoutes.ActionUrl(AccountRoutes.MfaDisableAction, ProjectId);
 
+    public string RegenerateUrl => AccountRoutes.ActionUrl(AccountRoutes.MfaRegenerateAction, ProjectId);
+
     public string SetupBusy => AccountRoutes.Busy(UserId, "mfa-setup");
 
     public string DisableBusy => AccountRoutes.Busy(UserId, "mfa-disable");
 
+    public string RegenerateBusy => AccountRoutes.Busy(UserId, "mfa-regenerate");
+
     public static string RecoveryText(int remaining) => remaining == 1 ? "1 recovery code left" : $"{remaining} recovery codes left";
+}
+
+public sealed record MfaRecoveryModalModel(IReadOnlyList<string> RecoveryCodes)
+{
+    public string CopyExpression =>
+        DashboardResponses.CopyString(DashboardJson.JsString(string.Join('\n', RecoveryCodes)), "Copy codes");
+}
+
+public sealed record PasskeysPanelModel(string UserId, string? ProjectId, IReadOnlyList<PasskeyInfo>? Passkeys)
+{
+    public string RenameUrl => AccountRoutes.ActionUrl(AccountRoutes.PasskeyRenameAction, ProjectId);
+
+    public string DeleteUrl => AccountRoutes.ActionUrl(AccountRoutes.PasskeyDeleteAction, ProjectId);
+
+    public string RenameBusy(string id) => AccountRoutes.Busy(UserId, "passkey-rename", id);
+
+    public string DeleteBusy(string id) => AccountRoutes.Busy(UserId, "passkey-delete", id);
 }
 
 public sealed record MfaSetupModalModel(MfaSetup Setup, string ConfirmUrl, string Busy)
@@ -98,13 +119,21 @@ public sealed record AccountTabModel(
     IReadOnlyList<AccountSession> Sessions,
     EmailVerificationBannerModel Verification,
     MfaPanelModel Mfa,
+    PasskeysPanelModel Passkeys,
     ConnectedAccountsPanelModel Social,
+    AccountStepUpModel EmailChangeStepUp,
     AccountStepUpModel DeleteStepUp,
     AccountStepUpModel ExportStepUp,
     DashboardError? Error,
     DateTimeOffset RenderedAt)
 {
     public string ExportUrl => AccountRoutes.ActionUrl(AccountRoutes.ExportAction, ProjectId);
+
+    public string EmailChangeUrl => AccountRoutes.ActionUrl(AccountRoutes.EmailChangeAction, ProjectId);
+
+    public string EmailChangeConfirmUrl => AccountRoutes.ActionUrl(AccountRoutes.EmailChangeConfirmAction, ProjectId);
+
+    public bool EmailChangeBlocked => EmailChangeStepUp.SignInRequired;
 
     public bool DeleteBlocked => DeleteStepUp.SignInRequired;
 

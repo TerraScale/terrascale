@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Auth.Mfa;
+using TerraScale.Server.Features.Auth.Passkeys;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
@@ -9,6 +10,7 @@ namespace TerraScale.Server.Features.Auth;
 public sealed partial class AuthCleanupWorker(
     AuthStore authStore,
     MfaStore mfaStore,
+    PasskeyStore passkeyStore,
     AuthFailures authFailures,
     BillingStore billingStore,
     ProjectTeamStore teamStore,
@@ -64,6 +66,8 @@ public sealed partial class AuthCleanupWorker(
                     LogPruneFailed(logger, failure.Message);
                     break;
             }
+
+            _ = await passkeyStore.PruneExpiredChallengesAsync(cancellationToken);
 
             var failures = await authFailures.PruneExpiredAsync(cancellationToken);
             switch (failures)

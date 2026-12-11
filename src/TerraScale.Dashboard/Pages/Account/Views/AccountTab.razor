@@ -43,12 +43,36 @@
         </section>
     </div>
 
+    <section class="card stack" id="account-email-change">
+        <SectionHeader Title="Change sign-in email" Kicker="Account" Subtitle="Changing your email sends a 6-digit confirmation code to the new address and a security alert to your current email. Confirming signs out all other sessions." />
+        <div class="grid-2">
+            <form action="@Model.EmailChangeUrl" method="post" class="stack-sm" id="@AccountRoutes.EmailChangeFormId" data-indicator="@Model.Busy("email-change")" data-on:submit__prevent="@ConsoleActions.Submit(Model.EmailChangeUrl)">
+                <label class="field">
+                    <span class="field-label">New email address</span>
+                    <input class="input" type="email" name="newEmail" autocomplete="email" placeholder="new@company.com" required />
+                </label>
+                <StepUpFields Model="@Model.EmailChangeStepUp" />
+                <div><SubmitButton Busy="@Model.Busy("email-change")" Class="btn btn-primary btn-sm" Disabled="@Model.EmailChangeBlocked">Send confirmation code</SubmitButton></div>
+            </form>
+            <form action="@Model.EmailChangeConfirmUrl" method="post" class="stack-sm" id="@AccountRoutes.EmailChangeConfirmFormId" data-indicator="@Model.Busy("email-confirm")" data-on:submit__prevent="@ConsoleActions.Submit(Model.EmailChangeConfirmUrl)">
+                <label class="field">
+                    <span class="field-label">6-digit confirmation code</span>
+                    <input class="input mono" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" required />
+                    <span class="field-hint">Enter the code emailed to your new address (valid 10 minutes).</span>
+                </label>
+                <div><SubmitButton Busy="@Model.Busy("email-confirm")" Class="btn btn-secondary btn-sm">Confirm new email</SubmitButton></div>
+            </form>
+        </div>
+    </section>
+
     <MfaPanel Model="@Model.Mfa" />
+
+    <PasskeysPanel Model="@Model.Passkeys" />
 
     <ConnectedAccountsPanel Model="@Model.Social" />
 
     <section class="card stack" id="account-sessions">
-        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password or a social provider, newest first. Sessions are told apart by when they signed in.">
+        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in with your password, passkey, email code or social provider, newest first. Sessions are told apart by when they signed in.">
             <Actions>
                 <form action="@Model.RevokeOtherSessionsUrl" method="post" data-indicator="@Model.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in.", "Sign out other sessions?", "Sign out others", danger: false)">
                     <SubmitButton Busy="@Model.Busy("revoke-others")" Class="btn btn-secondary btn-sm" Disabled="@(Model.OtherSessions == 0)">Sign out other sessions</SubmitButton>

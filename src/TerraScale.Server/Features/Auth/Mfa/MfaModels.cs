@@ -14,6 +14,8 @@ public sealed record MfaDisableRequest(string? Password, string? Code);
 
 public sealed record MfaDisabledResponse(bool Enabled);
 
+public sealed record MfaRecoveryCodesResponse(IReadOnlyList<string> RecoveryCodes);
+
 public sealed record MfaChallengeRequest(string? ChallengeToken, string? Code);
 
 public sealed record MfaRequiredResponse(bool MfaRequired, string ChallengeToken);
@@ -53,6 +55,8 @@ public readonly union MfaConfirmOutcome(MfaConfirmResponse, MfaCodeRejected, Mfa
 public readonly union MfaVerifyOutcome(MfaVerified, MfaCodeRejected, MfaNotEnabled, MfaLocked, MfaBusy, SystemStorageError);
 
 public readonly union MfaDisableOutcome(MfaDisabledResponse, SystemStorageError);
+
+public readonly union MfaRegenerateOutcome(MfaRecoveryCodesResponse, MfaNotEnabled, MfaConflict, SystemStorageError);
 
 public readonly union MfaChallengeCreateOutcome(IssuedMfaChallenge, SystemStorageError);
 

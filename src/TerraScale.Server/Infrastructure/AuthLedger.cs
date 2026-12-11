@@ -20,6 +20,10 @@ public enum RedemptionKind
     MfaFactor,
     SocialState,
     Consent,
+    EmailLoginCode,
+    MagicLink,
+    EmailChange,
+    PasskeyChallenge,
 }
 
 public readonly record struct Redemption(
@@ -88,7 +92,7 @@ public sealed partial class AuthLedger(
 
     public static readonly DateTimeOffset NeverExpires = new(9999, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
-    private static readonly string[] KindCodes = ["c", "t", "p", "v", "i", "m", "o", "s", "n"];
+    private static readonly string[] KindCodes = ["c", "t", "p", "v", "i", "m", "o", "s", "n", "l", "k", "e", "w"];
 
     int IServerInitializer.Order => 5;
 

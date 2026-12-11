@@ -33,6 +33,9 @@ public sealed partial class AuthStore
             (RefreshTokensCol, expired),
             (EmailVerificationTokensCol, expiredOrUsed),
             (PasswordResetTokensCol, expiredOrUsed),
+            (LoginCodesCol, expiredOrUsed),
+            (MagicLinkTokensCol, expiredOrUsed),
+            (EmailChangeTokensCol, expiredOrUsed),
             (AuthLedger.Collection, expired),
         ];
         var counts = new int[targets.Length];
@@ -49,6 +52,6 @@ public sealed partial class AuthStore
             }
         }
 
-        return new AuthCleanupReport(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5] + counts[6], counts[7]);
+        return new AuthCleanupReport(counts[0], counts[1], counts[2], counts[3], counts[4], counts[5] + counts[6] + counts[7] + counts[8] + counts[9], counts[10]);
     }
 }

@@ -51,6 +51,72 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         };
     }
 
+    public async ValueTask<AuthEmailOutcome> SendLoginCodeAsync(UserInfo user, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (!IsEnabled)
+        {
+            return Disabled;
+        }
+
+        var issued = await authStore.IssueLoginCodeAsync(user, cancellationToken);
+        return issued switch
+        {
+            IssuedLoginCode code => await EnqueueAsync(
+                await content.SignInCodeAsync(user.Email, user.Name, code.Code, cancellationToken),
+                code.ExpiresAt,
+                cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<AuthEmailOutcome> SendMagicLinkAsync(UserInfo user, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (!IsEnabled)
+        {
+            return Disabled;
+        }
+
+        var issued = await authStore.IssueMagicLinkTokenAsync(user, cancellationToken);
+        return issued switch
+        {
+            IssuedMailToken token => await EnqueueAsync(
+                await content.MagicLinkAsync(user.Email, user.Name, token.Token, cancellationToken),
+                token.ExpiresAt,
+                cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<AuthEmailOutcome> SendEmailChangeAsync(
+        UserInfo user,
+        string newEmail,
+        string code,
+        DateTimeOffset expiresAt,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (!IsEnabled)
+        {
+            return Disabled;
+        }
+
+        var codeResult = await EnqueueAsync(
+            await content.EmailChangeCodeAsync(newEmail, user.Name, newEmail, code, cancellationToken),
+            expiresAt,
+            cancellationToken);
+        if (codeResult is not AuthEmailQueued)
+        {
+            return codeResult;
+        }
+
+        _ = await outbox.EnqueueAsync(
+            await content.EmailChangeNoticeAsync(user.Email, user.Name, newEmail, cancellationToken),
+            cancellationToken);
+        return codeResult;
+    }
+
     private static AuthEmailUnavailable Disabled => new("Email delivery is not configured on this node.");
 
     private async ValueTask<AuthEmailOutcome> EnqueueAsync(

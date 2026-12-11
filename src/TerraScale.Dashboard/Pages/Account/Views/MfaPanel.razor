@@ -18,6 +18,19 @@
     else if (status.Enabled)
     {
         <span class="muted" id="account-mfa-summary">Enabled @(status.EnabledAt is { } since ? $"since {DashboardFormat.Date(since)}" : string.Empty) · @MfaPanelModel.RecoveryText(status.RecoveryCodesRemaining)</span>
+        <form action="@Model.RegenerateUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaRegenerateFormId" data-indicator="@Model.RegenerateBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RegenerateUrl, "Your existing recovery codes will stop working and 8 new single-use codes will be generated.", "Regenerate recovery codes?", "Generate new codes", danger: false)">
+            <div class="grid-2">
+                <label class="field">
+                    <span class="field-label">Current password</span>
+                    <input class="input" type="password" name="password" autocomplete="current-password" placeholder="Leave blank for passwordless accounts" />
+                </label>
+                <label class="field">
+                    <span class="field-label">6-digit authenticator code</span>
+                    <input class="input mono" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required />
+                </label>
+            </div>
+            <div><SubmitButton Busy="@Model.RegenerateBusy" Class="btn btn-secondary btn-sm">Regenerate recovery codes</SubmitButton></div>
+        </form>
         <form action="@Model.DisableUrl" method="post" class="stack-sm" id="@AccountRoutes.MfaDisableFormId" data-indicator="@Model.DisableBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DisableUrl, "Sign-in will only require your password or social provider. Recovery codes stop working.", "Disable two-factor authentication?", "Disable")">
             <div class="grid-2">
                 <label class="field">

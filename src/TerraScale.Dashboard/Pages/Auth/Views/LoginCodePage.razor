@@ -1,0 +1,46 @@
+<AuthLayout PageTitle="Sign in with email code · TerraScale" Heading="@(Model.ShowCodeForm ? "Check your email" : "Email a sign-in code")" Subtitle="@(Model.ShowCodeForm ? "Enter the 6-digit code we sent to your inbox." : "We will email a 6-digit single-use sign-in code.")">
+    @if (Model.ShowCodeForm)
+    {
+        @if (Model.Sent is { Length: > 0 } sent && Model.Error is null)
+        {
+            <ErrorBanner Id="login-code-sent" Tone="@DashboardTones.Ok" Title="Code sent" Message="@sent" />
+        }
+        <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <ErrorBanner Error="@Model.Error" />
+            <input type="hidden" name="step" value="verify" />
+            <input type="hidden" name="next" value="@Model.Next" />
+            <input type="hidden" name="email" value="@Model.Email" />
+            <label class="field">
+                <span class="field-label">6-digit code</span>
+                <input class="input code-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s\-]{6,10}" maxlength="10" placeholder="000 000" required autofocus />
+                <span class="field-hint">Sent to @Model.Email · expires in 30 minutes</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Continue'">Continue</button>
+        </form>
+        <form method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)" class="stack-sm">
+            <input type="hidden" name="step" value="request" />
+            <input type="hidden" name="next" value="@Model.Next" />
+            <input type="hidden" name="email" value="@Model.Email" />
+            <button type="submit" class="btn btn-secondary btn-block">Resend code</button>
+        </form>
+    }
+    else
+    {
+        <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <ErrorBanner Error="@Model.Error" />
+            <input type="hidden" name="step" value="request" />
+            <input type="hidden" name="next" value="@Model.Next" />
+            <label class="field">
+                <span class="field-label">Email</span>
+                <input class="input" type="email" name="email" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus />
+            </label>
+            <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Sending code…' : 'Send sign-in code'">Send sign-in code</button>
+        </form>
+    }
+    <p class="auth-footer"><a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Back to sign in</a> · <a href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)">Use a magic link instead</a></p>
+</AuthLayout>
+
+@code {
+    [Parameter, EditorRequired]
+    public LoginCodePageModel Model { get; set; } = default!;
+}

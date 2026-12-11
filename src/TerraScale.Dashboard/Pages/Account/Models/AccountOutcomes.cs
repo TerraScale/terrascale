@@ -10,11 +10,17 @@ public sealed record StepUpInput(string Password, string Code);
 
 public sealed record DisableMfaInput(string Password, string Code);
 
+public sealed record RequestEmailChangeInput(string NewEmail, StepUpInput StepUp);
+
+public sealed record RenamePasskeyInput(string PasskeyId, string Name);
+
 public readonly record struct AccountMutated(string Title, string Message, string? ResetFormId = null, bool CloseMfaSetup = false);
 
 public readonly record struct AccountRedirected(string Destination, bool SignOut = false);
 
 public readonly record struct AccountMfaSetupOpened(MfaSetupModalModel Modal);
+
+public readonly record struct AccountMfaRecoveryOpened(MfaRecoveryModalModel Modal);
 
 public readonly record struct AccountValidationFailed(string Message);
 
@@ -30,6 +36,7 @@ public readonly union AccountCommandOutcome(
     AccountMutated,
     AccountRedirected,
     AccountMfaSetupOpened,
+    AccountMfaRecoveryOpened,
     AccountValidationFailed,
     AccountApiFailed,
     AccountRevokePartlyFailed,

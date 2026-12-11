@@ -1,0 +1,40 @@
+using TerraScale.Endpoints;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Auth.Passkeys;
+
+public sealed class PasskeyRegisterVerifyEndpoint(RequestAuth auth, PasskeyStore passkeys)
+    : Endpoint<PasskeyRegisterVerifyRequest, IResult>
+{
+    public override void Configure()
+    {
+        Post("/auth/passkeys/register/verify");
+        AuthenticateInHandler();
+        Tags("Auth");
+        Summary("Complete passkey registration");
+        Description("Verifies a WebAuthn attestation payload (ES256 or RS256) and saves the passkey on the signed-in account. Requires a user session. Rate limited.");
+        Produces<PasskeyInfo>(StatusCodes.Status201Created);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status429TooManyRequests);
+    }
+
+    public override ValueTask<IResult> HandleAsync(PasskeyRegisterVerifyRequest request, CancellationToken cancellationToken)
+    {
+        AuthHttp.NoStore(HttpContext);
+        return AccountAccess.WithUserAsync(auth, HttpContext, user => RegisterAsync(user, request, cancellationToken), cancellationToken);
+    }
+
+    private async ValueTask<IResult> RegisterAsync(AuthenticatedUser user, PasskeyRegisterVerifyRequest request, CancellationToken cancellationToken)
+    {
+        var outcome = await passkeys.CompleteRegisterAsync(user.UserId, request, cancellationToken);
+        return outcome switch
+        {
+            PasskeyInfo info => Results.Json(info, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            PasskeyInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_passkey", invalid.Reason),
+            SystemConflict conflict => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
+            SystemStorageError s => AccountAccess.StorageFailure(s),
+        };
+    }
+}

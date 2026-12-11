@@ -5,6 +5,10 @@ public static class DashboardUrls
     public const string AppHome = "/app";
     public const string Login = "/login";
     public const string LoginMfa = "/login/mfa";
+    public const string LoginCode = "/login/code";
+    public const string LoginMagic = "/login/magic";
+    public const string LoginPasskeyOptions = "/login/passkey/options";
+    public const string LoginPasskeyVerify = "/login/passkey/verify";
     public const string Register = "/register";
     public const string Logout = "/logout";
     public const string ForgotPassword = "/forgot-password";

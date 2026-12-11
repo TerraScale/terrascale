@@ -65,6 +65,14 @@ public sealed record VerifyEmailMail(string To, string RecipientName, string Ver
 
 public sealed record PasswordResetMail(string To, string RecipientName, string ResetUrl);
 
+public sealed record SignInCodeMail(string To, string RecipientName, string Code);
+
+public sealed record MagicLinkMail(string To, string RecipientName, string SignInUrl);
+
+public sealed record EmailChangeCodeMail(string To, string RecipientName, string NewEmail, string Code);
+
+public sealed record EmailChangeNoticeMail(string To, string RecipientName, string NewEmail);
+
 public sealed record ProjectInviteMail(
     string To,
     string ProjectName,
@@ -101,6 +109,10 @@ public sealed record BillingNoticeSliceModel(
 public readonly union TransactionalMail(
     VerifyEmailMail,
     PasswordResetMail,
+    SignInCodeMail,
+    MagicLinkMail,
+    EmailChangeCodeMail,
+    EmailChangeNoticeMail,
     ProjectInviteMail,
     PlanActivatedMail,
     PaymentFailedMail,

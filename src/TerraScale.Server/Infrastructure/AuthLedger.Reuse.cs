@@ -132,7 +132,7 @@ public sealed partial class AuthLedger
             {
                 denials.Add(DenyFamily(result, userId));
             }
-            else if (kind is RedemptionKind.MfaChallenge or RedemptionKind.MfaFactor or RedemptionKind.SocialState && result.Length > 0)
+            else if (kind is RedemptionKind.MfaChallenge or RedemptionKind.MfaFactor or RedemptionKind.SocialState or RedemptionKind.EmailLoginCode or RedemptionKind.MagicLink or RedemptionKind.PasskeyChallenge && result.Length > 0)
             {
                 denials.Add(DenySession(result, userId, Now().Add(SystemStore.SessionLifetime)));
             }

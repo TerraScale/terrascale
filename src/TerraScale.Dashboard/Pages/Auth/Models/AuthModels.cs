@@ -35,6 +35,20 @@ public sealed record MfaChallengePageModel(
     string Next,
     DashboardError? Error = null);
 
+public sealed record LoginCodePageModel(
+    string Next,
+    string? Email = null,
+    string? Sent = null,
+    bool ShowCodeForm = false,
+    DashboardError? Error = null);
+
+public sealed record MagicLinkPageModel(
+    string Next,
+    string? Email = null,
+    string? Token = null,
+    string? Sent = null,
+    DashboardError? Error = null);
+
 public sealed record ConsentPageModel(DashboardUser User, OAuthConsentView View)
 {
     private static readonly Dictionary<string, string> ScopeDescriptions = new(StringComparer.Ordinal)
@@ -72,6 +86,10 @@ public readonly union MfaSubmitOutcome(AuthSignedIn, MfaChallengeExpired, AuthFa
 public readonly record struct ForgotPasswordSent(string Message);
 
 public readonly union ForgotPasswordFlowOutcome(ForgotPasswordSent, AuthFailed);
+
+public readonly record struct PasswordlessRequestSent(string Message);
+
+public readonly union PasswordlessRequestOutcome(PasswordlessRequestSent, AuthFailed);
 
 public readonly record struct PasswordResetDone;
 

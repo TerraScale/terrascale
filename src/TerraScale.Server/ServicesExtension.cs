@@ -183,6 +183,7 @@ public static class ServicesExtension
             services.AddSingleton<RequestAuth>();
             services.AddServerInitializer<AuthStore>();
             services.AddServerInitializer<MfaStore>();
+            services.AddServerInitializer<TerraScale.Server.Features.Auth.Passkeys.PasskeyStore>();
             services.AddSingleton<AccountExportBuilder>();
             services.AddSingleton<AccountStepUp>();
             services.AddServerInitializer<DeletedAccounts>();

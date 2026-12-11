@@ -23,6 +23,12 @@ public sealed record MfaConfirmation(bool Enabled, int RecoveryCodesRemaining);
 
 public sealed record MfaDisabled(bool Enabled);
 
+public sealed record MfaRecoveryCodes(IReadOnlyList<string> RecoveryCodes)
+{
+    private bool PrintMembers(StringBuilder builder) =>
+        SdkRedaction.Print(builder, (nameof(RecoveryCodes), SdkRedaction.Secrets(RecoveryCodes)));
+}
+
 public sealed record MfaCodeRequest(string Code)
 {
     private bool PrintMembers(StringBuilder builder) =>
@@ -130,6 +136,11 @@ public readonly union ConfirmMfaOutcome(MfaConfirmation, ApiFailure) : ISdkOutco
 public readonly union DisableMfaOutcome(MfaDisabled, ApiFailure) : ISdkOutcome<DisableMfaOutcome>
 {
     static DisableMfaOutcome ISdkOutcome<DisableMfaOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union RegenerateMfaRecoveryCodesOutcome(MfaRecoveryCodes, ApiFailure) : ISdkOutcome<RegenerateMfaRecoveryCodesOutcome>
+{
+    static RegenerateMfaRecoveryCodesOutcome ISdkOutcome<RegenerateMfaRecoveryCodesOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union CompleteMfaChallengeOutcome(AuthResponse, ApiFailure) : ISdkOutcome<CompleteMfaChallengeOutcome>

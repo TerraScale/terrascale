@@ -36,3 +36,14 @@ public sealed class AccountMfaDisableEndpoint(DashboardTabScopes scopes, Account
         CancellationToken cancellationToken) =>
         AccountMfaViewModel.DisableAsync(scope.Client, new DisableMfaInput(form.Raw("password"), form["code"]), cancellationToken);
 }
+
+public sealed class AccountMfaRegenerateEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => AccountRoutes.MfaRegenerateAction;
+
+    protected override ValueTask<AccountCommandOutcome> ExecuteCommandAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        AccountMfaViewModel.RegenerateRecoveryCodesAsync(scope.Client, new DisableMfaInput(form.Raw("password"), form["code"]), cancellationToken);
+}

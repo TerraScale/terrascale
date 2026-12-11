@@ -292,7 +292,9 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     private static bool IsAccountEmailPage(string path) =>
         string.Equals(path, "/forgot-password", StringComparison.OrdinalIgnoreCase)
         || string.Equals(path, "/reset-password", StringComparison.OrdinalIgnoreCase)
-        || string.Equals(path, "/verify-email", StringComparison.OrdinalIgnoreCase);
+        || string.Equals(path, "/verify-email", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/login/code", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(path, "/login/magic", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsFrameProtectedRoute(string path) =>
         path is "/" or ""

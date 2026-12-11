@@ -66,6 +66,34 @@ public static class AccountStepUpViewModel
         };
     }
 
+    public static async ValueTask<AccountCommandOutcome> RequestEmailChangeAsync(
+        TerraScaleClient sdk,
+        RequestEmailChangeInput input,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(input);
+        var newEmail = input.NewEmail.Trim();
+        if (newEmail.Length == 0 || !newEmail.Contains('@', StringComparison.Ordinal))
+        {
+            return Invalid(AccountRoutes.EmailChangeSection, "Enter a valid new email address.");
+        }
+
+        return await sdk.Auth.GetStepUpRequirementsAsync(cancellationToken) switch
+        {
+            AccountStepUpRequirements required when Missing(required, input.StepUp) is { } message => Invalid(AccountRoutes.EmailChangeSection, message),
+            AccountStepUpRequirements => await sdk.Auth.RequestEmailChangeAsync(newEmail, StepUp(input.StepUp), cancellationToken) switch
+            {
+                EmailChangePendingResponse pending => new AccountMutated(
+                    "Confirmation code sent",
+                    $"We sent a 6-digit code to {pending.NewEmail}. Enter it below within 10 minutes to finish changing your email.",
+                    AccountRoutes.EmailChangeFormId),
+                ApiFailure failure => Refused(AccountRoutes.EmailChangeSection, failure),
+            },
+            ApiFailure failure => new AccountApiFailed(failure),
+        };
+    }
+
     public static string DownloadScript(AccountDownloadReady download) =>
         $"(() => {{ const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([{DashboardJson.JsString(download.Json)}], {{ type: 'application/json' }})); link.download = {DashboardJson.JsString(download.FileName)}; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000); }})();";
 

@@ -182,6 +182,8 @@ public sealed partial class AuthStore(
                     new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
                 ]),
             .. MailTokenCollections(),
+            .. PasswordlessCollections(),
+            .. EmailChangeCollections(),
         ];
 
         foreach (var request in collections)

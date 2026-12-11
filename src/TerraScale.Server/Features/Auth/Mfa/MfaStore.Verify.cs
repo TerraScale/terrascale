@@ -7,7 +7,20 @@ public sealed partial class MfaStore
 {
     private const int MaxCodeLength = 32;
 
-    public async ValueTask<MfaVerifyOutcome> VerifyCodeAsync(string userId, string? code, CancellationToken cancellationToken)
+    public async ValueTask<MfaVerifyOutcome> VerifyCodeAsync(string userId, string? code, CancellationToken cancellationToken) =>
+        await VerifyCoreAsync(userId, code, allowRecovery: true, cancellationToken);
+
+    public async ValueTask<MfaVerifyOutcome> VerifyTotpOnlyAsync(string userId, string? code, CancellationToken cancellationToken)
+    {
+        if (code?.Trim() is not { Length: > 0 and <= MaxCodeLength } trimmed || !TotpCodec.IsTotpShape(trimmed))
+        {
+            return new MfaCodeRejected("Enter the 6-digit code from your authenticator app.");
+        }
+
+        return await VerifyCoreAsync(userId, trimmed, allowRecovery: false, cancellationToken);
+    }
+
+    private async ValueTask<MfaVerifyOutcome> VerifyCoreAsync(string userId, string? code, bool allowRecovery, CancellationToken cancellationToken)
     {
         if (code?.Trim() is not { Length: > 0 and <= MaxCodeLength } trimmed)
         {
@@ -18,25 +31,25 @@ public sealed partial class MfaStore
         return found switch
         {
             StoredDocument doc when !GetBool(doc, "enabled") => new MfaNotEnabled(userId),
-            StoredDocument => await VerifyUnlessLockedAsync(userId, trimmed, cancellationToken),
+            StoredDocument => await VerifyUnlessLockedAsync(userId, trimmed, allowRecovery, cancellationToken),
             NoMatch => new MfaNotEnabled(userId),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyUnlessLockedAsync(string userId, string code, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyUnlessLockedAsync(string userId, string code, bool allowRecovery, CancellationToken cancellationToken)
     {
         var turn = await failures.EnterAsync(userId, FailureScope.Mfa, cancellationToken);
         return turn switch
         {
-            FailureTurn open => await VerifyInTurnAsync(open, code, cancellationToken),
+            FailureTurn open => await VerifyInTurnAsync(open, code, allowRecovery, cancellationToken),
             FailureLocked locked => new MfaLocked(userId, locked.RetryAt),
             FailureTurnBusy busy => new MfaBusy(busy.RetryAfter),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<MfaVerifyOutcome> VerifyInTurnAsync(FailureTurn turn, string code, CancellationToken cancellationToken)
+    private async ValueTask<MfaVerifyOutcome> VerifyInTurnAsync(FailureTurn turn, string code, bool allowRecovery, CancellationToken cancellationToken)
     {
         await using (turn)
         {
@@ -45,11 +58,44 @@ public sealed partial class MfaStore
             {
                 StoredDocument fresh when !GetBool(fresh, "enabled") => new MfaNotEnabled(turn.UserId),
                 StoredDocument fresh when TotpCodec.IsTotpShape(code) => await VerifyTotpAsync(fresh, turn, code, cancellationToken),
-                StoredDocument fresh => await VerifyRecoveryAsync(fresh, turn, code, cancellationToken),
+                StoredDocument fresh when allowRecovery => await VerifyRecoveryAsync(fresh, turn, code, cancellationToken),
+                StoredDocument => new MfaCodeRejected("Enter the 6-digit code from your authenticator app."),
                 NoMatch => new MfaNotEnabled(turn.UserId),
                 SystemStorageError s => s,
             };
         }
+    }
+
+    public async ValueTask<MfaRegenerateOutcome> RegenerateRecoveryCodesAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await FindOneAsync(UserMfaCol, Eq("user_id", userId), cancellationToken);
+        if (found is not StoredDocument doc || !GetBool(doc, "enabled"))
+        {
+            return found switch
+            {
+                SystemStorageError s => s,
+                _ => new MfaNotEnabled(userId),
+            };
+        }
+
+        var codes = TotpCodec.GenerateRecoveryCodes();
+        var hashes = codes.Select(HashRecoveryCode).ToArray();
+        var now = FormatTimestamp(timeProvider.GetUtcNow());
+        var updated = await CompareAndSetAsync(
+            UserMfaCol,
+            doc,
+            Payload(writer =>
+            {
+                writer.WriteString("recovery_hashes_json", System.Text.Json.JsonSerializer.Serialize(hashes, ServerJson.Options));
+                writer.WriteString("updated_at", now);
+            }),
+            cancellationToken);
+        return updated switch
+        {
+            StoredDocument => new MfaRecoveryCodesResponse(codes),
+            CasLost => new MfaConflict("Two-factor settings changed concurrently. Try again."),
+            SystemStorageError s => s,
+        };
     }
 
     public async ValueTask<MfaDisableOutcome> DisableAsync(string userId, CancellationToken cancellationToken)

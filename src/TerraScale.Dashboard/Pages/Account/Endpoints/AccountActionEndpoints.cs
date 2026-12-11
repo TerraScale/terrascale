@@ -22,6 +22,7 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
             AccountMutated mutated => PatchMutated(scope, mutated),
             AccountRedirected redirected => Redirect(redirected),
             AccountMfaSetupOpened opened => DatastarResults.Stream((writer, ct) => AccountRenderer.PatchMfaSetupAsync(writer, opened.Modal, ct)),
+            AccountMfaRecoveryOpened opened => DatastarResults.Stream((writer, ct) => RenderAndOpenRecoveryAsync(writer, scope, opened.Modal, ct)),
             AccountValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             AccountApiFailed failed => failed.RefreshTab
                 ? WorkspaceResponses.Failure(failed.Failure, AccountRenderer.For(viewModel, scope))
@@ -66,6 +67,16 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
     {
         await AccountRenderer.RenderAsync(viewModel, writer, scope, error, null, cancellationToken);
         await AccountRenderer.CloseMfaSetupAsync(writer, cancellationToken);
+    }
+
+    private async ValueTask RenderAndOpenRecoveryAsync(
+        DatastarWriter writer,
+        DashboardTabScope scope,
+        MfaRecoveryModalModel modal,
+        CancellationToken cancellationToken)
+    {
+        await AccountRenderer.RenderAsync(viewModel, writer, scope, null, null, cancellationToken);
+        await AccountRenderer.PatchMfaRecoveryAsync(writer, modal, cancellationToken);
     }
 
     private DatastarResponse Redirect(AccountRedirected redirected)
@@ -174,4 +185,51 @@ public sealed class AccountExportEndpoint(DashboardTabScopes scopes, AccountView
         DashboardForm form,
         CancellationToken cancellationToken) =>
         AccountStepUpViewModel.ExportAsync(scope.Client, AccountDeleteEndpoint.StepUp(form), cancellationToken);
+}
+
+public sealed class AccountEmailChangeEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => AccountRoutes.EmailChangeAction;
+
+    protected override ValueTask<AccountCommandOutcome> ExecuteCommandAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        AccountStepUpViewModel.RequestEmailChangeAsync(
+            scope.Client,
+            new RequestEmailChangeInput(form["newEmail"], AccountDeleteEndpoint.StepUp(form)),
+            cancellationToken);
+}
+
+public sealed class AccountEmailChangeConfirmEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => AccountRoutes.EmailChangeConfirmAction;
+
+    protected override ValueTask<AccountCommandOutcome> ExecuteCommandAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        AccountViewModel.ConfirmEmailChangeAsync(scope.Client, scope.ProjectId, form["code"], cancellationToken);
+}
+
+public sealed class AccountPasskeyRenameEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => AccountRoutes.PasskeyRenameAction;
+
+    protected override ValueTask<AccountCommandOutcome> ExecuteCommandAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        AccountViewModel.RenamePasskeyAsync(scope.Client, new RenamePasskeyInput(form["passkeyId"], form["name"]), cancellationToken);
+}
+
+public sealed class AccountPasskeyDeleteEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => AccountRoutes.PasskeyDeleteAction;
+
+    protected override ValueTask<AccountCommandOutcome> ExecuteCommandAsync(
+        DashboardTabScope scope,
+        DashboardForm form,
+        CancellationToken cancellationToken) =>
+        AccountViewModel.DeletePasskeyAsync(scope.Client, form["passkeyId"], cancellationToken);
 }

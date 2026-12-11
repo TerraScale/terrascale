@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomBytes, randomUUID, sign as cryptoSign } from "node:crypto";
 import { arr, equal, field, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
@@ -127,6 +127,168 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       equal(page.headers.get("referrer-policy"), "same-origin", `${route} keeps tokens out of cross-origin referrers`);
       ok(!(route in paths), `${route} must be excluded from OpenAPI`);
       ok(`/auth${route}` in paths, `/auth${route} must be documented in OpenAPI`);
+    }
+  });
+
+  await step("email sign-in code, magic link, verified email change, MFA recovery rotation and passkeys", async () => {
+    const seen = new Set<string>();
+    const email = `pwless-${randomUUID().slice(0, 8)}@example.com`;
+    const nextEmail = `changed-${randomUUID().slice(0, 8)}@example.com`;
+    const password = "passwordless-test-1234";
+    const reg = expectJson(await http.post("/auth/register", { email, password, name: "Passwordless User" }), 201, "register pwless");
+    let token = str(reg["token"], "pwless token");
+
+    const codeReq = expectJson(await http.post("/auth/login/code", { email }), 202, "POST /auth/login/code");
+    const codeUnknown = expectJson(await http.post("/auth/login/code", { email: `nobody-${randomUUID().slice(0, 8)}@example.com` }), 202, "POST /auth/login/code unknown");
+    equal(codeUnknown, codeReq, "login code must not reveal account existence");
+    const codeMail = await waitForMail(ctx.mailDir, email, "sign-in code", seen);
+    const codeMatch = /Sign-in code:\s*([0-9]{6})/.exec(codeMail.text);
+    ok(codeMatch?.[1] !== undefined, `sign-in code mail must contain 6-digit code: ${codeMail.text}`);
+    const loginCode = codeMatch?.[1] ?? "";
+    equal(expectJson(await http.post("/auth/login/code/verify", { email, code: "000000" }), 400, "wrong login code")["code"], "invalid_code", "wrong login code");
+    const codeSession = expectJson(await http.post("/auth/login/code/verify", { email, code: loginCode }), 200, "POST /auth/login/code/verify");
+    equal(field(codeSession, "user.emailVerified", "code login"), true, "code login verifies email");
+    equal(expectJson(await http.post("/auth/login/code/verify", { email, code: loginCode }), 400, "replay login code")["code"], "invalid_code", "replay login code");
+    token = str(codeSession["token"], "codeSession.token");
+
+    const magicReq = expectJson(await http.post("/auth/login/magic", { email }), 202, "POST /auth/login/magic");
+    const magicUnknown = expectJson(await http.post("/auth/login/magic", { email: `nobody-${randomUUID().slice(0, 8)}@example.com` }), 202, "POST /auth/login/magic unknown");
+    equal(magicUnknown, magicReq, "magic link must not reveal account existence");
+    const magicMail = await waitForMail(ctx.mailDir, email, "Sign in to TerraScale", seen);
+    const magicToken = linkToken(magicMail, "/login/magic");
+    const magicConfirm = await http.get(`/login/magic?token=${magicToken}`);
+    expectStatus(magicConfirm, 200, "GET /login/magic?token");
+    ok(magicConfirm.text.includes(`value="${magicToken}"`), "magic link page renders confirmation form");
+    const magicSession = expectJson(await http.post("/auth/login/magic/verify", { token: magicToken }), 200, "POST /auth/login/magic/verify");
+    equal(field(magicSession, "user.email", "magic login"), email, "magic login email");
+    equal(expectJson(await http.post("/auth/login/magic/verify", { token: magicToken }), 400, "replay magic link")["code"], "invalid_token", "replay magic link");
+    const otherSession = token;
+    token = str(magicSession["token"], "magicSession.token");
+
+    const changeReq = expectJson(await http.post("/auth/email-change", { newEmail: nextEmail, password }, { token }), 202, "POST /auth/email-change");
+    equal(changeReq["pending"], true, "email change pending");
+    const changeMail = await waitForMail(ctx.mailDir, nextEmail, "Confirm your new TerraScale email", seen);
+    await waitForMail(ctx.mailDir, email, "Email change requested", seen);
+    const changeCode = /Confirmation code:\s*([0-9]{6})/.exec(changeMail.text)?.[1] ?? "";
+    ok(changeCode.length === 6, `email change mail must contain 6-digit code: ${changeMail.text}`);
+    const changed = expectJson(await http.post("/auth/email-change/confirm", { code: changeCode }, { token }), 200, "POST /auth/email-change/confirm");
+    equal(changed["email"], nextEmail, "changed email");
+    expectStatus(await http.get("/auth/me", { token: otherSession }), 401, "other sessions revoked after email change");
+    expectJson(await http.post("/auth/login", { email, password }), 401, "old email login rejected");
+    expectJson(await http.post("/auth/login", { email: nextEmail, password }), 200, "new email login works");
+
+    const mfaSetup = expectJson(await http.send("POST", "/auth/mfa/setup", { token }), 200, "mfa setup for rotation");
+    const base32 = str(mfaSetup["secret"], "mfaSetup.secret");
+    const oldCodes = arr(mfaSetup["recoveryCodes"], "oldCodes").map((c, i) => str(c, `oldCodes[${i}]`));
+    const decodeBase32 = (input: string): Buffer => {
+      const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+      let bits = 0;
+      let value = 0;
+      const out: number[] = [];
+      for (const ch of input.toUpperCase()) {
+        const idx = alphabet.indexOf(ch);
+        if (idx < 0) continue;
+        value = (value << 5) | idx;
+        bits += 5;
+        if (bits >= 8) {
+          bits -= 8;
+          out.push((value >>> bits) & 0xff);
+        }
+      }
+      return Buffer.from(out);
+    };
+    const genTotp = (key: Buffer, stepNum: number): string => {
+      const counter = Buffer.alloc(8);
+      counter.writeBigUInt64BE(BigInt(stepNum));
+      const digest = createHmac("sha1", key).update(counter).digest();
+      const offset = (digest[digest.length - 1] ?? 0) & 0x0f;
+      const num = (((digest[offset] ?? 0) & 0x7f) << 24) | (((digest[offset + 1] ?? 0) & 0xff) << 16) | (((digest[offset + 2] ?? 0) & 0xff) << 8) | ((digest[offset + 3] ?? 0) & 0xff);
+      return String(num % 1_000_000).padStart(6, "0");
+    };
+    const mfaKey = decodeBase32(base32);
+    const stepNow = Math.floor(Date.now() / 30_000);
+    expectJson(await http.post("/auth/mfa/confirm", { code: genTotp(mfaKey, stepNow) }, { token }), 200, "confirm mfa");
+    const rotated = expectJson(await http.post("/auth/mfa/recovery-codes", { password, code: genTotp(mfaKey, stepNow + 1) }, { token }), 200, "POST /auth/mfa/recovery-codes");
+    const newCodes = arr(rotated["recoveryCodes"], "newCodes").map((c, i) => str(c, `newCodes[${i}]`));
+    equal(newCodes.length, 8, "regenerated recovery codes count");
+    ok(newCodes.every((c) => !oldCodes.includes(c)), "regenerated codes differ from old codes");
+    const mfaLogin = expectJson(await http.post("/auth/login", { email: nextEmail, password }), 200, "login mfa challenge");
+    const chall = str(mfaLogin["challengeToken"], "chall");
+    expectStatus(await http.post("/auth/mfa/challenge", { challengeToken: chall, code: oldCodes[0] ?? "" }), 401, "old recovery code rejected");
+    expectJson(await http.post("/auth/mfa/challenge", { challengeToken: chall, code: newCodes[0] ?? "" }), 200, "new recovery code works");
+
+    const regOpts = expectJson(await http.send("POST", "/auth/passkeys/register/options", { token }), 200, "POST /auth/passkeys/register/options");
+    const rpId = str(obj(regOpts["rp"], "rp")["id"], "rp.id");
+    const origin = new URL(http.baseUrl).origin;
+    const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const jwk = publicKey.export({ format: "jwk" });
+    const xBytes = Buffer.from(str(jwk["x"], "jwk.x"), "base64url");
+    const yBytes = Buffer.from(str(jwk["y"], "jwk.y"), "base64url");
+    const credId = randomBytes(16);
+    const credIdB64 = credId.toString("base64url");
+    const cborBytes = (buf: Buffer): Buffer => buf.length < 24 ? Buffer.concat([Buffer.from([0x40 | buf.length]), buf]) : Buffer.concat([Buffer.from([0x58, buf.length]), buf]);
+    const cborText = (txt: string): Buffer => {
+      const b = Buffer.from(txt, "utf8");
+      return Buffer.concat([Buffer.from([0x60 | b.length]), b]);
+    };
+    const coseKey = Buffer.concat([
+      Buffer.from([0xa5]),
+      Buffer.from([0x01, 0x02]),
+      Buffer.from([0x03, 0x26]),
+      Buffer.from([0x20, 0x01]),
+      Buffer.from([0x21]), cborBytes(xBytes),
+      Buffer.from([0x22]), cborBytes(yBytes),
+    ]);
+    const rpHash = createHash("sha256").update(rpId).digest();
+    const credLen = Buffer.alloc(2);
+    credLen.writeUInt16BE(credId.length);
+    const authDataCreate = Buffer.concat([rpHash, Buffer.from([0x45]), Buffer.alloc(4), Buffer.alloc(16), credLen, credId, coseKey]);
+    const attObj = Buffer.concat([
+      Buffer.from([0xa2]),
+      cborText("fmt"), cborText("none"),
+      cborText("authData"), Buffer.concat([Buffer.from([0x58, authDataCreate.length]), authDataCreate]),
+    ]);
+    const regClientData = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge: str(regOpts["challenge"], "reg.challenge"), origin }));
+    const createdKey = expectJson(await http.post("/auth/passkeys/register/verify", {
+      challengeId: str(regOpts["challengeId"], "reg.challengeId"),
+      name: "Test Key",
+      credentialId: credIdB64,
+      clientDataJson: regClientData.toString("base64url"),
+      attestationObject: attObj.toString("base64url"),
+    }, { token }), 201, "POST /auth/passkeys/register/verify");
+    const passkeyId = str(createdKey["id"], "passkey.id");
+    equal(arr(expectJson(await http.get("/auth/passkeys", { token }), 200, "GET /auth/passkeys")["items"], "passkeys").length, 1, "passkey count");
+    equal(expectJson(await http.send("PATCH", `/auth/passkeys/${passkeyId}`, { token, json: { name: "Renamed Key" } }), 200, "PATCH passkey")["name"], "Renamed Key", "renamed passkey");
+
+    const loginOpts = expectJson(await http.post("/auth/passkeys/login/options", { email: nextEmail }), 200, "POST /auth/passkeys/login/options");
+    const loginClientData = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge: str(loginOpts["challenge"], "login.challenge"), origin }));
+    const signCountBuf = Buffer.alloc(4);
+    signCountBuf.writeUInt32BE(1);
+    const authDataGet = Buffer.concat([rpHash, Buffer.from([0x05]), signCountBuf]);
+    const sigPayload = Buffer.concat([authDataGet, createHash("sha256").update(loginClientData).digest()]);
+    const signature = cryptoSign("sha256", sigPayload, privateKey);
+    const passkeyLogin = expectJson(await http.post("/auth/passkeys/login/verify", {
+      challengeId: str(loginOpts["challengeId"], "login.challengeId"),
+      credentialId: credIdB64,
+      clientDataJson: loginClientData.toString("base64url"),
+      authenticatorData: authDataGet.toString("base64url"),
+      signature: signature.toString("base64url"),
+    }), 200, "POST /auth/passkeys/login/verify");
+    equal(field(passkeyLogin, "user.email", "passkey login"), nextEmail, "passkey login email");
+    expectStatus(await http.post("/auth/passkeys/login/verify", {
+      challengeId: str(loginOpts["challengeId"], "login.challengeId"),
+      credentialId: credIdB64,
+      clientDataJson: loginClientData.toString("base64url"),
+      authenticatorData: authDataGet.toString("base64url"),
+      signature: signature.toString("base64url"),
+    }), 401, "replayed passkey challenge rejected");
+    equal(expectJson(await http.delete(`/auth/passkeys/${passkeyId}`, { token }), 200, "DELETE passkey")["deleted"], true, "passkey deleted");
+
+    for (const route of ["/login/code", "/login/magic"]) {
+      const page = await http.get(route);
+      expectStatus(page, 200, `GET ${route}`);
+      equal(page.headers.get("x-frame-options"), "DENY", `${route} frame protection`);
+      equal(page.headers.get("referrer-policy"), "same-origin", `${route} referrer policy`);
     }
   });
 

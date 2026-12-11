@@ -10,6 +10,10 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
     {
         VerifyEmailMail verify => RenderVerifyEmailAsync(verify, cancellationToken),
         PasswordResetMail reset => RenderPasswordResetAsync(reset, cancellationToken),
+        SignInCodeMail code => RenderSignInCodeAsync(code, cancellationToken),
+        MagicLinkMail magic => RenderMagicLinkAsync(magic, cancellationToken),
+        EmailChangeCodeMail changeCode => RenderEmailChangeCodeAsync(changeCode, cancellationToken),
+        EmailChangeNoticeMail changeNotice => RenderEmailChangeNoticeAsync(changeNotice, cancellationToken),
         ProjectInviteMail invite => RenderProjectInviteAsync(invite, cancellationToken),
         PlanActivatedMail activated => RenderPlanActivatedAsync(activated, cancellationToken),
         PaymentFailedMail failed => RenderPaymentFailedAsync(failed, cancellationToken),
@@ -50,6 +54,68 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             "This link expires in 1 hour and can be used once. Resetting your password signs out every session. " +
             "If you did not ask for a reset, you can ignore this email.");
         return new OutgoingMail(mail.To, "Reset your TerraScale password", text, html, MailPriority.High);
+    }
+
+    private static async ValueTask<OutgoingMail> RenderSignInCodeAsync(
+        SignInCodeMail mail,
+        CancellationToken cancellationToken)
+    {
+        var greeting = ResolveRecipientName(mail.RecipientName, mail.To);
+        var model = mail with { RecipientName = greeting };
+        var html = await SignInCode.Create(model).RenderAsync(cancellationToken: cancellationToken);
+        var text = BuildPlainTextWithoutAction(
+            greeting,
+            "Enter this 6-digit code on TerraScale to finish signing in.",
+            [$"Sign-in code: {mail.Code}"],
+            "This code expires in 30 minutes and can only be used once. If you did not request a sign-in code, you can ignore this email.");
+        return new OutgoingMail(mail.To, "Your TerraScale sign-in code", text, html, MailPriority.High);
+    }
+
+    private static async ValueTask<OutgoingMail> RenderMagicLinkAsync(
+        MagicLinkMail mail,
+        CancellationToken cancellationToken)
+    {
+        var greeting = ResolveRecipientName(mail.RecipientName, mail.To);
+        var model = mail with { RecipientName = greeting };
+        var html = await MagicLink.Create(model).RenderAsync(cancellationToken: cancellationToken);
+        var text = BuildPlainText(
+            greeting,
+            "Use the single-use link below to sign in to your TerraScale account without a password.",
+            [],
+            "Sign in to TerraScale",
+            mail.SignInUrl,
+            "This link expires in 10 minutes and can only be used once. If you did not request it, you can ignore this email.");
+        return new OutgoingMail(mail.To, "Sign in to TerraScale", text, html, MailPriority.High);
+    }
+
+    private static async ValueTask<OutgoingMail> RenderEmailChangeCodeAsync(
+        EmailChangeCodeMail mail,
+        CancellationToken cancellationToken)
+    {
+        var greeting = ResolveRecipientName(mail.RecipientName, mail.To);
+        var model = mail with { RecipientName = greeting };
+        var html = await EmailChangeCode.Create(model).RenderAsync(cancellationToken: cancellationToken);
+        var text = BuildPlainTextWithoutAction(
+            greeting,
+            $"Enter this 6-digit code in your TerraScale account settings to change your sign-in email to {mail.NewEmail}.",
+            [$"Confirmation code: {mail.Code}"],
+            "This code expires in 10 minutes and can only be used once. Completing the change signs out all other sessions.");
+        return new OutgoingMail(mail.To, "Confirm your new TerraScale email", text, html, MailPriority.High);
+    }
+
+    private static async ValueTask<OutgoingMail> RenderEmailChangeNoticeAsync(
+        EmailChangeNoticeMail mail,
+        CancellationToken cancellationToken)
+    {
+        var greeting = ResolveRecipientName(mail.RecipientName, mail.To);
+        var model = mail with { RecipientName = greeting };
+        var html = await EmailChangeNotice.Create(model).RenderAsync(cancellationToken: cancellationToken);
+        var text = BuildPlainTextWithoutAction(
+            greeting,
+            $"Someone requested to change the sign-in email for your TerraScale account to {mail.NewEmail}.",
+            [],
+            "No change is applied until the 6-digit code sent to the new address is verified. If you did not request this change, change your password and revoke active sessions.");
+        return new OutgoingMail(mail.To, "Email change requested on your TerraScale account", text, html, MailPriority.High);
     }
 
     private static async ValueTask<OutgoingMail> RenderProjectInviteAsync(
@@ -217,6 +283,31 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
 
         lines.Add(string.Empty);
         lines.Add($"{actionLabel}: {actionUrl}");
+        lines.Add(string.Empty);
+        lines.Add(footnote);
+        lines.Add(string.Empty);
+        lines.Add("TerraScale");
+        return string.Join("\r\n", lines);
+    }
+
+    private static string BuildPlainTextWithoutAction(
+        string greeting,
+        string intro,
+        IReadOnlyList<string> details,
+        string footnote)
+    {
+        List<string> lines =
+        [
+            $"Hi {greeting},",
+            string.Empty,
+            intro,
+        ];
+        if (details.Count > 0)
+        {
+            lines.Add(string.Empty);
+            lines.AddRange(details);
+        }
+
         lines.Add(string.Empty);
         lines.Add(footnote);
         lines.Add(string.Empty);
