@@ -21,7 +21,8 @@ public sealed partial class FileCatalogStore
     {
         var effectiveLimit = Math.Clamp(limit, 1, MaxOpLogBatchLimit);
         var catalogId = CatalogId;
-        var clockHlc = _clock.Current();
+        var snapshotClock = _clock.Current();
+        var writeInFlight = _db.HasWriteInFlight;
         return _db.ReadAsync<CatalogOpLogPageOutcome>(
             async (conn, ct) =>
             {
@@ -69,6 +70,7 @@ public sealed partial class FileCatalogStore
                 cmd.Parameters.AddWithValue("@afterSeq", afterSeq);
                 cmd.Parameters.AddWithValue("@limit", effectiveLimit);
                 var items = await ReadOpLogRecordsAsync(cmd, ct);
+                var clockHlc = writeInFlight ? headHlc : Math.Max(headHlc, snapshotClock);
                 return new FileOpLogPage(catalogId, headSeq, headHlc, minSeq ?? headSeq + 1, afterSeqHlc, clockHlc, items);
             },
             msg => new FileCatalogStorageError(msg),

@@ -20,6 +20,7 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
         Produces(StatusCodes.Status200OK);
         Produces(StatusCodes.Status304NotModified);
         Produces(StatusCodes.Status404NotFound);
+        Produces(StatusCodes.Status412PreconditionFailed);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -45,9 +46,17 @@ public sealed class HeadObjectEndpoint(RequestAuth auth, FileCatalogStore catalo
     {
         var response = HttpContext.Response;
         ObjectHttp.SetValidators(response, meta);
-        if (ObjectHttp.IsNotModified(HttpContext.Request, meta))
+        switch (ObjectHttp.EvaluatePreconditions(HttpContext.Request, meta))
         {
-            return Results.StatusCode(StatusCodes.Status304NotModified);
+            case PreconditionEvaluation.PreconditionFailed:
+                return RequestAuth.ErrorResult(
+                    StatusCodes.Status412PreconditionFailed,
+                    "precondition_failed",
+                    $"Precondition failed for object '{meta.Key}'.");
+            case PreconditionEvaluation.NotModified:
+                return Results.StatusCode(StatusCodes.Status304NotModified);
+            case PreconditionEvaluation.Proceed:
+                break;
         }
 
         var contentType = ObjectContentTypes.Normalize(meta.ContentType);

@@ -137,6 +137,25 @@ public static class ObjectHttp
         return false;
     }
 
+    public static bool FailsWritePrecondition(HttpRequest request, ObjectInfo? existing)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var ifMatch = request.Headers.IfMatch;
+        if (ifMatch.Count > 0)
+        {
+            return existing is null || !MatchesStrongEntityTag(ifMatch, existing.Sha256);
+        }
+
+        if (existing is not null
+            && TryParseHttpDate(request.Headers.IfUnmodifiedSince, out var unmodifiedSince)
+            && TruncateSeconds(existing.UpdatedAt) > unmodifiedSince)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
     public static bool IsInlineSafe(string contentType)
     {
         if (!MediaTypeHeaderValue.TryParse(contentType, out var parsed))

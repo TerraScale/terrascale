@@ -380,6 +380,8 @@ public sealed partial class FileCatalogDb : IDisposable, IAsyncDisposable
         }
     }
 
+    public bool HasWriteInFlight => _writeGate.CurrentCount == 0;
+
     public async ValueTask<T> WriteAsync<T>(
         Func<SqliteConnection, SqliteTransaction, CancellationToken, ValueTask<T>> operation,
         Func<SqliteException, T> onSqliteError,

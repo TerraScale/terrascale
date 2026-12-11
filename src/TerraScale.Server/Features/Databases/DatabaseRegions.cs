@@ -49,9 +49,14 @@ public static class DatabaseRegions
     public static DatabaseRegionsOutcome ResolveRequested(IReadOnlyList<string>? requested, IReadOnlyList<string> knownRegions)
     {
         ArgumentNullException.ThrowIfNull(knownRegions);
-        if (requested is null || requested.Count == 0)
+        if (requested is null)
         {
             return new ResolvedDatabaseRegions(knownRegions);
+        }
+
+        if (requested.Count == 0)
+        {
+            return new InvalidDatabaseRegions("regions must contain at least one region ID when provided.");
         }
 
         var known = new HashSet<string>(knownRegions, StringComparer.Ordinal);

@@ -6,7 +6,10 @@ using Microsoft.Data.Sqlite;
 
 namespace TerraScale.Server.Features.Files.Catalog;
 
-public readonly record struct CatalogUploadTarget(FileBucketRecord Bucket, long? ExistingObjectSizeBytes);
+public readonly record struct CatalogUploadTarget(FileBucketRecord Bucket, ObjectInfo? ExistingObject)
+{
+    public long? ExistingObjectSizeBytes => ExistingObject?.SizeBytes;
+}
 
 public readonly union CatalogUploadTargetOutcome(
     CatalogUploadTarget,
@@ -339,7 +342,7 @@ public sealed partial class FileCatalogStore
         {
             if (_objectsByName.TryGetValue(new ObjectNameKey(projectId, bucketName, key), out var cachedObj))
             {
-                return ValueTask.FromResult<CatalogUploadTargetOutcome>(new CatalogUploadTarget(bucketState.Identity, cachedObj.SizeBytes));
+                return ValueTask.FromResult<CatalogUploadTargetOutcome>(new CatalogUploadTarget(bucketState.Identity, cachedObj.ToObjectInfo()));
             }
 
             if (bucketState.ObjectsComplete)
@@ -355,7 +358,9 @@ public sealed partial class FileCatalogStore
                 await using var cmd = conn.CreateCommand();
                 cmd.CommandText =
                     $"""
-                    SELECT b.id, b.project_id, b.name, b.object_count, b.total_bytes, b.created_at_ms, o.size_bytes, b.hlc, b.origin_node
+                    SELECT b.id, b.project_id, b.name, b.object_count, b.total_bytes, b.created_at_ms,
+                           o.id, o.size_bytes, o.content_type, o.sha256, o.updated_at_ms,
+                           b.hlc, b.origin_node
                     FROM buckets b
                     LEFT JOIN objects o ON o.bucket_id = b.id AND o.object_key = @key AND NOT {ObjectCoveredSql}
                     WHERE b.project_id = @projectId AND b.name = @bucketName AND NOT {BucketCoveredSql}
@@ -377,11 +382,20 @@ public sealed partial class FileCatalogStore
                     reader.GetInt64(3),
                     reader.GetInt64(4),
                     DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(5)));
-                long? existingSize = reader.IsDBNull(6) ? null : reader.GetInt64(6);
-                var genHlc = reader.GetInt64(7);
-                var genOrigin = reader.GetString(8);
+                ObjectInfo? existingObject = reader.IsDBNull(6)
+                    ? null
+                    : new ObjectInfo(
+                        reader.GetString(6),
+                        BucketIdFor(projectId, bucketName),
+                        key,
+                        reader.GetString(8),
+                        reader.GetInt64(7),
+                        Convert.ToHexStringLower((byte[])reader.GetValue(9)),
+                        DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(10)));
+                var genHlc = reader.GetInt64(11);
+                var genOrigin = reader.GetString(12);
                 CacheBucketOnRead(bucket, bucket.ObjectCount == 0, genHlc, genOrigin, epoch);
-                return new CatalogUploadTarget(bucket, existingSize);
+                return new CatalogUploadTarget(bucket, existingObject);
             },
             msg => new FileCatalogStorageError(msg),
             cancellationToken);

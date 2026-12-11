@@ -23,7 +23,8 @@ public static class LiveRegions
                 continue;
             }
 
-            var peerUrl = ResolveRegionalUrl(config, peer.Region, peer.Url) ?? string.Empty;
+            var peerUrl = ResolveRegionalUrl(config, peer.Region, peer.Url)
+                ?? (config.IsLocalDev && Uri.TryCreate(peer.Url, UriKind.Absolute, out _) ? peer.Url.TrimEnd('/') : string.Empty);
             regions.Add(new RegionPeer(peer.Region, peer.Node, peerUrl, Status(peer)));
         }
 

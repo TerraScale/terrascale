@@ -10,7 +10,8 @@ public sealed class ReplicationBookmarkMiddleware(
     RequestDelegate next,
     ReplicationCoordinator coordinator,
     RequestAuth auth,
-    UnreplicatedWaitLimiter limiter)
+    UnreplicatedWaitLimiter limiter,
+    EdgeReadToken edgeReadToken)
 {
     public const string BookmarkHeader = "X-TerraScale-Bookmark";
     public const string BookmarkStatusHeader = "X-TerraScale-Bookmark-Status";
@@ -22,6 +23,7 @@ public sealed class ReplicationBookmarkMiddleware(
 
     private const string SessionTokenPrefix = "ts_sess_";
     private const string ApiKeyTokenPrefix = "ts_key_";
+    private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
     private const int TokenSecretLength = 64;
 
     private static readonly SearchValues<char> TokenSecretChars = SearchValues.Create("0123456789abcdef");
@@ -35,6 +37,14 @@ public sealed class ReplicationBookmarkMiddleware(
         if (context.Request.Path.StartsWithSegments(InternalPrefix))
         {
             return next(context);
+        }
+
+        if (HasMalformedBookmark(context.Request))
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "invalid_bookmark",
+                "The X-TerraScale-Bookmark header is malformed.").ExecuteAsync(context);
         }
 
         var shortDatabase = ResolveShortRouteDatabase(context.Request.Path);
@@ -140,6 +150,17 @@ public sealed class ReplicationBookmarkMiddleware(
         });
 
         await next(context);
+    }
+
+    private static bool HasMalformedBookmark(HttpRequest request)
+    {
+        if (!request.Headers.TryGetValue(BookmarkHeader, out var bookmarkHeader) || bookmarkHeader.Count == 0)
+        {
+            return false;
+        }
+
+        var raw = bookmarkHeader.Count == 1 ? bookmarkHeader[0] : bookmarkHeader.ToString();
+        return raw is { Length: > 0 } && !CausalBookmark.TryParse(raw, out _);
     }
 
     private static bool TryGetBookmarkForWait(HttpRequest request, out CausalBookmark bookmark)
@@ -261,6 +282,13 @@ public sealed class ReplicationBookmarkMiddleware(
             return ValueTask.FromResult<string?>(null);
         }
 
+        if (RequestAuth.ExtractToken(context) is { } bearer
+            && bearer.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal)
+            && edgeReadToken.VerifyToken(bearer, null, EdgeReadToken.ReadScope) is EdgeReadTokenClaims claims)
+        {
+            return ValueTask.FromResult<string?>(SystemStore.ResolveEngineKey(claims.ProjectId, database));
+        }
+
         var callerTask = auth.ResolveCallerAsync(context, cancellationToken);
         return callerTask.IsCompletedSuccessfully
             ? ValueTask.FromResult(ResolveShortTargetForCaller(callerTask.Result, database))
@@ -344,7 +372,16 @@ public sealed class ReplicationBookmarkMiddleware(
         CausalBookmark bookmark,
         CancellationToken cancellationToken)
     {
-        if (!IsWellFormedToken(RequestAuth.ExtractToken(context)))
+        var token = RequestAuth.ExtractToken(context);
+        if (token is not null && token.StartsWith(EdgeTokenPrefix, StringComparison.Ordinal))
+        {
+            var expectedProject = ResolveTargetProject(context.Request.Path);
+            return edgeReadToken.VerifyToken(token, expectedProject, EdgeReadToken.ReadScope) is EdgeReadTokenClaims
+                ? new WaitAdmission(true, null, InvalidateCallerCache: false)
+                : WaitAdmission.Denied;
+        }
+
+        if (!IsWellFormedToken(token))
         {
             return WaitAdmission.Denied;
         }

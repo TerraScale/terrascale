@@ -297,7 +297,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 var registration = RegisterPulse(databaseKey);
                 try
                 {
-                    var effective = EffectiveBookmark(bookmark, targeted?.Task);
+                    var effective = EffectiveBookmark(bookmark, targeted?.Task, _timeProvider);
                     CheckWatermarkOutcome check = effective.Hlc <= 0
                         ? true
                         : isFiles
@@ -312,6 +312,12 @@ public sealed partial class ReplicationCoordinator : IDisposable
                     if (outcome is { } done)
                     {
                         return done;
+                    }
+
+                    if (!string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
+                        && _discovery.Find(bookmark.OriginNode) is null)
+                    {
+                        return new BookmarkTimedOut(databaseKey, bookmark);
                     }
 
                     var remaining = _config.BookmarkWaitTimeout - _timeProvider.GetElapsedTime(started);

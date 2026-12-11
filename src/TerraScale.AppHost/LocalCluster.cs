@@ -97,6 +97,7 @@ internal static class LocalCluster
             Args = [.. options.AspireArgs],
         });
 
+        var oidcIssuer = layout.Nodes[0].ApiUrl.ToString().TrimEnd('/');
         foreach (var node in layout.Nodes)
         {
             builder.AddDotnetProject(node.Node, ServerProject, static project => project.ExcludeLaunchProfile = true)
@@ -105,6 +106,7 @@ internal static class LocalCluster
                 .WithEnvironment("TS_REGION", node.Region)
                 .WithEnvironment("TS_NODE", node.Node)
                 .WithEnvironment("TS_PUBLIC_URL", node.ApiUrl.ToString().TrimEnd('/'))
+                .WithEnvironment("TS_OIDC_ISSUER", oidcIssuer)
                 .WithEnvironment("TS_LOCAL_DEV", "true")
                 .WithEnvironment("TS_MASTER_KEY", layout.MasterKey)
                 .WithEnvironment("TS_PEER_SECRET", layout.PeerSecret)

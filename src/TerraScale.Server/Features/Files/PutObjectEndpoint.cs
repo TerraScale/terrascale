@@ -87,19 +87,29 @@ public sealed class PutObjectEndpoint(
         {
             CatalogUploadTarget found => await CheckPriorAndQuotaAsync(
                 new UploadTarget(project, found.Bucket, key, ObjectHttp.IsCreateOnly(HttpContext.Request)),
-                found.ExistingObjectSizeBytes,
+                found.ExistingObject,
                 cancellationToken),
             FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
 
-    private ValueTask<IResult> CheckPriorAndQuotaAsync(UploadTarget target, long? existingSizeBytes, CancellationToken cancellationToken) =>
-        existingSizeBytes is { } existing
+    private ValueTask<IResult> CheckPriorAndQuotaAsync(UploadTarget target, ObjectInfo? existing, CancellationToken cancellationToken)
+    {
+        if (ObjectHttp.FailsWritePrecondition(HttpContext.Request, existing))
+        {
+            return ValueTask.FromResult(RequestAuth.ErrorResult(
+                StatusCodes.Status412PreconditionFailed,
+                "precondition_failed",
+                $"Precondition failed for object '{target.Key}'."));
+        }
+
+        return existing is not null
             ? target.CreateOnly
                 ? ValueTask.FromResult(PreconditionFailed(target.Key))
-                : ReserveAsync(target, existing, cancellationToken)
+                : ReserveAsync(target, existing.SizeBytes, cancellationToken)
             : ReserveAsync(target, 0L, cancellationToken);
+    }
 
     private async ValueTask<IResult> ReserveAsync(UploadTarget target, long priorBytes, CancellationToken cancellationToken)
     {
