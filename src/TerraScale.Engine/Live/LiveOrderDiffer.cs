@@ -40,12 +40,32 @@ public static class LiveOrderDiffer
             return Reset(next);
         }
 
-        if (string.Equals(resume.Digest, next.Digest, StringComparison.Ordinal))
+        if (string.Equals(resume.Digest, next.Digest, StringComparison.Ordinal)
+            && (resume.Rows is null || ResumeRowsMatch(resume.Rows, next.Rows)))
         {
             return null;
         }
 
         return resume.Rows is { Count: > 0 } known ? DiffResume(known, next) : Reset(next);
+    }
+
+    private static bool ResumeRowsMatch(IReadOnlyDictionary<string, string> known, IReadOnlyList<LiveRowSnapshot> nextRows)
+    {
+        if (known.Count != nextRows.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < nextRows.Count; i++)
+        {
+            var row = nextRows[i];
+            if (!known.TryGetValue(row.Id, out var hash) || !string.Equals(hash, row.Hash, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static LiveQueryDelta Reset(LiveQuerySnapshot next) =>

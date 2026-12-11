@@ -214,6 +214,11 @@ public sealed partial class DocumentEngine
             for (var i = 0; i < unsetKeys.Count; i++)
             {
                 var key = unsetKeys[i];
+                if (typedByName.ContainsKey(key) || extraSets.ContainsKey(key))
+                {
+                    return new EngineValidationFailure($"Field '{key}' cannot be both set and included in '$unset' in the same patch.");
+                }
+
                 if (compiled.FieldMap.TryGetValue(key, out var fieldDef))
                 {
                     if (fieldDef.Required)

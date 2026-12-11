@@ -754,17 +754,37 @@ internal static partial class SqliteAdapter
 
     internal static SqliteWriteOutcome MapWriteError(SqliteException ex)
     {
-        if (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode) { return new SqliteBusy(ex.Message); }
+        var detail = NormalizeSqliteMessage(ex.Message);
+        if (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode) { return new SqliteBusy(detail); }
         if (ex.SqliteErrorCode == SqliteInterruptCode) { return new SqliteStorageFailure(InterruptedMessage); }
-        if (ex.SqliteExtendedErrorCode is SqliteConstraintUnique or SqliteConstraintPrimaryKey) { return new SqliteUniqueViolation(ex.Message); }
-        if (ex.SqliteExtendedErrorCode == SqliteConstraintForeignKey) { return new SqliteForeignKeyViolation(ex.Message); }
+        if (ex.SqliteExtendedErrorCode is SqliteConstraintUnique or SqliteConstraintPrimaryKey) { return new SqliteUniqueViolation(detail); }
+        if (ex.SqliteExtendedErrorCode == SqliteConstraintForeignKey) { return new SqliteForeignKeyViolation(detail); }
         if (ex.SqliteErrorCode == SqliteConstraintCode)
         {
-            if (ex.Message.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)) { return new SqliteUniqueViolation(ex.Message); }
-            if (ex.Message.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase)) { return new SqliteForeignKeyViolation(ex.Message); }
-            return new SqliteConstraintViolation(ex.Message);
+            if (detail.Contains("UNIQUE", StringComparison.OrdinalIgnoreCase)) { return new SqliteUniqueViolation(detail); }
+            if (detail.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase)) { return new SqliteForeignKeyViolation(detail); }
+            return new SqliteConstraintViolation(detail);
         }
-        return new SqliteStorageFailure(ex.Message);
+        return new SqliteStorageFailure(detail);
+    }
+
+    private static string NormalizeSqliteMessage(string message)
+    {
+        const string prefix = "SQLite Error ";
+        if (!message.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return message;
+        }
+
+        var quoteStart = message.IndexOf(": '", prefix.Length, StringComparison.Ordinal);
+        if (quoteStart < 0 || !message.EndsWith("'.", StringComparison.Ordinal))
+        {
+            return message;
+        }
+
+        var innerStart = quoteStart + 3;
+        var innerLength = message.Length - innerStart - 2;
+        return innerLength > 0 ? message.Substring(innerStart, innerLength) : message;
     }
 
     private static SqliteReturningOutcome<T> MapReturningError<T>(SqliteException ex)

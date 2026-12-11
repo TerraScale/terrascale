@@ -227,6 +227,7 @@ internal static partial class DocumentCodec
 
         string? payloadId = null;
         List<string>? unset = null;
+        HashSet<string>? explicitKeys = null;
         foreach (var prop in detachedInput.EnumerateObject())
         {
             if (prop.Name == "id")
@@ -256,12 +257,31 @@ internal static partial class DocumentCodec
                 unset = unsetOutcome.Keys;
                 continue;
             }
+            if (isPartialUpdate)
+            {
+                explicitKeys ??= new HashSet<string>(StringComparer.Ordinal);
+                explicitKeys.Add(prop.Name);
+            }
             merged[prop.Name] = EngineJson.NormalizeDetached(prop.Value);
         }
 
-        if (unset is not null && ApplyUnset(schema, compiled?.FieldMap, merged, unset) is { } unsetFailure)
+        if (unset is not null)
         {
-            return unsetFailure;
+            if (explicitKeys is not null)
+            {
+                for (var i = 0; i < unset.Count; i++)
+                {
+                    if (explicitKeys.Contains(unset[i]))
+                    {
+                        return new DocumentValidationError($"Field '{unset[i]}' cannot be both set and included in '{UnsetKey}' in the same patch.");
+                    }
+                }
+            }
+
+            if (ApplyUnset(schema, compiled?.FieldMap, merged, unset) is { } unsetFailure)
+            {
+                return unsetFailure;
+            }
         }
 
         var id = explicitId ?? payloadId ?? FastUlid.NewString((timeProvider ?? TimeProvider.System).GetUtcNow());

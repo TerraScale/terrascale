@@ -197,7 +197,7 @@ internal static partial class QueryCompiler
             var inner = CompileNode(schema, children[0], allCollections, alias, parameters, counter, depth + 1);
             return inner switch
             {
-                CompiledSql sql => new CompiledSql($"NOT ({sql.Sql})"),
+                CompiledSql sql => new CompiledSql($"COALESCE(NOT ({sql.Sql}), 1)"),
                 QueryCompileError err => err,
             };
         }

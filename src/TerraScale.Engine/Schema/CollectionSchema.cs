@@ -1,7 +1,49 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using TerraScale.Engine.Query;
 
 namespace TerraScale.Engine.Schema;
+
+internal sealed class DefaultValueJsonConverter : JsonConverter<string?>
+{
+    public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return null;
+        }
+
+        if (reader.TokenType == JsonTokenType.String)
+        {
+            return reader.GetString();
+        }
+
+        if (reader.TokenType == JsonTokenType.True)
+        {
+            return "true";
+        }
+
+        if (reader.TokenType == JsonTokenType.False)
+        {
+            return "false";
+        }
+
+        using var document = JsonDocument.ParseValue(ref reader);
+        return document.RootElement.GetRawText();
+    }
+
+    public override void Write(Utf8JsonWriter writer, string? value, JsonSerializerOptions options)
+    {
+        if (value is null)
+        {
+            writer.WriteNullValue();
+        }
+        else
+        {
+            writer.WriteStringValue(value);
+        }
+    }
+}
 
 [JsonConverter(typeof(StrictEnumConverter<CollectionMode>))]
 public enum CollectionMode
@@ -38,7 +80,7 @@ public sealed record FieldDefinition(
     bool Unique = false,
     string? RefCollection = null,
     OnDeleteAction OnDelete = OnDeleteAction.Restrict,
-    string? DefaultValue = null,
+    [property: JsonConverter(typeof(DefaultValueJsonConverter))] string? DefaultValue = null,
     bool Searchable = false,
     double? Min = null,
     double? Max = null,
