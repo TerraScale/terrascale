@@ -68,8 +68,7 @@ internal static partial class Program
             await using var coldEngine = new DocumentEngine(coldDir, TimeProvider.System, "bench-node", 16, 8192);
             var authors = await SetupDatabaseAsync(coldEngine, "cold", noOpLog);
             var sample = MakeArticlePayload(0, authors[0]);
-            using var parsed = JsonDocument.Parse(sample);
-            var doc = UnwrapWrite(await coldEngine.InsertDocumentAsync("cold", "articles", parsed.RootElement));
+            var doc = UnwrapWrite(await coldEngine.InsertDocumentUtf8Async("cold", "articles", sample));
             var buf = new ArrayBufferWriter<byte>(1024);
             _ = UnwrapDirect(await coldEngine.WriteDocumentJsonAsync("cold", "articles", doc.Id, buf));
             Console.WriteLine(ElapsedMs(tBoot).ToString("F3", CultureInfo.InvariantCulture));
@@ -173,8 +172,7 @@ internal static partial class Program
         {
             var payload = Encoding.UTF8.GetBytes(
                 $"{{\"name\":\"Author {i}\",\"email\":\"author-{dbKey}-{i}@example.com\",\"region\":\"{(i % 2 == 0 ? "gru" : "fra")}\"}}");
-            using var parsed = JsonDocument.Parse(payload);
-            var created = UnwrapWrite(await engine.InsertDocumentAsync(dbKey, "authors", parsed.RootElement));
+            var created = UnwrapWrite(await engine.InsertDocumentUtf8Async(dbKey, "authors", payload));
             ids.Add(created.Id);
         }
         return ids;
@@ -193,8 +191,7 @@ internal static partial class Program
             for (var i = 0; i < 60; i++)
             {
                 var bytes = MakeArticlePayload(i, authors[i % authors.Count]);
-                using var parsed = JsonDocument.Parse(bytes);
-                var doc = UnwrapWrite(await engine.InsertDocumentAsync("warmup", "articles", parsed.RootElement));
+                var doc = UnwrapWrite(await engine.InsertDocumentUtf8Async("warmup", "articles", bytes));
                 warmBuf.ResetWrittenCount();
                 if (!StoredDocumentJsonConverter.TryWriteDirect(warmBuf, doc))
                 {
@@ -203,27 +200,18 @@ internal static partial class Program
                 ids.Add(doc.Id);
             }
 
-            var bulkDocs = new JsonDocument[60];
-            var ops = new List<TransactionOperation>(60);
-            try
+            var bulkPayloads = new ReadOnlyMemory<byte>[60];
+            for (var i = 0; i < 60; i++)
             {
-                for (var i = 0; i < 60; i++)
-                {
-                    bulkDocs[i] = JsonDocument.Parse(MakeArticlePayload(60 + i, authors[(60 + i) % authors.Count]));
-                    ops.Add(new TransactionOperation(TransactionOpKind.Create, "articles", null, bulkDocs[i].RootElement));
-                }
-                var txRes = UnwrapTx(await engine.ExecuteTransactionAsync("warmup", new TransactionRequest(ops)));
-                warmBuf.ResetWrittenCount();
-                if (!TransactionResponseJsonConverter.TryWriteDirect(warmBuf, txRes))
-                {
-                    _ = JsonSerializer.SerializeToUtf8Bytes(txRes, JsonOptions);
-                }
-                for (var i = 0; i < txRes.Results.Count; i++) { ids.Add(txRes.Results[i].Id); }
+                bulkPayloads[i] = MakeArticlePayload(60 + i, authors[(60 + i) % authors.Count]);
             }
-            finally
+            var txRes = UnwrapTx(await engine.InsertBatchUtf8Async("warmup", "articles", bulkPayloads));
+            warmBuf.ResetWrittenCount();
+            if (!TransactionResponseJsonConverter.TryWriteDirect(warmBuf, txRes))
             {
-                for (var i = 0; i < bulkDocs.Length; i++) { bulkDocs[i]?.Dispose(); }
+                _ = JsonSerializer.SerializeToUtf8Bytes(txRes, JsonOptions);
             }
+            for (var i = 0; i < txRes.Results.Count; i++) { ids.Add(txRes.Results[i].Id); }
 
             for (var i = 0; i < 1000; i++)
             {
@@ -234,8 +222,7 @@ internal static partial class Program
             for (var i = 0; i < 200; i++)
             {
                 var patch = Encoding.UTF8.GetBytes($"{{\"score\":{(i * 19) % 1000},\"views\":{i + 10}}}");
-                using var parsed = JsonDocument.Parse(patch);
-                var doc = UnwrapWrite(await engine.UpdateDocumentAsync("warmup", "articles", ids[i % ids.Count], parsed.RootElement, partial: true));
+                var doc = UnwrapWrite(await engine.UpdateDocumentUtf8Async("warmup", "articles", ids[i % ids.Count], patch, partial: true));
                 warmBuf.ResetWrittenCount();
                 if (!StoredDocumentJsonConverter.TryWriteDirect(warmBuf, doc))
                 {
@@ -292,8 +279,7 @@ internal static partial class Program
         for (var i = 0; i < InsertSingleCount; i++)
         {
             var t0 = Stopwatch.GetTimestamp();
-            using var parsed = JsonDocument.Parse(payloads[i]);
-            var doc = UnwrapWrite(await engine.InsertDocumentAsync("bench", "articles", parsed.RootElement));
+            var doc = UnwrapWrite(await engine.InsertDocumentUtf8Async("bench", "articles", payloads[i]));
             buf.ResetWrittenCount();
             if (StoredDocumentJsonConverter.TryWriteDirect(buf, doc))
             {
@@ -314,10 +300,10 @@ internal static partial class Program
     private static async Task<BenchMetric> BenchBulkInsertAsync(DocumentEngine engine, List<string> authors, List<string> articleIds)
     {
         var baseIdx = InsertSingleCount;
-        var batches = new byte[BulkBatches][][];
+        var batches = new ReadOnlyMemory<byte>[BulkBatches][];
         for (var b = 0; b < BulkBatches; b++)
         {
-            batches[b] = new byte[BulkBatchSize][];
+            batches[b] = new ReadOnlyMemory<byte>[BulkBatchSize];
             for (var k = 0; k < BulkBatchSize; k++)
             {
                 var idx = baseIdx + (b * BulkBatchSize) + k;
@@ -334,27 +320,13 @@ internal static partial class Program
         for (var b = 0; b < BulkBatches; b++)
         {
             var rawPayloads = batches[b];
-            var docs = new JsonDocument[BulkBatchSize];
-            var ops = new List<TransactionOperation>(BulkBatchSize);
             var t0 = Stopwatch.GetTimestamp();
-            try
-            {
-                for (var k = 0; k < BulkBatchSize; k++)
-                {
-                    docs[k] = JsonDocument.Parse(rawPayloads[k]);
-                    ops.Add(new TransactionOperation(TransactionOpKind.Create, "articles", null, docs[k].RootElement));
-                }
-                var res = UnwrapTx(await engine.ExecuteTransactionAsync("bench", new TransactionRequest(ops)));
-                buf.ResetWrittenCount();
-                if (TransactionResponseJsonConverter.TryWriteDirect(buf, res)) { bytesOut += buf.WrittenCount; }
-                else { bytesOut += JsonSerializer.SerializeToUtf8Bytes(res, JsonOptions).Length; }
-                samples[b] = ElapsedUs(t0);
-                for (var k = 0; k < res.Results.Count; k++) { articleIds.Add(res.Results[k].Id); }
-            }
-            finally
-            {
-                for (var k = 0; k < docs.Length; k++) { docs[k]?.Dispose(); }
-            }
+            var res = UnwrapTx(await engine.InsertBatchUtf8Async("bench", "articles", rawPayloads));
+            buf.ResetWrittenCount();
+            if (TransactionResponseJsonConverter.TryWriteDirect(buf, res)) { bytesOut += buf.WrittenCount; }
+            else { bytesOut += JsonSerializer.SerializeToUtf8Bytes(res, JsonOptions).Length; }
+            samples[b] = ElapsedUs(t0);
+            for (var k = 0; k < res.Results.Count; k++) { articleIds.Add(res.Results[k].Id); }
         }
         var totalMs = ElapsedMs(tAll);
         var cpuMs = ReadRUsage().TotalCpuMs - cpu0.TotalCpuMs;
@@ -403,8 +375,7 @@ internal static partial class Program
         {
             var id = ids[i % ids.Length];
             var t0 = Stopwatch.GetTimestamp();
-            using var parsed = JsonDocument.Parse(patches[i]);
-            var doc = UnwrapWrite(await engine.UpdateDocumentAsync("bench", "articles", id, parsed.RootElement, partial: true));
+            var doc = UnwrapWrite(await engine.UpdateDocumentUtf8Async("bench", "articles", id, patches[i], partial: true));
             buf.ResetWrittenCount();
             if (StoredDocumentJsonConverter.TryWriteDirect(buf, doc))
             {
@@ -557,8 +528,7 @@ internal static partial class Program
             for (var i = 0; i < ConcurrentWrites; i++)
             {
                 var t0 = Stopwatch.GetTimestamp();
-                using var parsed = JsonDocument.Parse(writePayloads[i]);
-                var doc = UnwrapWrite(await engine.InsertDocumentAsync("bench", "articles", parsed.RootElement));
+                var doc = UnwrapWrite(await engine.InsertDocumentUtf8Async("bench", "articles", writePayloads[i]));
                 buf.ResetWrittenCount();
                 if (StoredDocumentJsonConverter.TryWriteDirect(buf, doc))
                 {

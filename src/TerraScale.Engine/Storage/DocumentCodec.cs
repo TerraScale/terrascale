@@ -71,15 +71,18 @@ public readonly record struct PreparedDocument(
     internal TypedSqlValue[]? TypedValues { get; init; }
     internal JsonElement SourcePayload { get; init; }
     internal bool HasSourcePayload { get; init; }
+    internal ReadOnlyMemory<byte> SourceUtf8 { get; init; }
     internal bool TextValidated { get; init; }
     internal byte[]? SearchTextUtf8 { get; init; }
     internal int SearchTextUtf8Length { get; init; }
+
+    internal ReadOnlySpan<byte> GetSourceUtf8Span() => !SourceUtf8.IsEmpty ? SourceUtf8.Span : (HasSourcePayload ? JsonMarshal.GetRawUtf8Value(SourcePayload) : default);
 
     private object?[]? MaterializeColumnValues()
     {
         var typed = TypedValues;
         if (typed is null) { return null; }
-        var rawUtf8 = HasSourcePayload ? JsonMarshal.GetRawUtf8Value(SourcePayload) : default;
+        var rawUtf8 = GetSourceUtf8Span();
         var result = new object?[typed.Length];
         for (var i = 0; i < typed.Length; i++)
         {
@@ -103,10 +106,11 @@ internal static partial class DocumentCodec
 {
     public const string UnsetKey = "$unset";
     private const int MaxRetainedSearchBufferCapacity = 65536;
+    private const int MaxSingleFtsScratchBytes = 16384;
     private const int MaxFiniteScanDepth = 64;
-
-    [ThreadStatic]
-    private static ArrayBufferWriter<byte>? _searchBuffer;
+    [ThreadStatic] private static ArrayBufferWriter<byte>? _searchBuffer;
+    [ThreadStatic] private static TypedSqlValue[]? _singleTypedBuf;
+    [ThreadStatic] private static byte[]? _singleFtsBuf;
 
     private static readonly Dictionary<string, object?> EmptyColumns = new(0, StringComparer.Ordinal);
 
@@ -130,103 +134,136 @@ internal static partial class DocumentCodec
     {
         var buf = _searchBuffer;
         if (buf is null) { return new ArrayBufferWriter<byte>(256); }
-        _searchBuffer = null;
-        buf.ResetWrittenCount();
-        return buf;
+        _searchBuffer = null; buf.ResetWrittenCount(); return buf;
     }
 
-    private static void ReleaseSearchBuffer(ArrayBufferWriter<byte> buf)
+    private static void ReleaseSearchBuffer(ArrayBufferWriter<byte> buf) { if (buf.Capacity <= MaxRetainedSearchBufferCapacity) { buf.ResetWrittenCount(); _searchBuffer = buf; } }
+
+    internal static void ClearSingleInsertScratch(int fieldCount) { if (_singleTypedBuf is { } buf && fieldCount > 0) { Array.Clear(buf, 0, Math.Min(fieldCount, buf.Length)); } }
+
+    private static TypedSqlValue[] AcquireSingleTypedBuf(int fieldCount)
     {
-        if (buf.Capacity <= MaxRetainedSearchBufferCapacity) { buf.ResetWrittenCount(); _searchBuffer = buf; }
+        var buf = _singleTypedBuf;
+        if (buf is null || buf.Length < fieldCount) { return _singleTypedBuf = new TypedSqlValue[fieldCount]; }
+        Array.Clear(buf, 0, fieldCount); return buf;
+    }
+
+    private static byte[] CopySearchUtf8(ReadOnlySpan<byte> written, bool reuseScratch)
+    {
+        if (!reuseScratch || written.Length > MaxSingleFtsScratchBytes) { return written.ToArray(); }
+        var buf = _singleFtsBuf;
+        if (buf is null || buf.Length < written.Length) { _singleFtsBuf = buf = new byte[Math.Min(MaxSingleFtsScratchBytes, Math.Max(256, (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)written.Length)))]; }
+        written.CopyTo(buf); return buf;
     }
 
     private static bool TryResolveDocumentId(string? explicitId, string? payloadId, TimeProvider? timeProvider, long unixTimeMs, out string id)
     {
         if (explicitId is not null) { id = explicitId; return Identifiers.IsValidDocumentId(id); }
         if (payloadId is not null) { id = payloadId; return Identifiers.IsValidDocumentId(id); }
-        var nowMs = unixTimeMs >= 0 ? unixTimeMs : (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds();
-        id = FastUlid.NewString(nowMs);
+        id = FastUlid.NewString(unixTimeMs >= 0 ? unixTimeMs : (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds());
         return true;
+    }
+
+    internal static bool TryPrepareTypedInsertUtf8(
+        CompiledCollection compiled, string? explicitId, ReadOnlyMemory<byte> payloadUtf8,
+        TimeProvider? timeProvider, out PrepareDocumentOutcome outcome, long unixTimeMs = -1, bool reuseScratch = false)
+    {
+        if (compiled.Schema.Mode == CollectionMode.Schemaless) { outcome = default; return false; }
+        var rawUtf8 = payloadUtf8.Span;
+        if (rawUtf8.IsEmpty) { outcome = new DocumentValidationError("Invalid JSON payload."); return true; }
+        return TryPrepareTypedInsertCore(compiled, explicitId, rawUtf8, payloadUtf8, default, hasSourcePayload: false, timeProvider, unixTimeMs, reuseScratch, out outcome);
     }
 
     private static PrepareDocumentOutcome PrepareTypedInsert(
         CompiledCollection compiled, string? explicitId, JsonElement input, TimeProvider? timeProvider, long unixTimeMs)
     {
         if (input.ValueKind != JsonValueKind.Object) { return new DocumentValidationError("Document payload must be a JSON object."); }
+        TryPrepareTypedInsertCore(compiled, explicitId, JsonMarshal.GetRawUtf8Value(input), default, input, hasSourcePayload: true, timeProvider, unixTimeMs, reuseScratch: false, out var outcome);
+        return outcome;
+    }
 
+    private static bool TryPrepareTypedInsertCore(
+        CompiledCollection compiled, string? explicitId, ReadOnlySpan<byte> rawUtf8, ReadOnlyMemory<byte> sourceUtf8,
+        JsonElement sourcePayload, bool hasSourcePayload, TimeProvider? timeProvider, long unixTimeMs, bool reuseScratch, out PrepareDocumentOutcome outcome)
+    {
         var schema = compiled.Schema;
         var fields = schema.Fields;
         var fieldCount = fields.Count;
-        var typedValues = fieldCount == 0 ? [] : new TypedSqlValue[fieldCount];
+        var typedValues = fieldCount == 0 ? [] : (reuseScratch ? AcquireSingleTypedBuf(fieldCount) : new TypedSqlValue[fieldCount]);
         var seen = fieldCount <= 64 ? stackalloc bool[fieldCount] : new bool[fieldCount];
         Dictionary<string, JsonElement>? extras = null;
         string? payloadId = null;
 
-        var rawUtf8 = JsonMarshal.GetRawUtf8Value(input);
-        var reader = new Utf8JsonReader(rawUtf8);
-        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return new DocumentValidationError("Document payload must be a JSON object."); }
-
-        while (reader.Read())
+        try
         {
-            if (reader.TokenType == JsonTokenType.EndObject) { break; }
-            if (reader.TokenType != JsonTokenType.PropertyName) { return new DocumentValidationError("Document payload must be a JSON object."); }
+            var reader = new Utf8JsonReader(rawUtf8);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { outcome = new DocumentValidationError("Document payload must be a JSON object."); return true; }
 
-            bool isId, isTs;
-            var fIdx = -1;
-            string? escapedName = null;
-            if (!reader.ValueIsEscaped)
+            while (reader.Read())
             {
-                var nameSpan = reader.ValueSpan;
-                isId = nameSpan.SequenceEqual("id"u8);
-                isTs = !isId && (nameSpan.SequenceEqual("createdAt"u8) || nameSpan.SequenceEqual("updatedAt"u8));
-                if (!isId && !isTs && !compiled.TryGetFieldIndexUtf8(nameSpan, out fIdx)) { fIdx = -1; }
-            }
-            else
-            {
-                escapedName = reader.GetString()!;
-                isId = escapedName == "id";
-                isTs = escapedName is "createdAt" or "updatedAt";
-                if (!isId && !isTs && !compiled.FieldIndexMap.TryGetValue(escapedName, out fIdx)) { fIdx = -1; }
+                if (reader.TokenType == JsonTokenType.EndObject) { break; }
+                if (reader.TokenType != JsonTokenType.PropertyName) { outcome = new DocumentValidationError("Document payload must be a JSON object."); return true; }
+
+                bool isId, isTs;
+                var fIdx = -1;
+                string? escapedName = null;
+                if (!reader.ValueIsEscaped)
+                {
+                    var nameSpan = reader.ValueSpan;
+                    isId = nameSpan.SequenceEqual("id"u8);
+                    isTs = !isId && (nameSpan.SequenceEqual("createdAt"u8) || nameSpan.SequenceEqual("updatedAt"u8));
+                    if (!isId && !isTs && !compiled.TryGetFieldIndexUtf8(nameSpan, out fIdx)) { fIdx = -1; }
+                }
+                else
+                {
+                    escapedName = reader.GetString()!;
+                    isId = escapedName == "id";
+                    isTs = escapedName is "createdAt" or "updatedAt";
+                    if (!isId && !isTs && !compiled.FieldIndexMap.TryGetValue(escapedName, out fIdx)) { fIdx = -1; }
+                }
+
+                if (isId)
+                {
+                    if (!reader.Read()) { outcome = new DocumentValidationError("Document payload must be a JSON object."); return true; }
+                    if (reader.TokenType == JsonTokenType.String) { payloadId = reader.GetString(); }
+                    else if (reader.TokenType != JsonTokenType.Null) { outcome = new DocumentValidationError("Document field 'id' must be a string."); return true; }
+                    continue;
+                }
+                if (isTs)
+                {
+                    if (!reader.Read()) { outcome = new DocumentValidationError("Document payload must be a JSON object."); return true; }
+                    if (!TrySkipAndValidateFinite(ref reader, 0)) { outcome = new DocumentValidationError("Document payload contains a non-finite number."); return true; }
+                    continue;
+                }
+                if (fIdx >= 0)
+                {
+                    if (!reader.Read()) { outcome = new DocumentValidationError("Document payload must be a JSON object."); return true; }
+                    if (!TryCoerceTypedField(fields[fIdx], ref reader, rawUtf8, out var typedVal, out var errMsg)) { outcome = new DocumentValidationError(errMsg!); return true; }
+                    seen[fIdx] = true;
+                    typedValues[fIdx] = typedVal;
+                }
+                else if (schema.Mode == CollectionMode.Schema)
+                {
+                    outcome = new DocumentValidationError($"Unknown field '{escapedName ?? reader.GetString()!}' on strict Schema collection '{schema.Name}'.");
+                    return true;
+                }
+                else if (!hasSourcePayload) { outcome = default; return false; }
+                else
+                {
+                    var extraName = escapedName ?? reader.GetString()!;
+                    if (!reader.Read()) { outcome = new DocumentValidationError("Document payload must be a JSON object."); return true; }
+                    var extraVal = JsonElement.ParseValue(ref reader);
+                    if (!AllNumbersFinite(extraVal, 0)) { outcome = new DocumentValidationError("Document payload contains a non-finite number."); return true; }
+                    (extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[extraName] = EngineJson.NormalizeDetached(extraVal);
+                }
             }
 
-            if (isId)
-            {
-                if (!reader.Read()) { return new DocumentValidationError("Document payload must be a JSON object."); }
-                if (reader.TokenType == JsonTokenType.String) { payloadId = reader.GetString(); }
-                else if (reader.TokenType != JsonTokenType.Null) { return new DocumentValidationError("Document field 'id' must be a string."); }
-                continue;
-            }
-            if (isTs)
-            {
-                if (!reader.Read()) { return new DocumentValidationError("Document payload must be a JSON object."); }
-                reader.Skip();
-                continue;
-            }
-            if (fIdx >= 0)
-            {
-                if (!reader.Read()) { return new DocumentValidationError("Document payload must be a JSON object."); }
-                if (!TryCoerceTypedField(fields[fIdx], ref reader, rawUtf8, out var typedVal, out var errMsg)) { return new DocumentValidationError(errMsg!); }
-                seen[fIdx] = true;
-                typedValues[fIdx] = typedVal;
-            }
-            else if (schema.Mode == CollectionMode.Schema)
-            {
-                return new DocumentValidationError($"Unknown field '{escapedName ?? reader.GetString()!}' on strict Schema collection '{schema.Name}'.");
-            }
-            else
-            {
-                var extraName = escapedName ?? reader.GetString()!;
-                if (!reader.Read()) { return new DocumentValidationError("Document payload must be a JSON object."); }
-                var extraVal = JsonElement.ParseValue(ref reader);
-                if (!AllNumbersFinite(extraVal, 0)) { return new DocumentValidationError("Document payload contains a non-finite number."); }
-                (extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[extraName] = EngineJson.NormalizeDetached(extraVal);
-            }
+            if (!hasSourcePayload && reader.Read()) { outcome = new DocumentValidationError("Invalid JSON payload."); return true; }
         }
+        catch (JsonException) { outcome = new DocumentValidationError("Invalid JSON payload."); return true; }
 
-        if (!TryResolveDocumentId(explicitId, payloadId, timeProvider, unixTimeMs, out var id))
-        {
-            return new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$.");
-        }
+        if (!hasSourcePayload && rawUtf8.Contains((byte)'\\') && DocumentEngine.HasUnpairedSurrogateEscape(rawUtf8)) { outcome = new DocumentValidationError("Document payload contains an unpaired UTF-16 surrogate escape."); return true; }
+        if (!TryResolveDocumentId(explicitId, payloadId, timeProvider, unixTimeMs, out var id)) { outcome = new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); return true; }
 
         ArrayBufferWriter<byte>? searchBuf = compiled.HasSearchableFields ? AcquireSearchBuffer() : null;
         try
@@ -243,42 +280,28 @@ internal static partial class DocumentCodec
                         {
                             switch (SchemaCompiler.CoerceDefault(f))
                             {
-                                case SchemaValidationError err: return new DocumentValidationError(err.Message);
+                                case SchemaValidationError err: outcome = new DocumentValidationError(err.Message); return true;
                                 case DefaultLiteral literal: typedValues[i] = TypedSqlValue.FromObject(literal.Value); break;
                             }
                         }
-                        if (f.Type is FieldType.Text or FieldType.Ref && typedValues[i].Kind == TypedSqlValue.KindText && typedValues[i].TextValue is { } defText && defText.Contains('\0'))
-                        {
-                            return new DocumentValidationError($"Field '{f.Name}' contains a NUL character (U+0000); typed text fields cannot store it.");
-                        }
+                        if (f.Type is FieldType.Text or FieldType.Ref && typedValues[i].Kind == TypedSqlValue.KindText && typedValues[i].TextValue is { } defText && defText.Contains('\0')) { outcome = new DocumentValidationError($"Field '{f.Name}' contains a NUL character (U+0000); typed text fields cannot store it."); return true; }
                     }
-                    else if (f.Required) { return new DocumentValidationError($"Required field '{f.Name}' is missing."); }
+                    else if (f.Required) { outcome = new DocumentValidationError($"Required field '{f.Name}' is missing."); return true; }
                     else { typedValues[i] = TypedSqlValue.Null; }
                 }
 
-                if (searchBuf is not null && f.Searchable && typedValues[i].Kind != TypedSqlValue.KindNull)
-                {
-                    AppendSearchTypedValueUtf8(searchBuf, f.Type, in typedValues[i], rawUtf8);
-                }
+                if (searchBuf is not null && f.Searchable && typedValues[i].Kind != TypedSqlValue.KindNull) { AppendSearchTypedValueUtf8(searchBuf, f.Type, in typedValues[i], rawUtf8); }
             }
 
-            if (searchBuf is not null && extras is not null)
-            {
-                foreach (var kvp in extras) { AppendSearchElementUtf8(searchBuf, kvp.Value, includeScalars: false); }
-            }
-
+            if (searchBuf is not null && extras is not null) { foreach (var kvp in extras) { AppendSearchElementUtf8(searchBuf, kvp.Value, includeScalars: false); } }
             var extraJson = extras is null || extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
-            byte[]? searchTextUtf8 = searchBuf is not null && searchBuf.WrittenCount > 0 ? searchBuf.WrittenSpan.ToArray() : null;
-            return new PreparedDocument(id, EmptyColumns, extraJson, "{}", string.Empty)
+            var searchTextLen = searchBuf?.WrittenCount ?? 0; byte[]? searchTextUtf8 = searchTextLen > 0 ? CopySearchUtf8(searchBuf!.WrittenSpan, reuseScratch) : null;
+            outcome = new PreparedDocument(id, EmptyColumns, extraJson, "{}", string.Empty)
             {
-                TypedValues = typedValues,
-                SourcePayload = input,
-                HasSourcePayload = true,
-                TextValidated = true,
-                Extras = extras,
-                SearchTextUtf8 = searchTextUtf8,
-                SearchTextUtf8Length = searchTextUtf8?.Length ?? 0,
+                TypedValues = typedValues, SourceUtf8 = sourceUtf8, SourcePayload = sourcePayload, HasSourcePayload = hasSourcePayload,
+                TextValidated = true, Extras = extras, SearchTextUtf8 = searchTextUtf8, SearchTextUtf8Length = searchTextLen,
             };
+            return true;
         }
         finally { if (searchBuf is not null) { ReleaseSearchBuffer(searchBuf); } }
     }
@@ -472,10 +495,7 @@ internal static partial class DocumentCodec
             {
                 switch (reader.TokenType)
                 {
-                    case JsonTokenType.String:
-                        if (!reader.ValueIsEscaped) { AppendSearchTokenUtf8(buf, reader.ValueSpan); }
-                        else { AppendSearchTokenString(buf, reader.GetString()); }
-                        break;
+                    case JsonTokenType.String: if (!reader.ValueIsEscaped) { AppendSearchTokenUtf8(buf, reader.ValueSpan); } else { AppendSearchTokenString(buf, reader.GetString()); } break;
                     case JsonTokenType.Number: AppendSearchTokenUtf8(buf, reader.ValueSpan); break;
                     case JsonTokenType.True: AppendSearchTokenUtf8(buf, "true"u8); break;
                     case JsonTokenType.False: AppendSearchTokenUtf8(buf, "false"u8); break;
@@ -503,10 +523,8 @@ internal static partial class DocumentCodec
         if (value.IsEmpty) { return; }
         var hasPrev = buf.WrittenCount > 0;
         var dst = buf.GetSpan(value.Length + (hasPrev ? 1 : 0));
-        var pos = 0;
-        if (hasPrev) { dst[pos++] = (byte)' '; }
-        value.CopyTo(dst.Slice(pos));
-        buf.Advance(pos + value.Length);
+        var pos = 0; if (hasPrev) { dst[pos++] = (byte)' '; }
+        value.CopyTo(dst.Slice(pos)); buf.Advance(pos + value.Length);
     }
 
     private static void AppendSearchTokenString(ArrayBufferWriter<byte> buf, string? value)
@@ -515,8 +533,7 @@ internal static partial class DocumentCodec
         var chars = value.AsSpan();
         var hasPrev = buf.WrittenCount > 0;
         var dst = buf.GetSpan(Encoding.UTF8.GetMaxByteCount(chars.Length) + (hasPrev ? 1 : 0));
-        var pos = 0;
-        if (hasPrev) { dst[pos++] = (byte)' '; }
+        var pos = 0; if (hasPrev) { dst[pos++] = (byte)' '; }
         if (Utf8.FromUtf16(chars, dst.Slice(pos), out _, out var written) != OperationStatus.Done) { written = Encoding.UTF8.GetBytes(chars, dst.Slice(pos)); }
         buf.Advance(pos + written);
     }
@@ -525,8 +542,7 @@ internal static partial class DocumentCodec
     {
         var hasPrev = buf.WrittenCount > 0;
         var dst = buf.GetSpan(22);
-        var pos = 0;
-        if (hasPrev) { dst[pos++] = (byte)' '; }
+        var pos = 0; if (hasPrev) { dst[pos++] = (byte)' '; }
         if (!Utf8Formatter.TryFormat(value, dst.Slice(pos), out var written)) { throw new UnreachableException(); }
         buf.Advance(pos + written);
     }
@@ -535,8 +551,7 @@ internal static partial class DocumentCodec
     {
         var hasPrev = buf.WrittenCount > 0;
         var dst = buf.GetSpan(40);
-        var pos = 0;
-        if (hasPrev) { dst[pos++] = (byte)' '; }
+        var pos = 0; if (hasPrev) { dst[pos++] = (byte)' '; }
         if (value.TryFormat(dst.Slice(pos), out var written, default, CultureInfo.InvariantCulture)) { buf.Advance(pos + written); return; }
         AppendSearchTokenString(buf, value.ToString(CultureInfo.InvariantCulture));
     }
@@ -612,15 +627,11 @@ internal static partial class DocumentCodec
                         var defVal = compiled.DefaultValues[i];
                         columns[f.Name] = defVal; columnValues[i] = defVal; materialized[f.Name] = compiled.DefaultElements[i];
                     }
-                    else
+                    else if ((SchemaCompiler.CoerceDefault(f) switch
                     {
-                        var defaultError = SchemaCompiler.CoerceDefault(f) switch
-                        {
-                            DefaultLiteral literal => AssignDefault(columns, columnValues, i, materialized, f, literal.Value),
-                            SchemaValidationError err => new DocumentValidationError(err.Message),
-                        };
-                        if (defaultError is { } failedDefault) { return failedDefault; }
-                    }
+                        DefaultLiteral literal => AssignDefault(columns, columnValues, i, materialized, f, literal.Value),
+                        SchemaValidationError err => new DocumentValidationError(err.Message),
+                    }) is { } failedDefault) { return failedDefault; }
                 }
                 else if (f.Required) { return new DocumentValidationError($"Required field '{f.Name}' is missing."); }
                 else { columns[f.Name] = null; columnValues[i] = null; materialized[f.Name] = EngineJson.NullElement; }
@@ -630,12 +641,8 @@ internal static partial class DocumentCodec
         }
 
         if (extras is not null) { foreach (var kvp in extras) { materialized[kvp.Key] = kvp.Value; } }
-
         var extraJson = extras is null || extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
-        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, compiled, materialized))
-        {
-            MaterializedData = materialized, ColumnValues = columnValues, Extras = extras,
-        };
+        return new PreparedDocument(id, columns, extraJson, "{}", ComputeSearchText(schema, compiled, materialized)) { MaterializedData = materialized, ColumnValues = columnValues, Extras = extras };
     }
 
     internal readonly record struct CoercedValue(object? Value);
@@ -691,12 +698,10 @@ internal static partial class DocumentCodec
     private static DocumentValidationError? AssignDefault(
         Dictionary<string, object?> columns, object?[] columnValues, int index, Dictionary<string, JsonElement> materialized, FieldDefinition field, object? value)
     {
-        columns[field.Name] = value;
-        columnValues[index] = value;
+        columns[field.Name] = value; columnValues[index] = value;
         materialized[field.Name] = value is null ? EngineJson.NullElement
             : field.Type == FieldType.Bool ? (value is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement)
-            : field.Type == FieldType.Json && value is string raw ? ParseOrString(raw)
-            : EngineJson.ToElement(value);
+            : field.Type == FieldType.Json && value is string raw ? ParseOrString(raw) : EngineJson.ToElement(value);
         return null;
     }
 
@@ -762,8 +767,7 @@ internal static partial class DocumentCodec
             if (declared is not null)
             {
                 if (declared.Required) { return new DocumentValidationError($"Required field '{key}' cannot be unset."); }
-                merged[key] = EngineJson.NullElement;
-                continue;
+                merged[key] = EngineJson.NullElement; continue;
             }
             if (schema.Mode == CollectionMode.Schema) { return new DocumentValidationError($"Unknown field '{key}' on strict Schema collection '{schema.Name}'."); }
             merged.Remove(key);

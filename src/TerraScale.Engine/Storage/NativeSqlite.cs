@@ -12,9 +12,11 @@ internal static unsafe class NativeSqlite
 {
     private const int StackAllocMaxChars = 85;
     private const int StackAllocBytes = 256;
+    private const nint SqliteStatic = 0;
     private const nint SqliteTransient = -1;
 
     private static readonly delegate* unmanaged[Cdecl]<nint, int> _step;
+    private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _stepFast;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _reset;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _clearBindings;
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int> _colType;
@@ -73,6 +75,7 @@ internal static unsafe class NativeSqlite
             && NativeLibrary.TryGetExport(lib, "sqlite3_get_autocommit", out var pGetAutocommit))
         {
             _step = (delegate* unmanaged[Cdecl]<nint, int>)pStep;
+            _stepFast = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pStep;
             _reset = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pReset;
             _clearBindings = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int>)pClearBindings;
             _colType = (delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int, int>)pColType;
@@ -98,6 +101,9 @@ internal static unsafe class NativeSqlite
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Step(nint pStmt) => _step(pStmt);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int StepFast(nint pStmt) => _stepFast(pStmt);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Reset(nint pStmt) => _reset(pStmt);
@@ -186,6 +192,20 @@ internal static unsafe class NativeSqlite
         fixed (byte* p = utf8)
         {
             return _bindText(pStmt, idx, p, utf8.Length, SqliteTransient);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int BindUtf8Static(nint pStmt, int idx, ReadOnlySpan<byte> utf8)
+    {
+        if (utf8.IsEmpty)
+        {
+            return _bindText(pStmt, idx, (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference("\0"u8)), 0, SqliteStatic);
+        }
+
+        fixed (byte* p = utf8)
+        {
+            return _bindText(pStmt, idx, p, utf8.Length, SqliteStatic);
         }
     }
 

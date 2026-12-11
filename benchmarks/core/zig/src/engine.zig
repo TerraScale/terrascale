@@ -71,6 +71,7 @@ const articles_ddl: [:0]const u8 =
     \\);
     \\CREATE INDEX IF NOT EXISTS "idx_articles_by_category_score" ON "col_articles" ("f_category", "f_score", id);
     \\CREATE INDEX IF NOT EXISTS "idx_articles_by_author" ON "col_articles" ("f_author_id", id);
+    \\CREATE INDEX IF NOT EXISTS "idx_articles_created" ON "col_articles" (_created_at, id);
     \\CREATE VIRTUAL TABLE IF NOT EXISTS "_ts_fts_articles" USING fts5(doc_id UNINDEXED, content);
 ;
 

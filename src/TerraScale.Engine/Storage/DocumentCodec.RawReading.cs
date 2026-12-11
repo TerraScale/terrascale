@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Buffers.Text;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using SQLitePCL;
@@ -30,7 +29,7 @@ internal static partial class DocumentCodec
 
     private static void ReleaseSlabRows(List<PendingSlabRow> list) { list.Clear(); if (list.Capacity <= MaxRetainedSlabRowsCapacity) { _slabRows = list; } }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static int StepStmt(sqlite3_stmt stmt, nint pStmt) => pStmt != 0 ? NativeSqlite.Step(pStmt) : raw.sqlite3_step(stmt);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static int StepStmt(sqlite3_stmt stmt, nint pStmt, bool useFastStep = false) => pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static ReadOnlySpan<byte> ColBlob(sqlite3_stmt stmt, nint pStmt, int col) => pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, col) : raw.sqlite3_column_blob(stmt, col);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static int ColType(sqlite3_stmt stmt, nint pStmt, int col) => pStmt != 0 ? NativeSqlite.ColumnType(pStmt, col) : raw.sqlite3_column_type(stmt, col);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static long ColInt64(sqlite3_stmt stmt, nint pStmt, int col) => pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, col) : raw.sqlite3_column_int64(stmt, col);
@@ -136,13 +135,13 @@ internal static partial class DocumentCodec
     public static int ReadRowsBatchRaw(
         CollectionDefinition schema, CompiledCollection? compiled, ProjectedSelectPlan? plan,
         sqlite3_stmt stmt, nint pStmt, int capacityHint, int captureKeysAtCount, int keyOrdinal, int keyCount,
-        int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total, int[]? keyColumnOrdinals = null)
+        int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total, int[]? keyColumnOrdinals = null, bool useFastStep = false)
     {
         var added = false;
         try
         {
             if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-            return ReadRowsBatchRawCore(schema, compiled, plan, stmt, pStmt, capacityHint, captureKeysAtCount, keyOrdinal, keyCount, keyColumnOrdinals, totalOrdinal, out docs, out lastKeys, out total);
+            return ReadRowsBatchRawCore(schema, compiled, plan, stmt, pStmt, capacityHint, captureKeysAtCount, keyOrdinal, keyCount, keyColumnOrdinals, totalOrdinal, out docs, out lastKeys, out total, useFastStep);
         }
         finally { if (added) { stmt.DangerousRelease(); } }
     }
@@ -150,7 +149,7 @@ internal static partial class DocumentCodec
     private static int ReadRowsBatchRawCore(
         CollectionDefinition schema, CompiledCollection? compiled, ProjectedSelectPlan? plan,
         sqlite3_stmt stmt, nint pStmt, int capacityHint, int captureKeysAtCount, int keyOrdinal, int keyCount,
-        int[]? keyColumnOrdinals, int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total)
+        int[]? keyColumnOrdinals, int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total, bool useFastStep)
     {
         lastKeys = null; total = -1;
         var mode = plan?.Mode ?? schema.Mode;
@@ -158,7 +157,7 @@ internal static partial class DocumentCodec
         {
             docs = new List<StoredDocument>(Math.Min(capacityHint, 128));
             int rc;
-            while ((rc = StepStmt(stmt, pStmt)) == raw.SQLITE_ROW)
+            while ((rc = StepStmt(stmt, pStmt, useFastStep)) == raw.SQLITE_ROW)
             {
                 if (totalOrdinal is { } to && docs.Count == 0) { total = ColInt64(stmt, pStmt, to); }
                 if (keyCount > 0 && docs.Count + 1 == captureKeysAtCount) { lastKeys = ReadKeyArrayRaw(stmt, pStmt, keyOrdinal, keyCount, keyColumnOrdinals); }
@@ -176,7 +175,7 @@ internal static partial class DocumentCodec
         {
             docs = new List<StoredDocument>(Math.Min(capacityHint, 128));
             int rc;
-            while ((rc = StepStmt(stmt, pStmt)) == raw.SQLITE_ROW)
+            while ((rc = StepStmt(stmt, pStmt, useFastStep)) == raw.SQLITE_ROW)
             {
                 if (totalOrdinal is { } to && docs.Count == 0) { total = ColInt64(stmt, pStmt, to); }
                 if (keyCount > 0 && docs.Count + 1 == captureKeysAtCount) { lastKeys = ReadKeyArrayRaw(stmt, pStmt, keyOrdinal, keyCount, keyColumnOrdinals); }
@@ -187,7 +186,7 @@ internal static partial class DocumentCodec
         }
         if (plan is null && compiled is not null && fieldCount > 0 && pStmt != 0)
         {
-            return ReadRowsBatchSharedSlabNative(compiled, includeExtra, extraOrdinal, pStmt, capacityHint, captureKeysAtCount, keyOrdinal, keyCount, keyColumnOrdinals, totalOrdinal, out docs, out lastKeys, out total);
+            return ReadRowsBatchSharedSlabNative(compiled, includeExtra, extraOrdinal, pStmt, capacityHint, captureKeysAtCount, keyOrdinal, keyCount, keyColumnOrdinals, totalOrdinal, out docs, out lastKeys, out total, useFastStep);
         }
         docs = new List<StoredDocument>(Math.Min(capacityHint, 128));
         var buffer = EngineJson.AcquireBuffer();
@@ -195,7 +194,7 @@ internal static partial class DocumentCodec
         try
         {
             int rc;
-            while ((rc = StepStmt(stmt, pStmt)) == raw.SQLITE_ROW)
+            while ((rc = StepStmt(stmt, pStmt, useFastStep)) == raw.SQLITE_ROW)
             {
                 if (totalOrdinal is { } to && docs.Count == 0) { total = ColInt64(stmt, pStmt, to); }
                 if (keyCount > 0 && docs.Count + 1 == captureKeysAtCount) { lastKeys = ReadKeyArrayRaw(stmt, pStmt, keyOrdinal, keyCount, keyColumnOrdinals); }
@@ -221,7 +220,7 @@ internal static partial class DocumentCodec
     private static int ReadRowsBatchSharedSlabNative(
         CompiledCollection compiled, bool includeExtra, int extraOrdinal, nint pStmt,
         int capacityHint, int captureKeysAtCount, int keyOrdinal, int keyCount,
-        int[]? keyColumnOrdinals, int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total)
+        int[]? keyColumnOrdinals, int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total, bool useFastStep)
     {
         docs = []; lastKeys = null; total = -1;
         var specs = compiled.FieldReadSpecs;
@@ -232,7 +231,7 @@ internal static partial class DocumentCodec
         {
             int rc;
             var rowCount = 0;
-            while ((rc = NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
+            while ((rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
             {
                 if (totalOrdinal is { } to && rowCount == 0) { total = NativeSqlite.ColumnInt64(pStmt, to); }
                 rowCount++;
@@ -272,18 +271,20 @@ internal static partial class DocumentCodec
 
     public static bool TryWriteRowDirectUtf8(CompiledCollection compiled, sqlite3_stmt stmt, nint pStmt, IBufferWriter<byte> destination, bool idKnownSafe = false)
     {
-        var schema = compiled.Schema;
-        var specs = compiled.FieldReadSpecs;
-        if (pStmt == 0 || schema.Mode == CollectionMode.Schemaless || specs.Length == 0) { return false; }
-        if (schema.Mode == CollectionMode.Hybrid && !IsEmptyJsonObject(NativeSqlite.ColumnBlobSpan(pStmt, 3 + specs.Length))) { return false; }
+        if (pStmt == 0 || compiled.Schema.Mode == CollectionMode.Schemaless || compiled.FieldReadSpecs.Length == 0) { return false; }
         var idSpan = NativeSqlite.ColumnBlobSpan(pStmt, 0);
-        if (!idKnownSafe && idSpan.ContainsAnyExcept(StoredDocumentJsonConverter.SafeJsonStringBytes)) { return false; }
-        var dst = destination.GetSpan(Math.Max(128 + idSpan.Length, 512));
-        var pos = 0;
-        WriteSafeRowHeaderDirectUtf8(idSpan, NativeSqlite.ColumnBlobSpan(pStmt, 1), NativeSqlite.ColumnBlobSpan(pStmt, 2), true, destination, ref dst, ref pos);
+        return (idKnownSafe || !idSpan.ContainsAnyExcept(StoredDocumentJsonConverter.SafeJsonStringBytes)) && TryWriteRowDirectUtf8WithKnownId(compiled, pStmt, idSpan, destination);
+    }
+
+    internal static bool TryWriteRowDirectUtf8WithKnownId(CompiledCollection compiled, nint pStmt, ReadOnlySpan<byte> knownIdUtf8, IBufferWriter<byte> destination)
+    {
+        var schema = compiled.Schema; var specs = compiled.FieldReadSpecs;
+        if (pStmt == 0 || schema.Mode == CollectionMode.Schemaless) { return false; }
+        if (schema.Mode == CollectionMode.Hybrid && !IsEmptyJsonObject(NativeSqlite.ColumnBlobSpan(pStmt, 3 + specs.Length))) { return false; }
+        var dst = destination.GetSpan(Math.Max(128 + knownIdUtf8.Length, 1024)); var pos = 0;
+        WriteSafeRowHeaderDirectUtf8(knownIdUtf8, NativeSqlite.ColumnBlobSpan(pStmt, 1), NativeSqlite.ColumnBlobSpan(pStmt, 2), true, destination, ref dst, ref pos);
         WriteTypedFieldsDirectBodyNative(specs, pStmt, 3, destination, ref dst, ref pos);
-        EnsureSpan(destination, ref dst, ref pos, 2);
-        dst[pos++] = (byte)'}'; dst[pos++] = (byte)'}';
+        EnsureSpan(destination, ref dst, ref pos, 2); dst[pos++] = (byte)'}'; dst[pos++] = (byte)'}';
         destination.Advance(pos);
         return true;
     }
@@ -291,15 +292,15 @@ internal static partial class DocumentCodec
     public static int WriteRowsBatchDirectUtf8(
         CompiledCollection compiled, sqlite3_stmt stmt, nint pStmt, int limit, int offset,
         int captureKeysAtCount, int keyOrdinal, IReadOnlyList<SortKey>? cursorKeys, int[]? keyColumnOrdinals,
-        byte[]? cursorPrefixUtf8, IBufferWriter<byte> destination, out int itemCount) =>
+        byte[]? cursorPrefixUtf8, IBufferWriter<byte> destination, out int itemCount, bool useFastStep = false) =>
         pStmt != 0
-            ? WriteRowsBatchDirectUtf8Native(compiled, pStmt, limit, offset, captureKeysAtCount, keyOrdinal, cursorKeys, keyColumnOrdinals, cursorPrefixUtf8, destination, out itemCount)
+            ? WriteRowsBatchDirectUtf8Native(compiled, pStmt, limit, offset, captureKeysAtCount, keyOrdinal, cursorKeys, keyColumnOrdinals, cursorPrefixUtf8, destination, out itemCount, useFastStep)
             : WriteRowsBatchDirectUtf8Managed(compiled, stmt, limit, offset, captureKeysAtCount, keyOrdinal, cursorKeys?.Count ?? 0, keyColumnOrdinals, cursorPrefixUtf8, destination, out itemCount);
 
     private static int WriteRowsBatchDirectUtf8Native(
         CompiledCollection compiled, nint pStmt, int limit, int offset,
         int captureKeysAtCount, int keyOrdinal, IReadOnlyList<SortKey>? cursorKeys, int[]? keyColumnOrdinals,
-        byte[]? cursorPrefixUtf8, IBufferWriter<byte> destination, out int itemCount)
+        byte[]? cursorPrefixUtf8, IBufferWriter<byte> destination, out int itemCount, bool useFastStep = false)
     {
         itemCount = 0;
         var specs = compiled.FieldReadSpecs;
@@ -315,7 +316,7 @@ internal static partial class DocumentCodec
         try
         {
             int rc;
-            while ((rc = NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
+            while ((rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
             {
                 if (cursorKeys is not null && itemCount + 1 == captureKeysAtCount)
                 {
@@ -458,7 +459,8 @@ internal static partial class DocumentCodec
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void CopyBytes(Span<byte> dst, ref int pos, ReadOnlySpan<byte> src) { src.CopyTo(dst.Slice(pos)); pos += src.Length; }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void EnsureSpan(IBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, int needed) { if (dst.Length - pos < needed) { if (pos > 0) { buffer.Advance(pos); pos = 0; } dst = buffer.GetSpan(Math.Max(needed, 4096)); } }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void EnsureSpan(IBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, int needed) { if (dst.Length - pos < needed) { GrowSpan(buffer, ref dst, ref pos, needed); } }
+    [MethodImpl(MethodImplOptions.NoInlining)] private static void GrowSpan(IBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, int needed) { if (pos > 0) { buffer.Advance(pos); pos = 0; } dst = buffer.GetSpan(Math.Max(needed, 4096)); }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void WriteNullField(IBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix) { EnsureSpan(buffer, ref dst, ref pos, prefix.Length + 4); CopyBytes(dst, ref pos, prefix); CopyBytes(dst, ref pos, "null"u8); }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void WriteWholeField(IBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix, long val) { EnsureSpan(buffer, ref dst, ref pos, prefix.Length + 21); CopyBytes(dst, ref pos, prefix); if (!Utf8Formatter.TryFormat(val, dst.Slice(pos), out var w)) { throw new UnreachableException(); } pos += w; }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void WriteBoolField(IBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix, bool val) { ReadOnlySpan<byte> lit = val ? "true"u8 : "false"u8; EnsureSpan(buffer, ref dst, ref pos, prefix.Length + lit.Length); CopyBytes(dst, ref pos, prefix); CopyBytes(dst, ref pos, lit); }
@@ -540,12 +542,12 @@ internal static partial class DocumentCodec
             if (fType is FieldType.Text or FieldType.DateTime or FieldType.Ref or FieldType.Json)
             {
                 var span = ColBlob(stmt, pStmt, ord);
-                if (span.IsEmpty && ColType(stmt, pStmt, ord) == raw.SQLITE_NULL) { writer.WriteNullValue(); }
+                if (span.IsEmpty && !field.Required && ColType(stmt, pStmt, ord) == raw.SQLITE_NULL) { writer.WriteNullValue(); }
                 else if (fType == FieldType.Json) { DocumentEngine.WriteRawJsonOrString(writer, span); }
                 else { writer.WriteStringValue(span); }
                 continue;
             }
-            if (ColType(stmt, pStmt, ord) == raw.SQLITE_NULL) { writer.WriteNullValue(); continue; }
+            if (!field.Required && ColType(stmt, pStmt, ord) == raw.SQLITE_NULL) { writer.WriteNullValue(); continue; }
             if (fType == FieldType.Bool) { writer.WriteBooleanValue(ColInt64(stmt, pStmt, ord) != 0); }
             else if (fType == FieldType.Whole) { writer.WriteNumberValue(ColInt64(stmt, pStmt, ord)); }
             else if (fType == FieldType.Real) { writer.WriteNumberValue(ColDouble(stmt, pStmt, ord)); }
@@ -685,7 +687,7 @@ internal static partial class DocumentCodec
         EnsureSpan(buffer, ref dst, ref pos, 1); dst[pos++] = (byte)'{';
         if (prepared.TypedValues is { } typedValues)
         {
-            var rawPayload = prepared.HasSourcePayload ? JsonMarshal.GetRawUtf8Value(prepared.SourcePayload) : default;
+            var rawPayload = prepared.GetSourceUtf8Span();
             for (var i = 0; i < specs.Length; i++)
             {
                 ref readonly var spec = ref specs[i]; var prefix = spec.KeyPrefixUtf8; ref readonly var tv = ref typedValues[i];
@@ -750,7 +752,7 @@ internal static partial class DocumentCodec
             var fields = compiled.Schema.Fields; var encodedNames = compiled.EncodedFieldNames;
             if (prepared.TypedValues is { } typedValues)
             {
-                var rawPayload = prepared.HasSourcePayload ? JsonMarshal.GetRawUtf8Value(prepared.SourcePayload) : default;
+                var rawPayload = prepared.GetSourceUtf8Span();
                 for (var i = 0; i < fields.Count; i++)
                 {
                     writer.WritePropertyName(encodedNames[i]); ref readonly var tv = ref typedValues[i]; var fType = fields[i].Type;

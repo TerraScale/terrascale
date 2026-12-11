@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Data;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Replication;
@@ -33,6 +34,7 @@ internal sealed class RawHotEntry : IDisposable
             DbPtr = handle.DangerousGetHandle();
             state.DbPtr = DbPtr;
         }
+        state.AttachWatchdogHandle(handle);
     }
 
     public sqlite3 Handle { get; }
@@ -70,8 +72,12 @@ public sealed class DbLeaseSlot
     private const int RawPoolMask = MaxRawPool - 1;
     private const int MaxLiveOverflow = 3;
 
+    [ThreadStatic]
+    private static int _rawPoolStartPlusOne;
+
     private int _leaseState = NotHotBit;
     private int _state = (int)HotState.Unknown;
+    private int _lastTouchTick;
     private long _lastAccessTimestamp;
     private long _diskBytes;
     private long _restoreEpoch;
@@ -505,9 +511,22 @@ public sealed class DbLeaseSlot
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetRawPoolStart()
+    {
+        var s = _rawPoolStartPlusOne;
+        if (s == 0)
+        {
+            s = (Environment.CurrentManagedThreadId & RawPoolMask) + 1;
+            _rawPoolStartPlusOne = s;
+        }
+
+        return s - 1;
+    }
+
     internal bool TryPopRawLive([NotNullWhen(true)] out RawHotEntry? entry)
     {
-        var start = Environment.CurrentManagedThreadId & RawPoolMask;
+        var start = GetRawPoolStart();
         for (var offset = 0; offset < MaxRawPool; offset++)
         {
             var i = (start + offset) & RawPoolMask;
@@ -535,7 +554,7 @@ public sealed class DbLeaseSlot
             && State == HotState.Hot
             && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
         {
-            var start = Environment.CurrentManagedThreadId & RawPoolMask;
+            var start = GetRawPoolStart();
             for (var offset = 0; offset < MaxRawPool; offset++)
             {
                 var i = (start + offset) & RawPoolMask;
@@ -586,14 +605,20 @@ public sealed class DbLeaseSlot
         && raw.sqlite3_get_autocommit(entry.Handle) != 0
         && entry.State.CacheSizeKb == SqliteAdapter.CacheSizeKb;
 
-    internal void Touch(long timestamp) => Interlocked.Exchange(ref _lastAccessTimestamp, timestamp);
-
-    internal void TouchSampled(long now, long intervalTicks)
+    internal void Touch(long timestamp)
     {
-        var prev = Volatile.Read(ref _lastAccessTimestamp);
-        if (now - prev >= intervalTicks)
+        _lastTouchTick = Environment.TickCount;
+        Interlocked.Exchange(ref _lastAccessTimestamp, timestamp);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void TouchIfStale(TimeProvider timeProvider)
+    {
+        var tick = Environment.TickCount;
+        if (tick != _lastTouchTick)
         {
-            Volatile.Write(ref _lastAccessTimestamp, now);
+            _lastTouchTick = tick;
+            Interlocked.Exchange(ref _lastAccessTimestamp, timeProvider.GetTimestamp());
         }
     }
 

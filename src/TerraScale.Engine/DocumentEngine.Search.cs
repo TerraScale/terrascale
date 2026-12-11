@@ -154,11 +154,12 @@ public sealed partial class DocumentEngine
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, IBufferWriter<byte> destination)
     {
         var sql = offset == 0 ? compiled.SearchNoWhereZeroOffsetPositionalSql : compiled.SearchNoWherePositionalSql;
+        var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
         {
             if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
             var resetDone = false;
-            try { return WriteSearchNoWhereFastJsonCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, destination, out resetDone); }
+            try { return WriteSearchNoWhereFastJsonCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, useFastStep, destination, out resetDone); }
             finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
         }
         if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
@@ -172,7 +173,7 @@ public sealed partial class DocumentEngine
             try
             {
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                var outcome = WriteSearchNoWhereFastJsonCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, destination, out wasReset);
+                var outcome = WriteSearchNoWhereFastJsonCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, useFastStep, destination, out wasReset);
                 healthy = outcome is DirectJsonWritten;
                 return outcome;
             }
@@ -183,17 +184,17 @@ public sealed partial class DocumentEngine
 
     private static DirectJsonReadOutcome WriteSearchNoWhereFastJsonCore(
         sqlite3 db, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset,
-        sqlite3_stmt stmt, nint pStmt, IBufferWriter<byte> destination, out bool resetDone)
+        sqlite3_stmt stmt, nint pStmt, bool useFastStep, IBufferWriter<byte> destination, out bool resetDone)
     {
         resetDone = false;
         int rc;
         int itemCount;
         if (pStmt != 0)
         {
-            NativeSqlite.BindUtf8(pStmt, 1, ftsQueryUtf8);
+            NativeSqlite.BindUtf8Static(pStmt, 1, ftsQueryUtf8);
             NativeSqlite.BindInt64(pStmt, 2, limit);
             if (offset != 0) { NativeSqlite.BindInt64(pStmt, 3, offset); }
-            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, pStmt, limit, offset, -1, 0, null, null, null, destination, out itemCount);
+            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, pStmt, limit, offset, -1, 0, null, null, null, destination, out itemCount, useFastStep: useFastStep);
             if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return new DirectJsonWritten(itemCount); }
         }
         else
@@ -266,20 +267,21 @@ public sealed partial class DocumentEngine
         Span<byte> stackBuf = stackalloc byte[1024];
         if (ftsQuery.Length <= 340 && Utf8.FromUtf16(ftsQuery, stackBuf, out _, out var written) == OperationStatus.Done)
         {
-            return ExecuteSearchNoWhereFastSync(db, state, compiled, stackBuf.Slice(0, written), limit, offset);
+            return ExecuteSearchNoWhereFastSync(db, state, compiled, stackBuf.Slice(0, written), limit, offset, isStaticSafe: true);
         }
-        return ExecuteSearchNoWhereFastSync(db, state, compiled, Encoding.UTF8.GetBytes(ftsQuery), limit, offset);
+        return ExecuteSearchNoWhereFastSync(db, state, compiled, Encoding.UTF8.GetBytes(ftsQuery), limit, offset, isStaticSafe: false);
     }
 
     private static QueryDocumentsOutcome ExecuteSearchNoWhereFastSync(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, bool isStaticSafe = true)
     {
         var sql = offset == 0 ? compiled.SearchNoWhereZeroOffsetPositionalSql : compiled.SearchNoWherePositionalSql;
+        var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
         {
             if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
             var resetDone = false;
-            try { return ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, out resetDone); }
+            try { return ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, isStaticSafe, useFastStep, out resetDone); }
             finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
         }
         if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
@@ -293,7 +295,7 @@ public sealed partial class DocumentEngine
             try
             {
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                var outcome = ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, out wasReset);
+                var outcome = ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, isStaticSafe, useFastStep, out wasReset);
                 healthy = outcome is QueryResponse;
                 return outcome;
             }
@@ -304,17 +306,17 @@ public sealed partial class DocumentEngine
 
     private static QueryDocumentsOutcome ExecuteSearchNoWhereFastCore(
         sqlite3 db, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset,
-        sqlite3_stmt stmt, nint pStmt, out bool resetDone)
+        sqlite3_stmt stmt, nint pStmt, bool isStaticSafe, bool useFastStep, out bool resetDone)
     {
         resetDone = false;
         int rc;
         List<StoredDocument> rows;
         if (pStmt != 0)
         {
-            NativeSqlite.BindUtf8(pStmt, 1, ftsQueryUtf8);
+            if (isStaticSafe) { NativeSqlite.BindUtf8Static(pStmt, 1, ftsQueryUtf8); } else { NativeSqlite.BindUtf8(pStmt, 1, ftsQueryUtf8); }
             NativeSqlite.BindInt64(pStmt, 2, limit);
             if (offset != 0) { NativeSqlite.BindInt64(pStmt, 3, offset); }
-            rc = DocumentCodec.ReadRowsBatchRaw(compiled.Schema, compiled, null, stmt, pStmt, limit, -1, 0, 0, null, out rows, out _, out _);
+            rc = DocumentCodec.ReadRowsBatchRaw(compiled.Schema, compiled, null, stmt, pStmt, limit, -1, 0, 0, null, out rows, out _, out _, useFastStep: useFastStep);
             if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return new QueryResponse(rows, -1, limit, offset); }
         }
         else
@@ -470,7 +472,7 @@ public sealed partial class DocumentEngine
         {
             var stmt = lease.Stmt!;
             SqliteRaw.BindNamedParameters(stmt, parameters);
-            var rc = DocumentCodec.ReadRowsBatchRaw(schema, plan.Compiled, projection, stmt, lease.StmtPtr, request.Limit, -1, 0, 0, totalOrdinal, out var rows, out _, out var total);
+            var rc = DocumentCodec.ReadRowsBatchRaw(schema, plan.Compiled, projection, stmt, lease.StmtPtr, request.Limit, -1, 0, 0, totalOrdinal, out var rows, out _, out var total, useFastStep: state is { HasProgressHandler: false });
             if (rc != raw.SQLITE_DONE) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))); }
             healthy = true;
             return new SearchRowsBatch(rows, total);

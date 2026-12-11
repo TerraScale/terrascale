@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -121,7 +122,9 @@ internal static class OpLogWriter
     {
         var cached = Volatile.Read(ref _lastNodeIdUtf8);
         if (cached is not null && (ReferenceEquals(cached.Text, nodeId) || string.Equals(cached.Text, nodeId, StringComparison.Ordinal))) { return cached.Utf8; }
-        var utf8 = Encoding.UTF8.GetBytes(nodeId);
+        var len = Encoding.UTF8.GetByteCount(nodeId);
+        var utf8 = GC.AllocateUninitializedArray<byte>(len, pinned: true);
+        _ = Encoding.UTF8.GetBytes(nodeId, utf8);
         Volatile.Write(ref _lastNodeIdUtf8, new CachedUtf8(nodeId, utf8));
         return utf8;
     }
@@ -168,7 +171,7 @@ internal static class OpLogWriter
     private static void BindUtf8(sqlite3_stmt stmt, nint pStmt, int idx, ReadOnlySpan<byte> utf8) { if (pStmt != 0) { _ = NativeSqlite.BindUtf8(pStmt, idx, utf8); } else { SqliteRaw.BindUtf8(stmt, idx, utf8); } }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void BindKindNative(nint pStmt, int idx, string kind) { if (TryGetKnownKindUtf8(kind, out var utf8)) { _ = NativeSqlite.BindUtf8(pStmt, idx, utf8); } else { _ = NativeSqlite.BindText(pStmt, idx, kind); } }
+    private static void BindKindNative(nint pStmt, int idx, string kind) { if (TryGetKnownKindUtf8(kind, out var utf8)) { _ = NativeSqlite.BindUtf8Static(pStmt, idx, utf8); } else { _ = NativeSqlite.BindText(pStmt, idx, kind); } }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void BindKind(sqlite3_stmt stmt, nint pStmt, int idx, string kind) { if (TryGetKnownKindUtf8(kind, out var utf8)) { BindUtf8(stmt, pStmt, idx, utf8); } else { BindText(stmt, pStmt, idx, kind); } }
@@ -176,8 +179,8 @@ internal static class OpLogWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void BindPayloadNative(nint pStmt, int idx, in PendingOp op)
     {
-        if (op.PayloadUtf8 is { } utf8) { _ = NativeSqlite.BindUtf8(pStmt, idx, utf8); }
-        else if (op.Payload.Length == 2 && op.Payload[0] == '{' && op.Payload[1] == '}') { _ = NativeSqlite.BindUtf8(pStmt, idx, EmptyJsonUtf8); }
+        if (op.PayloadUtf8 is { } utf8) { _ = NativeSqlite.BindUtf8Static(pStmt, idx, utf8); }
+        else if (op.Payload.Length == 2 && op.Payload[0] == '{' && op.Payload[1] == '}') { _ = NativeSqlite.BindUtf8Static(pStmt, idx, EmptyJsonUtf8); }
         else { _ = NativeSqlite.BindText(pStmt, idx, op.Payload); }
     }
 
@@ -192,8 +195,8 @@ internal static class OpLogWriter
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void BindOriginNative(nint pStmt, int idx, string origin, string nodeId, ReadOnlySpan<byte> nodeIdUtf8)
     {
-        if (origin.Length == 0) { _ = NativeSqlite.BindUtf8(pStmt, idx, ReadOnlySpan<byte>.Empty); }
-        else if (ReferenceEquals(origin, nodeId) || string.Equals(origin, nodeId, StringComparison.Ordinal)) { _ = NativeSqlite.BindUtf8(pStmt, idx, nodeIdUtf8); }
+        if (origin.Length == 0) { _ = NativeSqlite.BindUtf8Static(pStmt, idx, ReadOnlySpan<byte>.Empty); }
+        else if (ReferenceEquals(origin, nodeId) || string.Equals(origin, nodeId, StringComparison.Ordinal)) { _ = NativeSqlite.BindUtf8Static(pStmt, idx, nodeIdUtf8); }
         else { _ = NativeSqlite.BindText(pStmt, idx, origin); }
     }
 
@@ -245,51 +248,69 @@ internal static class OpLogWriter
             : AppendLocalSingleGeneral(db, state, nodeId, clock, in op, epoch, nowMs, nowUtf8, collectionUtf8, nowText, entries, out maxSeq, out maxHlc);
     }
 
-    private static SqliteWriteOutcome AppendLocalSingleExclusive(
+    private static unsafe SqliteWriteOutcome AppendLocalSingleExclusive(
         sqlite3 db, RawHandleState state, string nodeId, HybridLogicalClock clock, in PendingOp op, CollectionEpoch epoch,
         long nowMs, ReadOnlySpan<byte> nowUtf8, ReadOnlySpan<byte> collectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc)
     {
         maxSeq = 0;
         maxHlc = op.Hlc > 0 ? op.Hlc : clock.Next(nowMs);
         var nodeIdUtf8 = GetNodeIdUtf8(nodeId);
+        var useFastStep = !state.HasProgressHandler;
 
-        if (op.DocId is { } docId && IsDocOp(op.Kind))
+        Span<byte> docIdBuf = stackalloc byte[128];
+        var docIdLen = 0;
+        var hasDocIdUtf8 = op.DocId is { } initialDocId
+            && initialDocId.Length <= 128
+            && Ascii.FromUtf16(initialDocId, docIdBuf, out docIdLen) == OperationStatus.Done;
+        Span<byte> opIdBuf = stackalloc byte[26];
+        string? opId = null;
+
+        fixed (byte* pNow = nowUtf8)
+        fixed (byte* pCol = collectionUtf8)
+        fixed (byte* pPayload = op.PayloadUtf8)
         {
-            var pDv = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.UpsertDocVersion, UpsertDocVersionPositionalSql, out _, out var dvPrepErr);
-            if (dvPrepErr is { } dvFail) { return dvFail; }
-            if (pDv == 0) { return new SqliteStorageFailure("Failed to pin doc_version statement."); }
-            if (!collectionUtf8.IsEmpty) { _ = NativeSqlite.BindUtf8(pDv, 1, collectionUtf8); } else { _ = NativeSqlite.BindText(pDv, 1, op.Collection); }
-            _ = NativeSqlite.BindText(pDv, 2, docId);
-            _ = NativeSqlite.BindInt64(pDv, 3, maxHlc);
-            _ = NativeSqlite.BindUtf8(pDv, 4, nodeIdUtf8);
-            _ = NativeSqlite.BindInt64(pDv, 5, IsDeleteKind(op.Kind) ? 1L : 0L);
-            var dvRc = NativeSqlite.Step(pDv);
-            if (dvRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, dvRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); return err; }
-            if (NativeSqlite.Reset(pDv) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); }
+            _ = (nint)pNow;
+            _ = (nint)pCol;
+            _ = (nint)pPayload;
+
+            if (op.DocId is { } docId && IsDocOp(op.Kind))
+            {
+                var pDv = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.UpsertDocVersion, UpsertDocVersionPositionalSql, out _, out var dvPrepErr);
+                if (dvPrepErr is { } dvFail) { return dvFail; }
+                if (pDv == 0) { return new SqliteStorageFailure("Failed to pin doc_version statement."); }
+                if (!collectionUtf8.IsEmpty) { _ = NativeSqlite.BindUtf8Static(pDv, 1, collectionUtf8); } else { _ = NativeSqlite.BindText(pDv, 1, op.Collection); }
+                if (hasDocIdUtf8) { _ = NativeSqlite.BindUtf8Static(pDv, 2, docIdBuf[..docIdLen]); } else { _ = NativeSqlite.BindText(pDv, 2, docId); }
+                _ = NativeSqlite.BindInt64(pDv, 3, maxHlc);
+                _ = NativeSqlite.BindUtf8Static(pDv, 4, nodeIdUtf8);
+                _ = NativeSqlite.BindInt64(pDv, 5, IsDeleteKind(op.Kind) ? 1L : 0L);
+                var dvRc = useFastStep ? NativeSqlite.StepFast(pDv) : NativeSqlite.Step(pDv);
+                if (dvRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, dvRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); return err; }
+                if (NativeSqlite.Reset(pDv) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); }
+            }
+
+            var pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, InsertOpLogPositionalSql, out _, out var opPrepErr);
+            if (opPrepErr is { } opFail) { return opFail; }
+            if (pOpLog == 0) { return new SqliteStorageFailure("Failed to pin oplog statement."); }
+
+            if (entries is null) { FastUlid.WriteAscii(nowMs, opIdBuf); _ = NativeSqlite.BindUtf8Static(pOpLog, 1, opIdBuf); }
+            else { opId = FastUlid.NewString(nowMs); _ = NativeSqlite.BindText(pOpLog, 1, opId); }
+
+            _ = NativeSqlite.BindUtf8Static(pOpLog, 2, nodeIdUtf8);
+            _ = NativeSqlite.BindInt64(pOpLog, 3, maxHlc);
+            BindKindNative(pOpLog, 4, op.Kind);
+            if (!collectionUtf8.IsEmpty) { _ = NativeSqlite.BindUtf8Static(pOpLog, 5, collectionUtf8); } else { _ = NativeSqlite.BindText(pOpLog, 5, op.Collection); }
+            if (op.DocId is { } id) { if (hasDocIdUtf8) { _ = NativeSqlite.BindUtf8Static(pOpLog, 6, docIdBuf[..docIdLen]); } else { _ = NativeSqlite.BindText(pOpLog, 6, id); } } else { _ = NativeSqlite.BindNull(pOpLog, 6); }
+            BindPayloadNative(pOpLog, 7, in op);
+            _ = NativeSqlite.BindUtf8Static(pOpLog, 8, nowUtf8);
+            _ = NativeSqlite.BindInt64(pOpLog, 9, epoch.Hlc);
+            BindOriginNative(pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8);
+
+            var opRc = useFastStep ? NativeSqlite.StepFast(pOpLog) : NativeSqlite.Step(pOpLog);
+            if (opRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, opRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); return err; }
+            maxSeq = LastInsertRowid(db, state.DbPtr);
+            if (NativeSqlite.Reset(pOpLog) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); }
         }
 
-        var pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, InsertOpLogPositionalSql, out _, out var opPrepErr);
-        if (opPrepErr is { } opFail) { return opFail; }
-        if (pOpLog == 0) { return new SqliteStorageFailure("Failed to pin oplog statement."); }
-
-        string? opId = null;
-        if (entries is null) { Span<byte> opIdBuf = stackalloc byte[26]; FastUlid.WriteAscii(nowMs, opIdBuf); _ = NativeSqlite.BindUtf8(pOpLog, 1, opIdBuf); }
-        else { opId = FastUlid.NewString(nowMs); _ = NativeSqlite.BindText(pOpLog, 1, opId); }
-
-        _ = NativeSqlite.BindUtf8(pOpLog, 2, nodeIdUtf8);
-        _ = NativeSqlite.BindInt64(pOpLog, 3, maxHlc);
-        BindKindNative(pOpLog, 4, op.Kind);
-        if (!collectionUtf8.IsEmpty) { _ = NativeSqlite.BindUtf8(pOpLog, 5, collectionUtf8); } else { _ = NativeSqlite.BindText(pOpLog, 5, op.Collection); }
-        if (op.DocId is { } id) { _ = NativeSqlite.BindText(pOpLog, 6, id); } else { _ = NativeSqlite.BindNull(pOpLog, 6); }
-        BindPayloadNative(pOpLog, 7, in op);
-        _ = NativeSqlite.BindUtf8(pOpLog, 8, nowUtf8);
-        _ = NativeSqlite.BindInt64(pOpLog, 9, epoch.Hlc);
-        BindOriginNative(pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8);
-
-        var opRc = NativeSqlite.Step(pOpLog);
-        if (opRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, opRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); return err; }
-        maxSeq = LastInsertRowid(db, state.DbPtr);
-        if (NativeSqlite.Reset(pOpLog) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); }
         if (entries is not null) { entries.Add(new OpLogEntry(maxSeq, opId!, nodeId, maxHlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), nowText ?? Encoding.UTF8.GetString(nowUtf8)) { Epoch = epoch }); }
         return 1;
     }
@@ -403,7 +424,7 @@ internal static class OpLogWriter
             : AppendLocalBatchGeneral(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken);
     }
 
-    private static SqliteWriteOutcome AppendLocalBatchExclusiveTwoLoop(
+    private static unsafe SqliteWriteOutcome AppendLocalBatchExclusiveTwoLoop(
         sqlite3 db, RawHandleState state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, long nowMs, ReadOnlySpan<byte> nowUtf8,
         ReadOnlySpan<byte> singleCollectionUtf8, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
@@ -414,76 +435,90 @@ internal static class OpLogWriter
         var firstHlc = ResolveBatchFirstHlc(clock, ops, nowMs);
         var nodeIdUtf8 = GetNodeIdUtf8(nodeId);
         var hasSingleCollection = !singleCollectionUtf8.IsEmpty;
+        var useFastStep = !state.HasProgressHandler;
 
-        nint pDv = 0;
-        string? lastDvCollection = null;
-        long lastDvDeleted = -1;
-        for (var i = 0; i < count; i++)
-        {
-            if ((i & 31) == 0 && i > 0) { cancellationToken.ThrowIfCancellationRequested(); }
-            var op = ops[i];
-            if (op.DocId is not { } docId || !IsDocOp(op.Kind)) { continue; }
-            if (pDv == 0)
-            {
-                pDv = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.UpsertDocVersion, UpsertDocVersionPositionalSql, out _, out var dvPrepErr);
-                if (dvPrepErr is { } dvFail) { return dvFail; }
-                if (pDv == 0) { return new SqliteStorageFailure("Failed to pin doc_version statement."); }
-                _ = NativeSqlite.BindUtf8(pDv, 4, nodeIdUtf8);
-                if (hasSingleCollection) { _ = NativeSqlite.BindUtf8(pDv, 1, singleCollectionUtf8); }
-            }
-            if (!hasSingleCollection && !ReferenceEquals(lastDvCollection, op.Collection) && !string.Equals(lastDvCollection, op.Collection, StringComparison.Ordinal))
-            {
-                _ = NativeSqlite.BindText(pDv, 1, op.Collection);
-                lastDvCollection = op.Collection;
-            }
-            _ = NativeSqlite.BindText(pDv, 2, docId);
-            _ = NativeSqlite.BindInt64(pDv, 3, op.Hlc > 0 ? op.Hlc : firstHlc + i);
-            var deleted = IsDeleteKind(op.Kind) ? 1L : 0L;
-            if (lastDvDeleted != deleted) { _ = NativeSqlite.BindInt64(pDv, 5, deleted); lastDvDeleted = deleted; }
-            var dvRc = NativeSqlite.Step(pDv);
-            if (dvRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, dvRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); return err; }
-            if (NativeSqlite.Reset(pDv) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); pDv = 0; lastDvCollection = null; lastDvDeleted = -1; }
-        }
-
-        var pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, InsertOpLogPositionalSql, out _, out var opPrepErr);
-        if (opPrepErr is { } opFail) { return opFail; }
-        if (pOpLog == 0) { return new SqliteStorageFailure("Failed to pin oplog statement."); }
-        BindHoistedOpLogNative(pOpLog, nodeId, nodeIdUtf8, nowUtf8, singleCollectionUtf8, hasSingleCollection, singleEpoch, epochs is null);
-
+        Span<byte> docIdBuf = stackalloc byte[128];
         Span<byte> opIdBuf = stackalloc byte[26];
-        string? lastKind = null, lastCollection = null;
-        for (var i = 0; i < count; i++)
+
+        fixed (byte* pNow = nowUtf8)
+        fixed (byte* pCol = singleCollectionUtf8)
         {
-            if ((i & 31) == 0 && i > 0) { cancellationToken.ThrowIfCancellationRequested(); }
-            var op = ops[i];
-            var hlc = op.Hlc > 0 ? op.Hlc : firstHlc + i;
-            FastUlid.WriteAscii(nowMs, opIdBuf);
-            _ = NativeSqlite.BindUtf8(pOpLog, 1, opIdBuf);
-            _ = NativeSqlite.BindInt64(pOpLog, 3, hlc);
-            if (!ReferenceEquals(lastKind, op.Kind) && !string.Equals(lastKind, op.Kind, StringComparison.Ordinal)) { BindKindNative(pOpLog, 4, op.Kind); lastKind = op.Kind; }
-            if (!hasSingleCollection && !ReferenceEquals(lastCollection, op.Collection) && !string.Equals(lastCollection, op.Collection, StringComparison.Ordinal)) { _ = NativeSqlite.BindText(pOpLog, 5, op.Collection); lastCollection = op.Collection; }
-            if (op.DocId is { } id) { _ = NativeSqlite.BindText(pOpLog, 6, id); } else { _ = NativeSqlite.BindNull(pOpLog, 6); }
-            BindPayloadNative(pOpLog, 7, in op);
-            if (epochs is not null)
+            _ = (nint)pNow;
+            _ = (nint)pCol;
+
+            nint pDv = 0;
+            string? lastDvCollection = null;
+            long lastDvDeleted = -1;
+            for (var i = 0; i < count; i++)
             {
-                var epoch = epochs[i];
-                _ = NativeSqlite.BindInt64(pOpLog, 9, epoch.Hlc);
-                BindOriginNative(pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8);
-            }
-            var opRc = NativeSqlite.Step(pOpLog);
-            if (opRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, opRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); return err; }
-            if (i == count - 1) { maxSeq = LastInsertRowid(db, state.DbPtr); }
-            if (hlc > maxHlc) { maxHlc = hlc; }
-            if (NativeSqlite.Reset(pOpLog) != raw.SQLITE_OK)
-            {
-                SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog);
-                if (i + 1 < count)
+                if ((i & 31) == 0 && i > 0) { cancellationToken.ThrowIfCancellationRequested(); }
+                var op = ops[i];
+                if (op.DocId is not { } docId || !IsDocOp(op.Kind)) { continue; }
+                if (pDv == 0)
                 {
-                    pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, InsertOpLogPositionalSql, out _, out var rePrepErr);
-                    if (rePrepErr is { } reFail) { return reFail; }
-                    if (pOpLog == 0) { return new SqliteStorageFailure("Failed to pin oplog statement."); }
-                    BindHoistedOpLogNative(pOpLog, nodeId, nodeIdUtf8, nowUtf8, singleCollectionUtf8, hasSingleCollection, singleEpoch, epochs is null);
-                    lastKind = null; lastCollection = null;
+                    pDv = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.UpsertDocVersion, UpsertDocVersionPositionalSql, out _, out var dvPrepErr);
+                    if (dvPrepErr is { } dvFail) { return dvFail; }
+                    if (pDv == 0) { return new SqliteStorageFailure("Failed to pin doc_version statement."); }
+                    _ = NativeSqlite.BindUtf8Static(pDv, 4, nodeIdUtf8);
+                    if (hasSingleCollection) { _ = NativeSqlite.BindUtf8Static(pDv, 1, singleCollectionUtf8); }
+                }
+                if (!hasSingleCollection && !ReferenceEquals(lastDvCollection, op.Collection) && !string.Equals(lastDvCollection, op.Collection, StringComparison.Ordinal))
+                {
+                    _ = NativeSqlite.BindText(pDv, 1, op.Collection);
+                    lastDvCollection = op.Collection;
+                }
+                if (docId.Length <= 128 && Ascii.FromUtf16(docId, docIdBuf, out var docIdLen) == OperationStatus.Done) { _ = NativeSqlite.BindUtf8Static(pDv, 2, docIdBuf[..docIdLen]); } else { _ = NativeSqlite.BindText(pDv, 2, docId); }
+                _ = NativeSqlite.BindInt64(pDv, 3, op.Hlc > 0 ? op.Hlc : firstHlc + i);
+                var deleted = IsDeleteKind(op.Kind) ? 1L : 0L;
+                if (lastDvDeleted != deleted) { _ = NativeSqlite.BindInt64(pDv, 5, deleted); lastDvDeleted = deleted; }
+                var dvRc = useFastStep ? NativeSqlite.StepFast(pDv) : NativeSqlite.Step(pDv);
+                if (dvRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, dvRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); return err; }
+                if (NativeSqlite.Reset(pDv) != raw.SQLITE_OK) { SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.UpsertDocVersion); pDv = 0; lastDvCollection = null; lastDvDeleted = -1; }
+            }
+
+            var pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, InsertOpLogPositionalSql, out _, out var opPrepErr);
+            if (opPrepErr is { } opFail) { return opFail; }
+            if (pOpLog == 0) { return new SqliteStorageFailure("Failed to pin oplog statement."); }
+            BindHoistedOpLogNative(pOpLog, nodeId, nodeIdUtf8, nowUtf8, singleCollectionUtf8, hasSingleCollection, singleEpoch, epochs is null);
+
+            string? lastKind = null, lastCollection = null;
+            for (var i = 0; i < count; i++)
+            {
+                if ((i & 31) == 0 && i > 0) { cancellationToken.ThrowIfCancellationRequested(); }
+                var op = ops[i];
+                var hlc = op.Hlc > 0 ? op.Hlc : firstHlc + i;
+                FastUlid.WriteAscii(nowMs, opIdBuf);
+                _ = NativeSqlite.BindUtf8Static(pOpLog, 1, opIdBuf);
+                _ = NativeSqlite.BindInt64(pOpLog, 3, hlc);
+                if (!ReferenceEquals(lastKind, op.Kind) && !string.Equals(lastKind, op.Kind, StringComparison.Ordinal)) { BindKindNative(pOpLog, 4, op.Kind); lastKind = op.Kind; }
+                if (!hasSingleCollection && !ReferenceEquals(lastCollection, op.Collection) && !string.Equals(lastCollection, op.Collection, StringComparison.Ordinal)) { _ = NativeSqlite.BindText(pOpLog, 5, op.Collection); lastCollection = op.Collection; }
+                if (op.DocId is { } id) { if (id.Length <= 128 && Ascii.FromUtf16(id, docIdBuf, out var idLen) == OperationStatus.Done) { _ = NativeSqlite.BindUtf8Static(pOpLog, 6, docIdBuf[..idLen]); } else { _ = NativeSqlite.BindText(pOpLog, 6, id); } } else { _ = NativeSqlite.BindNull(pOpLog, 6); }
+                fixed (byte* pPayload = op.PayloadUtf8)
+                {
+                    _ = (nint)pPayload;
+                    BindPayloadNative(pOpLog, 7, in op);
+                    if (epochs is not null)
+                    {
+                        var epoch = epochs[i];
+                        _ = NativeSqlite.BindInt64(pOpLog, 9, epoch.Hlc);
+                        BindOriginNative(pOpLog, 10, epoch.OriginNode, nodeId, nodeIdUtf8);
+                    }
+                    var opRc = useFastStep ? NativeSqlite.StepFast(pOpLog) : NativeSqlite.Step(pOpLog);
+                    if (opRc != raw.SQLITE_DONE) { var err = SqliteRaw.MapError(db, opRc); SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog); return err; }
+                    if (i == count - 1) { maxSeq = LastInsertRowid(db, state.DbPtr); }
+                    if (hlc > maxHlc) { maxHlc = hlc; }
+                    if (NativeSqlite.Reset(pOpLog) != raw.SQLITE_OK)
+                    {
+                        SqliteRaw.EvictOpLogSlot(state, OpLogStmtSlot.InsertOpLog);
+                        if (i + 1 < count)
+                        {
+                            pOpLog = SqliteRaw.BorrowOpLogPtr(db, state, OpLogStmtSlot.InsertOpLog, InsertOpLogPositionalSql, out _, out var rePrepErr);
+                            if (rePrepErr is { } reFail) { return reFail; }
+                            if (pOpLog == 0) { return new SqliteStorageFailure("Failed to pin oplog statement."); }
+                            BindHoistedOpLogNative(pOpLog, nodeId, nodeIdUtf8, nowUtf8, singleCollectionUtf8, hasSingleCollection, singleEpoch, epochs is null);
+                            lastKind = null; lastCollection = null;
+                        }
+                    }
                 }
             }
         }
@@ -495,9 +530,9 @@ internal static class OpLogWriter
         nint pOpLog, string nodeId, ReadOnlySpan<byte> nodeIdUtf8, ReadOnlySpan<byte> nowUtf8,
         ReadOnlySpan<byte> singleCollectionUtf8, bool hasSingleCollection, CollectionEpoch singleEpoch, bool hoistEpoch)
     {
-        _ = NativeSqlite.BindUtf8(pOpLog, 2, nodeIdUtf8);
-        _ = NativeSqlite.BindUtf8(pOpLog, 8, nowUtf8);
-        if (hasSingleCollection) { _ = NativeSqlite.BindUtf8(pOpLog, 5, singleCollectionUtf8); }
+        _ = NativeSqlite.BindUtf8Static(pOpLog, 2, nodeIdUtf8);
+        _ = NativeSqlite.BindUtf8Static(pOpLog, 8, nowUtf8);
+        if (hasSingleCollection) { _ = NativeSqlite.BindUtf8Static(pOpLog, 5, singleCollectionUtf8); }
         if (hoistEpoch) { _ = NativeSqlite.BindInt64(pOpLog, 9, singleEpoch.Hlc); BindOriginNative(pOpLog, 10, singleEpoch.OriginNode, nodeId, nodeIdUtf8); }
     }
 

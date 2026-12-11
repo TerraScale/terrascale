@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -16,6 +17,20 @@ public sealed partial class DocumentEngine
     private readonly record struct DeletedRefs(IReadOnlyDictionary<string, string>? Values);
 
     private readonly union DeletedRefsOutcome(DeletedRefs, StorageFailure);
+
+    internal static bool TryEncodeValidIdAscii(string id, Span<byte> dest, out int len)
+    {
+        var chars = id.AsSpan();
+        if ((uint)(chars.Length - 1) >= 128u || chars.Length > dest.Length) { len = 0; return false; }
+        for (var i = 0; i < chars.Length; i++)
+        {
+            var ch = chars[i];
+            if ((uint)(ch - 'a') <= ('z' - 'a') || (uint)(ch - 'A') <= ('Z' - 'A') || (uint)(ch - '0') <= ('9' - '0') || ch is '_' or '-') { dest[i] = (byte)ch; }
+            else { len = 0; return false; }
+        }
+        len = chars.Length;
+        return true;
+    }
 
     private static EngineValidationFailure? CheckTypedText(CollectionDefinition schema, JsonElement payload, bool partial, PreparedDocument prepared)
     {
@@ -145,7 +160,7 @@ public sealed partial class DocumentEngine
         return new StoredDocument(prepared.Id, ts, ts, rawData);
     }
 
-    private static SqliteWriteOutcome? BindAndStepInsert(
+    private static unsafe SqliteWriteOutcome? BindAndStepInsert(
         sqlite3 db, RawHandleState? state, sqlite3_stmt stmt, nint pStmt, CompiledCollection compiled,
         PreparedDocument prepared, ReadOnlySpan<byte> nowUtf8, bool needRowid, out long rowid)
     {
@@ -157,12 +172,20 @@ public sealed partial class DocumentEngine
             {
                 nint pDb = state?.DbPtr ?? 0;
                 if (needRowid && pDb == 0) { db.DangerousAddRef(ref dbAdded); pDb = db.DangerousGetHandle(); }
-                NativeSqlite.BindText(pStmt, 1, prepared.Id);
-                NativeSqlite.BindUtf8(pStmt, 2, nowUtf8);
-                NativeSqlite.BindUtf8(pStmt, 3, nowUtf8);
-                BindPreparedColumnsNative(pStmt, compiled, prepared, startIndex: 4);
-                var rc = NativeSqlite.Step(pStmt);
-                if (rc != raw.SQLITE_DONE) { return SqliteRaw.MapError(db, rc); }
+                Span<byte> idBuf = stackalloc byte[128];
+                var rawUtf8 = prepared.GetSourceUtf8Span();
+                fixed (byte* pRaw = rawUtf8)
+                fixed (byte* pNow = nowUtf8)
+                {
+                    _ = pRaw; _ = pNow;
+                    if (prepared.Id.Length <= 128 && Ascii.FromUtf16(prepared.Id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
+                    else { NativeSqlite.BindText(pStmt, 1, prepared.Id); }
+                    NativeSqlite.BindUtf8Static(pStmt, 2, nowUtf8);
+                    NativeSqlite.BindUtf8Static(pStmt, 3, nowUtf8);
+                    BindPreparedColumnsNative(pStmt, compiled, prepared, rawUtf8, startIndex: 4);
+                    var rc = state is { HasProgressHandler: false } ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                    if (rc != raw.SQLITE_DONE) { return SqliteRaw.MapError(db, rc); }
+                }
                 if (needRowid) { rowid = NativeSqlite.LastInsertRowid(pDb); }
                 return null;
             }
@@ -179,20 +202,10 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<WriteDocumentOutcome> UpdateInTransactionAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        DbLeaseSlot? slot,
-        CompiledSchemaCatalog catalog,
-        CompiledCollection compiled,
-        string id,
-        JsonElement payload,
-        bool partial,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
+        CompiledCollection compiled, string id, JsonElement payload, bool partial, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new EngineValidationFailure("Invalid document id.");
-        }
+        if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure("Invalid document id."); }
 
         if (partial && compiled.Schema.Mode != CollectionMode.Schemaless && CheckPayloadText(payload) is null
             && (!compiled.HasUniqueGroups || slot?.DisplacedUniquesState == 1))
@@ -223,26 +236,11 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<WriteDocumentOutcome> ExecuteUpdateWithExistingAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        DbLeaseSlot? slot,
-        CompiledSchemaCatalog catalog,
-        CompiledCollection compiled,
-        string id,
-        JsonElement payload,
-        bool partial,
-        StoredDocument existing,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
+        CompiledCollection compiled, string id, JsonElement payload, bool partial, StoredDocument existing, CancellationToken cancellationToken)
     {
-        if (CheckPayloadText(payload) is { } badText)
-        {
-            return badText;
-        }
-
-        if (partial && compiled.Schema.Mode != CollectionMode.Schemaless)
-        {
-            return await ExecutePartialTypedUpdateAsync(conn, tx, slot, catalog, compiled, id, payload, existing, cancellationToken).ConfigureAwait(false);
-        }
+        if (CheckPayloadText(payload) is { } badText) { return badText; }
+        if (partial && compiled.Schema.Mode != CollectionMode.Schemaless) { return await ExecutePartialTypedUpdateAsync(conn, tx, slot, catalog, compiled, id, payload, existing, cancellationToken).ConfigureAwait(false); }
 
         var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, id, payload, partial, existing.Data, timeProvider);
         return preparedOutcome switch
@@ -481,13 +479,14 @@ public sealed partial class DocumentEngine
     private static SqliteWriteOutcome? ExecuteFtsUpsertRawUtf8(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, ReadOnlySpan<byte> contentUtf8)
     {
+        var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
         {
             if (SqliteRaw.BorrowExclusiveStatement(db, state, compiled.FtsUpsertPositionalSql, out var stmt, out var pStmt, skipClearBindings: true) is { } prepErr) { return prepErr; }
             var healthy = false;
             try
             {
-                if (BindAndStepFtsUtf8(db, stmt, pStmt, rowid, id, contentUtf8) is { } err) { return err; }
+                if (BindAndStepFtsUtf8(db, stmt, pStmt, useFastStep, rowid, id, contentUtf8) is { } err) { return err; }
                 healthy = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
                 return null;
             }
@@ -503,7 +502,7 @@ public sealed partial class DocumentEngine
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
             if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-            if (BindAndStepFtsUtf8(db, stmt, pStmt, rowid, id, contentUtf8) is { } err) { return err; }
+            if (BindAndStepFtsUtf8(db, stmt, pStmt, useFastStep, rowid, id, contentUtf8) is { } err) { return err; }
             if (pStmt != 0) { rentHealthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; wasReset = rentHealthy; }
             else { rentHealthy = true; }
             return null;
@@ -515,15 +514,21 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static SqliteWriteOutcome? BindAndStepFtsUtf8(sqlite3 db, sqlite3_stmt stmt, nint pStmt, long rowid, string id, ReadOnlySpan<byte> contentUtf8)
+    private static unsafe SqliteWriteOutcome? BindAndStepFtsUtf8(sqlite3 db, sqlite3_stmt stmt, nint pStmt, bool useFastStep, long rowid, string id, ReadOnlySpan<byte> contentUtf8)
     {
         if (pStmt != 0)
         {
-            NativeSqlite.BindInt64(pStmt, 1, rowid);
-            NativeSqlite.BindText(pStmt, 2, id);
-            NativeSqlite.BindUtf8(pStmt, 3, contentUtf8);
-            var rc = NativeSqlite.Step(pStmt);
-            return rc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, rc);
+            Span<byte> idBuf = stackalloc byte[128];
+            fixed (byte* pContent = contentUtf8)
+            {
+                _ = pContent;
+                NativeSqlite.BindInt64(pStmt, 1, rowid);
+                if (id.Length <= 128 && Ascii.FromUtf16(id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 2, idBuf[..idLen]); }
+                else { NativeSqlite.BindText(pStmt, 2, id); }
+                NativeSqlite.BindUtf8Static(pStmt, 3, contentUtf8);
+                var rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                return rc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, rc);
+            }
         }
         raw.sqlite3_bind_int64(stmt, 1, rowid);
         raw.sqlite3_bind_text(stmt, 2, id);
@@ -550,7 +555,7 @@ public sealed partial class DocumentEngine
                 NativeSqlite.BindInt64(pStmt, 1, rowid);
                 NativeSqlite.BindText(pStmt, 2, id);
                 NativeSqlite.BindText(pStmt, 3, content);
-                var rc = NativeSqlite.Step(pStmt);
+                var rc = state is { HasProgressHandler: false } ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
                 if (rc != raw.SQLITE_DONE) { return SqliteRaw.MapError(db, rc); }
                 healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
                 wasReset = healthy;
@@ -686,7 +691,7 @@ public sealed partial class DocumentEngine
             case TypedSqlValue.KindInt64: NativeSqlite.BindInt64(pStmt, index, tv.IntValue); break;
             case TypedSqlValue.KindDouble: NativeSqlite.BindDouble(pStmt, index, tv.DoubleValue); break;
             case TypedSqlValue.KindText: NativeSqlite.BindText(pStmt, index, tv.TextValue!); break;
-            case TypedSqlValue.KindUtf8Slice: NativeSqlite.BindUtf8(pStmt, index, rawUtf8.Slice(tv.RawStart, tv.RawLength)); break;
+            case TypedSqlValue.KindUtf8Slice: NativeSqlite.BindUtf8Static(pStmt, index, rawUtf8.Slice(tv.RawStart, tv.RawLength)); break;
         }
     }
 
@@ -702,7 +707,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, int startIndex)
+    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, ReadOnlySpan<byte> rawUtf8, int startIndex)
     {
         var schema = compiled.Schema;
         if (schema.Mode == CollectionMode.Schemaless) { NativeSqlite.BindText(pStmt, startIndex, prepared.FullDataJson); return; }
@@ -710,7 +715,6 @@ public sealed partial class DocumentEngine
         var fieldCount = schema.Fields.Count;
         if (prepared.TypedValues is { } typedValues)
         {
-            var rawUtf8 = prepared.HasSourcePayload ? JsonMarshal.GetRawUtf8Value(prepared.SourcePayload) : default;
             for (var i = 0; i < fieldCount; i++) { BindTypedValueNative(pStmt, startIndex + i, in typedValues[i], rawUtf8); }
         }
         else
@@ -734,7 +738,7 @@ public sealed partial class DocumentEngine
         var fieldCount = schema.Fields.Count;
         if (prepared.TypedValues is { } typedValues)
         {
-            var rawUtf8 = prepared.HasSourcePayload ? JsonMarshal.GetRawUtf8Value(prepared.SourcePayload) : default;
+            var rawUtf8 = prepared.GetSourceUtf8Span();
             for (var i = 0; i < fieldCount; i++) { BindTypedValue(stmt, startIndex + i, in typedValues[i], rawUtf8); }
         }
         else

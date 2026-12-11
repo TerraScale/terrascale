@@ -45,7 +45,7 @@ internal readonly struct SimpleScalarValue(byte kind, long intValue, double doub
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void BindNative(nint pStmt, int paramIndex)
+    internal void BindNative(nint pStmt, int paramIndex, Span<byte> scratch, ref int scratchOffset)
     {
         if (Kind == TextKind)
         {
@@ -53,7 +53,11 @@ internal readonly struct SimpleScalarValue(byte kind, long intValue, double doub
             if (raw.Length >= 2 && raw[0] == (byte)'"' && raw[^1] == (byte)'"')
             {
                 var inner = raw[1..^1];
-                if (!inner.Contains((byte)'\\')) { _ = NativeSqlite.BindUtf8(pStmt, paramIndex, inner); return; }
+                if (!inner.Contains((byte)'\\'))
+                {
+                    if (inner.Length <= scratch.Length - scratchOffset) { var dest = scratch.Slice(scratchOffset, inner.Length); inner.CopyTo(dest); scratchOffset += inner.Length; _ = NativeSqlite.BindUtf8Static(pStmt, paramIndex, dest); return; }
+                    _ = NativeSqlite.BindUtf8(pStmt, paramIndex, inner); return;
+                }
             }
             _ = NativeSqlite.BindText(pStmt, paramIndex, JsonValue.GetString() ?? string.Empty);
         }
@@ -259,8 +263,8 @@ internal sealed class CompiledCollection
         FtsDeletePositionalSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = ?1;";
         FtsUpsertSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (@rowid, @id, @content);";
         FtsUpsertPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (?1, ?2, ?3);";
-        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM (SELECT rowid, doc_id, rank FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1 ORDER BY rank ASC LIMIT ?2 OFFSET ?3) f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id ORDER BY f.rank ASC;";
-        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM (SELECT rowid, doc_id, rank FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1 ORDER BY rank ASC LIMIT ?2) f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id ORDER BY f.rank ASC;";
+        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2 OFFSET ?3;";
+        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2;";
         ExportSelectSqlExpr = BuildExportSelectSqlExpr(schema, QuotedFieldColumns, HasRealFields);
         ExportHasExtraColumn = schema.Mode == CollectionMode.Hybrid;
     }

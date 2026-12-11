@@ -19,28 +19,26 @@ public sealed partial class DocumentEngine
 {
     private readonly record struct BulkFtsChange(long Rowid, string Id, string NewSearchText);
     private readonly record struct PatchedColumn(string Name, string QuotedColumn, object? SqlValue, JsonElement Element, bool Searchable);
-    private readonly record struct FastPatchCol(int FieldIndex, TypedSqlValue Value);
+    internal readonly record struct FastPatchCol(int FieldIndex, TypedSqlValue Value);
 
     [InlineArray(8)]
-    private struct FastPatchCols { private FastPatchCol _element0; }
+    internal struct FastPatchCols { private FastPatchCol _element0; }
 
-    private struct FastTypedPatch
+    internal struct FastTypedPatch
     {
         public FastPatchCols Columns;
         public int Count;
         public JsonElement SourcePayload;
         public bool HasSourcePayload;
+        internal ReadOnlyMemory<byte> SourceUtf8;
+        internal ReadOnlySpan<byte> GetSourceUtf8Span() => !SourceUtf8.IsEmpty ? SourceUtf8.Span : (HasSourcePayload ? JsonMarshal.GetRawUtf8Value(SourcePayload) : default);
     }
 
     private sealed record CompiledBulkPatch(List<PatchedColumn> TypedColumns, Dictionary<string, JsonElement> ExtraSets, HashSet<string> ExtraUnsets, bool TouchesSearchable, bool TouchesExtras);
     private readonly union CompileBulkPatchOutcome(CompiledBulkPatch, EngineValidationFailure);
 
     private sealed class DirectUpdatePlan(string sql, int[] fieldToRetCol, int extraRetCol)
-    {
-        public readonly string Sql = sql;
-        public readonly int[] FieldToRetCol = fieldToRetCol;
-        public readonly int ExtraRetCol = extraRetCol;
-    }
+    { public readonly string Sql = sql; public readonly int[] FieldToRetCol = fieldToRetCol; public readonly int ExtraRetCol = extraRetCol; }
 
     private const int MaxCachedDirectUpdateSql = 256;
     private static readonly ConditionalWeakTable<CompiledCollection, ConcurrentDictionary<ulong, DirectUpdatePlan>> DirectUpdatePlanByCollection = new();
@@ -70,10 +68,7 @@ public sealed partial class DocumentEngine
     }
 
     internal static void WriteRawJsonOrString(Utf8JsonWriter writer, ReadOnlySpan<byte> utf8)
-    {
-        try { writer.WriteRawValue(utf8, skipInputValidation: false); }
-        catch (JsonException) { writer.WriteStringValue(utf8); }
-    }
+    { try { writer.WriteRawValue(utf8, skipInputValidation: false); } catch (JsonException) { writer.WriteStringValue(utf8); } }
 
     internal static void WriteRawExtraProperties(
         Utf8JsonWriter writer, ReadOnlySpan<byte> utf8,
@@ -95,19 +90,12 @@ public sealed partial class DocumentEngine
                 var name = reader.GetString();
                 if (!reader.Read()) { break; }
 
-                var skip = name is null
-                    || (excludeFields is not null && excludeFields.ContainsKey(name))
-                    || (whitelist is not null && !whitelist.Contains(name));
-
+                var skip = name is null || (excludeFields is not null && excludeFields.ContainsKey(name)) || (whitelist is not null && !whitelist.Contains(name));
                 if (skip) { reader.Skip(); continue; }
-
                 writer.WritePropertyName(name!);
                 var valueStart = (int)reader.TokenStartIndex;
                 if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) { reader.Skip(); }
-
-                var valueEnd = (int)reader.BytesConsumed;
-                writer.WriteRawValue(utf8.Slice(valueStart, valueEnd - valueStart), skipInputValidation: true);
-
+                writer.WriteRawValue(utf8.Slice(valueStart, (int)reader.BytesConsumed - valueStart), skipInputValidation: true);
                 if (whitelist is not null && --remaining == 0) { break; }
             }
         }
@@ -340,54 +328,69 @@ public sealed partial class DocumentEngine
         finally { if (rented is not null) { ArrayPool<byte>.Shared.Return(rented); } }
     }
 
+    internal static bool TryCompileFastDirectPatchUtf8(CompiledCollection compiled, ReadOnlyMemory<byte> payloadUtf8, out FastTypedPatch patch)
+    {
+        var rawUtf8 = payloadUtf8.Span;
+        if (compiled.Schema.Mode == CollectionMode.Schemaless || rawUtf8.IsEmpty) { patch = default; return false; }
+        return TryCompileFastDirectPatchCore(compiled, rawUtf8, payloadUtf8, default, hasSourcePayload: false, out patch);
+    }
+
     private static bool TryCompileFastDirectPatch(CompiledCollection compiled, JsonElement payload, out FastTypedPatch fastPatch)
     {
+        if (compiled.Schema.Mode == CollectionMode.Schemaless || payload.ValueKind != JsonValueKind.Object) { fastPatch = default; return false; }
+        return TryCompileFastDirectPatchCore(compiled, JsonMarshal.GetRawUtf8Value(payload), default, payload, hasSourcePayload: true, out fastPatch);
+    }
+
+    private static bool TryCompileFastDirectPatchCore(
+        CompiledCollection compiled, ReadOnlySpan<byte> rawUtf8, ReadOnlyMemory<byte> sourceUtf8,
+        JsonElement sourcePayload, bool hasSourcePayload, out FastTypedPatch fastPatch)
+    {
         fastPatch = default;
-        if (compiled.Schema.Mode == CollectionMode.Schemaless || payload.ValueKind != JsonValueKind.Object) { return false; }
-
-        var rawUtf8 = JsonMarshal.GetRawUtf8Value(payload);
-        var reader = new Utf8JsonReader(rawUtf8);
-        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
-
         var fields = compiled.Schema.Fields;
         var hasSearchable = compiled.HasSearchableFields;
         var count = 0;
 
-        while (reader.Read())
+        try
         {
-            if (reader.TokenType == JsonTokenType.EndObject) { break; }
-            if (reader.TokenType != JsonTokenType.PropertyName || reader.ValueIsEscaped) { return false; }
+            var reader = new Utf8JsonReader(rawUtf8);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) { return false; }
 
-            var nameSpan = reader.ValueSpan;
-            if (!reader.Read()) { return false; }
-
-            if (nameSpan.SequenceEqual("id"u8))
+            while (reader.Read())
             {
-                if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.Null)) { return false; }
-                continue;
+                if (reader.TokenType == JsonTokenType.EndObject) { break; }
+                if (reader.TokenType != JsonTokenType.PropertyName || reader.ValueIsEscaped) { return false; }
+
+                var nameSpan = reader.ValueSpan;
+                if (!reader.Read()) { return false; }
+
+                if (nameSpan.SequenceEqual("id"u8))
+                {
+                    if (reader.TokenType is not (JsonTokenType.String or JsonTokenType.Null)) { return false; }
+                    continue;
+                }
+                if (nameSpan.SequenceEqual("createdAt"u8) || nameSpan.SequenceEqual("updatedAt"u8))
+                {
+                    if (reader.TokenType is JsonTokenType.Number or JsonTokenType.StartObject or JsonTokenType.StartArray && !DocumentCodec.TrySkipAndValidateFinite(ref reader, 0)) { return false; }
+                    continue;
+                }
+                if (!compiled.TryGetFieldIndexUtf8(nameSpan, out var fIdx)) { return false; }
+
+                var fieldDef = fields[fIdx];
+                if (fieldDef.Type == FieldType.Json || (fieldDef.Searchable && hasSearchable) || count == 8) { return false; }
+                for (var j = 0; j < count; j++) { if (fastPatch.Columns[j].FieldIndex == fIdx) { return false; } }
+                if (!DocumentCodec.TryCoerceTypedField(fieldDef, ref reader, rawUtf8, out var typedVal, out _)) { return false; }
+                fastPatch.Columns[count++] = new FastPatchCol(fIdx, typedVal);
             }
-            if (nameSpan.SequenceEqual("createdAt"u8) || nameSpan.SequenceEqual("updatedAt"u8))
-            {
-                if (reader.TokenType is JsonTokenType.Number or JsonTokenType.StartObject or JsonTokenType.StartArray
-                    && !DocumentCodec.TrySkipAndValidateFinite(ref reader, 0)) { return false; }
-                continue;
-            }
-            if (!compiled.TryGetFieldIndexUtf8(nameSpan, out var fIdx)) { return false; }
 
-            var fieldDef = fields[fIdx];
-            if (fieldDef.Type == FieldType.Json || (fieldDef.Searchable && hasSearchable) || count == 8) { return false; }
-
-            for (var j = 0; j < count; j++) { if (fastPatch.Columns[j].FieldIndex == fIdx) { return false; } }
-
-            if (!DocumentCodec.TryCoerceTypedField(fieldDef, ref reader, rawUtf8, out var typedVal, out _)) { return false; }
-
-            fastPatch.Columns[count++] = new FastPatchCol(fIdx, typedVal);
+            if (!hasSourcePayload && reader.Read()) { return false; }
         }
+        catch (JsonException) { return false; }
 
-        if (count == 0) { return false; }
+        if (count == 0 || (!hasSourcePayload && rawUtf8.Contains((byte)'\\') && HasUnpairedSurrogateEscape(rawUtf8))) { return false; }
         fastPatch.Count = count;
-        fastPatch.SourcePayload = payload;
-        fastPatch.HasSourcePayload = true;
+        fastPatch.SourceUtf8 = sourceUtf8;
+        fastPatch.SourcePayload = sourcePayload;
+        fastPatch.HasSourcePayload = hasSourcePayload;
         return true;
     }
 
@@ -492,11 +495,11 @@ public sealed partial class DocumentEngine
         ref FastTypedPatch patch, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8,
         out byte[]? snapshotUtf8, out int dataBytes, CancellationToken cancellationToken)
     {
-        snapshotUtf8 = null;
-        dataBytes = 0;
+        snapshotUtf8 = null; dataBytes = 0;
         cancellationToken.ThrowIfCancellationRequested();
         var plan = GetOrBuildDirectUpdatePlan(compiled, ref patch);
-        var rawUtf8 = patch.HasSourcePayload ? JsonMarshal.GetRawUtf8Value(patch.SourcePayload) : default;
+        var rawUtf8 = patch.GetSourceUtf8Span();
+        var useFastStep = state is { HasProgressHandler: false };
         StoredDocument? stored = null;
 
         if (state is { IsExclusiveHot: true })
@@ -505,7 +508,7 @@ public sealed partial class DocumentEngine
             var healthy = false;
             try
             {
-                if (BindAndStepDirectUpdate(db, stmt, pStmt, compiled, plan, ref patch, rawUtf8, id, utcNow, nowUtf8, out stored, out snapshotUtf8, out dataBytes) is { } err) { return err; }
+                if (BindAndStepDirectUpdate(db, stmt, pStmt, useFastStep, compiled, plan, ref patch, rawUtf8, id, utcNow, nowUtf8, out stored, out snapshotUtf8, out dataBytes) is { } err) { return err; }
                 healthy = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
             }
             finally { if (!healthy) { SqliteRaw.EvictExclusiveStatement(state, plan.Sql); } }
@@ -513,15 +516,13 @@ public sealed partial class DocumentEngine
         }
 
         if (SqliteRaw.RentStatement(db, state, plan.Sql, out var lease, skipClearBindings: true) is { } rentErr) { return MapWriteError(rentErr); }
-        var rentHealthy = false;
-        var wasReset = false;
-        var added = false;
+        var rentHealthy = false; var wasReset = false; var added = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
             if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-            if (BindAndStepDirectUpdate(db, stmt, pStmt, compiled, plan, ref patch, rawUtf8, id, utcNow, nowUtf8, out stored, out snapshotUtf8, out dataBytes) is { } err) { return err; }
+            if (BindAndStepDirectUpdate(db, stmt, pStmt, useFastStep, compiled, plan, ref patch, rawUtf8, id, utcNow, nowUtf8, out stored, out snapshotUtf8, out dataBytes) is { } err) { return err; }
             if (pStmt != 0) { rentHealthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; wasReset = rentHealthy; }
             else { rentHealthy = true; }
         }
@@ -530,41 +531,52 @@ public sealed partial class DocumentEngine
             if (added) { lease.Stmt!.DangerousRelease(); }
             lease.Return(rentHealthy, alreadyReset: wasReset);
         }
-
         return stored is null ? new DocumentNotFound(compiled.Schema.Name, id) : stored;
     }
 
-    private static WriteDocumentOutcome? BindAndStepDirectUpdate(
-        sqlite3 db, sqlite3_stmt stmt, nint pStmt, CompiledCollection compiled, DirectUpdatePlan plan,
+    private static unsafe WriteDocumentOutcome? BindAndStepDirectUpdate(
+        sqlite3 db, sqlite3_stmt stmt, nint pStmt, bool useFastStep, CompiledCollection compiled, DirectUpdatePlan plan,
         ref FastTypedPatch patch, ReadOnlySpan<byte> rawUtf8, string id, DateTimeOffset utcNow, ReadOnlySpan<byte> nowUtf8,
         out StoredDocument? stored, out byte[]? snapshotUtf8, out int dataBytes)
     {
-        stored = null;
-        snapshotUtf8 = null;
-        dataBytes = 0;
+        stored = null; snapshotUtf8 = null; dataBytes = 0;
         if (pStmt != 0)
         {
-            NativeSqlite.BindText(pStmt, 1, id);
-            NativeSqlite.BindUtf8(pStmt, 2, nowUtf8);
-            for (var i = 0; i < patch.Count; i++) { var tv = patch.Columns[i].Value; BindTypedValueNative(pStmt, i + 3, in tv, rawUtf8); }
-        }
-        else
-        {
-            raw.sqlite3_bind_text(stmt, 1, id);
-            SqliteRaw.BindUtf8(stmt, 2, nowUtf8);
-            for (var i = 0; i < patch.Count; i++) { var tv = patch.Columns[i].Value; BindTypedValue(stmt, i + 3, in tv, rawUtf8); }
+            Span<byte> idBuf = stackalloc byte[128];
+            fixed (byte* pRaw = rawUtf8)
+            fixed (byte* pNow = nowUtf8)
+            {
+                _ = pRaw; _ = pNow;
+                if (id.Length <= 128 && Ascii.FromUtf16(id.AsSpan(), idBuf, out var idLen) == OperationStatus.Done) { NativeSqlite.BindUtf8Static(pStmt, 1, idBuf[..idLen]); }
+                else { NativeSqlite.BindText(pStmt, 1, id); }
+                NativeSqlite.BindUtf8Static(pStmt, 2, nowUtf8);
+                for (var i = 0; i < patch.Count; i++) { var tv = patch.Columns[i].Value; BindTypedValueNative(pStmt, i + 3, in tv, rawUtf8); }
+                var rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                if (rc == raw.SQLITE_ROW)
+                {
+                    stored = ReadNarrowUpdatedRow(compiled, plan, ref patch, rawUtf8, id, utcNow, nowUtf8, stmt, pStmt, out snapshotUtf8, out dataBytes);
+                    var doneRc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                    if (doneRc == raw.SQLITE_DONE) { return null; }
+                    return MapWriteError(SqliteRaw.MapError(db, doneRc));
+                }
+                if (rc == raw.SQLITE_DONE) { return null; }
+                return MapWriteError(SqliteRaw.MapError(db, rc));
+            }
         }
 
-        var rc = pStmt != 0 ? NativeSqlite.Step(pStmt) : raw.sqlite3_step(stmt);
-        if (rc == raw.SQLITE_ROW)
+        raw.sqlite3_bind_text(stmt, 1, id);
+        SqliteRaw.BindUtf8(stmt, 2, nowUtf8);
+        for (var i = 0; i < patch.Count; i++) { var tv = patch.Columns[i].Value; BindTypedValue(stmt, i + 3, in tv, rawUtf8); }
+        var fallbackRc = raw.sqlite3_step(stmt);
+        if (fallbackRc == raw.SQLITE_ROW)
         {
             stored = ReadNarrowUpdatedRow(compiled, plan, ref patch, rawUtf8, id, utcNow, nowUtf8, stmt, pStmt, out snapshotUtf8, out dataBytes);
-            var doneRc = pStmt != 0 ? NativeSqlite.Step(pStmt) : raw.sqlite3_step(stmt);
+            var doneRc = raw.sqlite3_step(stmt);
             if (doneRc == raw.SQLITE_DONE) { return null; }
             return MapWriteError(SqliteRaw.MapError(db, doneRc));
         }
-        if (rc == raw.SQLITE_DONE) { return null; }
-        return MapWriteError(SqliteRaw.MapError(db, rc));
+        if (fallbackRc == raw.SQLITE_DONE) { return null; }
+        return MapWriteError(SqliteRaw.MapError(db, fallbackRc));
     }
 
     private static StoredDocument ReadNarrowUpdatedRow(
@@ -603,16 +615,9 @@ public sealed partial class DocumentEngine
                 var prefixLen = EngineJson.SnapshotEnvelopePrefixOverhead + idUtf8.Length + createdUtf8.Length + nowUtf8.Length;
                 dst = buffer.GetSpan(Math.Max(prefixLen + 512, 512));
                 pos = EngineJson.WriteSnapshotEnvelopePrefix(dst, idUtf8, createdUtf8, nowUtf8);
-                dataStart = pos;
-                dst[pos++] = (byte)'{';
+                dataStart = pos; dst[pos++] = (byte)'{';
             }
-            else
-            {
-                dst = buffer.GetSpan(512);
-                dst[0] = (byte)'{';
-                pos = 1;
-                dataStart = 0;
-            }
+            else { dst = buffer.GetSpan(512); dst[0] = (byte)'{'; pos = 1; dataStart = 0; }
 
             for (var i = 0; i < specs.Length; i++)
             {
@@ -677,16 +682,11 @@ public sealed partial class DocumentEngine
                 var dataLen = buffer.WrittenCount + pos - dataStart;
                 dst[pos++] = (byte)'}';
                 buffer.Advance(pos);
-                snapshotUtf8 = buffer.WrittenSpan.ToArray();
-                dataBytes = dataLen;
+                snapshotUtf8 = buffer.WrittenSpan.ToArray(); dataBytes = dataLen;
                 return new StoredDocument(id, createdAt, utcTs, new RawJsonDocumentData(snapshotUtf8, dataStart, dataLen));
             }
-
-            EnsureSpan(buffer, ref dst, ref pos, 1);
-            dst[pos++] = (byte)'}';
-            buffer.Advance(pos);
-            snapshotUtf8 = null;
-            dataBytes = 0;
+            EnsureSpan(buffer, ref dst, ref pos, 1); dst[pos++] = (byte)'}'; buffer.Advance(pos);
+            snapshotUtf8 = null; dataBytes = 0;
             return new StoredDocument(id, createdAt, utcTs, new RawJsonDocumentData(buffer.WrittenSpan.ToArray()));
         }
         finally { EngineJson.ReleaseBuffer(buffer); }
@@ -702,11 +702,7 @@ public sealed partial class DocumentEngine
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteRawLiteral(ArrayBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix, ReadOnlySpan<byte> lit)
-    {
-        EnsureSpan(buffer, ref dst, ref pos, prefix.Length + lit.Length);
-        prefix.CopyTo(dst.Slice(pos)); pos += prefix.Length;
-        lit.CopyTo(dst.Slice(pos)); pos += lit.Length;
-    }
+    { EnsureSpan(buffer, ref dst, ref pos, prefix.Length + lit.Length); prefix.CopyTo(dst.Slice(pos)); pos += prefix.Length; lit.CopyTo(dst.Slice(pos)); pos += lit.Length; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void WriteRawInt64(ArrayBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix, long val)
@@ -752,11 +748,9 @@ public sealed partial class DocumentEngine
         if (!chars.ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars))
         {
             EnsureSpan(buffer, ref dst, ref pos, prefix.Length + chars.Length + 2);
-            prefix.CopyTo(dst.Slice(pos)); pos += prefix.Length;
-            dst[pos++] = (byte)'"';
+            prefix.CopyTo(dst.Slice(pos)); pos += prefix.Length; dst[pos++] = (byte)'"';
             if (!chars.IsEmpty) { Ascii.FromUtf16(chars, dst.Slice(pos, chars.Length), out _); pos += chars.Length; }
-            dst[pos++] = (byte)'"';
-            return;
+            dst[pos++] = (byte)'"'; return;
         }
         FlushPrefix(buffer, ref dst, ref pos, prefix);
         var w = EngineJson.AcquireFastWriter(buffer);
@@ -766,12 +760,7 @@ public sealed partial class DocumentEngine
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void FlushPrefix(ArrayBufferWriter<byte> buffer, ref Span<byte> dst, ref int pos, byte[] prefix)
-    {
-        EnsureSpan(buffer, ref dst, ref pos, prefix.Length);
-        prefix.CopyTo(dst.Slice(pos));
-        buffer.Advance(pos + prefix.Length);
-        pos = 0;
-    }
+    { EnsureSpan(buffer, ref dst, ref pos, prefix.Length); prefix.CopyTo(dst.Slice(pos)); buffer.Advance(pos + prefix.Length); pos = 0; }
 
     private static WriteDocumentOutcome ExecuteDirectPartialTypedUpdate(
         sqlite3 db, RawHandleState? state, CompiledCollection compiled, string id,

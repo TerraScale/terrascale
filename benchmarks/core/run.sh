@@ -29,12 +29,10 @@ mkdir -p "${TMP_RESULTS}" "${TMP_PUB_CS}" "${TMP_PUB_CSMIN}"
 
 echo "==> SQLite native library: ${SQLITE_SO}"
 echo "==> Building C# Engine (Release)..."
-dotnet build "${ROOT}/csharp/CoreBench.csproj" -c Release -warnaserror -v minimal
-dotnet publish "${ROOT}/csharp/CoreBench.csproj" -c Release -r linux-x64 --no-self-contained -p:DebugType=None -p:DebugSymbols=false -v quiet -o "${TMP_PUB_CS}"
+dotnet publish "${ROOT}/csharp/CoreBench.csproj" -c Release -r linux-x64 --no-self-contained -p:DebugType=None -p:DebugSymbols=false -warnaserror -v minimal -o "${TMP_PUB_CS}"
 
 echo "==> Building C# Minimal (Release)..."
-dotnet build "${ROOT}/csharp-minimal/CoreBenchMinimal.csproj" -c Release -warnaserror -v minimal
-dotnet publish "${ROOT}/csharp-minimal/CoreBenchMinimal.csproj" -c Release -r linux-x64 --no-self-contained -p:DebugType=None -p:DebugSymbols=false -v quiet -o "${TMP_PUB_CSMIN}"
+dotnet publish "${ROOT}/csharp-minimal/CoreBenchMinimal.csproj" -c Release -r linux-x64 --no-self-contained -p:DebugType=None -p:DebugSymbols=false -warnaserror -v minimal -o "${TMP_PUB_CSMIN}"
 
 echo "==> Building Go (cgo -> libe_sqlite3.so)..."
 (
@@ -49,8 +47,8 @@ echo "==> Building Zig (ReleaseFast -> libe_sqlite3.so)..."
   "${ZIG_CMD[@]}" build -Doptimize=ReleaseFast -Dsqlite-lib-dir="${SQLITE_DIR}"
 )
 
-CS_DLL="${ROOT}/csharp/bin/Release/net11.0/TerraScaleCoreBench.dll"
-CSMIN_DLL="${ROOT}/csharp-minimal/bin/Release/net11.0/TerraScaleCoreBenchMinimal.dll"
+CS_DLL="${TMP_PUB_CS}/TerraScaleCoreBench.dll"
+CSMIN_DLL="${TMP_PUB_CSMIN}/TerraScaleCoreBenchMinimal.dll"
 GO_BIN="${ROOT}/go/core-bench-go"
 ZIG_BIN="${ROOT}/zig/zig-out/bin/core-bench-zig"
 

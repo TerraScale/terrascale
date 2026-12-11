@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 
 namespace TerraScale.Engine.Storage;
 
@@ -23,8 +22,6 @@ public sealed record HotDatabaseInfo(string DatabaseKey, long LastAccessTimestam
 public sealed class HotDatabaseCache
 {
     public const int DefaultCapacity = 4096;
-
-    private static readonly long TouchIntervalTicks = Stopwatch.Frequency / 10;
 
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<string, DbLeaseSlot> _slots = new(StringComparer.Ordinal);
@@ -99,7 +96,7 @@ public sealed class HotDatabaseCache
 
         if (_isSystemTime)
         {
-            slot.TouchSampled(Stopwatch.GetTimestamp(), TouchIntervalTicks);
+            slot.TouchIfStale(_timeProvider);
         }
         else
         {

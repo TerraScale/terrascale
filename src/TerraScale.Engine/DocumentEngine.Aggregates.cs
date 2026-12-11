@@ -298,7 +298,8 @@ public sealed partial class DocumentEngine
 
             if (pStmt != 0)
             {
-                while ((rc = NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
+                var useFastStep = state is { HasProgressHandler: false };
+                while ((rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
                 {
                     if (rowCount >= QueryLimits.MaxAggregateRows)
                     {
@@ -355,6 +356,7 @@ public sealed partial class DocumentEngine
         sqlite3 db, RawHandleState? state, CompiledSimpleAggregatePlan plan, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
         {
             if (SqliteRaw.BorrowExclusiveStatement(db, state, plan.Sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr)
@@ -362,7 +364,7 @@ public sealed partial class DocumentEngine
                 return bErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr));
             }
             var resetDone = false;
-            try { return ReadSimpleAggregateRowsSlab(db, stmt, pStmt, plan, cancellationToken, out resetDone); }
+            try { return ReadSimpleAggregateRowsSlab(db, stmt, pStmt, useFastStep, plan, cancellationToken, out resetDone); }
             finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, plan.Sql); } }
         }
 
@@ -381,7 +383,7 @@ public sealed partial class DocumentEngine
             try
             {
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                var outcome = ReadSimpleAggregateRowsSlab(db, stmt, pStmt, plan, cancellationToken, out wasReset);
+                var outcome = ReadSimpleAggregateRowsSlab(db, stmt, pStmt, useFastStep, plan, cancellationToken, out wasReset);
                 healthy = wasReset;
                 return outcome;
             }
@@ -391,7 +393,7 @@ public sealed partial class DocumentEngine
     }
 
     private static AggregateDocumentsOutcome ReadSimpleAggregateRowsSlab(
-        sqlite3 db, sqlite3_stmt stmt, nint pStmt, CompiledSimpleAggregatePlan plan, CancellationToken cancellationToken, out bool resetDone)
+        sqlite3 db, sqlite3_stmt stmt, nint pStmt, bool useFastStep, CompiledSimpleAggregatePlan plan, CancellationToken cancellationToken, out bool resetDone)
     {
         resetDone = false;
         var keyPrefixes = plan.KeyPrefixesUtf8;
@@ -406,7 +408,7 @@ public sealed partial class DocumentEngine
 
             if (pStmt != 0)
             {
-                while ((rc = NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
+                while ((rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
                 {
                     if (slices.Count >= QueryLimits.MaxAggregateRows)
                     {
@@ -652,9 +654,10 @@ public sealed partial class DocumentEngine
                 if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
                 if (compiled.Parameters.Count > 0) { SqliteRaw.BindNamedParameters(stmt, pStmt, compiled.Parameters); }
 
+                var useFastStep = state is { HasProgressHandler: false };
                 var rows = new List<IReadOnlyDictionary<string, JsonElement>>(16);
                 int rc;
-                while ((rc = pStmt != 0 ? NativeSqlite.Step(pStmt) : raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+                while ((rc = pStmt != 0 ? (useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
                 {
                     if (rows.Count >= QueryLimits.MaxAggregateRows)
                     {
