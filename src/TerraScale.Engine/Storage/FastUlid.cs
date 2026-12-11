@@ -9,6 +9,8 @@ internal static class FastUlid
     private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private const long MaxTimestamp = 0x0000_FFFF_FFFF_FFFFL;
 
+    private static ReadOnlySpan<byte> AlphabetAscii => "0123456789ABCDEFGHJKMNPQRSTVWXYZ"u8;
+
     [ThreadStatic]
     private static ThreadState? _threadState;
 
@@ -21,6 +23,53 @@ internal static class FastUlid
         var state = _threadState ??= new ThreadState();
         state.Next(ts, out var randHi, out var randLo);
         return string.Create(26, new UlidState(ts, randHi, randLo), Format);
+    }
+
+    internal static void WriteAscii(long unixTimeMs, Span<byte> dest)
+    {
+        if (dest.Length < 26)
+        {
+            throw new ArgumentException("Destination span must be at least 26 bytes.", nameof(dest));
+        }
+
+        var ts = (ulong)Math.Clamp(unixTimeMs, 0L, MaxTimestamp);
+        var state = _threadState ??= new ThreadState();
+        state.Next(ts, out var randHi, out var randLo);
+        FormatAscii(dest, ts, randHi, randLo);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void FormatAscii(Span<byte> dest, ulong t, ushort hi, ulong lo)
+    {
+        var alphabet = AlphabetAscii;
+
+        dest[25] = alphabet[(int)lo & 31];
+        dest[24] = alphabet[(int)(lo >> 5) & 31];
+        dest[23] = alphabet[(int)(lo >> 10) & 31];
+        dest[22] = alphabet[(int)(lo >> 15) & 31];
+        dest[21] = alphabet[(int)(lo >> 20) & 31];
+        dest[20] = alphabet[(int)(lo >> 25) & 31];
+        dest[19] = alphabet[(int)(lo >> 30) & 31];
+        dest[18] = alphabet[(int)(lo >> 35) & 31];
+        dest[17] = alphabet[(int)(lo >> 40) & 31];
+        dest[16] = alphabet[(int)(lo >> 45) & 31];
+        dest[15] = alphabet[(int)(lo >> 50) & 31];
+        dest[14] = alphabet[(int)(lo >> 55) & 31];
+        dest[13] = alphabet[(((hi & 1) << 4) | (int)(lo >> 60)) & 31];
+        dest[12] = alphabet[(hi >> 1) & 31];
+        dest[11] = alphabet[(hi >> 6) & 31];
+        dest[10] = alphabet[(hi >> 11) & 31];
+
+        dest[9] = alphabet[(int)t & 31];
+        dest[8] = alphabet[(int)(t >> 5) & 31];
+        dest[7] = alphabet[(int)(t >> 10) & 31];
+        dest[6] = alphabet[(int)(t >> 15) & 31];
+        dest[5] = alphabet[(int)(t >> 20) & 31];
+        dest[4] = alphabet[(int)(t >> 25) & 31];
+        dest[3] = alphabet[(int)(t >> 30) & 31];
+        dest[2] = alphabet[(int)(t >> 35) & 31];
+        dest[1] = alphabet[(int)(t >> 40) & 31];
+        dest[0] = alphabet[(int)(t >> 45) & 31];
     }
 
     private static void Format(Span<char> span, UlidState state)

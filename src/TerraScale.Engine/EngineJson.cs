@@ -72,8 +72,6 @@ internal static class EngineJson
         TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
     };
 
-    public static readonly JsonElement Null = NullElement;
-
     public static ArrayBufferWriter<byte> AcquireBuffer()
     {
         var buffer = _writerBuffer;
@@ -247,6 +245,41 @@ internal static class EngineJson
             ReleaseFastWriter(writer);
             ReleaseBuffer(buffer);
         }
+    }
+
+    internal const int SnapshotEnvelopePrefixOverhead = 46;
+
+    internal const int SnapshotEnvelopeOverhead = 47;
+
+    internal static int WriteSnapshotEnvelopePrefix(
+        Span<byte> dst,
+        ReadOnlySpan<byte> idUtf8,
+        ReadOnlySpan<byte> createdAtUtf8,
+        ReadOnlySpan<byte> updatedAtUtf8)
+    {
+        "{\"id\":\""u8.CopyTo(dst);
+        var pos = 7;
+        if (!idUtf8.IsEmpty)
+        {
+            idUtf8.CopyTo(dst.Slice(pos));
+            pos += idUtf8.Length;
+        }
+        "\",\"createdAt\":\""u8.CopyTo(dst.Slice(pos));
+        pos += 15;
+        if (!createdAtUtf8.IsEmpty)
+        {
+            createdAtUtf8.CopyTo(dst.Slice(pos));
+            pos += createdAtUtf8.Length;
+        }
+        "\",\"updatedAt\":\""u8.CopyTo(dst.Slice(pos));
+        pos += 15;
+        if (!updatedAtUtf8.IsEmpty)
+        {
+            updatedAtUtf8.CopyTo(dst.Slice(pos));
+            pos += updatedAtUtf8.Length;
+        }
+        "\",\"data\":"u8.CopyTo(dst.Slice(pos));
+        return pos + 9;
     }
 
     public static DocumentSnapshotUtf8 SerializeDocumentSnapshotUtf8(

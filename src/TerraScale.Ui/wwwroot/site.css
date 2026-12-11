@@ -795,97 +795,6 @@ button:hover > .m-arrow .m-arrow__head {
   min-width: 0;
 }
 
-.ts-map {
-  position: relative;
-  width: 100%;
-  aspect-ratio: 119 / 60;
-}
-
-.ts-map__land {
-  display: block;
-  width: 100%;
-  height: 100%;
-  opacity: 0.44;
-  mask-image: radial-gradient(ellipse 86% 78% at 50% 46%, #000 55%, transparent 100%);
-  -webkit-mask-image: radial-gradient(ellipse 86% 78% at 50% 46%, #000 55%, transparent 100%);
-}
-
-.ts-map__pins {
-  position: absolute;
-  inset: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.ts-map__pin {
-  position: absolute;
-  width: 0;
-  height: 0;
-}
-
-.ts-map__core,
-.ts-map__ring {
-  position: absolute;
-  inset: -5px auto auto -5px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-}
-
-.ts-map__core {
-  background: #6b93ff;
-  box-shadow: 0 0 0 3px rgb(33 88 232 / 0.25);
-}
-
-.ts-map__ring {
-  border: 1.5px solid #6b93ff;
-  animation: ts-region-pulse 2.8s ease-out var(--d, 0s) infinite;
-}
-
-@keyframes ts-region-pulse {
-  0% {
-    opacity: 0.85;
-    transform: scale(1);
-  }
-
-  85%,
-  100% {
-    opacity: 0;
-    transform: scale(3.5);
-  }
-}
-
-.ts-map__label {
-  position: absolute;
-  bottom: 14px;
-  left: 0;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border: 1px solid rgb(255 255 255 / 0.14);
-  border-radius: 6px;
-  background: #1b1b1b;
-  color: #fafafa;
-  font: 400 12px / 1 var(--l-mono);
-  white-space: nowrap;
-}
-
-.region-flag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ts-map__flag {
-  width: 16px;
-  height: 12px;
-  border-radius: 2px;
-  flex: none;
-}
-
 .ts-section {
   position: relative;
   padding: var(--padt) 0 var(--padb);
@@ -3212,11 +3121,6 @@ body.auth-page {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
-  }
-
-  .ts-map__ring {
-    animation: none;
-    display: none;
   }
 
   .dg-pulse {

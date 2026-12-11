@@ -9,9 +9,10 @@ public sealed class HybridLogicalClock(TimeProvider timeProvider)
     private long _lastPhysicalMs;
     private long _lastLogical;
 
-    public long Next()
+    public long Next() => Next(timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+
+    public long Next(long nowMs)
     {
-        var nowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
         lock (_gate)
         {
             if (nowMs > _lastPhysicalMs)
@@ -24,6 +25,19 @@ public sealed class HybridLogicalClock(TimeProvider timeProvider)
                 Advance(_lastPhysicalMs, _lastLogical + 1);
             }
             return Pack();
+        }
+    }
+
+    public long NextBatch(int count, long nowMs)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(count, 0);
+        lock (_gate)
+        {
+            var firstHlc = nowMs > _lastPhysicalMs ? (nowMs << LogicalBits) : (Pack() + 1);
+            var lastHlc = firstHlc + (count - 1L);
+            _lastPhysicalMs = lastHlc >> LogicalBits;
+            _lastLogical = lastHlc & LogicalMask;
+            return firstHlc;
         }
     }
 

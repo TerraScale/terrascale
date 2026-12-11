@@ -1521,52 +1521,126 @@ body:has(.modal-backdrop) .toast-region {
 
 .ts-region-stage {
   position: relative;
-  width: 100%;
+  width: min(100%, 595px);
+  margin-inline: auto;
   aspect-ratio: 119 / 60;
-  max-height: 300px;
-  overflow: hidden;
-  border-radius: var(--radius);
-  background: radial-gradient(ellipse at 50% 45%, rgb(74 125 255 / 0.08), transparent 72%);
+  container-type: inline-size;
+  isolation: isolate;
 }
 
 .ts-region-map-compact .ts-region-stage {
-  max-height: 210px;
+  max-width: 416px;
 }
 
-.ts-region-art {
+.ts-region-stage::before,
+.ts-region-waves {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  opacity: 0.42;
-  filter: saturate(0.25) brightness(1.1);
+  mask: var(--land) center / 100% 100% no-repeat;
+  pointer-events: none;
 }
 
-.ts-region-overlay {
+.ts-region-stage::before {
+  content: "";
+  background: color-mix(in oklab, var(--link) 32%, var(--muted));
+  opacity: 0.58;
+}
+
+.ts-region-echo {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
+  pointer-events: none;
+  filter: drop-shadow(0 0 0.65px var(--accent)) drop-shadow(0 0 1px var(--link));
 }
 
-.ts-region-arc {
-  stroke: var(--link);
-  stroke-width: 0.38;
-  stroke-dasharray: 1.1 1.2;
-  opacity: 0.72;
+.ts-region-waves span {
+  position: absolute;
+  left: var(--origin-x);
+  top: var(--origin-y);
+  translate: -50% -50%;
+  width: 15%;
+  aspect-ratio: 1;
+  opacity: 0;
+  background: radial-gradient(closest-side, transparent 52%, var(--link) 68%, light-dark(var(--accent), var(--text)) 80%, var(--link) 88%, transparent);
 }
 
-.ts-region-pin-halo {
-  fill: rgb(74 125 255 / 0.24);
+.ts-region-pin {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  translate: -50% -50%;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
 }
 
-.ts-region-pin-dot {
-  fill: var(--muted);
+.ts-region-pin::before {
+  content: "";
+  width: clamp(8px, 2cqi, 12px);
+  aspect-ratio: 1;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 1px currentColor;
 }
 
-.ts-region-pin.active .ts-region-pin-dot {
-  fill: var(--link);
+.ts-region-pin.active {
+  color: var(--link);
+}
+
+.ts-region-pin:is(:hover, :focus-visible, [aria-pressed="true"])::before {
+  box-shadow: 0 0 0 1px currentColor, 0 0 0 5px color-mix(in oklab, currentColor 24%, transparent);
+}
+
+.ts-region-label {
+  position: absolute;
+  top: calc(50% + 13px);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 7px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  font: 500 12px/1 var(--font-mono);
+}
+
+.ts-region-pin[value="fra"] .ts-region-label {
+  top: auto;
+  bottom: calc(50% + 13px);
+}
+
+.ts-region-pin:is(:hover, :focus-visible, [aria-pressed="true"]) .ts-region-label,
+.ts-region-card:has(button:is(:hover, :focus-visible, [aria-pressed="true"])) {
+  border-color: var(--link);
+  background: color-mix(in oklab, var(--link) 12%, var(--surface));
+}
+
+@container (max-width: 340px) {
+  .ts-region-stage::before,
+  .ts-region-waves {
+    mask-position: 0.5px 0;
+  }
+
+  .ts-region-stage::before {
+    opacity: 0.82;
+  }
+
+  .ts-region-label {
+    padding: 4px;
+    font-size: 10px;
+  }
+
+  .ts-region-label img {
+    width: 13px;
+    height: auto;
+  }
 }
 
 .ts-region-callouts {
@@ -1579,6 +1653,7 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .ts-region-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1624,6 +1699,20 @@ body:has(.modal-backdrop) .toast-region {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+button.ts-region-name {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+button.ts-region-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
 }
 
 .ts-region-code {

@@ -375,6 +375,14 @@
   font-size: 12.5px;
 }
 
+#databases-create-regions {
+  min-width: 0;
+}
+
+#databases-create-regions .ts-region-stage {
+  margin-bottom: 10px;
+}
+
 .region-picker {
   display: flex;
   flex-wrap: wrap;
@@ -392,6 +400,11 @@
   color: var(--text);
   font-size: 12.5px;
   cursor: pointer;
+}
+
+.region-option:has(:checked) {
+  background: var(--accent-soft);
+  border-color: color-mix(in oklab, var(--link) 48%, var(--border));
 }
 
 .region-option input[type="checkbox"] {

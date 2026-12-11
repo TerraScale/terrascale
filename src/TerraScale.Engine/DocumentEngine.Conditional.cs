@@ -325,7 +325,7 @@ public sealed partial class DocumentEngine
         var db = SqliteRaw.GetHandle(conn);
         if (SqliteRaw.RentStatement(db, compiled.SelectByIdPositionalSql, out var lease) is { } prepErr)
         {
-            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(prepErr));
+            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
         }
 
         var healthy = false;
@@ -342,7 +342,7 @@ public sealed partial class DocumentEngine
             if (rc != raw.SQLITE_ROW)
             {
                 var mapped = SqliteRaw.MapError(db, rc);
-                return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(mapped));
+                return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
             }
 
             var updatedAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 2));
@@ -372,7 +372,7 @@ public sealed partial class DocumentEngine
         var db = SqliteRaw.GetHandle(conn);
         if (SqliteRaw.RentStatement(db, compiled.SelectVersionAndRowidPositionalSql, out var lease) is { } prepErr)
         {
-            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(prepErr));
+            return prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
         }
 
         var healthy = false;
@@ -395,7 +395,7 @@ public sealed partial class DocumentEngine
             }
 
             var mapped = SqliteRaw.MapError(db, rc);
-            return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(ExtractWriteErrorDetail(mapped));
+            return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
         }
         finally
         {

@@ -14,7 +14,7 @@ internal static class DirectJson
     public static readonly JsonWriterOptions WriterOptions = new() { SkipValidation = true };
 
     private const int InitialBufferCapacity = 4096;
-    private const int MaxPooledBufferCapacity = 131_072;
+    private const int MaxPooledBufferCapacity = 65_536;
     private const int PipeChunkSize = 65536;
 
     [ThreadStatic]
@@ -29,6 +29,10 @@ internal static class DirectJson
         static (buffer, doc) => StoredDocumentJsonConverter.TryWriteDirect(buffer, doc);
     private static readonly Func<ArrayBufferWriter<byte>, QueryResponse, bool> QueryResponseDirectWriter =
         static (buffer, resp) => QueryResponseJsonConverter.TryWriteDirect(buffer, resp, ignoreNull: true);
+    private static readonly Func<ArrayBufferWriter<byte>, AggregateResponse, bool> AggregateResponseDirectWriter =
+        static (buffer, resp) => AggregateResponseJsonConverter.TryWriteDirect(buffer, resp);
+    private static readonly Func<ArrayBufferWriter<byte>, TransactionResponse, bool> TransactionDirectWriter =
+        static (buffer, resp) => TransactionResponseJsonConverter.TryWriteDirect(buffer, resp, ignoreNull: true);
     private static readonly Action<Utf8JsonWriter, AggregateResponse> AggregateResponseWriter = WriteAggregateResponse;
     private static readonly Action<Utf8JsonWriter, TransactionResponse> BulkInsertWriter = WriteBulkInsertResponse;
     private static readonly Action<Utf8JsonWriter, BulkWriteResponse> BulkWriteWriter = WriteBulkWriteResponse;
@@ -39,9 +43,6 @@ internal static class DirectJson
     public static IResult Document(StoredDocument document, int statusCode = StatusCodes.Status200OK) =>
         new DirectJsonResult<StoredDocument>(document, StoredDocumentWriter, statusCode, StoredDocumentDirectWriter);
 
-    public static IResult CacheableDocument(StoredDocument document, ServerConfig config, string[] tags) =>
-        new CacheableDirectJsonResult<StoredDocument>(document, StoredDocumentWriter, config, tags, StoredDocumentDirectWriter);
-
     public static IResult Query(QueryResponse response) =>
         new DirectJsonResult<QueryResponse>(response, QueryResponseWriter, StatusCodes.Status200OK, QueryResponseDirectWriter);
 
@@ -49,7 +50,7 @@ internal static class DirectJson
         new CacheableDirectJsonResult<QueryResponse>(response, QueryResponseWriter, config, tags, QueryResponseDirectWriter);
 
     public static IResult Aggregate(AggregateResponse response) =>
-        new DirectJsonResult<AggregateResponse>(response, AggregateResponseWriter, StatusCodes.Status200OK);
+        new DirectJsonResult<AggregateResponse>(response, AggregateResponseWriter, StatusCodes.Status200OK, AggregateResponseDirectWriter);
 
     public static IResult BulkInsert(TransactionResponse response) =>
         new DirectJsonResult<TransactionResponse>(response, BulkInsertWriter, StatusCodes.Status201Created);
@@ -58,7 +59,7 @@ internal static class DirectJson
         new DirectJsonResult<BulkWriteResponse>(response, BulkWriteWriter, StatusCodes.Status200OK);
 
     public static IResult Transaction(TransactionResponse response) =>
-        new DirectJsonResult<TransactionResponse>(response, TransactionWriter, StatusCodes.Status200OK);
+        new DirectJsonResult<TransactionResponse>(response, TransactionWriter, StatusCodes.Status200OK, TransactionDirectWriter);
 
     public static IResult Count(long count) =>
         new DirectJsonResult<long>(count, CountWriter, StatusCodes.Status200OK);
@@ -97,14 +98,7 @@ internal static class DirectJson
         if (doc.Data is not null)
         {
             writer.WritePropertyName("data"u8);
-            if (doc.TryGetPreSerializedDataJson(out var preSerializedData))
-            {
-                writer.WriteRawValue(preSerializedData, skipInputValidation: true);
-            }
-            else
-            {
-                WriteObjectMap(writer, doc.Data);
-            }
+            WriteObjectMap(writer, doc.Data);
         }
 
         writer.WriteEndObject();
@@ -341,6 +335,61 @@ internal static class DirectJson
         }
     }
 
+    private static void WriteToBuffer<T>(
+        ArrayBufferWriter<byte> buffer,
+        T value,
+        Action<Utf8JsonWriter, T> write,
+        Func<ArrayBufferWriter<byte>, T, bool>? tryDirect)
+    {
+        if (tryDirect is not null && tryDirect(buffer, value))
+        {
+            return;
+        }
+
+        var writer = RentWriter(buffer);
+        try
+        {
+            write(writer, value);
+            writer.Flush();
+        }
+        finally
+        {
+            ReturnWriter(writer);
+        }
+    }
+
+    private static Task WriteResponseAndFlushAsync(HttpContext httpContext, ReadOnlySpan<byte> written, int statusCode)
+    {
+        var response = httpContext.Response;
+        response.StatusCode = statusCode;
+        response.ContentType = ContentType;
+        response.ContentLength = written.Length;
+        var pipe = response.BodyWriter;
+        CopyToPipe(pipe, written);
+        var flush = pipe.FlushAsync(httpContext.RequestAborted);
+        return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
+    }
+
+    private static Task WriteCacheableAndFlushAsync(
+        HttpContext httpContext,
+        ReadOnlySpan<byte> written,
+        ServerConfig config,
+        string[] tags)
+    {
+        var etag = ReadCacheHeaders.ComputeWeakEtag(written);
+        var response = httpContext.Response;
+        ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
+        if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
+        {
+            response.StatusCode = StatusCodes.Status304NotModified;
+            return Task.CompletedTask;
+        }
+
+        return WriteResponseAndFlushAsync(httpContext, written, StatusCodes.Status200OK);
+    }
+
+    private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
+
     private sealed class DirectJsonResult<T>(
         T value,
         Action<Utf8JsonWriter, T> write,
@@ -351,41 +400,16 @@ internal static class DirectJson
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             var buffer = RentBuffer();
-            PipeWriter pipe;
             try
             {
-                if (tryDirect is null || !tryDirect(buffer, value))
-                {
-                    var writer = RentWriter(buffer);
-                    try
-                    {
-                        write(writer, value);
-                        writer.Flush();
-                    }
-                    finally
-                    {
-                        ReturnWriter(writer);
-                    }
-                }
-
-                var written = buffer.WrittenSpan;
-                var response = httpContext.Response;
-                response.StatusCode = statusCode;
-                response.ContentType = ContentType;
-                response.ContentLength = written.Length;
-                pipe = response.BodyWriter;
-                CopyToPipe(pipe, written);
+                WriteToBuffer(buffer, value, write, tryDirect);
+                return WriteResponseAndFlushAsync(httpContext, buffer.WrittenSpan, statusCode);
             }
             finally
             {
                 ReturnBuffer(buffer);
             }
-
-            var flush = pipe.FlushAsync(httpContext.RequestAborted);
-            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
         }
-
-        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
     }
 
     private sealed class CacheableDirectJsonResult<T>(
@@ -399,113 +423,48 @@ internal static class DirectJson
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             var buffer = RentBuffer();
-            PipeWriter pipe;
             try
             {
-                if (tryDirect is null || !tryDirect(buffer, value))
-                {
-                    var writer = RentWriter(buffer);
-                    try
-                    {
-                        write(writer, value);
-                        writer.Flush();
-                    }
-                    finally
-                    {
-                        ReturnWriter(writer);
-                    }
-                }
-
-                var written = buffer.WrittenSpan;
-                var etag = ReadCacheHeaders.ComputeWeakEtag(written);
-                var response = httpContext.Response;
-                ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
-                if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
-                {
-                    response.StatusCode = StatusCodes.Status304NotModified;
-                    return Task.CompletedTask;
-                }
-
-                response.StatusCode = StatusCodes.Status200OK;
-                response.ContentType = ContentType;
-                response.ContentLength = written.Length;
-                pipe = response.BodyWriter;
-                CopyToPipe(pipe, written);
+                WriteToBuffer(buffer, value, write, tryDirect);
+                return WriteCacheableAndFlushAsync(httpContext, buffer.WrittenSpan, config, tags);
             }
             finally
             {
                 ReturnBuffer(buffer);
             }
-
-            var flush = pipe.FlushAsync(httpContext.RequestAborted);
-            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
         }
-
-        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
     }
 
     private sealed class RawUtf8Result(PooledUtf8Buffer buffer, int statusCode) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
-            PipeWriter pipe;
             try
             {
                 ArgumentNullException.ThrowIfNull(httpContext);
-                var written = buffer.WrittenSpan;
-                var response = httpContext.Response;
-                response.StatusCode = statusCode;
-                response.ContentType = ContentType;
-                response.ContentLength = written.Length;
-                pipe = response.BodyWriter;
-                CopyToPipe(pipe, written);
+                return WriteResponseAndFlushAsync(httpContext, buffer.WrittenSpan, statusCode);
             }
             finally
             {
                 buffer.Dispose();
             }
-
-            var flush = pipe.FlushAsync(httpContext.RequestAborted);
-            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
         }
-
-        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
     }
 
     private sealed class CacheableRawUtf8Result(PooledUtf8Buffer buffer, ServerConfig config, string[] tags) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
-            PipeWriter pipe;
             try
             {
                 ArgumentNullException.ThrowIfNull(httpContext);
-                var written = buffer.WrittenSpan;
-                var etag = ReadCacheHeaders.ComputeWeakEtag(written);
-                var response = httpContext.Response;
-                ReadCacheHeaders.ApplyCacheableRead(response, config.ReadCdnTtlSeconds, config.ReadCdnSwrSeconds, etag, tags);
-                if (ReadCacheHeaders.MatchesIfNoneMatch(httpContext.Request, etag))
-                {
-                    response.StatusCode = StatusCodes.Status304NotModified;
-                    return Task.CompletedTask;
-                }
-
-                response.StatusCode = StatusCodes.Status200OK;
-                response.ContentType = ContentType;
-                response.ContentLength = written.Length;
-                pipe = response.BodyWriter;
-                CopyToPipe(pipe, written);
+                return WriteCacheableAndFlushAsync(httpContext, buffer.WrittenSpan, config, tags);
             }
             finally
             {
                 buffer.Dispose();
             }
-
-            var flush = pipe.FlushAsync(httpContext.RequestAborted);
-            return flush.IsCompletedSuccessfully ? Task.CompletedTask : AwaitFlushAsync(flush);
         }
-
-        private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
     }
 }
 

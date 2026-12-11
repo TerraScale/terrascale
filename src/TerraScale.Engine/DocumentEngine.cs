@@ -446,7 +446,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         var db = SqliteRaw.GetHandle(conn);
         if (SqliteRaw.RentStatement(db, compiled.SelectCreatedAtPositionalSql, out var lease) is { } prepErr)
         {
-            return new CreatedAtProbe(false, default, 0, new StorageFailure(ExtractWriteErrorDetail(prepErr)));
+            return new CreatedAtProbe(false, default, 0, new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
         }
 
         var healthy = false;
@@ -468,23 +468,13 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 return new CreatedAtProbe(false, default, 0, null);
             }
 
-            return new CreatedAtProbe(false, default, 0, new StorageFailure(ExtractWriteErrorDetail(SqliteRaw.MapError(db, rc))));
+            return new CreatedAtProbe(false, default, 0, new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
         }
         finally
         {
             lease.Return(healthy);
         }
     }
-
-    private static string ExtractWriteErrorDetail(SqliteWriteOutcome outcome) => outcome switch
-    {
-        int => "Unexpected SQLite error.",
-        SqliteUniqueViolation u => u.Detail,
-        SqliteForeignKeyViolation fk => fk.Detail,
-        SqliteConstraintViolation c => c.Detail,
-        SqliteBusy b => b.Detail,
-        SqliteStorageFailure f => f.Detail,
-    };
 
     private async ValueTask<WriteDocumentOutcome> CommitWriteAsync(
         SqliteConnection conn,
@@ -499,7 +489,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             StoredDocument doc => DocumentWriteOp(opKind, collectionName, doc) switch
             {
-                PendingOp op => await CommitDocumentAsync(conn, tx, databaseKey, op, AttachPreSerializedData(doc, op.Payload), cancellationToken).ConfigureAwait(false),
+                PendingOp op => await CommitDocumentAsync(conn, tx, databaseKey, op, doc, cancellationToken).ConfigureAwait(false),
                 EngineValidationFailure tooLarge => await RollbackWithAsync(tx, tooLarge).ConfigureAwait(false),
             },
             CollectionNotFound nf => await RollbackWithAsync(tx, nf).ConfigureAwait(false),
@@ -729,7 +719,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         {
             StoredDocument doc => DocumentWriteOp(opKind, op.Collection, doc) switch
             {
-                PendingOp pending => AppendTxItem(results, pendingOps, pending with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, AttachPreSerializedData(doc, pending.Payload)),
+                PendingOp pending => AppendTxItem(results, pendingOps, pending with { Hlc = writeHlc }, op.Op, op.Collection, doc.Id, doc),
                 EngineValidationFailure tooLarge => tooLarge,
             },
             CollectionNotFound nf => nf,

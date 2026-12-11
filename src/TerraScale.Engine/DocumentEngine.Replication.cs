@@ -484,29 +484,8 @@ public sealed partial class DocumentEngine
             : new PendingOp(kind, collection, doc.Id, string.Empty, 0, snapshot.Utf8Json);
     }
 
-    private static StoredDocument AttachPreSerializedData(StoredDocument doc, string? snapshotJson)
-    {
-        if (snapshotJson is null || doc.Id is null || doc.Data is null)
-        {
-            return doc;
-        }
-
-        var dataStart = 102 + doc.Id.Length;
-        if (dataStart < snapshotJson.Length - 1
-            && snapshotJson[dataStart] == '{'
-            && snapshotJson[^1] == '}'
-            && snapshotJson.AsSpan(dataStart - 8, 8).SequenceEqual(",\"data\":"))
-        {
-            return doc with
-            {
-                PreSerializedSnapshot = snapshotJson,
-                PreSerializedDataStart = dataStart,
-                PreSerializedForData = doc.Data,
-            };
-        }
-
-        return doc;
-    }
+    private static PendingOp DocumentWriteOpFromSnapshot(string kind, string collection, string docId, byte[] snapshotUtf8) =>
+        new(kind, collection, docId, string.Empty, 0, snapshotUtf8);
 
     private static PendingOp DocumentDeleteOp(string collection, DocumentDeleted deleted, long hlc) =>
         new(OpLogKinds.DocumentDelete, collection, deleted.Id, EngineJson.SerializeDocumentDelete(new DocumentDeletePayload(deleted.Id, deleted.Refs)), hlc);

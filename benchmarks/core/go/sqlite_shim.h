@@ -42,4 +42,10 @@ static inline int ts_bind_text_copy(sqlite3_stmt *stmt, int idx, const char *val
     return sqlite3_bind_text(stmt, idx, val, n, (void (*)(void *))-1);
 }
 
+static inline const unsigned char *ts_column_text_len(sqlite3_stmt *stmt, int col, int *out_len) {
+    const unsigned char *p = sqlite3_column_text(stmt, col);
+    *out_len = p ? sqlite3_column_bytes(stmt, col) : 0;
+    return p;
+}
+
 #endif

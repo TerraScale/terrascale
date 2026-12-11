@@ -1,34 +1,8 @@
 @inject DashboardAssets StaticAssets
 <DocumentShell Title="@PageTitle" BodyClass="auth-page">
-    <HeadContent>
-        <script>
-        (function () {
-          const root = document.documentElement;
-          const system = window.matchMedia('(prefers-color-scheme: dark)');
-          let choice = 'system';
-          try { choice = localStorage.getItem('ts_auth_theme'); } catch {}
-          if (choice !== 'dark' && choice !== 'light') choice = 'system';
-          function applyTheme() {
-            root.dataset.theme = choice === 'system' ? (system.matches ? 'dark' : 'light') : choice;
-          }
-          applyTheme();
-          system.addEventListener('change', applyTheme);
-          document.addEventListener('DOMContentLoaded', () => {
-            const picker = document.querySelector('.auth-theme-picker');
-            picker.querySelector('input[value="' + choice + '"]').checked = true;
-            picker.addEventListener('change', event => {
-              choice = event.target.value;
-              applyTheme();
-              try { localStorage.setItem('ts_auth_theme', choice); } catch {}
-            });
-            picker.hidden = false;
-          });
-        })();
-        </script>
-    </HeadContent>
     <ChildContent>
         <main class="ts-auth-split">
-            <div class="ts-auth-hero" aria-hidden="true">
+            <div class="ts-auth-hero">
                 <div class="ts-auth-hero-inner">
                     <div class="ts-auth-hero-copy">
                         <span class="ts-auth-hero-kicker">TerraScale regions</span>

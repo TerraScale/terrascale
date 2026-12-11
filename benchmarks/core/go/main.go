@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -9,10 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -61,15 +59,20 @@ type BenchMetric struct {
 	P50Us     float64 `json:"p50Us"`
 	P95Us     float64 `json:"p95Us"`
 	P99Us     float64 `json:"p99Us"`
+	CpuMs     float64 `json:"cpuMs"`
 	BytesOut  int64   `json:"bytesOut"`
 }
 
 type BenchReport struct {
-	Lang          string        `json:"lang"`
+	Engine        string        `json:"engine"`
 	Runtime       string        `json:"runtime"`
 	SqliteVersion string        `json:"sqliteVersion"`
+	ColdStartMs   float64       `json:"coldStartMs"`
 	SetupMs       float64       `json:"setupMs"`
-	PeakRssKb     int64         `json:"peakRssKb"`
+	TotalCpuMs    float64       `json:"totalCpuMs"`
+	UserCpuMs     float64       `json:"userCpuMs"`
+	SysCpuMs      float64       `json:"sysCpuMs"`
+	PeakRssMb     float64       `json:"peakRssMb"`
 	Benchmarks    []BenchMetric `json:"benchmarks"`
 }
 
@@ -85,14 +88,16 @@ func main() {
 		panic(err)
 	}
 	defer engine.Close()
+	coldStartMs := float64(time.Since(tBoot).Nanoseconds()) / 1e6
 
 	if coldMode {
 		db, authors := setupDatabase(engine, "cold")
-		id, _, err := db.InsertArticle(makeArticlePayload(0, authors[0]))
+		buf := make([]byte, 0, 1024)
+		id, out, err := db.InsertArticle(makeArticlePayload(0, authors[0]), buf)
 		if err != nil {
 			panic(err)
 		}
-		if _, err := db.GetArticle(id); err != nil {
+		if _, err := db.GetArticle(id, out); err != nil {
 			panic(err)
 		}
 		fmt.Printf("%.3f\n", float64(time.Since(tBoot).Nanoseconds())/1e6)
@@ -123,12 +128,19 @@ func main() {
 	results = append(results, benchAggregateGroupBy(db))
 	results = append(results, benchConcurrentRw(db, authors, articleIds))
 
+	userCpuMs, sysCpuMs, peakRssMb := readRusage()
+	totalCpuMs := userCpuMs + sysCpuMs
+
 	report := BenchReport{
-		Lang:          "go",
+		Engine:        "go",
 		Runtime:       runtime.Version(),
 		SqliteVersion: sqliteVersion(),
+		ColdStartMs:   round3(coldStartMs),
 		SetupMs:       round3(setupMs),
-		PeakRssKb:     readPeakRssKb(),
+		TotalCpuMs:    round3(totalCpuMs),
+		UserCpuMs:     round3(userCpuMs),
+		SysCpuMs:      round3(sysCpuMs),
+		PeakRssMb:     round2(peakRssMb),
 		Benchmarks:    results,
 	}
 	out, err := json.Marshal(report)
@@ -175,9 +187,12 @@ func setupDatabase(engine *Engine, key string) (*DbHandle, []string) {
 
 func runWarmup(engine *Engine) {
 	db, authors := setupDatabase(engine, "warmup")
+	buf := make([]byte, 0, 32*1024)
 	ids := make([]string, 0, 120)
 	for i := 0; i < 60; i++ {
-		id, _, err := db.InsertArticle(makeArticlePayload(i, authors[i%len(authors)]))
+		var id string
+		var err error
+		id, buf, err = db.InsertArticle(makeArticlePayload(i, authors[i%len(authors)]), buf)
 		if err != nil {
 			panic(err)
 		}
@@ -187,186 +202,279 @@ func runWarmup(engine *Engine) {
 	for i := 0; i < 60; i++ {
 		batch[i] = makeArticlePayload(60+i, authors[(60+i)%len(authors)])
 	}
-	bIds, _, err := db.BulkInsertArticles(batch)
+	bIds, outBuf, err := db.BulkInsertArticles(batch, buf)
 	if err != nil {
 		panic(err)
 	}
+	buf = outBuf
 	ids = append(ids, bIds...)
-	for i := 0; i < 200; i++ {
-		if _, err := db.GetArticle(ids[i%len(ids)]); err != nil {
-			panic(err)
-		}
-	}
-	for i := 0; i < 40; i++ {
-		patch := []byte(fmt.Sprintf(`{"score":%d,"views":%d}`, (i*19)%1000, i+10))
-		if _, err := db.UpdateArticlePartial(ids[i%len(ids)], patch); err != nil {
-			panic(err)
-		}
-	}
-	for i := 0; i < 80; i++ {
-		if _, _, err := db.QueryFilteredSort(fmt.Sprintf("cat-%d", i%categories), 250, 20); err != nil {
-			panic(err)
-		}
-	}
-	for i := 0; i < 80; i++ {
-		if _, _, err := db.SearchFts(searchTerms[i%len(searchTerms)], 20); err != nil {
-			panic(err)
-		}
-	}
-	for i := 0; i < 40; i++ {
-		if _, _, err := db.AggregateGroupBy(); err != nil {
-			panic(err)
-		}
-	}
-}
-
-func benchInsertSingle(db *DbHandle, authors []string) (BenchMetric, []string) {
-	samples := make([]float64, insertSingleCount)
-	ids := make([]string, insertSingleCount)
-	var bytesOut int64
-	tAll := time.Now()
-	for i := 0; i < insertSingleCount; i++ {
-		payload := makeArticlePayload(i, authors[i%len(authors)])
-		t0 := time.Now()
-		id, out, err := db.InsertArticle(payload)
+	for i := 0; i < 1000; i++ {
+		buf, err = db.GetArticle(ids[i%len(ids)], buf)
 		if err != nil {
 			panic(err)
 		}
+	}
+	for i := 0; i < 200; i++ {
+		patch := []byte(fmt.Sprintf(`{"score":%d,"views":%d}`, (i*19)%1000, i+10))
+		buf, err = db.UpdateArticlePartial(ids[i%len(ids)], patch, buf)
+		if err != nil {
+			panic(err)
+		}
+	}
+	for i := 0; i < 400; i++ {
+		buf, _, err = db.QueryFilteredSort(fmt.Sprintf("cat-%d", i%categories), 250, 20, buf)
+		if err != nil {
+			panic(err)
+		}
+	}
+	for i := 0; i < 200; i++ {
+		buf, _, err = db.SearchFts(searchTerms[i%len(searchTerms)], 20, buf)
+		if err != nil {
+			panic(err)
+		}
+	}
+	for i := 0; i < 100; i++ {
+		buf, _, err = db.AggregateGroupBy(buf)
+		if err != nil {
+			panic(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	engine.CloseDatabase("warmup")
+}
+
+func benchInsertSingle(db *DbHandle, authors []string) (BenchMetric, []string) {
+	payloads := make([][]byte, insertSingleCount)
+	for i := 0; i < insertSingleCount; i++ {
+		payloads[i] = makeArticlePayload(i, authors[i%len(authors)])
+	}
+	samples := make([]float64, insertSingleCount)
+	ids := make([]string, insertSingleCount)
+	buf := make([]byte, 0, 1024)
+	var bytesOut int64
+
+	cpu0 := readCpuMs()
+	tAll := time.Now()
+	for i := 0; i < insertSingleCount; i++ {
+		t0 := time.Now()
+		id, out, err := db.InsertArticle(payloads[i], buf)
+		if err != nil {
+			panic(err)
+		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 		ids[i] = id
 	}
-	return buildMetric("insert_single", insertSingleCount, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut), ids
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("insert_single", insertSingleCount, elapsedMs, samples, cpuMs, bytesOut), ids
 }
 
 func benchBulkInsert(db *DbHandle, authors []string) (BenchMetric, []string) {
-	samples := make([]float64, bulkBatches)
-	ids := make([]string, 0, bulkBatches*bulkBatchSize)
-	var bytesOut int64
-	tAll := time.Now()
+	batches := make([][][]byte, bulkBatches)
 	for b := 0; b < bulkBatches; b++ {
 		batch := make([][]byte, bulkBatchSize)
 		for k := 0; k < bulkBatchSize; k++ {
 			idx := insertSingleCount + (b * bulkBatchSize) + k
 			batch[k] = makeArticlePayload(idx, authors[idx%len(authors)])
 		}
+		batches[b] = batch
+	}
+	samples := make([]float64, bulkBatches)
+	ids := make([]string, 0, bulkBatches*bulkBatchSize)
+	buf := make([]byte, 0, 128*1024)
+	var bytesOut int64
+
+	cpu0 := readCpuMs()
+	tAll := time.Now()
+	for b := 0; b < bulkBatches; b++ {
 		t0 := time.Now()
-		bIds, out, err := db.BulkInsertArticles(batch)
+		bIds, out, err := db.BulkInsertArticles(batches[b], buf)
 		if err != nil {
 			panic(err)
 		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[b] = float64(time.Since(t0).Nanoseconds()) / 1e3
 		ids = append(ids, bIds...)
 	}
-	return buildMetric("bulk_insert_250", bulkBatches*bulkBatchSize, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut), ids
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("bulk_insert_250", bulkBatches*bulkBatchSize, elapsedMs, samples, cpuMs, bytesOut), ids
 }
 
 func benchGetById(db *DbHandle, ids []string) BenchMetric {
+	lookupIds := make([]string, getByIdCount)
+	for i := 0; i < getByIdCount; i++ {
+		lookupIds[i] = ids[i%len(ids)]
+	}
 	samples := make([]float64, getByIdCount)
+	buf := make([]byte, 0, 1024)
 	var bytesOut int64
+
+	cpu0 := readCpuMs()
 	tAll := time.Now()
 	for i := 0; i < getByIdCount; i++ {
-		id := ids[i%len(ids)]
 		t0 := time.Now()
-		out, err := db.GetArticle(id)
+		out, err := db.GetArticle(lookupIds[i], buf)
 		if err != nil {
 			panic(err)
 		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 	}
-	return buildMetric("get_by_id", getByIdCount, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut)
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("get_by_id", getByIdCount, elapsedMs, samples, cpuMs, bytesOut)
 }
 
 func benchUpdatePartial(db *DbHandle, ids []string) BenchMetric {
+	targetIds := make([]string, updatePartialCount)
+	patches := make([][]byte, updatePartialCount)
+	for i := 0; i < updatePartialCount; i++ {
+		targetIds[i] = ids[i%len(ids)]
+		patches[i] = []byte(fmt.Sprintf(`{"score":%d,"views":%d}`, ((i*53)+17)%1000, 100+i))
+	}
 	samples := make([]float64, updatePartialCount)
+	buf := make([]byte, 0, 1024)
 	var bytesOut int64
+
+	cpu0 := readCpuMs()
 	tAll := time.Now()
 	for i := 0; i < updatePartialCount; i++ {
-		id := ids[i%len(ids)]
-		patch := []byte(fmt.Sprintf(`{"score":%d,"views":%d}`, ((i*53)+17)%1000, 100+i))
 		t0 := time.Now()
-		out, err := db.UpdateArticlePartial(id, patch)
+		out, err := db.UpdateArticlePartial(targetIds[i], patches[i], buf)
 		if err != nil {
 			panic(err)
 		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 	}
-	return buildMetric("update_partial", updatePartialCount, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut)
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("update_partial", updatePartialCount, elapsedMs, samples, cpuMs, bytesOut)
 }
 
 func benchQueryFilteredSort(db *DbHandle) BenchMetric {
+	queryCats := make([]string, queryCount)
+	for i := 0; i < queryCount; i++ {
+		queryCats[i] = fmt.Sprintf("cat-%d", i%categories)
+	}
 	samples := make([]float64, queryCount)
+	buf := make([]byte, 0, 16*1024)
 	var bytesOut int64
+
+	cpu0 := readCpuMs()
 	tAll := time.Now()
 	for i := 0; i < queryCount; i++ {
-		cat := fmt.Sprintf("cat-%d", i%categories)
 		t0 := time.Now()
-		out, count, err := db.QueryFilteredSort(cat, 250, 20)
+		out, count, err := db.QueryFilteredSort(queryCats[i], 250, 20, buf)
 		if err != nil || count == 0 {
 			panic(fmt.Sprintf("query failed: err=%v count=%d", err, count))
 		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 	}
-	return buildMetric("query_filtered_sort", queryCount, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut)
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("query_filtered_sort", queryCount, elapsedMs, samples, cpuMs, bytesOut)
 }
 
 func benchSearchFts(db *DbHandle) BenchMetric {
+	searchArgs := make([]string, searchCount)
+	for i := 0; i < searchCount; i++ {
+		searchArgs[i] = searchTerms[i%len(searchTerms)]
+	}
 	samples := make([]float64, searchCount)
+	buf := make([]byte, 0, 16*1024)
 	var bytesOut int64
+
+	cpu0 := readCpuMs()
 	tAll := time.Now()
 	for i := 0; i < searchCount; i++ {
-		term := searchTerms[i%len(searchTerms)]
 		t0 := time.Now()
-		out, count, err := db.SearchFts(term, 20)
+		out, count, err := db.SearchFts(searchArgs[i], 20, buf)
 		if err != nil || count == 0 {
 			panic(fmt.Sprintf("search failed: err=%v count=%d", err, count))
 		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 	}
-	return buildMetric("search_fts_bm25", searchCount, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut)
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("search_fts_bm25", searchCount, elapsedMs, samples, cpuMs, bytesOut)
 }
 
 func benchAggregateGroupBy(db *DbHandle) BenchMetric {
 	samples := make([]float64, aggregateCount)
+	buf := make([]byte, 0, 1024)
 	var bytesOut int64
+
+	cpu0 := readCpuMs()
 	tAll := time.Now()
 	for i := 0; i < aggregateCount; i++ {
 		t0 := time.Now()
-		out, count, err := db.AggregateGroupBy()
+		out, count, err := db.AggregateGroupBy(buf)
 		if err != nil || count != categories {
 			panic(fmt.Sprintf("aggregate failed: err=%v count=%d", err, count))
 		}
+		buf = out
 		bytesOut += int64(len(out))
 		samples[i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 	}
-	return buildMetric("aggregate_groupby", aggregateCount, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut)
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+	return buildMetric("aggregate_groupby", aggregateCount, elapsedMs, samples, cpuMs, bytesOut)
 }
 
 func benchConcurrentRw(db *DbHandle, authors, ids []string) BenchMetric {
 	totalOps := (concurrentReaders * concurrentReadsPerTask) + concurrentWrites
 	samples := make([]float64, totalOps)
+
+	readerIds := make([][]string, concurrentReaders)
+	for r := 0; r < concurrentReaders; r++ {
+		rIds := make([]string, concurrentReadsPerTask)
+		for i := 0; i < concurrentReadsPerTask; i++ {
+			rIds[i] = ids[(r*97+i)%len(ids)]
+		}
+		readerIds[r] = rIds
+	}
+
+	baseIdx := insertSingleCount + (bulkBatches * bulkBatchSize)
+	writePayloads := make([][]byte, concurrentWrites)
+	for i := 0; i < concurrentWrites; i++ {
+		writePayloads[i] = makeArticlePayload(baseIdx+i, authors[i%len(authors)])
+	}
+
 	var bytesOut atomic.Int64
-	var wg sync.WaitGroup
-	tAll := time.Now()
+	var readyWg sync.WaitGroup
+	var doneWg sync.WaitGroup
+	startCh := make(chan struct{})
+
+	readyWg.Add(concurrentReaders + 1)
+	doneWg.Add(concurrentReaders + 1)
 
 	for r := 0; r < concurrentReaders; r++ {
-		wg.Add(1)
 		go func(readerIdx int) {
-			defer wg.Done()
+			defer doneWg.Done()
+			rIds := readerIds[readerIdx]
 			offset := readerIdx * concurrentReadsPerTask
+			buf := make([]byte, 0, 1024)
 			var local int64
+			readyWg.Done()
+			<-startCh
 			for i := 0; i < concurrentReadsPerTask; i++ {
-				id := ids[(readerIdx*97+i)%len(ids)]
 				t0 := time.Now()
-				out, err := db.GetArticle(id)
+				out, err := db.GetArticle(rIds[i], buf)
 				if err != nil {
 					panic(err)
 				}
+				buf = out
 				local += int64(len(out))
 				samples[offset+i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 			}
@@ -374,27 +482,35 @@ func benchConcurrentRw(db *DbHandle, authors, ids []string) BenchMetric {
 		}(r)
 	}
 
-	wg.Add(1)
 	go func() {
-		defer wg.Done()
+		defer doneWg.Done()
 		offset := concurrentReaders * concurrentReadsPerTask
-		baseIdx := insertSingleCount + (bulkBatches * bulkBatchSize)
+		buf := make([]byte, 0, 1024)
 		var local int64
+		readyWg.Done()
+		<-startCh
 		for i := 0; i < concurrentWrites; i++ {
-			payload := makeArticlePayload(baseIdx+i, authors[i%len(authors)])
 			t0 := time.Now()
-			_, out, err := db.InsertArticle(payload)
+			_, out, err := db.InsertArticle(writePayloads[i], buf)
 			if err != nil {
 				panic(err)
 			}
+			buf = out
 			local += int64(len(out))
 			samples[offset+i] = float64(time.Since(t0).Nanoseconds()) / 1e3
 		}
 		bytesOut.Add(local)
 	}()
 
-	wg.Wait()
-	return buildMetric("concurrent_rw", totalOps, float64(time.Since(tAll).Nanoseconds())/1e6, samples, bytesOut.Load())
+	readyWg.Wait()
+	cpu0 := readCpuMs()
+	tAll := time.Now()
+	close(startCh)
+	doneWg.Wait()
+	elapsedMs := float64(time.Since(tAll).Nanoseconds()) / 1e6
+	cpuMs := readCpuMs() - cpu0
+
+	return buildMetric("concurrent_rw", totalOps, elapsedMs, samples, cpuMs, bytesOut.Load())
 }
 
 func makeArticlePayload(index int, authorId string) []byte {
@@ -412,8 +528,11 @@ func makeArticlePayload(index int, authorId string) []byte {
 		index, topic, index, topic, category, score, views, published, rating, authorId))
 }
 
-func buildMetric(name string, ops int, totalMs float64, samples []float64, bytesOut int64) BenchMetric {
+func buildMetric(name string, ops int, totalMs float64, samples []float64, cpuMs float64, bytesOut int64) BenchMetric {
 	sort.Float64s(samples)
+	if cpuMs < 0 {
+		cpuMs = 0
+	}
 	return BenchMetric{
 		Name:      name,
 		Ops:       ops,
@@ -422,6 +541,7 @@ func buildMetric(name string, ops int, totalMs float64, samples []float64, bytes
 		P50Us:     round2(percentile(samples, 0.50)),
 		P95Us:     round2(percentile(samples, 0.95)),
 		P99Us:     round2(percentile(samples, 0.99)),
+		CpuMs:     round3(cpuMs),
 		BytesOut:  bytesOut,
 	}
 }
@@ -443,24 +563,18 @@ func percentile(sorted []float64, p float64) float64 {
 func round2(v float64) float64 { return math.Round(v*100) / 100 }
 func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
 
-func readPeakRssKb() int64 {
-	f, err := os.Open("/proc/self/status")
-	if err != nil {
-		return 0
+func readRusage() (float64, float64, float64) {
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil {
+		return 0, 0, 0
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
-		if strings.HasPrefix(line, "VmHWM:") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				v, err := strconv.ParseInt(fields[1], 10, 64)
-				if err == nil {
-					return v
-				}
-			}
-		}
-	}
-	return 0
+	userMs := float64(ru.Utime.Sec)*1000.0 + float64(ru.Utime.Usec)/1000.0
+	sysMs := float64(ru.Stime.Sec)*1000.0 + float64(ru.Stime.Usec)/1000.0
+	peakRssMb := float64(ru.Maxrss) / 1024.0
+	return userMs, sysMs, peakRssMb
+}
+
+func readCpuMs() float64 {
+	u, s, _ := readRusage()
+	return u + s
 }

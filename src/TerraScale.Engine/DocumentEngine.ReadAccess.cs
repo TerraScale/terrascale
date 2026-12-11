@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Storage;
@@ -9,35 +10,43 @@ public readonly record struct DatabaseAbsent(string DatabaseKey);
 
 internal readonly union OpenExistingOutcome(SqliteConnection, DatabaseAbsent, SqliteBusy, SqliteStorageFailure);
 
-internal struct HotConnectionScope(SqliteConnection connection, DbLeaseSlot? slot, bool pooledInSlot) : IDisposable
+internal struct HotConnectionScope : IDisposable
 {
-    private SqliteConnection? _connection = connection;
-    private DbLeaseSlot? _slot = slot;
-    private readonly bool _pooledInSlot = pooledInSlot;
+    private LiveConnectionEntry? _liveEntry;
+    private SqliteConnection? _connection;
+    private DbLeaseSlot? _slot;
 
-    public SqliteConnection Connection => _connection!;
+    internal HotConnectionScope(LiveConnectionEntry entry, DbLeaseSlot slot)
+    {
+        _liveEntry = entry;
+        _connection = entry.Connection;
+        _slot = slot;
+    }
 
-    public DbLeaseSlot? Slot => _slot;
+    internal HotConnectionScope(SqliteConnection connection)
+    {
+        _connection = connection;
+    }
+
+    public readonly SqliteConnection Connection => _connection!;
+
+    public readonly DbLeaseSlot? Slot => _slot;
 
     public void Dispose()
     {
+        var live = _liveEntry;
+        _liveEntry = null;
         var conn = _connection;
         _connection = null;
         var slot = _slot;
         _slot = null;
-        if (conn is null)
+        if (live is not null && slot is not null)
         {
-            return;
-        }
-
-        if (_pooledInSlot && slot is not null)
-        {
-            slot.ReturnOpenConnection(conn);
-            slot.ExitReader();
+            slot.ReturnLive(live);
         }
         else
         {
-            conn.Dispose();
+            conn?.Dispose();
         }
     }
 }
@@ -78,15 +87,27 @@ internal readonly struct FastRawLease(DbLeaseSlot slot, RawHotEntry entry) : IDi
     public void Dispose() => Slot.ReturnRawLive(_entry);
 }
 
+internal readonly struct DedicatedRawWriterLease(DbLeaseSlot slot, RawHotEntry entry) : IDisposable
+{
+    private readonly RawHotEntry _entry = entry;
+
+    public DbLeaseSlot Slot { get; } = slot;
+
+    public sqlite3 Handle => _entry.Handle;
+
+    public RawHandleState State => _entry.State;
+
+    public nint DbPtr => _entry.DbPtr;
+
+    public void Dispose() => Slot.ReturnDedicatedWriter(_entry);
+}
+
 public sealed partial class DocumentEngine
 {
+    private static readonly long ReadCommandTimeoutTicks = (long)(SqliteAdapter.ReadCommandTimeout.TotalSeconds * Stopwatch.Frequency);
+
     private ValueTask<HotOpenOutcome> OpenHotLockedAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey))
-        {
-            return ValueTask.FromResult<HotOpenOutcome>(InvalidDatabaseKey(databaseKey));
-        }
-
         if (cancellationToken.IsCancellationRequested)
         {
             return ValueTask.FromCanceled<HotOpenOutcome>(cancellationToken);
@@ -94,62 +115,40 @@ public sealed partial class DocumentEngine
 
         if (_hot.TryEnterReader(databaseKey) is { } hotSlot)
         {
-            if (hotSlot.TryRentOpenConnection(out var cached))
+            if (TryPopOrOpenLive(hotSlot, out var entry))
             {
-                return ValueTask.FromResult<HotOpenOutcome>(new HotConnectionScope(cached, hotSlot, pooledInSlot: true));
+                return ValueTask.FromResult<HotOpenOutcome>(new HotConnectionScope(entry, hotSlot));
             }
 
-            return OpenHotSlotSlowAsync(hotSlot, cancellationToken);
+            return OpenColdOrFallbackLockedAsync(hotSlot, databaseKey, cancellationToken);
         }
 
-        return OpenColdLockedAsync(databaseKey, cancellationToken);
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return ValueTask.FromResult<HotOpenOutcome>(InvalidDatabaseKey(databaseKey));
+        }
+
+        return OpenColdOrFallbackLockedAsync(null, databaseKey, cancellationToken);
     }
 
-    private static async ValueTask<HotOpenOutcome> OpenHotSlotSlowAsync(DbLeaseSlot slot, CancellationToken cancellationToken)
+    private async ValueTask<HotOpenOutcome> OpenColdOrFallbackLockedAsync(
+        DbLeaseSlot? hotSlot,
+        string databaseKey,
+        CancellationToken cancellationToken)
     {
-        SqliteOpenOutcome opened;
-        try
-        {
-            opened = await SqliteAdapter.OpenPooledAsync(slot.ConnectionString, slot.Path, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            slot.ExitReader();
-            throw;
-        }
-
+        var opened = hotSlot is not null
+            ? await OpenTrackedAsync(hotSlot, cancellationToken).ConfigureAwait(false)
+            : await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => new HotConnectionScope(conn, slot, pooledInSlot: true),
-            SqliteBusy b => ExitReaderHot(slot, b),
-            SqliteStorageFailure f => ExitReaderHot(slot, f),
-        };
-    }
-
-    private async ValueTask<HotOpenOutcome> OpenColdLockedAsync(string databaseKey, CancellationToken cancellationToken)
-    {
-        var opened = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return opened switch
-        {
-            SqliteConnection conn => new HotConnectionScope(conn, slot: null, pooledInSlot: false),
+            SqliteConnection conn => new HotConnectionScope(conn),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
     }
 
-    private static HotOpenOutcome ExitReaderHot(DbLeaseSlot slot, HotOpenOutcome outcome)
-    {
-        slot.ExitReader();
-        return outcome;
-    }
-
     private ValueTask<HotOpenExistingOutcome> OpenHotExistingAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey))
-        {
-            return ValueTask.FromResult<HotOpenExistingOutcome>(new DatabaseAbsent(databaseKey));
-        }
-
         if (cancellationToken.IsCancellationRequested)
         {
             return ValueTask.FromCanceled<HotOpenExistingOutcome>(cancellationToken);
@@ -157,69 +156,58 @@ public sealed partial class DocumentEngine
 
         if (_hot.TryEnterReader(databaseKey) is { } hotSlot)
         {
-            if (hotSlot.TryRentOpenConnection(out var cached))
+            if (TryPopOrOpenLive(hotSlot, out var entry))
             {
-                return ValueTask.FromResult<HotOpenExistingOutcome>(new HotConnectionScope(cached, hotSlot, pooledInSlot: true));
+                return ValueTask.FromResult<HotOpenExistingOutcome>(new HotConnectionScope(entry, hotSlot));
             }
 
-            return OpenHotSlotExistingSlowAsync(hotSlot, cancellationToken);
+            return OpenColdOrFallbackExistingAsync(hotSlot, databaseKey, cancellationToken);
         }
 
-        return OpenColdExistingAsync(databaseKey, cancellationToken);
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return ValueTask.FromResult<HotOpenExistingOutcome>(new DatabaseAbsent(databaseKey));
+        }
+
+        return OpenColdOrFallbackExistingAsync(null, databaseKey, cancellationToken);
     }
 
-    private static async ValueTask<HotOpenExistingOutcome> OpenHotSlotExistingSlowAsync(DbLeaseSlot slot, CancellationToken cancellationToken)
+    private async ValueTask<HotOpenExistingOutcome> OpenColdOrFallbackExistingAsync(
+        DbLeaseSlot? hotSlot,
+        string databaseKey,
+        CancellationToken cancellationToken)
     {
-        SqliteOpenOutcome opened;
-        try
+        if (hotSlot is not null)
         {
-            opened = await SqliteAdapter.OpenPooledAsync(slot.ConnectionString, slot.Path, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            slot.ExitReader();
-            throw;
+            var fallback = await OpenTrackedAsync(hotSlot, cancellationToken).ConfigureAwait(false);
+            return fallback switch
+            {
+                SqliteConnection conn => new HotConnectionScope(conn),
+                SqliteBusy b => b,
+                SqliteStorageFailure f => f,
+            };
         }
 
-        return opened switch
-        {
-            SqliteConnection conn => new HotConnectionScope(conn, slot, pooledInSlot: true),
-            SqliteBusy b => ExitReaderHotExisting(slot, b),
-            SqliteStorageFailure f => ExitReaderHotExisting(slot, f),
-        };
-    }
-
-    private async ValueTask<HotOpenExistingOutcome> OpenColdExistingAsync(string databaseKey, CancellationToken cancellationToken)
-    {
         var opened = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
-            SqliteConnection conn => new HotConnectionScope(conn, slot: null, pooledInSlot: false),
+            SqliteConnection conn => new HotConnectionScope(conn),
             DatabaseAbsent absent => absent,
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
     }
 
-    private static HotOpenExistingOutcome ExitReaderHotExisting(DbLeaseSlot slot, HotOpenExistingOutcome outcome)
-    {
-        slot.ExitReader();
-        return outcome;
-    }
+    private static bool TryPopOrOpenLive(DbLeaseSlot slot, [NotNullWhen(true)] out LiveConnectionEntry? entry) =>
+        slot.TryPopLive(out entry) || SqliteAdapter.TryOpenPooledLive(slot.ConnectionString, slot.Path, out entry);
 
     private bool TryRentHotConnection(string databaseKey, out HotConnLease lease)
     {
-        if (Identifiers.IsValidDatabaseKey(databaseKey) && _hot.TryEnterReader(databaseKey) is { } slot)
+        if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
-            if (slot.TryPopLive(out var entry))
+            if (TryPopOrOpenLive(slot, out var entry))
             {
                 lease = new HotConnLease(slot, entry);
-                return true;
-            }
-
-            if (SqliteAdapter.TryOpenPooledLive(slot.ConnectionString, slot.Path, out var opened))
-            {
-                lease = new HotConnLease(slot, opened);
                 return true;
             }
 
@@ -232,7 +220,7 @@ public sealed partial class DocumentEngine
 
     private bool TryRentFastRawHandle(string databaseKey, out FastRawLease lease)
     {
-        if (Identifiers.IsValidDatabaseKey(databaseKey) && _hot.TryEnterReader(databaseKey) is { } slot)
+        if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
             if (slot.Catalog is not null)
             {
@@ -256,38 +244,43 @@ public sealed partial class DocumentEngine
         return false;
     }
 
-    internal bool BeginFastDeadline(sqlite3 handle, RawHandleState? state, TimeSpan budget)
+    internal static bool TryRentDedicatedRawWriter(DbLeaseSlot slot, out DedicatedRawWriterLease lease)
+    {
+        if (slot.TakeDedicatedWriter() is { } entry)
+        {
+            lease = new DedicatedRawWriterLease(slot, entry);
+            return true;
+        }
+
+        if (SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened))
+        {
+            lease = new DedicatedRawWriterLease(slot, opened);
+            return true;
+        }
+
+        lease = default;
+        return false;
+    }
+
+    internal bool BeginFastDeadline(sqlite3 handle, RawHandleState? state, TimeSpan budget, CancellationToken cancellationToken = default)
     {
         if (!ReferenceEquals(timeProvider, TimeProvider.System) || state is null)
         {
             return false;
         }
 
-        state.EnsureProgressHandler(handle);
-        var budgetTicks = (long)(budget.TotalSeconds * Stopwatch.Frequency);
-        state.SetDeadline(Stopwatch.GetTimestamp() + budgetTicks);
+        var budgetTicks = budget == SqliteAdapter.ReadCommandTimeout
+            ? ReadCommandTimeoutTicks
+            : (long)(budget.TotalSeconds * Stopwatch.Frequency);
+        state.BeginDeadline(handle, budgetTicks, cancellationToken);
         return true;
     }
 
-    internal static bool EndFastDeadline(RawHandleState? state)
-    {
-        if (state is null)
-        {
-            return false;
-        }
-
-        var expired = state.IsDeadlineExpired();
-        state.SetDeadline(0);
-        return expired;
-    }
+    internal static bool EndFastDeadline(RawHandleState? state) =>
+        state?.EndDeadline() ?? false;
 
     private async ValueTask<OpenExistingOutcome> OpenExistingAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey))
-        {
-            return new DatabaseAbsent(databaseKey);
-        }
-
         if (_hot.TryEnterReader(databaseKey) is { } hotSlot)
         {
             var fastOpened = await OpenTrackedAsync(hotSlot, cancellationToken).ConfigureAwait(false);
@@ -297,6 +290,11 @@ public sealed partial class DocumentEngine
                 SqliteBusy b => b,
                 SqliteStorageFailure f => f,
             };
+        }
+
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
+        {
+            return new DatabaseAbsent(databaseKey);
         }
 
         if (!DatabaseExists(databaseKey))
@@ -430,65 +428,20 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<T> RunSingleReadAsync<T>(
+    private ValueTask<T> RunSingleReadAsync<T>(
         SqliteConnection conn,
         Func<ReadScope, ValueTask<T>> body,
         Func<StorageFailure, T> fail,
         bool useDeadline,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            if (!useDeadline)
-            {
-                return await body(new ReadScope(conn, null, cancellationToken)).ConfigureAwait(false);
-            }
+        CancellationToken cancellationToken) =>
+        RunSingleReadAsync(new HotConnectionScope(conn), body, fail, useDeadline, cancellationToken);
 
-            return await WithinDeadlineAsync(
-                conn,
-                SqliteAdapter.ReadCommandTimeout,
-                token => body(new ReadScope(conn, null, token)),
-                budget => fail(StorageFailure.TimedOut(budget)),
-                cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private async ValueTask<T> RunReadAsync<T>(
+    private ValueTask<T> RunReadAsync<T>(
         SqliteConnection conn,
         Func<ReadScope, ValueTask<T>> body,
         Func<StorageFailure, T> fail,
-        CancellationToken cancellationToken)
-    {
-        await using (conn)
-        {
-            SqliteTransaction tx;
-            try
-            {
-                tx = conn.BeginTransaction(deferred: true);
-            }
-            catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
-            {
-                return fail(new StorageFailure(ex.Message));
-            }
-
-            await using (tx)
-            {
-                try
-                {
-                    return await WithinDeadlineAsync(
-                        conn,
-                        SqliteAdapter.ReadCommandTimeout,
-                        token => body(new ReadScope(conn, tx, token)),
-                        budget => fail(StorageFailure.TimedOut(budget)),
-                        cancellationToken).ConfigureAwait(false);
-                }
-                finally
-                {
-                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                }
-            }
-        }
-    }
+        CancellationToken cancellationToken) =>
+        RunReadAsync(new HotConnectionScope(conn), body, fail, cancellationToken);
 
     private async ValueTask<T> WithinDeadlineAsync<T>(
         SqliteConnection conn,
@@ -500,20 +453,31 @@ public sealed partial class DocumentEngine
         if (!cancellationToken.CanBeCanceled
             && conn.Handle is { } handle
             && SqliteAdapter.GetPooledHandleState(handle) is { } state
-            && BeginFastDeadline(handle, state, budget))
+            && BeginFastDeadline(handle, state, budget, cancellationToken))
         {
+            var ended = false;
             try
             {
                 var result = await body(CancellationToken.None).ConfigureAwait(false);
+                ended = true;
                 return EndFastDeadline(state) ? timedOut(budget) : result;
             }
-            catch (OperationCanceledException) when (EndFastDeadline(state))
+            catch (OperationCanceledException)
             {
-                return timedOut(budget);
+                ended = true;
+                if (EndFastDeadline(state))
+                {
+                    return timedOut(budget);
+                }
+
+                throw;
             }
             finally
             {
-                state.SetDeadline(0);
+                if (!ended)
+                {
+                    EndFastDeadline(state);
+                }
             }
         }
 

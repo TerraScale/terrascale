@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -121,27 +123,6 @@ public sealed record StoredDocument(
     DateTimeOffset UpdatedAt,
     [property: JsonConverter(typeof(DocumentDataJsonConverter))] IReadOnlyDictionary<string, JsonElement> Data)
 {
-    internal string? PreSerializedSnapshot { get; init; }
-
-    internal int PreSerializedDataStart { get; init; }
-
-    internal IReadOnlyDictionary<string, JsonElement>? PreSerializedForData { get; init; }
-
-    public bool TryGetPreSerializedDataJson(out ReadOnlySpan<char> json)
-    {
-        if (PreSerializedSnapshot is { } raw
-            && ReferenceEquals(PreSerializedForData, Data)
-            && PreSerializedDataStart > 0
-            && PreSerializedDataStart < raw.Length - 1)
-        {
-            json = raw.AsSpan(PreSerializedDataStart, raw.Length - PreSerializedDataStart - 1);
-            return true;
-        }
-
-        json = default;
-        return false;
-    }
-
     public bool Equals(StoredDocument? other) =>
         other is not null
         && string.Equals(Id, other.Id, StringComparison.Ordinal)
@@ -229,12 +210,39 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
         throw new JsonException("Unexpected end of JSON in AggregateResponse.");
     }
 
+    public static bool TryWriteDirect(IBufferWriter<byte> destination, AggregateResponse value)
+    {
+        if (value is not { Rows: { } rows } || !CanWriteDirect(rows))
+        {
+            return false;
+        }
+
+        WriteDirect(destination, rows);
+        return true;
+    }
+
     public override void Write(Utf8JsonWriter writer, AggregateResponse value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
         ArgumentNullException.ThrowIfNull(options);
         var camelCase = ReferenceEquals(options.PropertyNamingPolicy, JsonNamingPolicy.CamelCase);
+        if (camelCase && !options.WriteIndented && value.Rows is { } rows && CanWriteDirect(rows))
+        {
+            var buf = EngineJson.AcquireBuffer();
+            try
+            {
+                WriteDirect(buf, rows);
+                writer.WriteRawValue(buf.WrittenSpan, skipInputValidation: true);
+            }
+            finally
+            {
+                EngineJson.ReleaseBuffer(buf);
+            }
+
+            return;
+        }
+
         var ignoreNull = StoredDocumentJsonConverter.IgnoreNull(options);
         writer.WriteStartObject();
         if (value.Rows is not null)
@@ -263,6 +271,54 @@ public sealed class AggregateResponseJsonConverter : JsonConverter<AggregateResp
         }
 
         writer.WriteEndObject();
+    }
+
+    private static bool CanWriteDirect(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows)
+    {
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row is not null && row is not RawJsonDocumentData)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void WriteDirect(IBufferWriter<byte> destination, IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows)
+    {
+        var dst = destination.GetSpan(rows.Count > 0 ? Math.Min(Math.Max(rows.Count * 128, 256), 32768) : 32);
+        "{\"rows\":["u8.CopyTo(dst);
+        var pos = 9;
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (i > 0)
+            {
+                StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 1);
+                dst[pos++] = (byte)',';
+            }
+
+            if (rows[i] is RawJsonDocumentData raw)
+            {
+                var rawJson = raw.Utf8Json;
+                StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, rawJson.Length);
+                rawJson.CopyTo(dst.Slice(pos));
+                pos += rawJson.Length;
+            }
+            else
+            {
+                StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 4);
+                "null"u8.CopyTo(dst.Slice(pos));
+                pos += 4;
+            }
+        }
+
+        StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 2);
+        dst[pos++] = (byte)']';
+        dst[pos++] = (byte)'}';
+        destination.Advance(pos);
     }
 }
 
@@ -312,6 +368,17 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         throw new JsonException("Unexpected end of JSON in TransactionResponse.");
     }
 
+    public static bool TryWriteDirect(IBufferWriter<byte> destination, TransactionResponse value, bool ignoreNull = true)
+    {
+        if (value is not { Results: { } results } || !CanWriteDirect(results))
+        {
+            return false;
+        }
+
+        WriteDirect(destination, results, ignoreNull);
+        return true;
+    }
+
     public override void Write(Utf8JsonWriter writer, TransactionResponse value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -319,6 +386,22 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         ArgumentNullException.ThrowIfNull(options);
         var camelCase = ReferenceEquals(options.PropertyNamingPolicy, JsonNamingPolicy.CamelCase);
         var ignoreNull = StoredDocumentJsonConverter.IgnoreNull(options);
+        if (camelCase && !options.WriteIndented && value.Results is { } results && CanWriteDirect(results))
+        {
+            var buf = EngineJson.AcquireBuffer();
+            try
+            {
+                WriteDirect(buf, results, ignoreNull);
+                writer.WriteRawValue(buf.WrittenSpan, skipInputValidation: true);
+            }
+            finally
+            {
+                EngineJson.ReleaseBuffer(buf);
+            }
+
+            return;
+        }
+
         writer.WriteStartObject();
         if (value.Results is not null)
         {
@@ -351,6 +434,123 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         }
 
         writer.WriteEndObject();
+    }
+
+    private static bool CanWriteDirect(IReadOnlyList<TransactionResultItem> results)
+    {
+        for (var i = 0; i < results.Count; i++)
+        {
+            var item = results[i];
+            if (item is null || (uint)item.Op > (uint)TransactionOpKind.Delete)
+            {
+                return false;
+            }
+
+            if (item.Collection is { } col && col.AsSpan().ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars))
+            {
+                return false;
+            }
+
+            if (item.Id is { } id && id.AsSpan().ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars))
+            {
+                return false;
+            }
+
+            if (item.Document is { } doc && !StoredDocumentJsonConverter.CanWriteDocumentDirect(doc))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void WriteDirect(IBufferWriter<byte> destination, IReadOnlyList<TransactionResultItem> results, bool ignoreNull)
+    {
+        var dst = destination.GetSpan(results.Count > 0 ? Math.Min(Math.Max(results.Count * 256, 512), 32768) : 32);
+        "{\"results\":["u8.CopyTo(dst);
+        var pos = 12;
+        Span<byte> cachedTsBuf = stackalloc byte[35];
+        DateTimeOffset cachedTs = default;
+        var cachedTsLen = 0;
+
+        for (var i = 0; i < results.Count; i++)
+        {
+            var item = results[i];
+            var col = item.Collection;
+            var id = item.Id;
+            StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 64 + (col?.Length ?? 0) + (id?.Length ?? 0));
+            if (i > 0)
+            {
+                dst[pos++] = (byte)',';
+            }
+
+            "{\"op\":\""u8.CopyTo(dst.Slice(pos));
+            pos += 7;
+            var opBytes = FormatTransactionOp(item.Op);
+            opBytes.CopyTo(dst.Slice(pos));
+            pos += opBytes.Length;
+            dst[pos++] = (byte)'"';
+
+            if (col is not null)
+            {
+                ",\"collection\":\""u8.CopyTo(dst.Slice(pos));
+                pos += 15;
+                if (col.Length > 0)
+                {
+                    Ascii.FromUtf16(col.AsSpan(), dst.Slice(pos, col.Length), out _);
+                    pos += col.Length;
+                }
+
+                dst[pos++] = (byte)'"';
+            }
+            else if (!ignoreNull)
+            {
+                ",\"collection\":null"u8.CopyTo(dst.Slice(pos));
+                pos += 18;
+            }
+
+            if (id is not null)
+            {
+                ",\"id\":\""u8.CopyTo(dst.Slice(pos));
+                pos += 7;
+                if (id.Length > 0)
+                {
+                    Ascii.FromUtf16(id.AsSpan(), dst.Slice(pos, id.Length), out _);
+                    pos += id.Length;
+                }
+
+                dst[pos++] = (byte)'"';
+            }
+            else if (!ignoreNull)
+            {
+                ",\"id\":null"u8.CopyTo(dst.Slice(pos));
+                pos += 10;
+            }
+
+            if (item.Document is { } doc)
+            {
+                ",\"document\":"u8.CopyTo(dst.Slice(pos));
+                pos += 12;
+                StoredDocumentJsonConverter.WriteDocumentDirect(destination, ref dst, ref pos, doc, ref cachedTs, cachedTsBuf, ref cachedTsLen);
+                StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 1);
+                dst[pos++] = (byte)'}';
+            }
+            else if (!ignoreNull)
+            {
+                ",\"document\":null}"u8.CopyTo(dst.Slice(pos));
+                pos += 17;
+            }
+            else
+            {
+                dst[pos++] = (byte)'}';
+            }
+        }
+
+        StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 2);
+        dst[pos++] = (byte)']';
+        dst[pos++] = (byte)'}';
+        destination.Advance(pos);
     }
 
     private static List<TransactionResultItem>? ReadResults(ref Utf8JsonReader reader)
@@ -537,5 +737,49 @@ public sealed class TransactionResponseJsonConverter : JsonConverter<Transaction
         }
 
         throw new JsonException($"Invalid TransactionOpKind '{text}'.");
+    }
+}
+
+public sealed class AggregateRowsJsonConverter : JsonConverter<IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>>
+{
+    public override IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        ReadRows(ref reader);
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> value, JsonSerializerOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        WriteRows(writer, value);
+    }
+
+    internal static IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? ReadRows(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType == JsonTokenType.Null) { return null; }
+        if (reader.TokenType != JsonTokenType.StartArray) { throw new JsonException("Expected JSON array for AggregateResponse 'rows'."); }
+        var rows = new List<IReadOnlyDictionary<string, JsonElement>>();
+        while (true)
+        {
+            if (!reader.Read()) { throw new JsonException("Unexpected end of JSON in AggregateResponse 'rows'."); }
+            if (reader.TokenType == JsonTokenType.EndArray) { return rows; }
+            rows.Add(DocumentDataJsonConverter.ReadData(ref reader)!);
+        }
+    }
+
+    internal static void WriteRows(Utf8JsonWriter writer, IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> value)
+    {
+        writer.WriteStartArray();
+        for (var i = 0; i < value.Count; i++)
+        {
+            var row = value[i];
+            if (row is null) { writer.WriteNullValue(); }
+            else if (row is RawJsonDocumentData raw) { writer.WriteRawValue(raw.Utf8Json, skipInputValidation: true); }
+            else
+            {
+                writer.WriteStartObject();
+                foreach (var field in row) { writer.WritePropertyName(field.Key); field.Value.WriteTo(writer); }
+                writer.WriteEndObject();
+            }
+        }
+        writer.WriteEndArray();
     }
 }

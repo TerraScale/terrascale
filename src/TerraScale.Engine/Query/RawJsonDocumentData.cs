@@ -8,7 +8,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SQLitePCL;
 using TerraScale.Engine.Storage;
+using SortKey = TerraScale.Engine.Storage.SortKey;
 
 namespace TerraScale.Engine.Query;
 
@@ -31,21 +33,13 @@ internal sealed class RawJsonDocumentData : IReadOnlyDictionary<string, JsonElem
     }
 
     public ReadOnlySpan<byte> Utf8Json => _utf8Json.AsSpan(_offset, _length);
-
     public int Count => Materialized().Count;
-
     public IEnumerable<string> Keys => Materialized().Keys;
-
     public IEnumerable<JsonElement> Values => Materialized().Values;
-
     public JsonElement this[string key] => Materialized()[key];
-
     public bool ContainsKey(string key) => Materialized().ContainsKey(key);
-
     public bool TryGetValue(string key, out JsonElement value) => Materialized().TryGetValue(key, out value);
-
     public IEnumerator<KeyValuePair<string, JsonElement>> GetEnumerator() => Materialized().GetEnumerator();
-
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
 
     private Dictionary<string, JsonElement> Materialized()
@@ -71,12 +65,10 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
     internal static readonly SearchValues<char> SafeIdChars =
         SearchValues.Create(" !#$%()*,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~");
 
-    private struct CachedDayPrefix
-    {
-        public int DayKey;
-        public ulong Lo;
-        public uint Hi;
-    }
+    internal static readonly SearchValues<byte> SafeJsonStringBytes =
+        SearchValues.Create(" !#$%()*,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~"u8);
+
+    private struct CachedDayPrefix { public int DayKey; public ulong Lo; public uint Hi; }
 
     [ThreadStatic]
     private static CachedDayPrefix _cachedDayPrefix;
@@ -93,11 +85,7 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
         if (camelCase && !options.WriteIndented && CanWriteDocumentDirect(value))
         {
             var buf = EngineJson.AcquireBuffer();
-            try
-            {
-                WriteDocumentDirect(buf, value);
-                writer.WriteRawValue(buf.WrittenSpan, skipInputValidation: true);
-            }
+            try { WriteDocumentDirect(buf, value); writer.WriteRawValue(buf.WrittenSpan, skipInputValidation: true); }
             finally { EngineJson.ReleaseBuffer(buf); }
             return;
         }
@@ -156,37 +144,45 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
 
     internal static void WriteDocumentDirect(IBufferWriter<byte> buf, ref Span<byte> dst, ref int pos, StoredDocument doc)
     {
+        DateTimeOffset cachedTs = default;
+        var cachedTsLen = 0;
+        WriteDocumentDirect(buf, ref dst, ref pos, doc, ref cachedTs, default, ref cachedTsLen);
+    }
+
+    internal static void WriteDocumentDirect(
+        IBufferWriter<byte> buf, ref Span<byte> dst, ref int pos, StoredDocument doc,
+        ref DateTimeOffset cachedTs, scoped Span<byte> cachedTsBuf, ref int cachedTsLen)
+    {
         var idChars = doc.Id.AsSpan();
         var rawJson = ((RawJsonDocumentData)doc.Data).Utf8Json;
         EnsureSpan(buf, ref dst, ref pos, 113 + idChars.Length + rawJson.Length);
         "{\"id\":\""u8.CopyTo(dst.Slice(pos));
         pos += 7;
-        if (!idChars.IsEmpty)
-        {
-            Ascii.FromUtf16(idChars, dst.Slice(pos, idChars.Length), out _);
-            pos += idChars.Length;
-        }
+        if (!idChars.IsEmpty) { Ascii.FromUtf16(idChars, dst.Slice(pos, idChars.Length), out _); pos += idChars.Length; }
         "\",\"createdAt\":"u8.CopyTo(dst.Slice(pos));
         pos += 14;
         var createdStart = pos;
-        var createdLen = FormatUtcDateTimeOffsetQuoted(doc.CreatedAt, dst.Slice(pos));
+        var createdLen = WriteCachedUtcTimestampQuoted(doc.CreatedAt, dst.Slice(pos), ref cachedTs, cachedTsBuf, ref cachedTsLen);
         pos += createdLen;
         ",\"updatedAt\":"u8.CopyTo(dst.Slice(pos));
         pos += 13;
-        if (doc.UpdatedAt.EqualsExact(doc.CreatedAt))
-        {
-            dst.Slice(createdStart, createdLen).CopyTo(dst.Slice(pos));
-            pos += createdLen;
-        }
-        else
-        {
-            pos += FormatUtcDateTimeOffsetQuoted(doc.UpdatedAt, dst.Slice(pos));
-        }
+        if (doc.UpdatedAt.EqualsExact(doc.CreatedAt)) { dst.Slice(createdStart, createdLen).CopyTo(dst.Slice(pos)); pos += createdLen; }
+        else { pos += WriteCachedUtcTimestampQuoted(doc.UpdatedAt, dst.Slice(pos), ref cachedTs, cachedTsBuf, ref cachedTsLen); }
         ",\"data\":"u8.CopyTo(dst.Slice(pos));
         pos += 8;
         rawJson.CopyTo(dst.Slice(pos));
         pos += rawJson.Length;
         dst[pos++] = (byte)'}';
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int WriteCachedUtcTimestampQuoted(
+        DateTimeOffset value, Span<byte> dst, ref DateTimeOffset cachedTs, scoped Span<byte> cachedTsBuf, ref int cachedTsLen)
+    {
+        if (cachedTsLen > 0 && value.EqualsExact(cachedTs)) { cachedTsBuf.Slice(0, cachedTsLen).CopyTo(dst); return cachedTsLen; }
+        var len = FormatUtcDateTimeOffsetQuoted(value, dst);
+        if (!cachedTsBuf.IsEmpty) { dst.Slice(0, len).CopyTo(cachedTsBuf); cachedTs = value; cachedTsLen = len; }
+        return len;
     }
 
     internal static string PropertyName(JsonSerializerOptions options, string pascalName) =>
@@ -218,20 +214,16 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
     {
         if (reader.TokenType == JsonTokenType.Null) { return null; }
         if (reader.TokenType != JsonTokenType.StartObject) { throw new JsonException("Expected JSON object for StoredDocument."); }
-
         string? id = null;
         DateTimeOffset createdAt = default;
         DateTimeOffset updatedAt = default;
         IReadOnlyDictionary<string, JsonElement>? data = null;
-
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject) { return new StoredDocument(id!, createdAt, updatedAt, data!); }
             if (reader.TokenType != JsonTokenType.PropertyName) { throw new JsonException("Expected property name in StoredDocument."); }
-
             var name = reader.GetString();
             if (!reader.Read()) { throw new JsonException("Unexpected end of JSON in StoredDocument."); }
-
             if (string.Equals(name, "id", StringComparison.OrdinalIgnoreCase)) { id = ReadNullableString(ref reader, "id"); }
             else if (string.Equals(name, "createdAt", StringComparison.OrdinalIgnoreCase))
             {
@@ -246,7 +238,6 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
             else if (string.Equals(name, "data", StringComparison.OrdinalIgnoreCase)) { data = DocumentDataJsonConverter.ReadData(ref reader); }
             else { reader.Skip(); }
         }
-
         throw new JsonException("Unexpected end of JSON in StoredDocument.");
     }
 
@@ -259,14 +250,15 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
         if (camelCase)
         {
             WriteNullableString(writer, "id"u8, value.Id, ignoreNull);
-            WriteTimestampsUtcFast(writer, value.CreatedAt, value.UpdatedAt);
+            WriteTimestampsUtcFast(writer, "createdAt"u8, "updatedAt"u8, value.CreatedAt, value.UpdatedAt);
             if (value.Data is not null) { writer.WritePropertyName("data"u8); DocumentDataJsonConverter.WriteData(writer, value.Data); }
             else if (!ignoreNull) { writer.WriteNull("data"u8); }
         }
         else
         {
             WriteNullableString(writer, PropertyName(options, "Id"), value.Id, ignoreNull);
-            WriteTimestampsNamedUtcFast(writer, PropertyName(options, "CreatedAt"), PropertyName(options, "UpdatedAt"), value.CreatedAt, value.UpdatedAt);
+            if (options.PropertyNamingPolicy is null) { WriteTimestampsUtcFast(writer, "CreatedAt"u8, "UpdatedAt"u8, value.CreatedAt, value.UpdatedAt); }
+            else { WriteTimestampsUtcFast(writer, Encoding.UTF8.GetBytes(PropertyName(options, "CreatedAt")), Encoding.UTF8.GetBytes(PropertyName(options, "UpdatedAt")), value.CreatedAt, value.UpdatedAt); }
             var dataProp = PropertyName(options, "Data");
             if (value.Data is not null) { writer.WritePropertyName(dataProp); DocumentDataJsonConverter.WriteData(writer, value.Data); }
             else if (!ignoreNull) { writer.WriteNull(dataProp); }
@@ -275,33 +267,8 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
         writer.WriteEndObject();
     }
 
-    private static void WriteTimestampsUtcFast(Utf8JsonWriter writer, DateTimeOffset createdAt, DateTimeOffset updatedAt)
-    {
-        Span<byte> tsBuf = stackalloc byte[35];
-        if (createdAt.Offset == TimeSpan.Zero)
-        {
-            var formatted = tsBuf[..FormatUtcDateTimeOffsetQuoted(createdAt, tsBuf)];
-            writer.WritePropertyName("createdAt"u8);
-            writer.WriteRawValue(formatted, skipInputValidation: true);
-            if (updatedAt.EqualsExact(createdAt))
-            {
-                writer.WritePropertyName("updatedAt"u8);
-                writer.WriteRawValue(formatted, skipInputValidation: true);
-                return;
-            }
-        }
-        else { writer.WriteString("createdAt"u8, createdAt); }
-
-        if (updatedAt.Offset == TimeSpan.Zero)
-        {
-            writer.WritePropertyName("updatedAt"u8);
-            writer.WriteRawValue(tsBuf[..FormatUtcDateTimeOffsetQuoted(updatedAt, tsBuf)], skipInputValidation: true);
-        }
-        else { writer.WriteString("updatedAt"u8, updatedAt); }
-    }
-
-    private static void WriteTimestampsNamedUtcFast(
-        Utf8JsonWriter writer, string createdName, string updatedName, DateTimeOffset createdAt, DateTimeOffset updatedAt)
+    private static void WriteTimestampsUtcFast(
+        Utf8JsonWriter writer, ReadOnlySpan<byte> createdName, ReadOnlySpan<byte> updatedName, DateTimeOffset createdAt, DateTimeOffset updatedAt)
     {
         Span<byte> tsBuf = stackalloc byte[35];
         if (createdAt.Offset == TimeSpan.Zero)
@@ -309,35 +276,18 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
             var formatted = tsBuf[..FormatUtcDateTimeOffsetQuoted(createdAt, tsBuf)];
             writer.WritePropertyName(createdName);
             writer.WriteRawValue(formatted, skipInputValidation: true);
-            if (updatedAt.EqualsExact(createdAt))
-            {
-                writer.WritePropertyName(updatedName);
-                writer.WriteRawValue(formatted, skipInputValidation: true);
-                return;
-            }
+            if (updatedAt.EqualsExact(createdAt)) { writer.WritePropertyName(updatedName); writer.WriteRawValue(formatted, skipInputValidation: true); return; }
         }
         else { writer.WriteString(createdName, createdAt); }
 
-        if (updatedAt.Offset == TimeSpan.Zero)
-        {
-            writer.WritePropertyName(updatedName);
-            writer.WriteRawValue(tsBuf[..FormatUtcDateTimeOffsetQuoted(updatedAt, tsBuf)], skipInputValidation: true);
-        }
+        if (updatedAt.Offset == TimeSpan.Zero) { writer.WritePropertyName(updatedName); writer.WriteRawValue(tsBuf[..FormatUtcDateTimeOffsetQuoted(updatedAt, tsBuf)], skipInputValidation: true); }
         else { writer.WriteString(updatedName, updatedAt); }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void WriteStoredTimestampUtf8(ReadOnlySpan<byte> storedUtf8, ref Span<byte> dst, ref int pos)
     {
-        if (storedUtf8.Length == 28
-            && storedUtf8[27] == (byte)'Z'
-            && storedUtf8[19] == (byte)'.'
-            && storedUtf8[10] == (byte)'T'
-            && storedUtf8[4] == (byte)'-'
-            && storedUtf8[7] == (byte)'-'
-            && storedUtf8[13] == (byte)':'
-            && storedUtf8[16] == (byte)':'
-            && IsStoredTimestampDigits(storedUtf8))
+        if (storedUtf8.Length == 28 && IsValidStoredTimestamp(storedUtf8))
         {
             var end = 27;
             while (end > 20 && storedUtf8[end - 1] == (byte)'0') { end--; }
@@ -354,13 +304,37 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsStoredTimestampDigits(ReadOnlySpan<byte> s) =>
-        (uint)(s[0] - '0') <= 9 && (uint)(s[1] - '0') <= 9 && (uint)(s[2] - '0') <= 9 && (uint)(s[3] - '0') <= 9
-        && (uint)(s[5] - '0') <= 9 && (uint)(s[6] - '0') <= 9 && (uint)(s[8] - '0') <= 9 && (uint)(s[9] - '0') <= 9
-        && (uint)(s[11] - '0') <= 9 && (uint)(s[12] - '0') <= 9 && (uint)(s[14] - '0') <= 9 && (uint)(s[15] - '0') <= 9
-        && (uint)(s[17] - '0') <= 9 && (uint)(s[18] - '0') <= 9
-        && (uint)(s[20] - '0') <= 9 && (uint)(s[21] - '0') <= 9 && (uint)(s[22] - '0') <= 9 && (uint)(s[23] - '0') <= 9
-        && (uint)(s[24] - '0') <= 9 && (uint)(s[25] - '0') <= 9 && (uint)(s[26] - '0') <= 9;
+    private static bool IsValidStoredTimestamp(ReadOnlySpan<byte> s)
+    {
+        if (!BitConverter.IsLittleEndian) { return IsValidStoredTimestampScalar(s); }
+        var w0 = MemoryMarshal.Read<ulong>(s);
+        var w1 = MemoryMarshal.Read<ulong>(s.Slice(8));
+        var w2 = MemoryMarshal.Read<ulong>(s.Slice(16));
+        var w3 = MemoryMarshal.Read<ulong>(s.Slice(20));
+        return (((w0 & 0xFF00_00FF_0000_0000UL) ^ 0x2D00_002D_0000_0000UL)
+            | ((w1 & 0x0000_FF00_00FF_0000UL) ^ 0x0000_3A00_0054_0000UL)
+            | ((w2 & 0x0000_0000_FF00_00FFUL) ^ 0x0000_0000_2E00_003AUL)
+            | ((w3 & 0xFF00_0000_0000_0000UL) ^ 0x5A00_0000_0000_0000UL)
+            | NonDigits(w0, 0x00FF_FF00_FFFF_FFFFUL)
+            | NonDigits(w1, 0xFFFF_00FF_FF00_FFFFUL)
+            | NonDigits(w2, 0x0000_0000_00FF_FF00UL)
+            | NonDigits(w3, 0x00FF_FFFF_FFFF_FFFFUL)) == 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong NonDigits(ulong w, ulong laneMask)
+    {
+        var u = (w ^ 0x3030_3030_3030_3030UL) & laneMask;
+        return (u | ((u & 0x0F0F_0F0F_0F0F_0F0FUL) + 0x0606_0606_0606_0606UL)) & 0xF0F0_F0F0_F0F0_F0F0UL;
+    }
+
+    private static bool IsValidStoredTimestampScalar(ReadOnlySpan<byte> s)
+    {
+        if (s[4] != (byte)'-' || s[7] != (byte)'-' || s[10] != (byte)'T' || s[13] != (byte)':' || s[16] != (byte)':' || s[19] != (byte)'.' || s[27] != (byte)'Z') { return false; }
+        var bad = 0;
+        for (var i = 0; i < 27; i++) { if (i is 4 or 7 or 10 or 13 or 16 or 19) { continue; } bad |= (uint)(s[i] - '0') <= 9 ? 0 : 1; }
+        return bad == 0;
+    }
 
     private static void WriteStoredTimestampFallback(ReadOnlySpan<byte> storedUtf8, Span<byte> dst, ref int pos)
     {
@@ -368,54 +342,61 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
         if (dto.Offset == TimeSpan.Zero) { pos += FormatUtcDateTimeOffsetQuoted(dto, dst.Slice(pos)); return; }
         var tmp = EngineJson.AcquireBuffer();
         var writer = EngineJson.AcquireFastWriter(tmp);
-        try
-        {
-            writer.WriteStringValue(dto);
-            writer.Flush();
-            var written = tmp.WrittenSpan;
-            written.CopyTo(dst.Slice(pos));
-            pos += written.Length;
-        }
+        try { writer.WriteStringValue(dto); writer.Flush(); var written = tmp.WrittenSpan; written.CopyTo(dst.Slice(pos)); pos += written.Length; }
         finally { EngineJson.ReleaseFastWriter(writer); EngineJson.ReleaseBuffer(tmp); }
+    }
+
+    internal static int WriteUtcTimestampIsoZ(DateTimeOffset utcNow, Span<byte> dest)
+    {
+        var ticks = utcNow.UtcDateTime.Ticks;
+        var dayNumber = (int)(ticks / TimeSpan.TicksPerDay);
+        WriteDayPrefix(dayNumber, dest);
+        WriteTimeOfDay(ticks - (long)dayNumber * TimeSpan.TicksPerDay, dest.Slice(11), out var fraction);
+        dest[19] = (byte)'.';
+        var f = fraction;
+        for (var i = 26; i >= 20; i--) { var q = f / 10; dest[i] = (byte)('0' + (f - q * 10)); f = q; }
+        dest[27] = (byte)'Z';
+        return 28;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteDayPrefix(int dayNumber, Span<byte> dst)
+    {
+        var dayKey = dayNumber + 1;
+        var cached = _cachedDayPrefix;
+        if (cached.DayKey == dayKey) { MemoryMarshal.Write(dst, in cached.Lo); MemoryMarshal.Write(dst.Slice(7), in cached.Hi); return; }
+        var (year, month, day) = DateOnly.FromDayNumber(dayNumber);
+        var yHi = year / 100;
+        var yLo = year - yHi * 100;
+        dst[0] = (byte)('0' + yHi / 10); dst[1] = (byte)('0' + yHi % 10);
+        dst[2] = (byte)('0' + yLo / 10); dst[3] = (byte)('0' + yLo % 10);
+        dst[4] = (byte)'-'; dst[5] = (byte)('0' + month / 10); dst[6] = (byte)('0' + month % 10);
+        dst[7] = (byte)'-'; dst[8] = (byte)('0' + day / 10); dst[9] = (byte)('0' + day % 10);
+        dst[10] = (byte)'T';
+        _cachedDayPrefix = new CachedDayPrefix { DayKey = dayKey, Lo = MemoryMarshal.Read<ulong>(dst), Hi = MemoryMarshal.Read<uint>(dst.Slice(7)) };
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteTimeOfDay(long timeTicks, Span<byte> dst, out int fraction)
+    {
+        var totalSeconds = timeTicks / TimeSpan.TicksPerSecond;
+        fraction = (int)(timeTicks - totalSeconds * TimeSpan.TicksPerSecond);
+        var hour = (int)(totalSeconds / 3600);
+        var rem = (int)(totalSeconds - hour * 3600);
+        var minute = rem / 60;
+        var second = rem - minute * 60;
+        dst[0] = (byte)('0' + hour / 10); dst[1] = (byte)('0' + hour % 10); dst[2] = (byte)':';
+        dst[3] = (byte)('0' + minute / 10); dst[4] = (byte)('0' + minute % 10); dst[5] = (byte)':';
+        dst[6] = (byte)('0' + second / 10); dst[7] = (byte)('0' + second % 10);
     }
 
     private static int FormatUtcDateTimeOffsetQuoted(DateTimeOffset value, Span<byte> dst)
     {
         var ticks = value.DateTime.Ticks;
         var dayNumber = (int)(ticks / TimeSpan.TicksPerDay);
-        var dayKey = dayNumber + 1;
-        var cached = _cachedDayPrefix;
-        if (cached.DayKey == dayKey)
-        {
-            MemoryMarshal.Write(dst, in cached.Lo);
-            MemoryMarshal.Write(dst.Slice(8), in cached.Hi);
-        }
-        else
-        {
-            var (year, month, day) = DateOnly.FromDayNumber(dayNumber);
-            var yHi = year / 100;
-            var yLo = year - yHi * 100;
-            dst[0] = (byte)'"';
-            dst[1] = (byte)('0' + yHi / 10); dst[2] = (byte)('0' + yHi % 10);
-            dst[3] = (byte)('0' + yLo / 10); dst[4] = (byte)('0' + yLo % 10);
-            dst[5] = (byte)'-'; dst[6] = (byte)('0' + month / 10); dst[7] = (byte)('0' + month % 10);
-            dst[8] = (byte)'-'; dst[9] = (byte)('0' + day / 10); dst[10] = (byte)('0' + day % 10);
-            dst[11] = (byte)'T';
-            _cachedDayPrefix = new CachedDayPrefix { DayKey = dayKey, Lo = MemoryMarshal.Read<ulong>(dst), Hi = MemoryMarshal.Read<uint>(dst.Slice(8)) };
-        }
-
-        var timeTicks = ticks - (long)dayNumber * TimeSpan.TicksPerDay;
-        var totalSeconds = timeTicks / TimeSpan.TicksPerSecond;
-        var fraction = (int)(timeTicks - totalSeconds * TimeSpan.TicksPerSecond);
-        var hour = (int)(totalSeconds / 3600);
-        var rem = (int)(totalSeconds - hour * 3600);
-        var minute = rem / 60;
-        var second = rem - minute * 60;
-
-        dst[12] = (byte)('0' + hour / 10); dst[13] = (byte)('0' + hour % 10); dst[14] = (byte)':';
-        dst[15] = (byte)('0' + minute / 10); dst[16] = (byte)('0' + minute % 10); dst[17] = (byte)':';
-        dst[18] = (byte)('0' + second / 10); dst[19] = (byte)('0' + second % 10);
-
+        dst[0] = (byte)'"';
+        WriteDayPrefix(dayNumber, dst.Slice(1));
+        WriteTimeOfDay(ticks - (long)dayNumber * TimeSpan.TicksPerDay, dst.Slice(12), out var fraction);
         var pos = 20;
         if (fraction != 0)
         {
@@ -425,10 +406,7 @@ public sealed class StoredDocumentJsonConverter : JsonConverter<StoredDocument>
             pos = 28;
             while (dst[pos - 1] == (byte)'0') { pos--; }
         }
-
-        dst[pos] = (byte)'+';
-        dst[pos + 1] = (byte)'0'; dst[pos + 2] = (byte)'0'; dst[pos + 3] = (byte)':';
-        dst[pos + 4] = (byte)'0'; dst[pos + 5] = (byte)'0'; dst[pos + 6] = (byte)'"';
+        "+00:00\""u8.CopyTo(dst.Slice(pos));
         return pos + 7;
     }
 }
@@ -440,20 +418,17 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
         ArgumentNullException.ThrowIfNull(options);
         if (reader.TokenType == JsonTokenType.Null) { return null; }
         if (reader.TokenType != JsonTokenType.StartObject) { throw new JsonException("Expected JSON object for QueryResponse."); }
-
         List<StoredDocument>? items = null;
         long total = 0;
         int limit = 0;
         int offset = 0;
         string? nextCursor = null;
-
         while (reader.Read())
         {
             if (reader.TokenType == JsonTokenType.EndObject) { return new QueryResponse(items!, total, limit, offset, nextCursor); }
             if (reader.TokenType != JsonTokenType.PropertyName) { throw new JsonException("Expected property name in QueryResponse."); }
             var name = reader.GetString();
             if (!reader.Read()) { throw new JsonException("Unexpected end of JSON in QueryResponse."); }
-
             if (string.Equals(name, "items", StringComparison.OrdinalIgnoreCase)) { items = ReadItems(ref reader); }
             else if (string.Equals(name, "total", StringComparison.OrdinalIgnoreCase)) { total = ReadInt64(ref reader, options); }
             else if (string.Equals(name, "limit", StringComparison.OrdinalIgnoreCase)) { limit = ReadInt32(ref reader, options); }
@@ -461,7 +436,6 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
             else if (string.Equals(name, "nextCursor", StringComparison.OrdinalIgnoreCase)) { nextCursor = StoredDocumentJsonConverter.ReadNullableString(ref reader, "nextCursor"); }
             else { reader.Skip(); }
         }
-
         throw new JsonException("Unexpected end of JSON in QueryResponse.");
     }
 
@@ -475,11 +449,7 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
         if (camelCase && !options.WriteIndented && value.Items is not null && CanWriteDirect(value))
         {
             var buf = EngineJson.AcquireBuffer();
-            try
-            {
-                WriteDirect(buf, value, ignoreNull);
-                writer.WriteRawValue(buf.WrittenSpan, skipInputValidation: true);
-            }
+            try { WriteDirect(buf, value, ignoreNull); writer.WriteRawValue(buf.WrittenSpan, skipInputValidation: true); }
             finally { EngineJson.ReleaseBuffer(buf); }
             return;
         }
@@ -513,16 +483,13 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
         writer.WriteStartObject();
         if (value.Items is not null)
         {
-            if (camelCase) { writer.WriteStartArray("items"u8); }
-            else { writer.WriteStartArray(StoredDocumentJsonConverter.PropertyName(options, "Items")); }
-
+            if (camelCase) { writer.WriteStartArray("items"u8); } else { writer.WriteStartArray(StoredDocumentJsonConverter.PropertyName(options, "Items")); }
             for (var i = 0; i < value.Items.Count; i++) { StoredDocumentJsonConverter.WriteDocument(writer, value.Items[i], camelCase, options); }
             writer.WriteEndArray();
         }
         else if (!ignoreNull)
         {
-            if (camelCase) { writer.WriteNull("items"u8); }
-            else { writer.WriteNull(StoredDocumentJsonConverter.PropertyName(options, "Items")); }
+            if (camelCase) { writer.WriteNull("items"u8); } else { writer.WriteNull(StoredDocumentJsonConverter.PropertyName(options, "Items")); }
         }
 
         if (camelCase)
@@ -539,19 +506,14 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
             writer.WriteNumber(StoredDocumentJsonConverter.PropertyName(options, "Offset"), value.Offset);
             StoredDocumentJsonConverter.WriteNullableString(writer, StoredDocumentJsonConverter.PropertyName(options, "NextCursor"), value.NextCursor, ignoreNull);
         }
-
         writer.WriteEndObject();
     }
 
     private static bool CanWriteDirect(QueryResponse value)
     {
         if (value.NextCursor is { } cursor && cursor.AsSpan().ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars)) { return false; }
-
         var items = value.Items;
-        for (var i = 0; i < items.Count; i++)
-        {
-            if (!StoredDocumentJsonConverter.CanWriteDocumentDirect(items[i])) { return false; }
-        }
+        for (var i = 0; i < items.Count; i++) { if (!StoredDocumentJsonConverter.CanWriteDocumentDirect(items[i])) { return false; } }
         return true;
     }
 
@@ -561,14 +523,13 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
         var dst = buf.GetSpan(items.Count > 0 ? Math.Min(Math.Max(items.Count * 256, 512), 32768) : 128);
         "{\"items\":["u8.CopyTo(dst);
         var pos = 10;
+        Span<byte> cachedTsBuf = stackalloc byte[35];
+        DateTimeOffset cachedTs = default;
+        var cachedTsLen = 0;
         for (var i = 0; i < items.Count; i++)
         {
-            if (i > 0)
-            {
-                StoredDocumentJsonConverter.EnsureSpan(buf, ref dst, ref pos, 1);
-                dst[pos++] = (byte)',';
-            }
-            StoredDocumentJsonConverter.WriteDocumentDirect(buf, ref dst, ref pos, items[i]);
+            if (i > 0) { StoredDocumentJsonConverter.EnsureSpan(buf, ref dst, ref pos, 1); dst[pos++] = (byte)','; }
+            StoredDocumentJsonConverter.WriteDocumentDirect(buf, ref dst, ref pos, items[i], ref cachedTs, cachedTsBuf, ref cachedTsLen);
         }
 
         var cursor = value.NextCursor;
@@ -590,21 +551,145 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
         {
             ",\"nextCursor\":\""u8.CopyTo(dst.Slice(pos));
             pos += 15;
-            if (cursor.Length > 0)
-            {
-                Ascii.FromUtf16(cursor.AsSpan(), dst.Slice(pos, cursor.Length), out _);
-                pos += cursor.Length;
-            }
+            if (cursor.Length > 0) { Ascii.FromUtf16(cursor.AsSpan(), dst.Slice(pos, cursor.Length), out _); pos += cursor.Length; }
             dst[pos++] = (byte)'"';
         }
-        else if (!ignoreNull)
-        {
-            ",\"nextCursor\":null"u8.CopyTo(dst.Slice(pos));
-            pos += 18;
-        }
+        else if (!ignoreNull) { ",\"nextCursor\":null"u8.CopyTo(dst.Slice(pos)); pos += 18; }
 
         dst[pos++] = (byte)'}';
         buf.Advance(pos);
+    }
+
+    internal static void EncodeCursorDirectFromStmt(
+        IReadOnlyList<SortKey> keys, nint pStmt, int keyOrdinal, IBufferWriter<byte> destination,
+        int[]? keyColumnOrdinals = null, byte[]? cursorPrefixUtf8 = null)
+    {
+        Span<byte> stackBuf = stackalloc byte[256];
+        if (TryWriteCursorJsonFromStmtToStack(keys, pStmt, keyOrdinal, keyColumnOrdinals, cursorPrefixUtf8, stackBuf, out var len))
+        {
+            WriteEncodedCursorField(destination, stackBuf.Slice(0, len));
+            return;
+        }
+        var buffer = EngineJson.AcquireBuffer();
+        try { WriteCursorJsonFromStmtToBuffer(buffer, keys, pStmt, keyOrdinal, keyColumnOrdinals); WriteEncodedCursorField(destination, buffer.WrittenSpan); }
+        finally { EngineJson.ReleaseBuffer(buffer); }
+    }
+
+    internal static string EncodeCursorStringFromStmt(
+        IReadOnlyList<SortKey> keys, nint pStmt, int keyOrdinal, int[]? keyColumnOrdinals = null, byte[]? cursorPrefixUtf8 = null)
+    {
+        Span<byte> stackBuf = stackalloc byte[256];
+        if (TryWriteCursorJsonFromStmtToStack(keys, pStmt, keyOrdinal, keyColumnOrdinals, cursorPrefixUtf8, stackBuf, out var len))
+        {
+            return Base64Url.EncodeToString(stackBuf.Slice(0, len));
+        }
+        var buffer = EngineJson.AcquireBuffer();
+        try { WriteCursorJsonFromStmtToBuffer(buffer, keys, pStmt, keyOrdinal, keyColumnOrdinals); return Base64Url.EncodeToString(buffer.WrittenSpan); }
+        finally { EngineJson.ReleaseBuffer(buffer); }
+    }
+
+    private static void WriteEncodedCursorField(IBufferWriter<byte> destination, ReadOnlySpan<byte> rawCursor)
+    {
+        var encodedLen = Base64Url.GetEncodedLength(rawCursor.Length);
+        var lit = ",\"nextCursor\":\""u8;
+        var dst = destination.GetSpan(lit.Length + encodedLen + 1);
+        lit.CopyTo(dst);
+        var written = Base64Url.EncodeToUtf8(rawCursor, dst.Slice(lit.Length, encodedLen));
+        dst[lit.Length + written] = (byte)'"';
+        destination.Advance(lit.Length + written + 1);
+    }
+
+    private static bool TryWriteCursorJsonFromStmtToStack(
+        IReadOnlyList<SortKey> keys, nint pStmt, int keyOrdinal, int[]? keyColumnOrdinals, byte[]? cursorPrefixUtf8, Span<byte> buf, out int written)
+    {
+        written = 0;
+        var pos = 0;
+        if (cursorPrefixUtf8 is not null)
+        {
+            if (buf.Length < cursorPrefixUtf8.Length) { return false; }
+            cursorPrefixUtf8.CopyTo(buf);
+            pos = cursorPrefixUtf8.Length;
+        }
+        else
+        {
+            if (buf.Length < 15) { return false; }
+            "{\"s\":\""u8.CopyTo(buf);
+            pos = 6;
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var field = keys[i].Field.AsSpan();
+                if (field.ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars) || buf.Length - pos < field.Length + 3) { return false; }
+                if (!field.IsEmpty) { Ascii.FromUtf16(field, buf.Slice(pos, field.Length), out _); pos += field.Length; }
+                buf[pos++] = (byte)':';
+                buf[pos++] = keys[i].Descending ? (byte)'d' : (byte)'a';
+                buf[pos++] = (byte)';';
+            }
+            if (buf.Length - pos < 7) { return false; }
+            "\",\"v\":["u8.CopyTo(buf.Slice(pos));
+            pos += 7;
+        }
+
+        for (var i = 0; i < keys.Count; i++)
+        {
+            if (i > 0) { if (buf.Length - pos < 1) { return false; } buf[pos++] = (byte)','; }
+            var col = keyColumnOrdinals is not null ? keyColumnOrdinals[i] : keyOrdinal + i;
+            switch (NativeSqlite.ColumnType(pStmt, col))
+            {
+                case raw.SQLITE_INTEGER:
+                    if (buf.Length - pos < 21 || !Utf8Formatter.TryFormat(NativeSqlite.ColumnInt64(pStmt, col), buf.Slice(pos), out var n)) { return false; }
+                    pos += n; break;
+                case raw.SQLITE_FLOAT:
+                    var d = NativeSqlite.ColumnDouble(pStmt, col);
+                    if (!double.IsFinite(d) || buf.Length - pos < 32 || !Utf8Formatter.TryFormat(d, buf.Slice(pos), out n)) { return false; }
+                    pos += n; break;
+                case raw.SQLITE_TEXT:
+                    var span = NativeSqlite.ColumnTextSpan(pStmt, col);
+                    if (span.ContainsAnyExcept(StoredDocumentJsonConverter.SafeJsonStringBytes) || buf.Length - pos < span.Length + 2) { return false; }
+                    buf[pos++] = (byte)'"'; span.CopyTo(buf.Slice(pos)); pos += span.Length; buf[pos++] = (byte)'"'; break;
+                case raw.SQLITE_BLOB: return false;
+                default:
+                    if (buf.Length - pos < 4) { return false; }
+                    "null"u8.CopyTo(buf.Slice(pos)); pos += 4; break;
+            }
+        }
+
+        if (buf.Length - pos < 2) { return false; }
+        buf[pos++] = (byte)']'; buf[pos++] = (byte)'}';
+        written = pos;
+        return true;
+    }
+
+    private static void WriteCursorJsonFromStmtToBuffer(
+        ArrayBufferWriter<byte> buffer, IReadOnlyList<SortKey> keys, nint pStmt, int keyOrdinal, int[]? keyColumnOrdinals)
+    {
+        var writer = EngineJson.AcquireFastWriter(buffer);
+        try
+        {
+            writer.WriteStartObject();
+            var sb = new StringBuilder(keys.Count * 16);
+            for (var i = 0; i < keys.Count; i++) { sb.Append(keys[i].Field).Append(keys[i].Descending ? ":d;" : ":a;"); }
+            writer.WriteString("s"u8, sb.ToString());
+            writer.WriteStartArray("v"u8);
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var col = keyColumnOrdinals is not null ? keyColumnOrdinals[i] : keyOrdinal + i;
+                switch (NativeSqlite.ColumnType(pStmt, col))
+                {
+                    case raw.SQLITE_INTEGER: writer.WriteNumberValue(NativeSqlite.ColumnInt64(pStmt, col)); break;
+                    case raw.SQLITE_FLOAT:
+                        var d = NativeSqlite.ColumnDouble(pStmt, col);
+                        if (double.IsFinite(d)) { writer.WriteNumberValue(d); } else { writer.WriteStringValue(Convert.ToString(d, CultureInfo.InvariantCulture)); }
+                        break;
+                    case raw.SQLITE_TEXT: writer.WriteStringValue(NativeSqlite.ColumnTextSpan(pStmt, col)); break;
+                    case raw.SQLITE_BLOB: writer.WriteStringValue(Convert.ToBase64String(NativeSqlite.ColumnBlobSpan(pStmt, col))); break;
+                    default: writer.WriteNullValue(); break;
+                }
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+        finally { EngineJson.ReleaseFastWriter(writer); }
     }
 
     internal static string EncodeCursorFast(byte[] cursorPrefixUtf8, object?[] values)
@@ -642,11 +727,7 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
             if (i > 0) { buffer.GetSpan(1)[0] = (byte)','; buffer.Advance(1); }
             var value = values[i];
             if (value is null) { "null"u8.CopyTo(buffer.GetSpan(4)); buffer.Advance(4); }
-            else if (value is long l)
-            {
-                if (!Utf8Formatter.TryFormat(l, buffer.GetSpan(21), out var written)) { throw new UnreachableException(); }
-                buffer.Advance(written);
-            }
+            else if (value is long l) { if (!Utf8Formatter.TryFormat(l, buffer.GetSpan(21), out var w)) { throw new UnreachableException(); } buffer.Advance(w); }
             else if (value is string s)
             {
                 var chars = s.AsSpan();
@@ -659,21 +740,10 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
                     span[chars.Length + 1] = (byte)'"';
                     buffer.Advance(needed);
                 }
-                else
-                {
-                    var w = EngineJson.AcquireFastWriter(buffer);
-                    try { w.WriteStringValue(s); w.Flush(); } finally { EngineJson.ReleaseFastWriter(w); }
-                }
+                else { var w = EngineJson.AcquireFastWriter(buffer); try { w.WriteStringValue(s); w.Flush(); } finally { EngineJson.ReleaseFastWriter(w); } }
             }
-            else if (value is double d && double.IsFinite(d) && Utf8Formatter.TryFormat(d, buffer.GetSpan(32), out var dWritten))
-            {
-                buffer.Advance(dWritten);
-            }
-            else if (value is double d2)
-            {
-                var w = EngineJson.AcquireFastWriter(buffer);
-                try { w.WriteNumberValue(d2); w.Flush(); } finally { EngineJson.ReleaseFastWriter(w); }
-            }
+            else if (value is double d && double.IsFinite(d) && Utf8Formatter.TryFormat(d, buffer.GetSpan(32), out var dW)) { buffer.Advance(dW); }
+            else if (value is double d2) { var w = EngineJson.AcquireFastWriter(buffer); try { w.WriteNumberValue(d2); w.Flush(); } finally { EngineJson.ReleaseFastWriter(w); } }
             else
             {
                 var str = value is byte[] bytes ? Convert.ToBase64String(bytes) : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
@@ -715,49 +785,5 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
             && options.NumberHandling.HasFlag(JsonNumberHandling.AllowReadingFromString)
             && int.TryParse(reader.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)) { return parsed; }
         throw new JsonException("Expected Int32 value.");
-    }
-}
-
-public sealed class AggregateRowsJsonConverter : JsonConverter<IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>>
-{
-    public override IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        ReadRows(ref reader);
-
-    public override void Write(Utf8JsonWriter writer, IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> value, JsonSerializerOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        ArgumentNullException.ThrowIfNull(value);
-        WriteRows(writer, value);
-    }
-
-    internal static IReadOnlyList<IReadOnlyDictionary<string, JsonElement>>? ReadRows(ref Utf8JsonReader reader)
-    {
-        if (reader.TokenType == JsonTokenType.Null) { return null; }
-        if (reader.TokenType != JsonTokenType.StartArray) { throw new JsonException("Expected JSON array for AggregateResponse 'rows'."); }
-        var rows = new List<IReadOnlyDictionary<string, JsonElement>>();
-        while (true)
-        {
-            if (!reader.Read()) { throw new JsonException("Unexpected end of JSON in AggregateResponse 'rows'."); }
-            if (reader.TokenType == JsonTokenType.EndArray) { return rows; }
-            rows.Add(DocumentDataJsonConverter.ReadData(ref reader)!);
-        }
-    }
-
-    internal static void WriteRows(Utf8JsonWriter writer, IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> value)
-    {
-        writer.WriteStartArray();
-        for (var i = 0; i < value.Count; i++)
-        {
-            var row = value[i];
-            if (row is null) { writer.WriteNullValue(); }
-            else if (row is RawJsonDocumentData raw) { writer.WriteRawValue(raw.Utf8Json, skipInputValidation: true); }
-            else
-            {
-                writer.WriteStartObject();
-                foreach (var field in row) { writer.WritePropertyName(field.Key); field.Value.WriteTo(writer); }
-                writer.WriteEndObject();
-            }
-        }
-        writer.WriteEndArray();
     }
 }

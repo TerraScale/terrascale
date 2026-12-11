@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Replication;
@@ -27,25 +28,27 @@ internal sealed class CollectionHistoryCache
 {
     private readonly Lock _gate = new();
 
-    private readonly Dictionary<string, CollectionHistory> _histories = new(StringComparer.Ordinal);
+    private volatile Snapshot _snapshot = Snapshot.Empty;
 
-    private long _tombstoneVersion = -1;
-
-    private CollectionEpoch _tombstone;
-
-    public CollectionHistory? Find(string collection)
-    {
-        lock (_gate)
-        {
-            return _histories.TryGetValue(collection, out var history) ? history : null;
-        }
-    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public CollectionHistory? Find(string collection) =>
+        _snapshot.TryGetHistory(collection, out var history) ? history : null;
 
     public void Store(string collection, CollectionHistory history)
     {
         lock (_gate)
         {
-            _histories[collection] = history;
+            var prev = _snapshot;
+            if (prev.Histories.TryGetValue(collection, out var existing) && existing == history)
+            {
+                return;
+            }
+
+            var next = new Dictionary<string, CollectionHistory>(prev.Histories, StringComparer.Ordinal)
+            {
+                [collection] = history,
+            };
+            _snapshot = new Snapshot(next, collection, history, prev.TombstoneVersion, prev.Tombstone);
         }
     }
 
@@ -53,24 +56,90 @@ internal sealed class CollectionHistoryCache
     {
         lock (_gate)
         {
-            _histories.Remove(collection);
+            var prev = _snapshot;
+            if (!prev.Histories.ContainsKey(collection))
+            {
+                return;
+            }
+
+            var next = new Dictionary<string, CollectionHistory>(prev.Histories, StringComparer.Ordinal);
+            next.Remove(collection);
+            var keepLast = prev.LastKey is not null && !string.Equals(prev.LastKey, collection, StringComparison.Ordinal);
+            _snapshot = new Snapshot(
+                next,
+                keepLast ? prev.LastKey : null,
+                keepLast ? prev.LastHistory : default,
+                prev.TombstoneVersion,
+                prev.Tombstone);
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public CollectionEpoch? FindTombstone(long version)
     {
-        lock (_gate)
-        {
-            return _tombstoneVersion == version ? _tombstone : null;
-        }
+        var snap = _snapshot;
+        return snap.TombstoneVersion == version ? snap.Tombstone : null;
     }
 
     public void StoreTombstone(long version, CollectionEpoch tombstone)
     {
         lock (_gate)
         {
-            _tombstoneVersion = version;
-            _tombstone = tombstone;
+            var prev = _snapshot;
+            if (prev.TombstoneVersion == version && prev.Tombstone == tombstone)
+            {
+                return;
+            }
+
+            _snapshot = new Snapshot(prev.Histories, prev.LastKey, prev.LastHistory, version, tombstone);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool TryGetLocalEpoch(string collection, long tombstoneVersion, out CollectionEpoch epoch)
+    {
+        var snap = _snapshot;
+        if (snap.TombstoneVersion == tombstoneVersion && snap.TryGetHistory(collection, out var read))
+        {
+            var deleted = snap.Tombstone;
+            var epochDrop = read.EpochDrop;
+            epoch = epochDrop.CompareTo(deleted) >= 0 ? epochDrop : deleted;
+            return true;
+        }
+
+        epoch = default;
+        return false;
+    }
+
+    private sealed class Snapshot(
+        Dictionary<string, CollectionHistory> histories,
+        string? lastKey,
+        CollectionHistory lastHistory,
+        long tombstoneVersion,
+        CollectionEpoch tombstone)
+    {
+        public static readonly Snapshot Empty = new(new Dictionary<string, CollectionHistory>(0, StringComparer.Ordinal), null, default, -1, default);
+
+        public Dictionary<string, CollectionHistory> Histories { get; } = histories;
+
+        public string? LastKey { get; } = lastKey;
+
+        public CollectionHistory LastHistory { get; } = lastHistory;
+
+        public long TombstoneVersion { get; } = tombstoneVersion;
+
+        public CollectionEpoch Tombstone { get; } = tombstone;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetHistory(string collection, out CollectionHistory history)
+        {
+            if (LastKey is not null && ReferenceEquals(collection, LastKey))
+            {
+                history = LastHistory;
+                return true;
+            }
+
+            return Histories.TryGetValue(collection, out history);
         }
     }
 }

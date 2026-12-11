@@ -1,24 +1,31 @@
 @inject DashboardAssets StaticAssets
 <div class="@MapClass" data-bleed="@(Bleed ? "true" : null)" aria-label="@AriaLabel" role="group">
-    <div class="ts-region-stage">
-        <img class="ts-region-art" src="@StaticAssets["assets/world-map.svg"]" alt="" width="1190" height="600" />
-        <svg class="ts-region-overlay" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
-            @foreach (var arc in Arcs)
-            {
-                <path class="ts-region-arc" d="@arc" fill="none" />
-            }
+    @if (Placed.Count > 0)
+    {
+        <div class="ts-region-stage" style="--land: url('@StaticAssets["assets/world-map.svg"]')">
+            <div class="ts-region-echo" aria-hidden="true">
+                <div class="ts-region-waves"><span></span><span></span></div>
+            </div>
             @foreach (var item in Placed)
             {
-                <g class="ts-region-pin @(item.Active ? "active" : "")">
-                    @if (item.Active)
+                var meta = item.Meta;
+                <button type="button" class="ts-region-pin @(item.Active ? "active" : "")" value="@meta.Code"
+                        style="left: @F(meta.MapX * 100 / 119)%; top: @F(meta.MapY * 100 / 60)%"
+                        aria-label="@meta.Name" title="@meta.Name" aria-pressed="@(Picker && item.Active ? "true" : "false")">
+                    @if (!ShowCards && !Picker)
                     {
-                        <circle class="ts-region-pin-halo" cx="@F(item.Meta.MapX)" cy="@F(item.Meta.MapY)" r="2.2" />
+                        <span class="ts-region-label">
+                            @if (meta.FlagPath is { Length: > 0 } flag)
+                            {
+                                <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
+                            }
+                            @meta.Code
+                        </span>
                     }
-                    <circle class="ts-region-pin-dot" cx="@F(item.Meta.MapX)" cy="@F(item.Meta.MapY)" r="1.05" />
-                </g>
+                </button>
             }
-        </svg>
-    </div>
+        </div>
+    }
     @if (ShowCards && Items.Count > 0)
     {
         <ul class="ts-region-callouts">
@@ -34,7 +41,14 @@
                         {
                             <span class="ts-region-globe" aria-hidden="true">@UiIcons.Svg("Globe", 15)</span>
                         }
-                        <span class="ts-region-name" title="@item.Meta.Name">@item.Meta.Name</span>
+                        @if (item.HasCoords)
+                        {
+                            <button type="button" class="ts-region-name" title="@item.Meta.Name" value="@item.Meta.Code" aria-pressed="false">@item.Meta.Name</button>
+                        }
+                        else
+                        {
+                            <span class="ts-region-name" title="@item.Meta.Name">@item.Meta.Name</span>
+                        }
                     </div>
                     <div class="ts-region-card-meta">
                         <span class="row truncate">
@@ -87,6 +101,9 @@
     public bool Bleed { get; set; }
 
     [Parameter]
+    public bool Picker { get; set; }
+
+    [Parameter]
     public bool Compact { get; set; }
 
     [Parameter]
@@ -102,8 +119,6 @@
 
     private IReadOnlyList<ResolvedItem> Placed { get; set; } = [];
 
-    private IReadOnlyList<string> Arcs { get; set; } = [];
-
     private string MapClass =>
         $"ts-region-map{(Bleed ? " ts-region-map-bleed" : string.Empty)}{(Compact ? " ts-region-map-compact" : string.Empty)}";
 
@@ -111,7 +126,7 @@
     {
         var source = Regions.Count > 0
             ? Regions
-            : RegionCatalog.DefaultRegions.Select(static r => new RegionMapItem(r.Code, true, r.Country, "Healthy", DashboardTones.Ok)).ToList();
+            : RegionCatalog.DefaultRegions.Select(static r => new RegionMapItem(r.Code, true, r.Country)).ToList();
 
         var resolved = new List<ResolvedItem>(source.Count);
         foreach (var item in source)
@@ -121,28 +136,7 @@
         }
 
         Items = resolved;
-        Placed = resolved.Where(static r => r.HasCoords).ToList();
-
-        var active = Placed.Where(static r => r.Active).ToList();
-        var arcs = new List<string>();
-        if (active.Count >= 2)
-        {
-            for (var i = 0; i < active.Count; i++)
-            {
-                var a = active[i].Meta;
-                var b = active[(i + 1) % active.Count].Meta;
-                if (active.Count == 2 && i == 1)
-                {
-                    break;
-                }
-
-                var mx = (a.MapX + b.MapX) / 2d;
-                var my = Math.Min(a.MapY, b.MapY) - Math.Max(4d, Math.Abs(a.MapX - b.MapX) * 0.16d);
-                arcs.Add($"M {F(a.MapX)} {F(a.MapY)} Q {F(mx)} {F(Math.Max(2d, my))} {F(b.MapX)} {F(b.MapY)}");
-            }
-        }
-
-        Arcs = arcs;
+        Placed = resolved.Where(static r => r.HasCoords).DistinctBy(static r => r.Meta.Code).ToList();
     }
 
     private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);

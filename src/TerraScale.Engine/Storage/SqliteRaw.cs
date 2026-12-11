@@ -1,6 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 
@@ -10,10 +10,9 @@ internal enum OpLogStmtSlot
 {
     InsertOpLog = 0,
     UpsertDocVersion = 1,
-    UpsertWatermark = 2,
-    BeginImmediate = 3,
-    Commit = 4,
-    Rollback = 5,
+    BeginImmediate = 2,
+    Commit = 3,
+    Rollback = 4,
 }
 
 internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExclusiveHot = false)
@@ -24,7 +23,7 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     private const int ProgressCheckOps = 32768;
 
     private readonly Lock _lock = new();
-    private PinnedStmt _insertOpLog, _upsertDocVersion, _upsertWatermark, _beginImmediate, _commit, _rollback;
+    private PinnedStmt _insertOpLog, _upsertDocVersion, _beginImmediate, _commit, _rollback;
     private string? _mruSql0, _mruSql1, _mruSql2, _mruSql3;
     private PinnedStmt _mruStmt0, _mruStmt1, _mruStmt2, _mruStmt3;
     private Dictionary<string, PinnedStmt>? _collectionStmts;
@@ -33,44 +32,85 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     private bool _disposed;
     private long _deadlineTimestamp;
     private int _progressRegistered;
+    private CancellationToken _activeToken;
+    private bool _deadlineTripped;
 
     public int CacheSizeKb = cacheSizeKb;
-
     public bool IsPooled { get; } = isPooled;
-
     public bool IsExclusiveHot { get; } = isExclusiveHot;
-
     public nint DbPtr { get; internal set; }
 
     public void EnsureProgressHandler(sqlite3 handle)
     {
+        if (Volatile.Read(ref _progressRegistered) != 0) { return; }
         if (Interlocked.Exchange(ref _progressRegistered, 1) == 0)
         {
             raw.sqlite3_progress_handler(handle, ProgressCheckOps, CheckDeadline, this);
         }
     }
 
-    public void SetDeadline(long timestamp) => Volatile.Write(ref _deadlineTimestamp, timestamp);
+    public void BeginDeadline(sqlite3 db, long budgetTicks, CancellationToken cancellationToken)
+    {
+        _deadlineTripped = false;
+        _activeToken = cancellationToken;
+        EnsureProgressHandler(db);
+        Volatile.Write(ref _deadlineTimestamp, Stopwatch.GetTimestamp() + budgetTicks);
+    }
+
+    public bool EndDeadline()
+    {
+        var tripped = _deadlineTripped;
+        Volatile.Write(ref _deadlineTimestamp, 0);
+        _activeToken = default; _deadlineTripped = false;
+        return tripped;
+    }
+
+    public void SetDeadline(long timestamp)
+    {
+        if (timestamp == 0) { _activeToken = default; }
+        _deadlineTripped = false;
+        Volatile.Write(ref _deadlineTimestamp, timestamp);
+    }
 
     public bool IsDeadlineExpired()
     {
+        if (_deadlineTripped) { return true; }
         var deadline = Volatile.Read(ref _deadlineTimestamp);
-        return deadline != 0 && Stopwatch.GetTimestamp() >= deadline;
+        return deadline > 0 && Stopwatch.GetTimestamp() >= deadline;
     }
 
-    private static int CheckDeadline(object? userData) =>
-        userData is RawHandleState state
-        && Volatile.Read(ref state._deadlineTimestamp) is var deadline
-        && deadline != 0
-        && Stopwatch.GetTimestamp() >= deadline
-            ? 1
-            : 0;
+    private static int CheckDeadline(object? userData)
+    {
+        if (userData is not RawHandleState state) { return 0; }
+        if (state._activeToken.IsCancellationRequested) { return 1; }
+        var deadline = Volatile.Read(ref state._deadlineTimestamp);
+        if (deadline > 0 && Stopwatch.GetTimestamp() >= deadline)
+        {
+            state._deadlineTripped = true;
+            return 1;
+        }
+        return 0;
+    }
 
     internal static void DisposeStmt(sqlite3_stmt? stmt, nint ptr)
     {
         if (stmt is null) { return; }
         if (ptr != 0) { stmt.DangerousRelease(); }
         stmt.Dispose();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref PinnedStmt OpLogSlotRef(OpLogStmtSlot slot)
+    {
+        switch (slot)
+        {
+            case OpLogStmtSlot.InsertOpLog: return ref _insertOpLog;
+            case OpLogStmtSlot.UpsertDocVersion: return ref _upsertDocVersion;
+            case OpLogStmtSlot.BeginImmediate: return ref _beginImmediate;
+            case OpLogStmtSlot.Commit: return ref _commit;
+            case OpLogStmtSlot.Rollback: return ref _rollback;
+            default: return ref Unsafe.NullRef<PinnedStmt>();
+        }
     }
 
     public sqlite3_stmt? RentOpLog(OpLogStmtSlot slot, out nint ptr, out int generation)
@@ -87,23 +127,13 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     {
         generation = _opLogGen;
         if (_disposed) { return default; }
-
-        return slot switch
-        {
-            OpLogStmtSlot.InsertOpLog => TakeOpLogSlot(ref _insertOpLog),
-            OpLogStmtSlot.UpsertDocVersion => TakeOpLogSlot(ref _upsertDocVersion),
-            OpLogStmtSlot.UpsertWatermark => TakeOpLogSlot(ref _upsertWatermark),
-            OpLogStmtSlot.BeginImmediate => TakeOpLogSlot(ref _beginImmediate),
-            OpLogStmtSlot.Commit => TakeOpLogSlot(ref _commit),
-            OpLogStmtSlot.Rollback => TakeOpLogSlot(ref _rollback),
-            _ => default,
-        };
+        ref var field = ref OpLogSlotRef(slot);
+        return Unsafe.IsNullRef(ref field) ? default : TakeOpLogSlot(ref field);
     }
 
     public void ReturnOpLog(OpLogStmtSlot slot, sqlite3_stmt stmt, nint ptr, int generation, bool healthy)
     {
         if (!healthy) { DisposeStmt(stmt, ptr); return; }
-
         var entry = new PinnedStmt(stmt, ptr);
         bool stored;
         if (IsExclusiveHot) { stored = TryStoreOpLog(slot, entry, generation); }
@@ -115,17 +145,66 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     private bool TryStoreOpLog(OpLogStmtSlot slot, PinnedStmt entry, int generation)
     {
         if (_disposed || generation != _opLogGen) { return false; }
+        ref var field = ref OpLogSlotRef(slot);
+        if (Unsafe.IsNullRef(ref field) || field.Stmt is not null) { return false; }
+        field = entry;
+        return true;
+    }
 
-        switch (slot)
-        {
-            case OpLogStmtSlot.InsertOpLog when _insertOpLog.Stmt is null: _insertOpLog = entry; return true;
-            case OpLogStmtSlot.UpsertDocVersion when _upsertDocVersion.Stmt is null: _upsertDocVersion = entry; return true;
-            case OpLogStmtSlot.UpsertWatermark when _upsertWatermark.Stmt is null: _upsertWatermark = entry; return true;
-            case OpLogStmtSlot.BeginImmediate when _beginImmediate.Stmt is null: _beginImmediate = entry; return true;
-            case OpLogStmtSlot.Commit when _commit.Stmt is null: _commit = entry; return true;
-            case OpLogStmtSlot.Rollback when _rollback.Stmt is null: _rollback = entry; return true;
-            default: return false;
-        }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPeekOpLogExclusive(OpLogStmtSlot slot, out sqlite3_stmt? stmt, out nint ptr)
+    {
+        if (_disposed) { stmt = null; ptr = 0; return false; }
+        ref var field = ref OpLogSlotRef(slot);
+        if (Unsafe.IsNullRef(ref field) || field.Stmt is null) { stmt = null; ptr = 0; return false; }
+        stmt = field.Stmt;
+        ptr = field.Ptr;
+        return true;
+    }
+
+    internal void StoreOpLogExclusive(OpLogStmtSlot slot, sqlite3_stmt stmt, nint ptr)
+    {
+        if (_disposed) { return; }
+        ref var field = ref OpLogSlotRef(slot);
+        if (!Unsafe.IsNullRef(ref field)) { field = new PinnedStmt(stmt, ptr); }
+    }
+
+    internal void EvictOpLogExclusive(OpLogStmtSlot slot)
+    {
+        ref var field = ref OpLogSlotRef(slot);
+        if (Unsafe.IsNullRef(ref field)) { return; }
+        var entry = TakeOpLogSlot(ref field);
+        DisposeStmt(entry.Stmt, entry.Ptr);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPeekCollectionExclusive(string sql, out sqlite3_stmt? stmt, out nint ptr)
+    {
+        if (_disposed) { stmt = null; ptr = 0; return false; }
+        if (ReferenceEquals(sql, _mruSql0)) { stmt = _mruStmt0.Stmt; ptr = _mruStmt0.Ptr; return stmt is not null; }
+        if (ReferenceEquals(sql, _mruSql1)) { stmt = _mruStmt1.Stmt; ptr = _mruStmt1.Ptr; return stmt is not null; }
+        if (ReferenceEquals(sql, _mruSql2)) { stmt = _mruStmt2.Stmt; ptr = _mruStmt2.Ptr; return stmt is not null; }
+        if (ReferenceEquals(sql, _mruSql3)) { stmt = _mruStmt3.Stmt; ptr = _mruStmt3.Ptr; return stmt is not null; }
+        if (string.Equals(sql, _mruSql0, StringComparison.Ordinal)) { stmt = _mruStmt0.Stmt; ptr = _mruStmt0.Ptr; return stmt is not null; }
+        if (string.Equals(sql, _mruSql1, StringComparison.Ordinal)) { stmt = _mruStmt1.Stmt; ptr = _mruStmt1.Ptr; return stmt is not null; }
+        if (string.Equals(sql, _mruSql2, StringComparison.Ordinal)) { stmt = _mruStmt2.Stmt; ptr = _mruStmt2.Ptr; return stmt is not null; }
+        if (string.Equals(sql, _mruSql3, StringComparison.Ordinal)) { stmt = _mruStmt3.Stmt; ptr = _mruStmt3.Ptr; return stmt is not null; }
+        if (_collectionStmts is not null && _collectionStmts.TryGetValue(sql, out var d)) { stmt = d.Stmt; ptr = d.Ptr; return stmt is not null; }
+        stmt = null; ptr = 0;
+        return false;
+    }
+
+    internal void StoreCollectionExclusive(string sql, sqlite3_stmt stmt, nint ptr)
+    {
+        if (_disposed) { return; }
+        var evicted = InsertCollectionMru(sql, new PinnedStmt(stmt, ptr));
+        DisposeStmt(evicted.Stmt, evicted.Ptr);
+    }
+
+    internal void EvictCollectionExclusive(string sql)
+    {
+        var evicted = TakeCollectionEntry(sql);
+        DisposeStmt(evicted.Stmt, evicted.Ptr);
     }
 
     public sqlite3_stmt? RentCollection(string sql, out nint ptr, out int generation)
@@ -141,25 +220,26 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     private PinnedStmt RentCollectionCore(string sql, out int generation)
     {
         generation = _collectionGen;
-        if (_disposed) { return default; }
+        return _disposed ? default : TakeCollectionEntry(sql);
+    }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private PinnedStmt TakeCollectionEntry(string sql)
+    {
         if (ReferenceEquals(sql, _mruSql0)) { return TakeSlot(ref _mruSql0, ref _mruStmt0); }
         if (ReferenceEquals(sql, _mruSql1)) { return TakeSlot(ref _mruSql1, ref _mruStmt1); }
         if (ReferenceEquals(sql, _mruSql2)) { return TakeSlot(ref _mruSql2, ref _mruStmt2); }
         if (ReferenceEquals(sql, _mruSql3)) { return TakeSlot(ref _mruSql3, ref _mruStmt3); }
-
         if (string.Equals(sql, _mruSql0, StringComparison.Ordinal)) { return TakeSlot(ref _mruSql0, ref _mruStmt0); }
         if (string.Equals(sql, _mruSql1, StringComparison.Ordinal)) { return TakeSlot(ref _mruSql1, ref _mruStmt1); }
         if (string.Equals(sql, _mruSql2, StringComparison.Ordinal)) { return TakeSlot(ref _mruSql2, ref _mruStmt2); }
         if (string.Equals(sql, _mruSql3, StringComparison.Ordinal)) { return TakeSlot(ref _mruSql3, ref _mruStmt3); }
-
         return _collectionStmts is not null && _collectionStmts.Remove(sql, out var dictStmt) ? dictStmt : default;
     }
 
     public void ReturnCollection(string sql, sqlite3_stmt stmt, nint ptr, int generation, bool healthy)
     {
         if (!healthy) { DisposeStmt(stmt, ptr); return; }
-
         var entry = new PinnedStmt(stmt, ptr);
         PinnedStmt toDispose;
         if (IsExclusiveHot) { toDispose = StoreCollectionCore(sql, entry, generation); }
@@ -169,7 +249,12 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
 
     private PinnedStmt StoreCollectionCore(string sql, PinnedStmt entry, int generation)
     {
-        if (_disposed || generation != _collectionGen || ContainsMruLocked(sql)) { return entry; }
+        if (_disposed || generation != _collectionGen || (!IsExclusiveHot && ContainsMruLocked(sql))) { return entry; }
+        return InsertCollectionMru(sql, entry);
+    }
+
+    private PinnedStmt InsertCollectionMru(string sql, PinnedStmt entry)
+    {
         if (_mruSql0 is null) { _mruSql0 = sql; _mruStmt0 = entry; return default; }
         if (_mruSql1 is null) { _mruSql1 = sql; _mruStmt1 = entry; return default; }
         if (_mruSql2 is null) { _mruSql2 = sql; _mruStmt2 = entry; return default; }
@@ -177,14 +262,10 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
 
         var evictedSql = _mruSql3;
         var evictedEntry = _mruStmt3;
-        _mruSql3 = _mruSql2;
-        _mruStmt3 = _mruStmt2;
-        _mruSql2 = _mruSql1;
-        _mruStmt2 = _mruStmt1;
-        _mruSql1 = _mruSql0;
-        _mruStmt1 = _mruStmt0;
-        _mruSql0 = sql;
-        _mruStmt0 = entry;
+        _mruSql3 = _mruSql2; _mruStmt3 = _mruStmt2;
+        _mruSql2 = _mruSql1; _mruStmt2 = _mruStmt1;
+        _mruSql1 = _mruSql0; _mruStmt1 = _mruStmt0;
+        _mruSql0 = sql; _mruStmt0 = entry;
 
         _collectionStmts ??= new Dictionary<string, PinnedStmt>(8, StringComparer.Ordinal);
         return _collectionStmts.Count >= MaxCollectionStmts || !_collectionStmts.TryAdd(evictedSql, evictedEntry)
@@ -199,87 +280,49 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
         lock (_lock)
         {
             _collectionGen++;
-            m0 = TakeSlot(ref _mruSql0, ref _mruStmt0);
-            m1 = TakeSlot(ref _mruSql1, ref _mruStmt1);
-            m2 = TakeSlot(ref _mruSql2, ref _mruStmt2);
-            m3 = TakeSlot(ref _mruSql3, ref _mruStmt3);
-            cols = _collectionStmts;
-            _collectionStmts = null;
+            m0 = TakeSlot(ref _mruSql0, ref _mruStmt0); m1 = TakeSlot(ref _mruSql1, ref _mruStmt1);
+            m2 = TakeSlot(ref _mruSql2, ref _mruStmt2); m3 = TakeSlot(ref _mruSql3, ref _mruStmt3);
+            cols = _collectionStmts; _collectionStmts = null;
         }
-
         DisposeCollectionBucket(m0, m1, m2, m3, cols);
     }
 
     public void DisposeAllStatements()
     {
-        PinnedStmt s0, s1, s2, s3, s4, s5, m0, m1, m2, m3;
+        PinnedStmt s0, s1, s2, s3, s4, m0, m1, m2, m3;
         Dictionary<string, PinnedStmt>? cols;
         lock (_lock)
         {
-            _disposed = true;
-            _opLogGen++;
-            _collectionGen++;
-            s0 = TakeOpLogSlot(ref _insertOpLog);
-            s1 = TakeOpLogSlot(ref _upsertDocVersion);
-            s2 = TakeOpLogSlot(ref _upsertWatermark);
-            s3 = TakeOpLogSlot(ref _beginImmediate);
-            s4 = TakeOpLogSlot(ref _commit);
-            s5 = TakeOpLogSlot(ref _rollback);
-            m0 = TakeSlot(ref _mruSql0, ref _mruStmt0);
-            m1 = TakeSlot(ref _mruSql1, ref _mruStmt1);
-            m2 = TakeSlot(ref _mruSql2, ref _mruStmt2);
-            m3 = TakeSlot(ref _mruSql3, ref _mruStmt3);
-            cols = _collectionStmts;
-            _collectionStmts = null;
+            _disposed = true; _opLogGen++; _collectionGen++;
+            s0 = TakeOpLogSlot(ref _insertOpLog); s1 = TakeOpLogSlot(ref _upsertDocVersion);
+            s2 = TakeOpLogSlot(ref _beginImmediate); s3 = TakeOpLogSlot(ref _commit); s4 = TakeOpLogSlot(ref _rollback);
+            m0 = TakeSlot(ref _mruSql0, ref _mruStmt0); m1 = TakeSlot(ref _mruSql1, ref _mruStmt1);
+            m2 = TakeSlot(ref _mruSql2, ref _mruStmt2); m3 = TakeSlot(ref _mruSql3, ref _mruStmt3);
+            cols = _collectionStmts; _collectionStmts = null;
         }
-
-        DisposeStmt(s0.Stmt, s0.Ptr);
-        DisposeStmt(s1.Stmt, s1.Ptr);
-        DisposeStmt(s2.Stmt, s2.Ptr);
-        DisposeStmt(s3.Stmt, s3.Ptr);
-        DisposeStmt(s4.Stmt, s4.Ptr);
-        DisposeStmt(s5.Stmt, s5.Ptr);
+        DisposeStmt(s0.Stmt, s0.Ptr); DisposeStmt(s1.Stmt, s1.Ptr); DisposeStmt(s2.Stmt, s2.Ptr);
+        DisposeStmt(s3.Stmt, s3.Ptr); DisposeStmt(s4.Stmt, s4.Ptr);
         DisposeCollectionBucket(m0, m1, m2, m3, cols);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool ContainsMruLocked(string sql) =>
-        ReferenceEquals(sql, _mruSql0)
-        || ReferenceEquals(sql, _mruSql1)
-        || ReferenceEquals(sql, _mruSql2)
-        || ReferenceEquals(sql, _mruSql3)
-        || string.Equals(sql, _mruSql0, StringComparison.Ordinal)
-        || string.Equals(sql, _mruSql1, StringComparison.Ordinal)
-        || string.Equals(sql, _mruSql2, StringComparison.Ordinal)
-        || string.Equals(sql, _mruSql3, StringComparison.Ordinal);
+        ReferenceEquals(sql, _mruSql0) || ReferenceEquals(sql, _mruSql1)
+        || ReferenceEquals(sql, _mruSql2) || ReferenceEquals(sql, _mruSql3)
+        || string.Equals(sql, _mruSql0, StringComparison.Ordinal) || string.Equals(sql, _mruSql1, StringComparison.Ordinal)
+        || string.Equals(sql, _mruSql2, StringComparison.Ordinal) || string.Equals(sql, _mruSql3, StringComparison.Ordinal);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static PinnedStmt TakeOpLogSlot(ref PinnedStmt field)
-    {
-        var entry = field;
-        field = default;
-        return entry;
-    }
+    private static PinnedStmt TakeOpLogSlot(ref PinnedStmt field) { var e = field; field = default; return e; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static PinnedStmt TakeSlot(ref string? mruSql, ref PinnedStmt mruStmt)
-    {
-        var entry = mruStmt;
-        mruSql = null;
-        mruStmt = default;
-        return entry;
-    }
+    private static PinnedStmt TakeSlot(ref string? mruSql, ref PinnedStmt mruStmt) { var e = mruStmt; mruSql = null; mruStmt = default; return e; }
 
     private static void DisposeCollectionBucket(PinnedStmt m0, PinnedStmt m1, PinnedStmt m2, PinnedStmt m3, Dictionary<string, PinnedStmt>? cols)
     {
-        DisposeStmt(m0.Stmt, m0.Ptr);
-        DisposeStmt(m1.Stmt, m1.Ptr);
-        DisposeStmt(m2.Stmt, m2.Ptr);
-        DisposeStmt(m3.Stmt, m3.Ptr);
-        if (cols is not null)
-        {
-            foreach (var entry in cols.Values) { DisposeStmt(entry.Stmt, entry.Ptr); }
-        }
+        DisposeStmt(m0.Stmt, m0.Ptr); DisposeStmt(m1.Stmt, m1.Ptr);
+        DisposeStmt(m2.Stmt, m2.Ptr); DisposeStmt(m3.Stmt, m3.Ptr);
+        if (cols is not null) { foreach (var entry in cols.Values) { DisposeStmt(entry.Stmt, entry.Ptr); } }
     }
 }
 
@@ -293,48 +336,28 @@ internal struct CachedStatementLease
     private bool _skipClearBindings;
 
     public sqlite3_stmt? Stmt;
-
     public nint StmtPtr { get; private set; }
 
     public CachedStatementLease(RawHandleState? state, sqlite3_stmt stmt, nint stmtPtr, OpLogStmtSlot slot, int generation, bool skipClearBindings = false)
     {
-        _state = state;
-        Stmt = stmt;
-        StmtPtr = stmtPtr;
-        _slot = slot;
-        _generation = generation;
-        _isOpLog = true;
-        _skipClearBindings = skipClearBindings;
-        _sql = null;
+        _state = state; Stmt = stmt; StmtPtr = stmtPtr; _slot = slot;
+        _generation = generation; _isOpLog = true; _skipClearBindings = skipClearBindings; _sql = null;
     }
 
     public CachedStatementLease(RawHandleState? state, sqlite3_stmt stmt, nint stmtPtr, string sql, int generation, bool skipClearBindings = false)
     {
-        _state = state;
-        Stmt = stmt;
-        StmtPtr = stmtPtr;
-        _sql = sql;
-        _generation = generation;
-        _isOpLog = false;
-        _skipClearBindings = skipClearBindings;
-        _slot = default;
+        _state = state; Stmt = stmt; StmtPtr = stmtPtr; _sql = sql;
+        _generation = generation; _isOpLog = false; _skipClearBindings = skipClearBindings; _slot = default;
     }
 
     public void Return(bool healthy, bool alreadyReset = false)
     {
-        var stmt = Stmt;
-        var ptr = StmtPtr;
-        Stmt = null;
-        StmtPtr = 0;
+        var stmt = Stmt; var ptr = StmtPtr;
+        Stmt = null; StmtPtr = 0;
         if (stmt is null) { return; }
 
-        var state = _state;
-        _state = null;
-        if (state is null || !healthy)
-        {
-            RawHandleState.DisposeStmt(stmt, ptr);
-            return;
-        }
+        var state = _state; _state = null;
+        if (state is null || !healthy) { RawHandleState.DisposeStmt(stmt, ptr); return; }
 
         if (alreadyReset && _skipClearBindings)
         {
@@ -406,11 +429,7 @@ internal static class SqliteRaw
         stmt.DangerousAddRef(ref added);
         if (!added) { return 0; }
         var ptr = stmt.DangerousGetHandle();
-        if (ptr == 0)
-        {
-            stmt.DangerousRelease();
-            return 0;
-        }
+        if (ptr == 0) { stmt.DangerousRelease(); return 0; }
         return ptr;
     }
 
@@ -418,27 +437,16 @@ internal static class SqliteRaw
         RentOpLogStatement(db, SqliteAdapter.GetPooledHandleState(db), slot, sql, out lease, skipClearBindings: false);
 
     public static SqliteWriteOutcome? RentOpLogStatement(
-        sqlite3 db,
-        RawHandleState? state,
-        OpLogStmtSlot slot,
-        string sql,
-        out CachedStatementLease lease,
-        bool skipClearBindings = false)
+        sqlite3 db, RawHandleState? state, OpLogStmtSlot slot, string sql, out CachedStatementLease lease, bool skipClearBindings = false)
     {
         if (state is not null)
         {
             var cached = state.RentOpLog(slot, out var cachedPtr, out var generation);
-            if (cached is not null)
-            {
-                lease = new CachedStatementLease(state, cached, cachedPtr, slot, generation, skipClearBindings);
-                return null;
-            }
-
+            if (cached is not null) { lease = new CachedStatementLease(state, cached, cachedPtr, slot, generation, skipClearBindings); return null; }
             if (Prepare(db, sql, out var prepared) is { } err) { lease = default; return err; }
             lease = new CachedStatementLease(state, prepared, TryPinForState(state, prepared), slot, generation, skipClearBindings);
             return null;
         }
-
         if (Prepare(db, sql, out var direct) is { } prepErr) { lease = default; return prepErr; }
         lease = new CachedStatementLease(null, direct, 0, slot, 0, skipClearBindings);
         return null;
@@ -448,76 +456,141 @@ internal static class SqliteRaw
         RentStatement(db, SqliteAdapter.GetPooledHandleState(db), sql, out lease, skipClearBindings: false);
 
     public static SqliteWriteOutcome? RentStatement(
-        sqlite3 db,
-        RawHandleState? state,
-        string sql,
-        out CachedStatementLease lease,
-        bool skipClearBindings = false)
+        sqlite3 db, RawHandleState? state, string sql, out CachedStatementLease lease, bool skipClearBindings = false)
     {
         if (state is not null)
         {
             var cached = state.RentCollection(sql, out var cachedPtr, out var generation);
-            if (cached is not null)
-            {
-                lease = new CachedStatementLease(state, cached, cachedPtr, sql, generation, skipClearBindings);
-                return null;
-            }
-
+            if (cached is not null) { lease = new CachedStatementLease(state, cached, cachedPtr, sql, generation, skipClearBindings); return null; }
             if (Prepare(db, sql, out var prepared) is { } err) { lease = default; return err; }
             lease = new CachedStatementLease(state, prepared, TryPinForState(state, prepared), sql, generation, skipClearBindings);
             return null;
         }
-
         if (Prepare(db, sql, out var direct) is { } prepErr) { lease = default; return prepErr; }
         lease = new CachedStatementLease(null, direct, 0, sql, 0, skipClearBindings);
         return null;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static SqliteWriteOutcome? BorrowExclusiveStatement(
+        sqlite3 db, RawHandleState state, string sql, out sqlite3_stmt stmt, out nint ptr, bool skipClearBindings = false)
+    {
+        if (state.TryPeekCollectionExclusive(sql, out var cached, out ptr))
+        {
+            stmt = cached!;
+            if (!skipClearBindings)
+            {
+                var clearRc = ptr != 0 ? NativeSqlite.ClearBindings(ptr) : ClearBindingsFallback(stmt);
+                if (clearRc != raw.SQLITE_OK)
+                {
+                    var err = MapError(db, clearRc);
+                    state.EvictCollectionExclusive(sql);
+                    stmt = null!;
+                    ptr = 0;
+                    return err;
+                }
+            }
+            return null;
+        }
+        return PrepareAndCacheCollectionExclusive(db, state, sql, out stmt, out ptr);
+    }
+
+    private static SqliteWriteOutcome? PrepareAndCacheCollectionExclusive(
+        sqlite3 db, RawHandleState state, string sql, out sqlite3_stmt stmt, out nint ptr)
+    {
+        if (Prepare(db, sql, out stmt) is { } err) { ptr = 0; return err; }
+        ptr = TryPinForState(state, stmt);
+        state.StoreCollectionExclusive(sql, stmt, ptr);
+        return null;
+    }
+
+    internal static void EvictExclusiveStatement(RawHandleState state, string sql) => state.EvictCollectionExclusive(sql);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static nint BorrowOpLogPtr(
+        sqlite3 db, RawHandleState state, OpLogStmtSlot slot, string sql, out sqlite3_stmt? stmt, out SqliteWriteOutcome? error)
+    {
+        if (state.TryPeekOpLogExclusive(slot, out stmt, out var ptr)) { error = null; return ptr; }
+        return PrepareAndCacheOpLogExclusive(db, state, slot, sql, out stmt, out error);
+    }
+
+    private static nint PrepareAndCacheOpLogExclusive(
+        sqlite3 db, RawHandleState state, OpLogStmtSlot slot, string sql, out sqlite3_stmt? stmt, out SqliteWriteOutcome? error)
+    {
+        if (Prepare(db, sql, out var prepared) is { } err) { stmt = null; error = err; return 0; }
+        var ptr = TryPinForState(state, prepared);
+        state.StoreOpLogExclusive(slot, prepared, ptr);
+        stmt = prepared;
+        error = null;
+        return ptr;
+    }
+
+    internal static void EvictOpLogSlot(RawHandleState state, OpLogStmtSlot slot) => state.EvictOpLogExclusive(slot);
+
+    private static int ClearBindingsFallback(sqlite3_stmt stmt)
+    {
+        if (!NativeSqlite.IsAvailable) { return raw.sqlite3_clear_bindings(stmt); }
+        var added = false;
+        try { stmt.DangerousAddRef(ref added); return NativeSqlite.ClearBindings(stmt.DangerousGetHandle()); }
+        finally { if (added) { stmt.DangerousRelease(); } }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static SqliteWriteOutcome? RunControlStmt(sqlite3 db, RawHandleState? state, OpLogStmtSlot slot, string sql)
+    {
+        if (state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable)
+        {
+            var ptr = BorrowOpLogPtr(db, state, slot, sql, out _, out var err);
+            if (err is not null) { return err; }
+            if (ptr != 0)
+            {
+                var rc = NativeSqlite.Step(ptr);
+                if (rc == raw.SQLITE_DONE)
+                {
+                    if (NativeSqlite.Reset(ptr) != raw.SQLITE_OK) { state.EvictOpLogExclusive(slot); }
+                    return null;
+                }
+                var mapped = MapError(db, rc);
+                state.EvictOpLogExclusive(slot);
+                return mapped;
+            }
+        }
+        return RunControlStmtSlow(db, state, slot, sql);
+    }
+
+    private static SqliteWriteOutcome? RunControlStmtSlow(sqlite3 db, RawHandleState? state, OpLogStmtSlot slot, string sql)
+    {
+        if (RentOpLogStatement(db, state, slot, sql, out var lease, skipClearBindings: true) is { } prepErr) { return prepErr; }
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var rc = StepControlStmt(lease.Stmt!, lease.StmtPtr, out healthy, out wasReset);
+            return rc == raw.SQLITE_DONE ? null : MapError(db, rc);
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
     public static bool TryBeginImmediateRaw(sqlite3 db, RawHandleState? state, out StorageFailure failure)
     {
-        if (RentOpLogStatement(db, state, OpLogStmtSlot.BeginImmediate, BeginImmediateSql, out var lease, skipClearBindings: true) is { } err)
+        if (RunControlStmt(db, state, OpLogStmtSlot.BeginImmediate, BeginImmediateSql) is { } err)
         {
             failure = MapToStorageFailure(err);
             return false;
         }
-
-        var healthy = false;
-        var wasReset = false;
-        try
-        {
-            var rc = StepControlStmt(lease.Stmt!, lease.StmtPtr, out healthy, out wasReset);
-            if (rc == raw.SQLITE_DONE) { failure = default; return true; }
-            failure = MapToStorageFailure(MapError(db, rc));
-            return false;
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
+        failure = default;
+        return true;
     }
 
-    public static SqliteWriteOutcome CommitRaw(sqlite3 db, RawHandleState? state)
-    {
-        if (RentOpLogStatement(db, state, OpLogStmtSlot.Commit, CommitSql, out var lease, skipClearBindings: true) is { } prepErr) { return prepErr; }
-
-        var healthy = false;
-        var wasReset = false;
-        try
-        {
-            var rc = StepControlStmt(lease.Stmt!, lease.StmtPtr, out healthy, out wasReset);
-            return rc == raw.SQLITE_DONE ? 0 : MapError(db, rc);
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
-    }
+    public static SqliteWriteOutcome CommitRaw(sqlite3 db, RawHandleState? state) =>
+        RunControlStmt(db, state, OpLogStmtSlot.Commit, CommitSql) ?? (SqliteWriteOutcome)0;
 
     public static void RollbackQuietlyRaw(sqlite3 db, RawHandleState? state)
     {
         try
         {
             if (GetAutocommitRaw(db, state) != 0) { return; }
-            if (RentOpLogStatement(db, state, OpLogStmtSlot.Rollback, RollbackSql, out var lease, skipClearBindings: true) is not null) { return; }
-
-            var healthy = false;
-            var wasReset = false;
-            try { _ = StepControlStmt(lease.Stmt!, lease.StmtPtr, out healthy, out wasReset); }
-            finally { lease.Return(healthy, alreadyReset: wasReset); }
+            _ = RunControlStmt(db, state, OpLogStmtSlot.Rollback, RollbackSql);
         }
         catch (SqliteException) { }
         catch (InvalidOperationException) { }
@@ -531,15 +604,10 @@ internal static class SqliteRaw
         if (NativeSqlite.IsAvailable)
         {
             var added = false;
-            try
-            {
-                stmt.DangerousAddRef(ref added);
-                NativeSqlite.BindValue(stmt.DangerousGetHandle(), index, value);
-            }
+            try { stmt.DangerousAddRef(ref added); NativeSqlite.BindValue(stmt.DangerousGetHandle(), index, value); }
             finally { if (added) { stmt.DangerousRelease(); } }
             return;
         }
-
         switch (value)
         {
             case null:
@@ -550,7 +618,7 @@ internal static class SqliteRaw
             case double d: raw.sqlite3_bind_double(stmt, index, d); break;
             case bool b: raw.sqlite3_bind_int64(stmt, index, b ? 1L : 0L); break;
             case byte[] bytes: raw.sqlite3_bind_blob(stmt, index, bytes); break;
-            default: raw.sqlite3_bind_text(stmt, index, Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty); break;
+            default: raw.sqlite3_bind_text(stmt, index, Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty); break;
         }
     }
 
@@ -562,15 +630,10 @@ internal static class SqliteRaw
         if (NativeSqlite.IsAvailable)
         {
             var added = false;
-            try
-            {
-                stmt.DangerousAddRef(ref added);
-                _ = NativeSqlite.BindUtf8(stmt.DangerousGetHandle(), index, utf8);
-            }
+            try { stmt.DangerousAddRef(ref added); _ = NativeSqlite.BindUtf8(stmt.DangerousGetHandle(), index, utf8); }
             finally { if (added) { stmt.DangerousRelease(); } }
             return;
         }
-
         if (utf8.IsEmpty) { raw.sqlite3_bind_text(stmt, index, string.Empty); return; }
         raw.sqlite3_bind_text(stmt, index, utf8);
     }
@@ -592,11 +655,7 @@ internal static class SqliteRaw
     {
         if (!NativeSqlite.IsAvailable) { return raw.sqlite3_step(stmt); }
         var added = false;
-        try
-        {
-            stmt.DangerousAddRef(ref added);
-            return NativeSqlite.Step(stmt.DangerousGetHandle());
-        }
+        try { stmt.DangerousAddRef(ref added); return NativeSqlite.Step(stmt.DangerousGetHandle()); }
         finally { if (added) { stmt.DangerousRelease(); } }
     }
 
@@ -606,20 +665,15 @@ internal static class SqliteRaw
         if (stmtPtr != 0)
         {
             var rc = NativeSqlite.Step(stmtPtr);
-            var resetOk = rc == raw.SQLITE_DONE && NativeSqlite.Reset(stmtPtr) == raw.SQLITE_OK;
-            healthy = resetOk;
-            wasReset = resetOk;
+            healthy = wasReset = rc == raw.SQLITE_DONE && NativeSqlite.Reset(stmtPtr) == raw.SQLITE_OK;
             return rc;
         }
-
         if (NativeSqlite.IsAvailable)
         {
             var rc = StepAndResetNative(stmt, out var resetOk);
-            healthy = resetOk;
-            wasReset = resetOk;
+            healthy = wasReset = resetOk;
             return rc;
         }
-
         var fallbackRc = raw.sqlite3_step(stmt);
         healthy = fallbackRc == raw.SQLITE_DONE;
         wasReset = false;
@@ -645,11 +699,7 @@ internal static class SqliteRaw
         if (!NativeSqlite.IsAvailable) { return raw.sqlite3_get_autocommit(db); }
         if (state is { DbPtr: > 0 } s) { return NativeSqlite.GetAutocommit(s.DbPtr); }
         var added = false;
-        try
-        {
-            db.DangerousAddRef(ref added);
-            return NativeSqlite.GetAutocommit(db.DangerousGetHandle());
-        }
+        try { db.DangerousAddRef(ref added); return NativeSqlite.GetAutocommit(db.DangerousGetHandle()); }
         finally { if (added) { db.DangerousRelease(); } }
     }
 
@@ -668,7 +718,6 @@ internal static class SqliteRaw
             if (message.Contains("FOREIGN KEY", StringComparison.OrdinalIgnoreCase)) { return new SqliteForeignKeyViolation(message); }
             return new SqliteConstraintViolation(message);
         }
-
         return new SqliteStorageFailure(message);
     }
 
@@ -685,7 +734,6 @@ internal static class SqliteRaw
             }
             return;
         }
-
         BindNamedParameters(stmt, parameters);
     }
 
@@ -699,17 +747,10 @@ internal static class SqliteRaw
             {
                 stmt.DangerousAddRef(ref added);
                 var pStmt = stmt.DangerousGetHandle();
-                for (var i = 0; i < parameters.Count; i++)
-                {
-                    var (name, value) = parameters[i];
-                    var idx = raw.sqlite3_bind_parameter_index(stmt, name);
-                    if (idx > 0) { NativeSqlite.BindValue(pStmt, idx, value); }
-                }
+                if (pStmt != 0) { BindNamedParameters(stmt, pStmt, parameters); return; }
             }
             finally { if (added) { stmt.DangerousRelease(); } }
-            return;
         }
-
         for (var i = 0; i < parameters.Count; i++)
         {
             var (name, value) = parameters[i];
@@ -733,18 +774,13 @@ internal static class SqliteRaw
             finally { if (added) { stmt.DangerousRelease(); } }
             return;
         }
-
         for (var i = 0; i < parameters.Count; i++) { BindValue(stmt, i + 1, parameters[i].Value); }
     }
 
     private static StorageFailure MapToStorageFailure(SqliteWriteOutcome outcome) => outcome switch
     {
-        int => new StorageFailure("Unexpected SQLite error."),
-        SqliteUniqueViolation u => new StorageFailure(u.Detail),
-        SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
-        SqliteConstraintViolation c => new StorageFailure(c.Detail),
         SqliteBusy b => StorageFailure.Busy(b.Detail),
-        SqliteStorageFailure f => new StorageFailure(f.Detail),
+        _ => new StorageFailure(ExtractErrorDetail(outcome)),
     };
 
     public static string ExtractErrorDetail(SqliteWriteOutcome outcome) => outcome switch

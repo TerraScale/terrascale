@@ -28,9 +28,9 @@ public static class RegionCatalog
 
     private static readonly FrozenDictionary<string, RegionMeta> Known = new Dictionary<string, RegionMeta>(StringComparer.OrdinalIgnoreCase)
     {
-        ["gru"] = new("gru", "São Paulo", "Brazil", "assets/flags/br.svg", 38.2, 43.0),
-        ["fra"] = new("fra", "Frankfurt", "Germany", "assets/flags/de.svg", 59.5, 19.2),
-        ["sjc"] = new("sjc", "San Francisco Bay Area", "United States", "assets/flags/us.svg", 16.5, 24.5),
+        ["gru"] = new("gru", "São Paulo", "Brazil", "assets/flags/br.svg", 42.0, 44.0),
+        ["fra"] = new("fra", "Frankfurt", "Germany", "assets/flags/de.svg", 62.5, 15.59),
+        ["sjc"] = new("sjc", "San Francisco Bay Area", "United States", "assets/flags/us.svg", 17.5, 20.6),
         ["sfo"] = new("sfo", "San Francisco", "United States", "assets/flags/us.svg", 16.0, 24.2),
         ["iad"] = new("iad", "Virginia", "United States", "assets/flags/us.svg", 27.8, 24.0),
         ["ewr"] = new("ewr", "New York", "United States", "assets/flags/us.svg", 29.5, 22.8),

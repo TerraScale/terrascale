@@ -23,11 +23,17 @@
                         <input type="hidden" name="regionsSpecified" value="1" />
                         <fieldset class="field-group" id="databases-create-regions">
                             <legend class="field-label">Regions</legend>
+                            <RegionMap Regions="@Model.Regions.Select(peer => new RegionMap.RegionMapItem(peer.Region)).ToArray()" Picker="true" Bleed="true" Compact="true" ShowCards="false" AriaLabel="Database regions" />
                             <div class="region-picker">
                                 @foreach (var peer in Model.Regions)
                                 {
+                                    var meta = RegionCatalog.Resolve(peer.Region);
                                     <label class="region-option" title="@peer.Name">
                                         <input type="checkbox" name="regions" value="@peer.Region" checked />
+                                        @if (meta.FlagPath is { Length: > 0 } flag)
+                                        {
+                                            <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
+                                        }
                                         <span class="mono">@peer.Region</span>
                                     </label>
                                 }

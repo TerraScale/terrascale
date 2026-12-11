@@ -5,7 +5,9 @@
     <AssemblyName>TerraScaleCoreBenchMinimal</AssemblyName>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <TieredCompilation>false</TieredCompilation>
     <TieredPGO>true</TieredPGO>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);CA1849</NoWarn>
   </PropertyGroup>

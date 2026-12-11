@@ -100,6 +100,21 @@ public sealed class KeyedGatePool : IDisposable
         return false;
     }
 
+    internal GateEntry PinEntry(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return Reserve(key);
+    }
+
+    internal void UnpinEntry(string key, GateEntry entry) =>
+        Return(key, entry, releaseSemaphore: false);
+
+    internal bool TryEnterPinned(GateEntry entry) =>
+        !Volatile.Read(ref _disposed) && entry.Semaphore.Wait(0);
+
+    internal static void ExitPinned(GateEntry entry) =>
+        entry.Semaphore.Release();
+
     public void Dispose()
     {
         lock (_lock)
@@ -109,7 +124,7 @@ public sealed class KeyedGatePool : IDisposable
                 return;
             }
 
-            _disposed = true;
+            Volatile.Write(ref _disposed, true);
             while (_spare.TryPop(out var spare))
             {
                 spare.Semaphore.Dispose();

@@ -306,6 +306,7 @@ public sealed partial class DocumentEngine
         var tracked = false;
         try
         {
+            _hot.AttachGates(_gates);
             var evicted = new List<DbLeaseSlot>();
             admitted = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
             if (admission.Fresh)
@@ -371,9 +372,16 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < evicted.Count; i++)
         {
             var slot = evicted[i];
-            slot.DrainOpenConnections();
+            slot.DrainLivePool();
+            if (slot.TakePinnedGate() is { } gate)
+            {
+                _gates.UnpinEntry(slot.DatabaseKey, gate);
+            }
+
             if (_hot.Peek(slot.DatabaseKey) is not { } current || ReferenceEquals(current, slot))
             {
+                SchemaCatalogCache.Evict(slot.Path);
+                SchemaCatalogCache.Evict(slot.DatabaseKey);
                 SqliteAdapter.ClearPool(slot.Path);
             }
         }
@@ -696,48 +704,6 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static ValueTask<FetchVersionAndRowidOutcome> FetchVersionAndRowidAsync(
-        SqliteConnection conn,
-        SqliteTransaction? tx,
-        CompiledCollection compiled,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        _ = tx;
-        cancellationToken.ThrowIfCancellationRequested();
-        var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.RentStatement(db, compiled.SelectVersionAndRowidPositionalSql, out var lease) is { } prepErr)
-        {
-            return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
-        }
-
-        var healthy = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            raw.sqlite3_bind_text(stmt, 1, id);
-            var rc = raw.sqlite3_step(stmt);
-            if (rc == raw.SQLITE_ROW)
-            {
-                var updatedAt = QueryCompiler.ParseTimestampUtf8(raw.sqlite3_column_blob(stmt, 0));
-                var rowid = raw.sqlite3_column_int64(stmt, 1);
-                healthy = true;
-                return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new VersionAndRowid(updatedAt, rowid));
-            }
-            if (rc == raw.SQLITE_DONE)
-            {
-                healthy = true;
-                return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
-            }
-
-            return ValueTask.FromResult<FetchVersionAndRowidOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
-        }
-        finally
-        {
-            lease.Return(healthy);
-        }
-    }
-
     private static async ValueTask<FetchSingleOutcome> FetchSingleAsync(
         SqliteConnection conn,
         SqliteTransaction? tx,
@@ -769,10 +735,16 @@ public sealed partial class DocumentEngine
         var slot = _hot.Remove(databaseKey, finalState);
         if (slot is not null)
         {
-            slot.DrainOpenConnections();
+            slot.DrainLivePool();
+            if (slot.TakePinnedGate() is { } gate)
+            {
+                _gates.UnpinEntry(databaseKey, gate);
+            }
+
             DeleteDatabaseFileSet(slot.Path);
         }
 
+        SchemaCatalogCache.Evict(databaseKey);
         DeleteDatabaseFileSet(FlatDatabasePath(databaseKey));
         if (!string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
         {
@@ -782,6 +754,7 @@ public sealed partial class DocumentEngine
 
     private static void DeleteDatabaseFileSet(string path)
     {
+        SchemaCatalogCache.Evict(path);
         SqliteAdapter.ClearPool(path);
         DeleteFileIfExists(path);
         DeleteFileIfExists($"{path}-wal");

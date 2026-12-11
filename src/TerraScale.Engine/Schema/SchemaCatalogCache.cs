@@ -40,4 +40,6 @@ internal static class SchemaCatalogCache
             : null;
 
     public static void Store(string databasePath, CatalogSnapshot snapshot) => Snapshots.Set(databasePath, snapshot);
+
+    internal static void Evict(string databaseKey) => _ = Snapshots.Remove(databaseKey);
 }

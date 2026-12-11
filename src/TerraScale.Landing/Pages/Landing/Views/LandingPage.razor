@@ -64,42 +64,8 @@
                         <p class="ts-hero__lead">A multi-region document database on SQLite with typed fields, real foreign keys, live queries, files and auth in one binary. Starts at @Model.StartingPrice.</p>
                     </div>
 
-                    <div class="ts-map-slot ts-span-6 ts-start-4" role="img" aria-label="Global deployment regions in São Paulo, San Francisco Bay Area, and Frankfurt">
-                        <div class="ts-map">
-                            <img class="ts-map__land" src="@StaticAssets["assets/world-map.svg"]" alt="" width="119" height="60" />
-                            <ul class="ts-map__pins">
-                                <li class="ts-map__pin" style="left: 35.714%; top: 75.055%; --d: 0s">
-                                    <span class="ts-map__ring" aria-hidden="true"></span>
-                                    <span class="ts-map__core" aria-hidden="true"></span>
-                                    <span class="ts-map__label" title="São Paulo">
-                                        <span class="region-flag">
-                                            <svg class="ts-map__flag" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="12" fill="#009b3a" /><path d="M8 1.6 14.4 6 8 10.4 1.6 6z" fill="#fedf00" /><circle cx="8" cy="6" r="2.5" fill="#002776" /></svg>
-                                            <span>gru</span>
-                                        </span>
-                                    </span>
-                                </li>
-                                <li class="ts-map__pin" style="left: 14.286%; top: 36.084%; --d: -0.8s">
-                                    <span class="ts-map__ring" aria-hidden="true"></span>
-                                    <span class="ts-map__core" aria-hidden="true"></span>
-                                    <span class="ts-map__label" title="San Francisco Bay Area">
-                                        <span class="region-flag">
-                                            <svg class="ts-map__flag" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="12" fill="#fff" /><rect y="0" width="16" height="0.92" fill="#b22234" /><rect y="1.85" width="16" height="0.92" fill="#b22234" /><rect y="3.69" width="16" height="0.92" fill="#b22234" /><rect y="5.54" width="16" height="0.92" fill="#b22234" /><rect y="7.38" width="16" height="0.92" fill="#b22234" /><rect y="9.23" width="16" height="0.92" fill="#b22234" /><rect width="7" height="6.46" fill="#3c3b6e" /></svg>
-                                            <span>sjc</span>
-                                        </span>
-                                    </span>
-                                </li>
-                                <li class="ts-map__pin" style="left: 52.521%; top: 25.981%; --d: -1.6s">
-                                    <span class="ts-map__ring" aria-hidden="true"></span>
-                                    <span class="ts-map__core" aria-hidden="true"></span>
-                                    <span class="ts-map__label" title="Frankfurt">
-                                        <span class="region-flag">
-                                            <svg class="ts-map__flag" viewBox="0 0 16 12" aria-hidden="true"><rect width="16" height="4" fill="#000" /><rect y="4" width="16" height="4" fill="#dd0000" /><rect y="8" width="16" height="4" fill="#ffce00" /></svg>
-                                            <span>fra</span>
-                                        </span>
-                                    </span>
-                                </li>
-                            </ul>
-                        </div>
+                    <div class="ts-map-slot ts-span-6 ts-start-4">
+                        <RegionMap Bleed="true" ShowCards="false" AriaLabel="Global deployment regions" />
                     </div>
 
                     <div class="ts-span-3 ts-start-10 ts-hero__cta">

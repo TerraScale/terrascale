@@ -31,13 +31,33 @@ public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, Document
 
     private async ValueTask<IResult> AggregateAsync(string dbKey, string collection, AggregateRequest request, CancellationToken cancellationToken)
     {
-        var res = await engine.AggregateAsync(dbKey, collection, request, cancellationToken);
-        return res switch
+        var buf = DirectJson.RentAsyncBuffer();
+        var handedOff = false;
+        try
         {
-            AggregateResponse resp => DirectJson.Aggregate(resp),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            StorageFailure s => RequestAuth.MapEngineError(s),
-        };
+            var res = await engine.WriteAggregateJsonAsync(dbKey, collection, request, buf, cancellationToken);
+            return res switch
+            {
+                DirectJsonWritten => HandOffSuccess(buf, ref handedOff),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                buf.Dispose();
+            }
+        }
+    }
+
+    private static IResult HandOffSuccess(PooledUtf8Buffer buf, ref bool handedOff)
+    {
+        var result = DirectJson.RawUtf8(buf);
+        handedOff = true;
+        return result;
     }
 }

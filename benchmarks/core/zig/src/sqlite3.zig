@@ -13,6 +13,7 @@ pub const SQLITE_OPEN_CREATE: c_int = 0x00000004;
 pub const SQLITE_OPEN_NOMUTEX: c_int = 0x00008000;
 
 pub const Destructor = ?*const fn (?*anyopaque) callconv(.c) void;
+pub const SQLITE_STATIC: Destructor = null;
 pub const SQLITE_TRANSIENT: Destructor = @ptrFromInt(@as(usize, @bitCast(@as(isize, -1))));
 
 pub extern "c" fn sinh(x: f64) f64;
@@ -72,7 +73,7 @@ pub const SqliteConn = struct {
         errdefer conn.close();
 
         if (!read_only) {
-            try conn.exec("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;");
+            try conn.exec("PRAGMA auto_vacuum = NONE; PRAGMA journal_mode = WAL;");
         }
         try conn.exec(sqlite_pragmas);
         return conn;
@@ -114,8 +115,9 @@ pub const SqliteConn = struct {
 };
 
 pub fn bindText(stmt: *sqlite3_stmt, idx: c_int, s: []const u8) void {
-    const ptr: ?[*]const u8 = if (s.len == 0) null else s.ptr;
-    _ = sqlite3_bind_text(stmt, idx, ptr, @intCast(s.len), SQLITE_TRANSIENT);
+    const empty: [*]const u8 = "";
+    const ptr: [*]const u8 = if (s.len == 0) empty else s.ptr;
+    _ = sqlite3_bind_text(stmt, idx, ptr, @intCast(s.len), SQLITE_STATIC);
 }
 
 pub fn colSlice(stmt: *sqlite3_stmt, col: c_int) []const u8 {
@@ -123,10 +125,6 @@ pub fn colSlice(stmt: *sqlite3_stmt, col: c_int) []const u8 {
     if (n <= 0) return "";
     const ptr = sqlite3_column_text(stmt, col) orelse return "";
     return ptr[0..@intCast(n)];
-}
-
-pub fn colDupe(allocator: std.mem.Allocator, stmt: *sqlite3_stmt, col: c_int) ![]u8 {
-    return allocator.dupe(u8, colSlice(stmt, col));
 }
 
 pub fn libVersion() []const u8 {
