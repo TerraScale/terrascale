@@ -16,6 +16,7 @@
                 var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
                 var label = ConnectedAccountsPanelModel.Label(provider);
                 <li class="row" data-provider="@provider">
+                    <SocialProviderIcon Provider="@provider" Size="16" />
                     <strong>@label</strong>
                     @if (linked is not null)
                     {

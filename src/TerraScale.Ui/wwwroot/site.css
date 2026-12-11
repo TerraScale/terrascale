@@ -2757,9 +2757,18 @@ body.auth-page {
 }
 
 .btn-social {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   border: 1px solid var(--auth-control-line);
   background: var(--auth-surface);
   color: var(--auth-ink);
+}
+
+.social-icon {
+  flex: none;
+  display: inline-block;
 }
 
 .btn-social:hover {
