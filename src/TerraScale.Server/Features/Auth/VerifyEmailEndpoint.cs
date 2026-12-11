@@ -26,29 +26,32 @@ public sealed class VerifyEmailEndpoint(
     public override async ValueTask<IResult> HandleAsync(VerifyEmailRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
-        var outcome = await authStore.VerifyEmailAsync(request.Token, cancellationToken);
+        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        var session = caller switch
+        {
+            AuthenticatedUser user => (AuthenticatedUser?)user,
+            AuthenticatedApiKey => null,
+            UnauthorizedCaller => null,
+        };
+        var outcome = await authStore.VerifyEmailAsync(request.Token, session, cancellationToken);
         return outcome switch
         {
-            EmailVerificationConsumed { FirstVerification: true } consumed => await RecoverAndBootstrapAsync(consumed.UserId, cancellationToken),
+            EmailVerificationConsumed { FirstVerification: true } consumed => await RecoverAndBootstrapAsync(consumed, cancellationToken),
             EmailVerificationConsumed consumed => await VerifiedAsync(consumed.UserId, cancellationToken),
             MailTokenInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_token", invalid.Reason),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> RecoverAndBootstrapAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<IResult> RecoverAndBootstrapAsync(EmailVerificationConsumed consumed, CancellationToken cancellationToken)
     {
-        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
-        var keepToken = caller is AuthenticatedUser session && string.Equals(session.UserId, userId, StringComparison.Ordinal)
-            ? RequestAuth.ExtractToken(HttpContext)
-            : null;
-        var recovered = await recovery.RecoverAsync(HttpContext, userId, keepToken, cancellationToken);
+        var recovered = await recovery.RecoverAsync(HttpContext, consumed.UserId, consumed.KeepSessionId, cancellationToken);
         if (recovered is SystemStorageError failure)
         {
             return AccountAccess.StorageFailure(failure);
         }
 
-        return await VerifiedAsync(userId, cancellationToken);
+        return await VerifiedAsync(consumed.UserId, cancellationToken);
     }
 
     private async ValueTask<IResult> VerifiedAsync(string userId, CancellationToken cancellationToken)

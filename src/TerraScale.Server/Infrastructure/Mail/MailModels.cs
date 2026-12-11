@@ -27,7 +27,8 @@ public sealed record OutgoingMail(
     string Text,
     string Html,
     MailPriority Priority = MailPriority.Normal,
-    string? IdempotencyKey = null);
+    string? IdempotencyKey = null,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record CapturedMail(string To, string Subject, string Text, string Html, DateTimeOffset SentAt);
 

@@ -11,6 +11,8 @@ public static class DashboardCookies
 
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
 
+    private const string MagicLinkPrefix = "ts_magic_next_";
+
     private static readonly TimeSpan PreferenceLifetime = TimeSpan.FromDays(180);
 
     public static string? Read(HttpContext context, string name)
@@ -30,6 +32,21 @@ public static class DashboardCookies
 
     public static void SetProject(HttpContext context, string projectId) =>
         context.Response.Cookies.Append(Project, projectId, Options(context, PreferenceLifetime, httpOnly: true));
+
+    public static void SetMagicLinkNext(HttpContext context, Guid flow, string next)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var options = Options(context, TimeSpan.FromMinutes(10), httpOnly: true, DashboardUrls.LoginMagic);
+        foreach (var stale in context.Request.Cookies.Keys.Where(static name => name.StartsWith(MagicLinkPrefix, StringComparison.Ordinal)).SkipLast(1))
+        {
+            context.Response.Cookies.Delete(stale, options);
+        }
+
+        context.Response.Cookies.Append($"{MagicLinkPrefix}{flow:N}", next, options);
+    }
+
+    public static string MagicLinkNext(HttpContext context, Guid flow) =>
+        DashboardUrls.SafeNext(Read(context, $"{MagicLinkPrefix}{flow:N}"));
 
     public static void SetMfaChallenge(HttpContext context, string challengeToken) =>
         context.Response.Cookies.Append(MfaChallenge, challengeToken, Options(context, MfaChallengeLifetime, httpOnly: true, DashboardUrls.LoginMfa));

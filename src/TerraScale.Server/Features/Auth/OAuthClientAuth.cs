@@ -25,7 +25,7 @@ public readonly union OAuthFormOutcome(OAuthForm, Validation);
 public static class OAuthClientAuth
 {
     private const string BasicScheme = "Basic ";
-    private const int MaxFormValueLength = 8192;
+    internal const int MaxFormValueLength = 8192;
 
     public static async ValueTask<OAuthClientAuthOutcome> AuthenticateAsync(
         HttpContext context,

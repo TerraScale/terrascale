@@ -13,7 +13,7 @@ public readonly union MailTokenIssueOutcome(IssuedMailToken, SystemStorageError)
 
 public readonly record struct MailTokenInvalid(string Reason);
 
-public readonly record struct EmailVerificationConsumed(string UserId, bool FirstVerification);
+public readonly record struct EmailVerificationConsumed(string UserId, bool FirstVerification, string? KeepSessionId);
 
 public readonly union EmailVerifyOutcome(EmailVerificationConsumed, MailTokenInvalid, SystemStorageError);
 
@@ -72,7 +72,7 @@ public sealed partial class AuthStore
     public ValueTask<MailTokenIssueOutcome> IssuePasswordResetTokenAsync(UserInfo user, CancellationToken cancellationToken) =>
         IssueMailTokenAsync(PasswordResetTokensCol, user, PasswordResetLifetime, revokePrevious: false, cancellationToken);
 
-    public async ValueTask<EmailVerifyOutcome> VerifyEmailAsync(string? token, CancellationToken cancellationToken)
+    public async ValueTask<EmailVerifyOutcome> VerifyEmailAsync(string? token, AuthenticatedUser? caller, CancellationToken cancellationToken)
     {
         if (!IsWellFormedMailToken(token))
         {
@@ -90,12 +90,7 @@ public sealed partial class AuthStore
             var found = await FindRedeemableAsync(EmailVerificationTokensCol, tokenHash, cancellationToken);
             return found switch
             {
-                StoredDocument doc => FromVerifyCommit(GetString(doc, "user_id"), await CommitMailTokenAsync(
-                    EmailVerificationTokensCol,
-                    doc,
-                    Payload(writer => writer.WriteBoolean("email_verified", true)),
-                    newPasswordHash: null,
-                    cancellationToken)),
+                StoredDocument doc => await CommitVerificationAsync(doc, caller, cancellationToken),
                 MailTokenInvalid invalid => invalid,
                 SystemStorageError s => s,
             };
@@ -159,12 +154,24 @@ public sealed partial class AuthStore
     private static bool IsWellFormedMailToken([NotNullWhen(true)] string? token) =>
         token is { Length: MailTokenLength } && token.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    private static EmailVerifyOutcome FromVerifyCommit(string userId, MailTokenCommitOutcome committed) => committed switch
+    private async ValueTask<EmailVerifyOutcome> CommitVerificationAsync(StoredDocument doc, AuthenticatedUser? caller, CancellationToken cancellationToken)
     {
-        MailTokenCommitted done => new EmailVerificationConsumed(userId, done.WasUnverified),
-        MailTokenInvalid invalid => invalid,
-        SystemStorageError s => s,
-    };
+        var userId = GetString(doc, "user_id");
+        var keepSessionId = caller is { } session && string.Equals(session.UserId, userId, StringComparison.Ordinal) ? session.SessionId : null;
+        var committed = await CommitMailTokenAsync(
+            EmailVerificationTokensCol,
+            doc,
+            Payload(writer => writer.WriteBoolean("email_verified", true)),
+            newPasswordHash: null,
+            keepSessionId,
+            cancellationToken);
+        return committed switch
+        {
+            MailTokenCommitted done => new EmailVerificationConsumed(userId, done.WasUnverified, keepSessionId),
+            MailTokenInvalid invalid => invalid,
+            SystemStorageError failure => failure,
+        };
+    }
 
     private async ValueTask<MailTokenIssueOutcome> IssueMailTokenAsync(
         string collection,
@@ -244,6 +251,7 @@ public sealed partial class AuthStore
                 writer.WriteNull(SystemStore.LoginLockedUntilField);
             }),
             hash,
+            keepSessionId: null,
             cancellationToken);
         return committed switch
         {
@@ -280,6 +288,7 @@ public sealed partial class AuthStore
         StoredDocument tokenDoc,
         JsonElement userPatch,
         string? newPasswordHash,
+        string? keepSessionId,
         CancellationToken cancellationToken)
     {
         var userId = GetString(tokenDoc, "user_id");
@@ -333,6 +342,10 @@ public sealed partial class AuthStore
         if (reset)
         {
             operations.Add(ledger.CutUserCredentials(userId, null, ledger.CredentialFingerprint(oldHash)));
+        }
+        else if (wasUnverified)
+        {
+            operations.Add(ledger.CutUserCredentials(userId, keepSessionId, null));
         }
 
         var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);

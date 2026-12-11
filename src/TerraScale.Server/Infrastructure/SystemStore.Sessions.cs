@@ -10,11 +10,14 @@ namespace TerraScale.Server.Infrastructure;
 public sealed partial class SystemStore
 {
     private const int SessionPageSize = 500;
+    private const int SessionListPageSize = 200;
     private const int MaxSessionPages = 200;
     private const string IssuedHlcField = "issued_hlc";
     private const string CredentialFingerprintField = "cred_fp";
 
     private readonly union DocumentPageOutcome(IReadOnlyList<StoredDocument>, SystemStorageError);
+
+    private readonly union SessionPageOutcome(QueryResponse, SystemStorageError);
 
     private readonly union SessionResolution(CachedSession, UnknownSession, UnauthorizedCaller);
 
@@ -96,7 +99,7 @@ public sealed partial class SystemStore
     private CallerIdentity AdmitSession(CachedSession session) =>
         session.ExpiresAt <= timeProvider.GetUtcNow()
             ? new UnauthorizedCaller("Session expired.")
-            : new AuthenticatedUser(session.UserId, session.Email, session.Name);
+            : new AuthenticatedUser(session.UserId, session.Email, session.Name) { SessionId = session.SessionId };
 
     private static DateTimeOffset? SessionExpiry(StoredDocument sessionDoc) =>
         GetOptionalString(sessionDoc, "expires_at") is { } text
@@ -106,32 +109,62 @@ public sealed partial class SystemStore
 
     public async ValueTask<SessionListOutcome> ListSessionsAsync(string userId, string? currentToken, CancellationToken cancellationToken)
     {
-        var listed = await ListUserSessionsAsync(userId, cancellationToken);
-        if (listed is SystemStorageError listFailure)
+        var currentHashes = string.IsNullOrEmpty(currentToken) ? Array.Empty<string>() : SessionHashes(currentToken);
+        var now = timeProvider.GetUtcNow();
+        var sessions = new List<SessionInfo>();
+        string? cursor = null;
+        for (var page = 0; page < MaxSessionPages; page++)
         {
-            return listFailure;
+            var listed = await ListUserSessionsAsync(userId, SessionListPageSize, cursor, cancellationToken);
+            var failure = listed switch
+            {
+                QueryResponse response => await AppendPageAsync(response, cancellationToken),
+                SystemStorageError error => error,
+            };
+            if (failure is { } errorResult)
+            {
+                return errorResult;
+            }
+
+            if (cursor is null)
+            {
+                return (IReadOnlyList<SessionInfo>)sessions.OrderByDescending(static session => session.CreatedAt).ToArray();
+            }
         }
 
-        var all = listed is IReadOnlyList<StoredDocument> found ? found : [];
-        var denied = await authLedger.DeniedSessionsAsync(userId, [.. all.Select(ToLedgerSession)], cancellationToken);
-        var currentHash = currentToken is { Length: > 0 } token ? crypto.HashToken(token) : null;
-        var now = timeProvider.GetUtcNow();
-        return denied switch
+        return new SystemStorageError("Session listing exceeded the page limit.");
+
+        async ValueTask<SystemStorageError?> AppendPageAsync(QueryResponse response, CancellationToken ct)
         {
-            IReadOnlySet<string> revoked => (IReadOnlyList<SessionInfo>)all
-                .Where(doc => !revoked.Contains(doc.Id))
+            cursor = response.Items.Count == SessionListPageSize ? response.NextCursor : null;
+            var live = response.Items
                 .Select(doc => (Doc: doc, Expires: SessionExpiry(doc)))
-                .Where(entry => entry.Expires is { } expires && expires > now)
-                .Select(entry => new SessionInfo(
-                    entry.Doc.Id,
-                    entry.Doc.CreatedAt,
-                    entry.Expires ?? now,
-                    currentHash is not null && string.Equals(GetOptionalString(entry.Doc, "token_hash"), currentHash, StringComparison.Ordinal)))
-                .OrderByDescending(static session => session.CreatedAt)
-                .ToArray(),
-            SystemStorageError s => s,
-        };
+                .Where(entry => entry.Expires > now)
+                .ToArray();
+            var denied = await authLedger.DeniedSessionsAsync(userId, [.. live.Select(entry => ToLedgerSession(entry.Doc))], ct);
+            return denied switch
+            {
+                IReadOnlySet<string> revoked => AppendActive(revoked),
+                SystemStorageError error => error,
+            };
+
+            SystemStorageError? AppendActive(IReadOnlySet<string> revoked)
+            {
+                foreach (var (doc, expires) in live)
+                {
+                    if (!revoked.Contains(doc.Id) && expires is { } expiry)
+                    {
+                        var current = GetOptionalString(doc, "token_hash") is { } hash && currentHashes.Contains(hash, StringComparer.Ordinal);
+                        sessions.Add(new SessionInfo(doc.Id, doc.CreatedAt, expiry, current));
+                    }
+                }
+
+                return null;
+            }
+        }
     }
+
+    private string[] SessionHashes(string token) => [crypto.HashToken(token), crypto.LegacyHashToken(token)];
 
     public async ValueTask<SessionRevokeOutcome> RevokeUserSessionAsync(string userId, string sessionId, CancellationToken cancellationToken)
     {
@@ -150,19 +183,24 @@ public sealed partial class SystemStore
 
     public async ValueTask<SessionsRevokeAllOutcome> RevokeAllSessionsAsync(string userId, string? keepToken, CancellationToken cancellationToken)
     {
-        var keepHash = keepToken is { Length: > 0 } token ? crypto.HashToken(token) : null;
-        var keep = await KeptSessionIdAsync(keepHash, cancellationToken);
+        var keep = await KeptSessionIdAsync(userId, keepToken, cancellationToken);
         if (keep is SystemStorageError keepFailure)
         {
             return keepFailure;
         }
 
-        var cut = await authLedger.WriteAsync([authLedger.CutUserCredentials(userId, keep is string keptId ? keptId : null, null)], cancellationToken);
+        var keepSessionId = keep is string keptId ? keptId : null;
+        var cut = await authLedger.WriteAsync([authLedger.CutUserCredentials(userId, keepSessionId, null)], cancellationToken);
         if (cut is { } cutFailure)
         {
             return cutFailure;
         }
 
+        return await DeleteRevokedSessionsAsync(userId, keepSessionId, cancellationToken);
+    }
+
+    internal async ValueTask<SessionsRevokeAllOutcome> DeleteRevokedSessionsAsync(string userId, string? keepSessionId, CancellationToken cancellationToken)
+    {
         var revoked = 0;
         for (var page = 0; page < MaxSessionPages; page++)
         {
@@ -173,7 +211,7 @@ public sealed partial class SystemStore
             }
 
             var targets = listed is IReadOnlyList<StoredDocument> docs
-                ? docs.Where(doc => keepHash is null || !string.Equals(GetOptionalString(doc, "token_hash"), keepHash, StringComparison.Ordinal)).ToArray()
+                ? docs.Where(doc => !string.Equals(doc.Id, keepSessionId, StringComparison.Ordinal)).ToArray()
                 : [];
             if (targets.Length == 0)
             {
@@ -209,21 +247,22 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<KeptSessionOutcome> KeptSessionIdAsync(string? keepHash, CancellationToken cancellationToken)
+    private async ValueTask<KeptSessionOutcome> KeptSessionIdAsync(string userId, string? keepToken, CancellationToken cancellationToken)
     {
-        if (keepHash is null)
+        if (string.IsNullOrEmpty(keepToken))
         {
             return new NoKeptSession();
         }
 
+        var hashes = SessionHashes(keepToken);
         var found = await engine.QueryAsync(
             SystemDb,
             SessionsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(keepHash)), Limit: 1, IncludeTotal: false),
+            new QueryRequest(Where: new FilterNode(FilterOperator.In, "token_hash", JsonSerializer.SerializeToElement(hashes, ServerJson.Options)), Limit: 1, IncludeTotal: false),
             cancellationToken);
         return found switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => resp.Items[0].Id,
+            QueryResponse resp when resp.Items.Count == 1 && string.Equals(GetOptionalString(resp.Items[0], "user_id"), userId, StringComparison.Ordinal) => resp.Items[0].Id,
             QueryResponse => new NoKeptSession(),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
@@ -288,16 +327,28 @@ public sealed partial class SystemStore
         }
     }
 
-    private async ValueTask<DocumentPageOutcome> ListUserSessionsAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<DocumentPageOutcome> ListUserSessionsAsync(string userId, CancellationToken cancellationToken) =>
+        await ListUserSessionsAsync(userId, SessionPageSize, null, cancellationToken) switch
+        {
+            QueryResponse response => response.Items,
+            SystemStorageError failure => failure,
+        };
+
+    private async ValueTask<SessionPageOutcome> ListUserSessionsAsync(string userId, int limit, string? cursor, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
             SystemDb,
             SessionsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "user_id", ToElement(userId)), Limit: SessionPageSize, IncludeTotal: false),
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.Eq, "user_id", ToElement(userId)),
+                Sort: [new SortSpec("id")],
+                Limit: limit,
+                Cursor: cursor,
+                IncludeTotal: false),
             cancellationToken);
         return found switch
         {
-            QueryResponse resp => (IReadOnlyList<StoredDocument>)resp.Items,
+            QueryResponse resp => resp,
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),

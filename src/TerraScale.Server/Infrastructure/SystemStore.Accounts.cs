@@ -174,10 +174,10 @@ public sealed partial class SystemStore
 
     private async ValueTask<PasswordChangeOutcome> RevokeOtherSessionsAfterPasswordChangeAsync(
         string userId,
-        string? currentToken,
+        string? keepSessionId,
         CancellationToken cancellationToken)
     {
-        var revoked = await RevokeAllSessionsAsync(userId, currentToken, cancellationToken);
+        var revoked = await DeleteRevokedSessionsAsync(userId, keepSessionId, cancellationToken);
         return revoked switch
         {
             int count => new PasswordChangedResponse(true, count),

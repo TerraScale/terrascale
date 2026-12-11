@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
@@ -50,7 +51,12 @@ public sealed partial class RequestMagicLinkEndpoint(
         switch (lookup)
         {
             case UserInfo user:
-                Report(await emails.SendMagicLinkAsync(user, cancellationToken));
+                Guid? flow = HttpContext.RequestServices.GetService<DashboardOptions>() is { } dashboard
+                    && dashboard.IsConsoleInternal(HttpContext)
+                    && Guid.TryParseExact(HttpContext.Request.Headers[DashboardSdkFactory.MagicLinkFlowHeader].ToString(), "N", out var id)
+                        ? id
+                        : null;
+                Report(await emails.SendMagicLinkAsync(user, flow, cancellationToken));
                 break;
             case UserNotFound:
                 break;

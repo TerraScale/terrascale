@@ -38,8 +38,8 @@ public sealed class ResetPasswordEndpoint(AuthStore authStore, AccountTakeoverRe
     {
         authFailures.ForgetGuesses(reset.Email);
         var recovered = reset.FirstVerification
-            ? await recovery.RecoverAsync(HttpContext, reset.UserId, keepToken: null, cancellationToken)
-            : await recovery.RevokeSessionsAsync(reset.UserId, keepToken: null, cancellationToken);
+            ? await recovery.RecoverAsync(HttpContext, reset.UserId, keepSessionId: null, cancellationToken)
+            : await recovery.AfterCutoffAsync(reset.UserId, keepSessionId: null, cancellationToken);
         if (recovered is SystemStorageError failure)
         {
             return AccountAccess.StorageFailure(failure);

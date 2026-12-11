@@ -6,6 +6,8 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
     public const string UploadHttpClientName = "TerraScale.Dashboard.Upload";
     public const string BookmarkQuery = "bookmark";
 
+    public const string MagicLinkFlowHeader = "X-TerraScale-Magic-Link-Flow";
+
     private const string ForwardedForHeader = "X-Forwarded-For";
     private const string AnonymousKey = "";
     private const int MaxBookmarkLength = 512;
@@ -15,6 +17,12 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
     public DashboardOptions Options => options;
 
     public TerraScaleClient Anonymous(HttpContext context) => Resolve(context, AnonymousKey);
+
+    public TerraScaleClient ForMagicLink(HttpContext context, Guid flow)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return Create(context, null, HttpClientName, flow);
+    }
 
     public TerraScaleClient ForToken(HttpContext context, string token)
     {
@@ -64,10 +72,15 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
         return clients;
     }
 
-    private TerraScaleClient Create(HttpContext context, string? token, string httpClientName)
+    private TerraScaleClient Create(HttpContext context, string? token, string httpClientName, Guid? magicLinkFlow = null)
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         headers[DashboardOptions.ConsoleHeader] = options.ConsoleSecret;
+        if (magicLinkFlow is { } flow)
+        {
+            headers[MagicLinkFlowHeader] = flow.ToString("N");
+        }
+
         if (context.Connection.RemoteIpAddress is { } address)
         {
             headers[ForwardedForHeader] = address.ToString();
