@@ -105,6 +105,7 @@ public sealed partial class FileCatalogStore
                     NotePeerSynced(advance.PeerNode);
                 }
 
+                NotifyRemoteApplied();
                 return true;
             },
             ex => new FileCatalogStorageError($"Failed to apply remote file ops: {ex.Message}"),

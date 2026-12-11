@@ -29,6 +29,8 @@ public sealed partial class ReplicatedBlobSync(
 {
     public const string ProjectsCollection = "projects";
 
+    public FileCatalogStore FileCatalog => fileCatalog;
+
     private readonly CancellationTokenSource _shutdown = new();
     private int _disposed;
 

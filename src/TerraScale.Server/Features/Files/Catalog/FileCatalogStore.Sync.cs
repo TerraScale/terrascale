@@ -130,6 +130,7 @@ public sealed partial class FileCatalogStore
                     _tombstoneHorizon = adoptedHorizon;
                 }
 
+                NotifyRemoteApplied();
                 return true;
             },
             ex => new FileCatalogStorageError($"Failed to complete the file catalog snapshot from '{advance.PeerNode}': {ex.Message}"),
@@ -158,6 +159,7 @@ public sealed partial class FileCatalogStore
                 await WritePeerCursorLockedAsync(conn, tx, advance, _timeProvider.GetUtcNow().ToUnixTimeMilliseconds(), ct);
                 await tx.CommitAsync(ct);
                 NotePeerSynced(advance.PeerNode);
+                NotifyRemoteApplied();
                 return true;
             },
             ex => new FileCatalogStorageError($"Failed to save file catalog cursor for peer '{advance.PeerNode}': {ex.Message}"),

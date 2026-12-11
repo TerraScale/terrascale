@@ -361,16 +361,26 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     }
   });
 
-  await step("file uploaded on gru-1 reads back byte-identical on fra-1", async () => {
+  await step("file uploaded on gru-1 reads back byte-identical on fra-1 with causal bookmark", async () => {
     const bucket = `${dbBase.slice(0, dbBase.indexOf("/databases/"))}/buckets/replicated`;
     const payload = randomBytes(64 * 1024);
-    expectJson(await h1.post(bucket.slice(0, bucket.lastIndexOf("/")), { name: "replicated" }, { token }), 201, "POST bucket on gru-1");
-    expectJson(await h1.send("PUT", `${bucket}/objects/docs/a.bin`, { token, body: payload }), 200, "PUT object on gru-1");
-    await eventually("fra-1 serves the gru-1 object", 5_000, async () => {
-      const got = await h2.binary(`${bucket}/objects/docs/a.bin`, token);
-      equal(got.status, 200, "GET object on fra-1");
-      ok(got.bytes.equals(payload), "fra-1 bytes match the gru-1 upload");
+    const createdBucket = await h1.post(bucket.slice(0, bucket.lastIndexOf("/")), { name: "replicated" }, { token });
+    expectJson(createdBucket, 201, "POST bucket on gru-1");
+    const bucketBookmark = str(createdBucket.headers.get(bookmarkHeader), "POST bucket bookmark");
+    const putFromFra = await h2.send("PUT", `${bucket}/objects/docs/from-fra.bin`, {
+      token,
+      body: payload,
+      headers: { [bookmarkHeader]: bucketBookmark },
     });
+    expectJson(putFromFra, 200, "immediate PUT object on fra-1 with bucket bookmark");
+    equal(putFromFra.headers.get("x-terrascale-bookmark-status"), "reached", "bucket bookmark reached on fra-1");
+    const putFromGru = await h1.send("PUT", `${bucket}/objects/docs/a.bin`, { token, body: payload });
+    expectJson(putFromGru, 200, "PUT object on gru-1");
+    const objectBookmark = str(putFromGru.headers.get(bookmarkHeader), "PUT object bookmark");
+    const got = await h2.binary(`${bucket}/objects/docs/a.bin`, token, { [bookmarkHeader]: objectBookmark });
+    equal(got.status, 200, "immediate GET object on fra-1 with object bookmark");
+    equal(got.headers.get("x-terrascale-bookmark-status"), "reached", "object bookmark reached on fra-1");
+    ok(got.bytes.equals(payload), "fra-1 bytes match the gru-1 upload");
   });
 
   await step("bucket deleted and recreated on fra-1 converges on gru-1 without old objects", async () => {

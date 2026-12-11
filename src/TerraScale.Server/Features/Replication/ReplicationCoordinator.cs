@@ -109,6 +109,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             engine.AddDatabaseDeletedListener(OnDatabaseDeleted),
             engine.AddDatabaseRestoredListener(OnDatabaseRestored),
         ];
+        _blobSync.FileCatalog.SetBookmarkListeners(OnLocalFileCommit, OnRemoteFileApplied);
     }
 
     public OpLogHolds OpLogHolds { get; }
@@ -191,6 +192,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
     public void Dispose()
     {
+        _blobSync.FileCatalog.SetBookmarkListeners(null, null);
         for (var i = 0; i < _subscriptions.Length; i++)
         {
             _subscriptions[i].Dispose();
@@ -284,8 +286,9 @@ public sealed partial class ReplicationCoordinator : IDisposable
             return new BookmarkReached(databaseKey);
         }
 
+        var isFiles = string.Equals(databaseKey, FileCatalogStore.BookmarkDatabaseKey, StringComparison.Ordinal);
         var started = _timeProvider.GetTimestamp();
-        var waitedForPush = false;
+        var waitedForPush = isFiles;
         TargetedPullLease? targeted = null;
         try
         {
@@ -297,7 +300,9 @@ public sealed partial class ReplicationCoordinator : IDisposable
                     var effective = EffectiveBookmark(bookmark, targeted?.Task);
                     CheckWatermarkOutcome check = effective.Hlc <= 0
                         ? true
-                        : await _engine.HasReachedBookmarkAsync(databaseKey, effective, cancellationToken);
+                        : isFiles
+                            ? await _blobSync.FileCatalog.HasReachedBookmarkAsync(effective, cancellationToken)
+                            : await _engine.HasReachedBookmarkAsync(databaseKey, effective, cancellationToken);
                     BookmarkWaitOutcome? outcome = check switch
                     {
                         bool reached when reached => new BookmarkReached(databaseKey),
@@ -365,6 +370,20 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _outbound.Writer.TryComplete();
         var finished = await Task.WhenAny(_pushLoopDrained.Task, Task.Delay(timeout, _timeProvider, cancellationToken));
         return ReferenceEquals(finished, _pushLoopDrained.Task);
+    }
+
+    private void OnLocalFileCommit(CausalBookmark bookmark)
+    {
+        _currentSlot.Value?.Record(FileCatalogStore.BookmarkDatabaseKey, bookmark);
+        Pulse(FileCatalogStore.BookmarkDatabaseKey);
+    }
+
+    private void OnRemoteFileApplied() => Pulse(FileCatalogStore.BookmarkDatabaseKey);
+
+    private async ValueTask<bool> SyncPeerFilesLockedAsync(PeerDescriptor peer, bool forceRefreshCursor, CancellationToken cancellationToken)
+    {
+        await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{FileCatalogStore.BookmarkDatabaseKey}", cancellationToken);
+        return await _blobSync.SyncPeerFilesAsync(peer, cancellationToken, forceRefreshCursor);
     }
 
     private void OnLocalCommit(CommittedOpBatch batch)
@@ -640,7 +659,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             NoteVerified(peer.Node);
         }
 
-        if (!await _blobSync.SyncPeerFilesAsync(peer, cancellationToken))
+        if (!await SyncPeerFilesLockedAsync(peer, forceRefreshCursor: false, cancellationToken))
         {
             Volatile.Write(ref _blobHealRequested, 1);
         }

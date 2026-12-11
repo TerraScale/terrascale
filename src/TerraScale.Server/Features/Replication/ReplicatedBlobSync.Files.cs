@@ -24,7 +24,7 @@ public sealed partial class ReplicatedBlobSync
 
     public string? FileOpLogHold => fileCatalog.OpLogHoldStatus;
 
-    public async ValueTask<bool> SyncPeerFilesAsync(PeerDescriptor peer, CancellationToken cancellationToken)
+    public async ValueTask<bool> SyncPeerFilesAsync(PeerDescriptor peer, CancellationToken cancellationToken, bool forceRefreshCursor = false)
     {
         ArgumentNullException.ThrowIfNull(peer);
         if (Volatile.Read(ref _disposed) != 0)
@@ -33,7 +33,7 @@ public sealed partial class ReplicatedBlobSync
         }
 
         discovery.NoteFileContact(peer.Node);
-        if (_fileRetries.TryGetValue(peer.Node, out var retry) && timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < retry.RetryAtMs)
+        if (!forceRefreshCursor && _fileRetries.TryGetValue(peer.Node, out var retry) && timeProvider.GetUtcNow().ToUnixTimeMilliseconds() < retry.RetryAtMs)
         {
             return true;
         }
@@ -112,7 +112,7 @@ public sealed partial class ReplicatedBlobSync
             {
                 ClearFileSyncFailure(peer.Node);
                 fileCatalog.NotePeerSynced(peer.Node);
-                if (timeProvider.GetUtcNow().ToUnixTimeMilliseconds() - cursor.CaughtUpAtMs < (long)CaughtUpRefresh.TotalMilliseconds)
+                if (!forceRefreshCursor && timeProvider.GetUtcNow().ToUnixTimeMilliseconds() - cursor.CaughtUpAtMs < (long)CaughtUpRefresh.TotalMilliseconds)
                 {
                     return !fetchDue;
                 }

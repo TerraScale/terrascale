@@ -1,6 +1,7 @@
 using System.Buffers;
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -348,6 +349,11 @@ public sealed class ReplicationBookmarkMiddleware(
 
         var seg1 = NextSegment(ref remaining);
         var seg2 = NextSegment(ref remaining);
+        if (seg2.SequenceEqual("buckets") && IsKeySegment(seg1))
+        {
+            return seg1.ToString();
+        }
+
         var seg3 = NextSegment(ref remaining);
         var seg4 = NextSegment(ref remaining);
         return !seg4.IsEmpty
@@ -403,6 +409,11 @@ public sealed class ReplicationBookmarkMiddleware(
 
         var remaining = value.AsSpan();
         var seg0 = NextSegment(ref remaining);
+        if (seg0.Equals("buckets", StringComparison.OrdinalIgnoreCase))
+        {
+            return FileCatalogStore.BookmarkDatabaseKey;
+        }
+
         if (!seg0.SequenceEqual("projects"))
         {
             return SystemStore.SystemDb;
@@ -410,6 +421,11 @@ public sealed class ReplicationBookmarkMiddleware(
 
         var seg1 = NextSegment(ref remaining);
         var seg2 = NextSegment(ref remaining);
+        if (seg2.SequenceEqual("buckets") && IsKeySegment(seg1))
+        {
+            return FileCatalogStore.BookmarkDatabaseKey;
+        }
+
         var seg3 = NextSegment(ref remaining);
         var seg4 = NextSegment(ref remaining);
         return !seg4.IsEmpty

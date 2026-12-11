@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -156,6 +157,7 @@ public sealed partial class FileCatalogStore
 
                 string? replacedBlobId = null;
                 string? replacedStorageKey = null;
+                long opSeq;
 
                 if (isFreshBlob && existingId is null && !needsTombstoneDelete)
                 {
@@ -169,6 +171,7 @@ public sealed partial class FileCatalogStore
                         VALUES (@bucketId, @objectKey, @id, @versionId, @blobId, @contentType, @sizeBytes, @sha256, @etag, @customMeta, @createdAtMs, @updatedAtMs, @hlc, @originNode, @genHlc, @genOrigin);
                         INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json, catalog_format)
                         VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson, @catalogFormat);
+                        SELECT last_insert_rowid();
                         """;
                     batchCmd.Parameters.AddWithValue("@blobId", input.BlobId);
                     batchCmd.Parameters.AddWithValue("@projectId", resolvedProjectId);
@@ -194,7 +197,7 @@ public sealed partial class FileCatalogStore
                     batchCmd.Parameters.AddWithValue("@opKind", (int)FileOpKind.ObjectPut);
                     batchCmd.Parameters.AddWithValue("@payloadJson", payloadJson);
                     batchCmd.Parameters.AddWithValue("@catalogFormat", CurrentCatalogFormat);
-                    batchCmd.ExecuteNonQuery();
+                    opSeq = Convert.ToInt64(batchCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
                     tx.Commit();
                 }
                 else
@@ -238,7 +241,7 @@ public sealed partial class FileCatalogStore
                         _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, existingBlobId, 1, nowMs, ct);
                     }
 
-                    await AppendOpLogAsync(
+                    opSeq = await AppendOpLogAsync(
                         conn,
                         tx,
                         hlc,
@@ -276,6 +279,7 @@ public sealed partial class FileCatalogStore
                     _tombstones.Remove((input.BucketId, input.Key));
                 }
 
+                NotifyLocalCommit(opSeq, hlc);
                 return new CommitObjectResult(record, replacedBlobId, replacedStorageKey);
             },
             ex => FileCatalogDb.IsForeignKeyViolation(ex)
@@ -497,9 +501,10 @@ public sealed partial class FileCatalogStore
 
                 await UpsertObjectTombstoneLockedAsync(conn, tx, bucketId, projectId, key, hlc, _nodeId, nowMs, ct);
                 _ = await DecrementBlobAndQueueDeleteAsync(conn, tx, blobId, 1, nowMs, ct);
-                await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.ObjectDelete, projectId, bucketId, key, blobId, storageKey, SerializeBucketNamePayload(bucketName), ct);
+                var seq = await AppendOpLogAsync(conn, tx, hlc, _nodeId, FileOpKind.ObjectDelete, projectId, bucketId, key, blobId, storageKey, SerializeBucketNamePayload(bucketName), ct);
                 await tx.CommitAsync(ct);
                 OnObjectDeletedLocked(projectId, bucketId, bucketName, key, sizeBytes);
+                NotifyLocalCommit(seq, hlc);
                 return new DeletedObjectResult(key, blobId, storageKey, sizeBytes);
             },
             ex => new FileCatalogStorageError($"Failed to delete object '{key}': {ex.Message}"),

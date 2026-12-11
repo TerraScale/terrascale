@@ -11,6 +11,8 @@ namespace TerraScale.Server.Features.Files.Catalog;
 
 public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, IAsyncDisposable
 {
+    public const string BookmarkDatabaseKey = "__files";
+
     private const int BlobStateLocal = 0;
     private const int BlobStateRemote = 1;
     private const int BlobStatePendingDelete = 3;
@@ -63,6 +65,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private bool _tombstonesTracked;
     private IDisposable? _eventSubscription;
     private Action? _jobSignal;
+    private Action<CausalBookmark>? _localCommitListener;
+    private Action? _remoteApplyListener;
     private int _disposed;
 
     public FileCatalogStore(
@@ -100,6 +104,46 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         ArgumentNullException.ThrowIfNull(signal);
         Volatile.Write(ref _jobSignal, signal);
     }
+
+    public void SetBookmarkListeners(Action<CausalBookmark>? onLocalCommit, Action? onRemoteApplied)
+    {
+        Volatile.Write(ref _localCommitListener, onLocalCommit);
+        Volatile.Write(ref _remoteApplyListener, onRemoteApplied);
+    }
+
+    public ValueTask<CheckWatermarkOutcome> HasReachedBookmarkAsync(CausalBookmark bookmark, CancellationToken cancellationToken)
+    {
+        if (bookmark.Hlc <= 0)
+        {
+            return ValueTask.FromResult<CheckWatermarkOutcome>(true);
+        }
+
+        return _db.ReadAsync<CheckWatermarkOutcome>(
+            async (conn, ct) =>
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    SELECT CASE
+                        WHEN EXISTS (SELECT 1 FROM file_oplog WHERE origin_node = @origin AND hlc >= @hlc)
+                          OR EXISTS (SELECT 1 FROM file_peer_cursors WHERE peer_node = @origin AND (last_hlc >= @hlc OR caught_up_hlc >= @hlc))
+                        THEN 1
+                        ELSE 0
+                    END;
+                    """;
+                cmd.Parameters.AddWithValue("@origin", bookmark.OriginNode);
+                cmd.Parameters.AddWithValue("@hlc", bookmark.Hlc);
+                return Convert.ToInt64(await cmd.ExecuteScalarAsync(ct), CultureInfo.InvariantCulture) != 0;
+            },
+            msg => new StorageFailure(msg),
+            cancellationToken);
+    }
+
+    private void NotifyLocalCommit(long seq, long hlc) =>
+        Volatile.Read(ref _localCommitListener)?.Invoke(new CausalBookmark(_nodeId, seq, hlc));
+
+    private void NotifyRemoteApplied() =>
+        Volatile.Read(ref _remoteApplyListener)?.Invoke();
 
     int IServerInitializer.Order => 5;
 
@@ -482,7 +526,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         await cmd.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async ValueTask AppendOpLogAsync(
+    private static async ValueTask<long> AppendOpLogAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         long hlc,
@@ -501,7 +545,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         cmd.CommandText =
             """
             INSERT INTO file_oplog (hlc, origin_node, op_kind, project_id, bucket_id, object_key, blob_id, storage_key, payload_json, catalog_format)
-            VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson, @catalogFormat);
+            VALUES (@hlc, @originNode, @opKind, @projectId, @bucketId, @objectKey, @blobId, @storageKey, @payloadJson, @catalogFormat)
+            RETURNING seq;
             """;
         cmd.Parameters.AddWithValue("@hlc", hlc);
         cmd.Parameters.AddWithValue("@originNode", originNode);
@@ -513,7 +558,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         cmd.Parameters.AddWithValue("@storageKey", storageKey is null ? DBNull.Value : storageKey);
         cmd.Parameters.AddWithValue("@payloadJson", payloadJson is null ? DBNull.Value : payloadJson);
         cmd.Parameters.AddWithValue("@catalogFormat", CurrentCatalogFormat);
-        await cmd.ExecuteNonQueryAsync(cancellationToken);
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
     }
 
     [LoggerMessage(EventId = 4151, Level = LogLevel.Error, Message = "Failed to purge files for deleted project {ProjectId}: {Reason}")]

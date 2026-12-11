@@ -70,9 +70,9 @@ export class HttpClient {
     };
   }
 
-  async binary(path: string, token: string): Promise<BinaryResponse> {
+  async binary(path: string, token: string, headers?: Readonly<Record<string, string>>): Promise<BinaryResponse> {
     const response = await fetch(`${this.baseUrl}${path}`, {
-      headers: { authorization: `Bearer ${token}` },
+      headers: { ...headers, authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(15_000),
     });
     return { status: response.status, headers: response.headers, bytes: Buffer.from(await response.arrayBuffer()) };

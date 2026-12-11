@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Files.Catalog;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -26,10 +27,13 @@ public sealed partial class ReplicationCoordinator
         Volatile.Write(ref _restoreAdoptedListener, listener);
 
     public bool ShouldWaitForBookmark(string databaseKey, CausalBookmark bookmark) =>
-        IsReplicableDatabaseKey(databaseKey)
-        && (string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
-            || _discovery.Find(bookmark.OriginNode) is not null
-            || _engine.DatabaseExists(databaseKey));
+        (IsReplicableDatabaseKey(databaseKey)
+            && (string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
+                || _discovery.Find(bookmark.OriginNode) is not null
+                || _engine.DatabaseExists(databaseKey)))
+        || (string.Equals(databaseKey, FileCatalogStore.BookmarkDatabaseKey, StringComparison.Ordinal)
+            && (string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
+                || _discovery.Find(bookmark.OriginNode) is not null));
 
     public bool AdmitsUnreplicatedCaller(CausalBookmark bookmark)
     {

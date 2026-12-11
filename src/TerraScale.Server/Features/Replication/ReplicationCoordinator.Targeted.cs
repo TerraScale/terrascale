@@ -1,4 +1,5 @@
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
@@ -100,6 +101,12 @@ public sealed partial class ReplicationCoordinator
             {
                 var system = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
                 return system.CaughtUp ? new TargetedPullResult(system.OriginMaxHlc, system.Authoritative) : TargetedPullResult.Failed;
+            }
+
+            if (string.Equals(databaseKey, FileCatalogStore.BookmarkDatabaseKey, StringComparison.Ordinal))
+            {
+                _ = await SyncPeerFilesLockedAsync(peer, forceRefreshCursor: true, cancellationToken);
+                return TargetedPullResult.Failed;
             }
 
             if (!await IsLocalRegionAllowedAsync(databaseKey, cancellationToken)
