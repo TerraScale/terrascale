@@ -1771,7 +1771,7 @@ button.ts-region-name::after {
   justify-content: center;
   padding: clamp(32px, 4.5vw, 80px);
   border-right: 1px solid var(--border);
-  background: radial-gradient(ellipse at 52% 60%, color-mix(in oklab, var(--link) 9%, transparent), transparent 70%), var(--surface);
+  background: var(--surface);
   overflow: hidden;
 }
 

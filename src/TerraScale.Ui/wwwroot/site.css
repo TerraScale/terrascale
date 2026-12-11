@@ -2464,14 +2464,14 @@ button:hover > .m-arrow .m-arrow__head {
 }
 
 html:has(body.auth-page) {
-  background: light-dark(#ffffff, #0d1017);
+  background: light-dark(#ffffff, #0d111a);
 }
 
 body.auth-page {
   --auth-accent: #2158e8;
   --auth-accent-hover: #1a4bd0;
   --auth-link: light-dark(#1f52d9, #8aafff);
-  --auth-canvas: light-dark(#ffffff, #0d1017);
+  --auth-canvas: light-dark(#ffffff, #0d111a);
   --auth-surface: light-dark(#f7f9fd, #121925);
   --auth-surface-2: light-dark(#edf2fa, #1b2535);
   --auth-ink: light-dark(#0a0a0a, #f3f6fd);
@@ -2479,7 +2479,7 @@ body.auth-page {
   --auth-ink-3: light-dark(#666666, #95a3b9);
   --auth-line: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.08));
   --auth-line-strong: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.14));
-  --auth-control-line: light-dark(#9ba7bb, #59667a);
+  --auth-control-line: light-dark(rgb(0 0 0 / 0.45), rgb(255 255 255 / 0.36));
   --bg: var(--auth-canvas);
   --bg-elevated: var(--auth-canvas);
   --surface: var(--auth-surface);
@@ -2677,8 +2677,9 @@ body.auth-page {
 }
 
 .password-control:focus-within {
-  border-color: var(--auth-link);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  outline: 2px solid var(--auth-link);
+  outline-offset: -1px;
+  border-color: transparent;
 }
 
 .password-control .input {
@@ -2768,14 +2769,6 @@ body.auth-page {
   align-items: center;
   justify-content: center;
   gap: 8px;
-}
-
-.auth-alt-actions .btn svg {
-  color: var(--auth-ink-2);
-}
-
-.auth-alt-actions .btn:hover svg {
-  color: var(--auth-link);
 }
 
 .auth-passkey-status {
@@ -2941,9 +2934,9 @@ body.auth-page {
 }
 
 .auth-theme-picker label:has(:checked) {
-  color: var(--auth-link);
   background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 32%, transparent);
+  color: var(--auth-link);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent);
 }
 
 @media (max-width: 800px) {
