@@ -34,7 +34,7 @@ pub struct Conn {
 pub struct ServerState {
     pub docs: BTreeMap<String, Doc>,
     pub pending: BTreeMap<String, PendingDoc>,
-    pub frame_seq: u64,
+    pub frame_seq: i64,
     pub ack_counter: u64,
     pub confirmed_seq: u64,
     pub reject_next: bool,
@@ -216,16 +216,13 @@ async fn handle_live(stream: &mut TcpStream, server: Server, request: &Recorded)
         return;
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
-    let conn_id = {
+    let (conn_id, reset) = {
         let mut state = lock(&server);
         state.next_conn += 1;
         let id = state.next_conn;
         state.conns.push(Conn { id, names: names.clone(), tx });
-        id
-    };
-    let reset = {
-        let state = lock(&server);
-        frame_for_names(&state, &names, &reset_delta(&state))
+        state.frame_seq += 1;
+        (id, frame_for_names(&state, &names, &reset_delta(&state)))
     };
     let _ = stream.write_all(reset.as_bytes()).await;
     let _ = stream.flush().await;

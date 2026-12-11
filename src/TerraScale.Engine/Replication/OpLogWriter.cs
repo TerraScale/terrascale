@@ -677,7 +677,11 @@ internal static class OpLogWriter
 
     public static ValueTask<SqliteWriteOutcome> RecordOriginHlcAsync(
         SqliteConnection conn, SqliteTransaction tx, string originNode, long hlc, string now, CancellationToken cancellationToken) =>
-        SqliteAdapter.ExecuteAsync(conn, tx, UpsertWatermarkSql, [("@origin", originNode), ("@seq", 0L), ("@hlc", hlc), ("@now", now)], cancellationToken);
+        SqliteAdapter.ExecuteAsync(
+            conn, tx,
+            UpsertWatermarkSql + " INSERT OR IGNORE INTO _ts_superseded_bookmarks (origin_node, hlc) VALUES (@origin, @hlc);",
+            [("@origin", originNode), ("@seq", 0L), ("@hlc", hlc), ("@now", now)],
+            cancellationToken);
 
     public static ValueTask<SqliteWriteOutcome> UpsertPeerCursorAsync(
         SqliteConnection conn, string peerNode, long lastSeq, string now, CancellationToken cancellationToken) =>

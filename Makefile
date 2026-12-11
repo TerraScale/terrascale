@@ -1,4 +1,4 @@
-.PHONY: dev build verify e2e sdk-build
+.PHONY: dev build verify e2e sdk-build tear tear-engine
 
 dev:
 	dotnet run --project src/TerraScale.Server/TerraScale.Server.csproj
@@ -12,6 +12,12 @@ verify:
 
 e2e:
 	./scripts/verify.sh --e2e
+
+tear:
+	cd tools/tear && bun install --frozen-lockfile && bun run tear:all
+
+tear-engine:
+	cd tools/tear && bun install --frozen-lockfile && bun run tear:engine $(TEAR_ARGS)
 
 sdk-build:
 	@for project in $$(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print 2>/dev/null | sort); do dotnet build "$$project" -c Release || exit 1; done

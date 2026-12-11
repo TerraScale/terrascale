@@ -163,14 +163,14 @@ public static class EngineHelpers
         {
             writer.WriteStartObject();
             writer.WriteString("id", doc.Id);
-            writer.WriteString("createdAt", doc.CreatedAt.ToString("o", CultureInfo.InvariantCulture));
-            writer.WriteString("updatedAt", doc.UpdatedAt.ToString("o", CultureInfo.InvariantCulture));
+            writer.WriteString("createdAt", doc.CreatedAt.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture));
+            writer.WriteString("updatedAt", doc.UpdatedAt.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture));
             writer.WritePropertyName("data");
             writer.WriteStartObject();
             foreach (var key in doc.Data.Keys.OrderBy(static k => k, StringComparer.Ordinal))
             {
                 writer.WritePropertyName(key);
-                doc.Data[key].WriteTo(writer);
+                WriteCanonicalValue(writer, doc.Data[key]);
             }
 
             writer.WriteEndObject();
@@ -179,6 +179,35 @@ public static class EngineHelpers
         }
 
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteCanonicalValue(Utf8JsonWriter writer, JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            writer.WriteStartObject();
+            foreach (var property in value.EnumerateObject().OrderBy(static p => p.Name, StringComparer.Ordinal))
+            {
+                writer.WritePropertyName(property.Name);
+                WriteCanonicalValue(writer, property.Value);
+            }
+
+            writer.WriteEndObject();
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            writer.WriteStartArray();
+            foreach (var item in value.EnumerateArray())
+            {
+                WriteCanonicalValue(writer, item);
+            }
+
+            writer.WriteEndArray();
+        }
+        else
+        {
+            value.WriteTo(writer);
+        }
     }
 
     public static bool DataEquals(IReadOnlyDictionary<string, JsonElement> left, IReadOnlyDictionary<string, JsonElement> right)
@@ -200,10 +229,15 @@ public static class EngineHelpers
     }
 
     public static string SnapshotDetail(LiveQuerySnapshot snapshot) =>
-        $"count={snapshot.Rows.Count} digest={snapshot.Digest} ids=[{string.Join(",", snapshot.Rows.Select(static r => r.Id))}]";
+        $"count={snapshot.Rows.Count} total={snapshot.Total?.ToString(CultureInfo.InvariantCulture) ?? "null"} digest={snapshot.Digest} ids=[{string.Join(",", snapshot.Rows.Select(static r => r.Id))}]";
 
     public static void AssertSnapshotsEqual(LiveQuerySnapshot expected, LiveQuerySnapshot observed, string name)
     {
+        if (expected.Total != observed.Total)
+        {
+            throw new AssertFailureException(name, $"total differs: expected {SnapshotDetail(expected)}, observed {SnapshotDetail(observed)}", SnapshotDetail(expected), SnapshotDetail(observed));
+        }
+
         if (expected.Rows.Count != observed.Rows.Count)
         {
             throw new AssertFailureException(name, $"row count differs: expected {SnapshotDetail(expected)}, observed {SnapshotDetail(observed)}", SnapshotDetail(expected), SnapshotDetail(observed));
@@ -251,18 +285,18 @@ public static class EngineHelpers
 
     public static async Task DeleteDirectoryAsync(string path)
     {
-        for (var attempt = 0; attempt < 5; attempt++)
+        for (var attempt = 1; ; attempt++)
         {
             try
             {
-                if (Directory.Exists(path))
-                {
-                    Directory.Delete(path, recursive: true);
-                }
-
+                Directory.Delete(path, recursive: true);
                 return;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (DirectoryNotFoundException)
+            {
+                return;
+            }
+            catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
             {
                 await Task.Delay(50).ConfigureAwait(false);
             }

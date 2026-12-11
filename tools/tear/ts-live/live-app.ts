@@ -1,8 +1,12 @@
-import { DatabaseClient } from "../../../sdk/ts/src/database.ts";
-import { Transport } from "../../../sdk/ts/src/http.ts";
-import { LiveQueryCache, type CachedLiveSubscription } from "../../../sdk/ts/src/live/cache.ts";
-import type { LiveMutation } from "../../../sdk/ts/src/live/mutation.ts";
-import type { LiveQueryHandle } from "../../../sdk/ts/src/live/store.ts";
+import {
+  createClient,
+  createLiveCache,
+  type CachedLiveSubscription,
+  type LiveMutation,
+  type LiveQueryCache,
+  type LiveQueryHandle,
+  type UntypedShape,
+} from "@terrascale/sdk";
 import { FakeServer } from "./fake-server.ts";
 
 export interface LiveApp {
@@ -22,39 +26,23 @@ export interface LiveApp {
 
 export function openLiveApp(bugGhost: boolean): LiveApp {
   const server = new FakeServer(bugGhost);
-  const transport = new Transport(
-    {
-      baseUrl: "http://tear.invalid",
-      filesBaseUrl: undefined,
-      regionUrls: undefined,
-      fetch: server.fetch,
-      headers: undefined,
-      credentials: undefined,
-      timeoutMs: null,
-      progressTimeoutMs: undefined,
-      maxAttempts: 1,
-      forwardBookmarks: undefined,
-    },
-    { token: null, apiKey: null, bookmark: null },
-  );
-  const database = new DatabaseClient(transport, "proj", "db");
-  const cache = new LiveQueryCache(
-    {
-      live: (options) =>
-        database.live({
-          ...options,
-          debounceMs: 0,
-          idleTimeoutMs: null,
-          verifyDigests: false,
-          reconnectDelayMs: 0,
-          maxReconnectDelayMs: 0,
-          settleTimeoutMs: 60_000,
-          autoResync: false,
-        }),
-    },
-    { graceMs: 0 },
-  );
-  const subscription = cache.acquireQuery("items");
+  const client = createClient({
+    url: "http://tear.invalid",
+    fetch: server.fetch,
+    timeoutMs: null,
+    maxAttempts: 1,
+  });
+  const cache = createLiveCache(client.db("proj", "db"), {
+    graceMs: 0,
+    debounceMs: 0,
+    idleTimeoutMs: null,
+    verifyDigests: false,
+    reconnectDelayMs: 0,
+    maxReconnectDelayMs: 0,
+    settleTimeoutMs: 60_000,
+    autoResync: false,
+  });
+  const subscription = cache.acquireQuery<UntypedShape>("items");
   const releaseMain = subscription.retain();
   const app: LiveApp = {
     server,
@@ -98,7 +86,7 @@ export function pumpSignature(app: LiveApp): string {
     pending: snap.pending,
     status: snap.status,
     mutations: app.mutations.map((m) => [m.id, m.kind, m.status]),
-    writes: app.server.writes.map((w) => [w.kind, w.id, w.applied, w.doomed]),
+    writes: app.server.writes.map((w) => [w.kind, w.id, w.response?.status]),
     outbox: app.server.outbox.length,
     connected: app.server.streamOpen,
     cacheSize: app.cache.size,

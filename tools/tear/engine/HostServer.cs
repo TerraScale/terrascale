@@ -19,25 +19,22 @@ public static class HostServer
     {
         private ITearTest? _trial;
         private string? _nodeName;
+        private ulong _nowNs;
 
         public async Task RunAsync(CancellationToken cancellationToken)
         {
             try
             {
-                while (true)
+                while (await channel.ReadFrameAsync(cancellationToken).ConfigureAwait(false) is { } line)
                 {
-                    var line = await channel.ReadFrameAsync(cancellationToken).ConfigureAwait(false);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
                     if (string.IsNullOrWhiteSpace(line))
                     {
                         continue;
                     }
 
-                    if (await HandleLineAsync(line, cancellationToken).ConfigureAwait(false))
+                    var (frame, stop) = await HandleLineAsync(line).ConfigureAwait(false);
+                    await channel.WriteFrameAsync(frame, cancellationToken).ConfigureAwait(false);
+                    if (stop)
                     {
                         break;
                     }
@@ -47,230 +44,150 @@ public static class HostServer
             {
                 if (_trial is not null)
                 {
-                    try
-                    {
-                        await _trial.DisposeAsync().ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
-                    {
-                    }
-
-                    _trial = null;
+                    await _trial.DisposeAsync().ConfigureAwait(false);
                 }
             }
         }
 
-        private async Task<bool> HandleLineAsync(string line, CancellationToken cancellationToken)
+        private async Task<(string Frame, bool Stop)> HandleLineAsync(string line)
         {
             TearRequest request;
             try
             {
                 request = Protocol.Decode(line);
             }
-            catch (ProtocolErrorException error)
+            catch (ProtocolErrorException error) when (error.Id.HasValue)
             {
-                if (error.Id is not long errorId)
-                {
-                    throw new InvalidOperationException(error.Message);
-                }
-
-                await WriteErrorAsync(errorId, "protocol", error.Message, null, null, cancellationToken).ConfigureAwait(false);
-                return _trial is null;
+                return (Error(error.Id.Value, "protocol", error.Message), _trial is null);
             }
 
             try
             {
-                return await HandleRequestAsync(request, cancellationToken).ConfigureAwait(false);
+                if (request.Op == "describe")
+                {
+                    return (Protocol.EncodeOk(request.Id, DescribeResult(), hasResult: true, nodeName: null), false);
+                }
+
+                if (request.Op == "open")
+                {
+                    return (await OpenAsync(request).ConfigureAwait(false), false);
+                }
+
+                if (_trial is null)
+                {
+                    return (Error(request.Id, "not-open", request.Op + " outside a trial: a trial starts with open"), true);
+                }
+
+                return (await HandleTrialAsync(_trial, request).ConfigureAwait(false), false);
             }
             catch (AssertFailureException failure)
             {
-                failure.Phase ??= PhaseOf(request.Op);
-                await WriteErrorAsync(request.Id, "assert", failure.Message, failure, failure.Phase, cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-            catch (DefectException defect)
-            {
-                await WriteErrorAsync(request.Id, "defect", defect.Message, null, PhaseOf(request.Op), cancellationToken).ConfigureAwait(false);
-                return false;
+                return (Error(request.Id, "assert", failure.Message, failure.Phase ?? request.Op, failure), false);
             }
             catch (ProtocolErrorException error)
             {
-                await WriteErrorAsync(request.Id, "protocol", error.Message, null, PhaseOf(request.Op), cancellationToken).ConfigureAwait(false);
-                return false;
+                return (Error(request.Id, "protocol", error.Message, request.Op), false);
             }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or JsonException or IOException or UnauthorizedAccessException or OverflowException or FormatException)
+            catch (Exception ex) when (ex is DefectException or InvalidOperationException or ArgumentException or JsonException
+                or IOException or UnauthorizedAccessException or OverflowException or FormatException or KeyNotFoundException)
             {
-                await WriteErrorAsync(request.Id, "defect", ex.Message, null, PhaseOf(request.Op), cancellationToken).ConfigureAwait(false);
-                return false;
+                return (Error(request.Id, "defect", ex.Message, request.Op), false);
             }
         }
 
-        private async Task<bool> HandleRequestAsync(TearRequest request, CancellationToken cancellationToken)
+        private async Task<string> HandleTrialAsync(ITearTest trial, TearRequest request)
         {
+            if (request.Node is not null && !string.Equals(request.Node, _nodeName, StringComparison.Ordinal))
+            {
+                return Error(request.Id, "unknown-node", "no node '" + request.Node + "' on this host (it holds '" + _nodeName + "')");
+            }
+
             switch (request.Op)
             {
-                case "describe":
-                    await WriteOkAsync(request.Id, DescribeResult(), hasResult: true, nodeName: null, cancellationToken).ConfigureAwait(false);
-                    return false;
-                case "open":
-                    return await OpenAsync(request, cancellationToken).ConfigureAwait(false);
+                case "act" when request.RuntimeCalls > 1:
+                    return Error(request.Id, "protocol", "host doesn't support concurrent rounds");
+                case "turn" when request.HasDeliver:
+                    return Error(request.Id, "protocol", "a test host takes no messages");
+                case "evict":
+                    return Error(request.Id, "protocol", "a test host's nodes aren't evicted");
+                case "close":
+                    _trial = null;
+                    _nodeName = null;
+                    await trial.DisposeAsync().ConfigureAwait(false);
+                    return Ok(request.Id);
             }
 
-            if (_trial is null)
-            {
-                await WriteErrorAsync(request.Id, "not-open", request.Op + " outside a trial: a trial starts with open", null, null, cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-
-            if (request.Node is not null && _nodeName is not null
-                && !string.Equals(request.Node, _nodeName, StringComparison.Ordinal))
-            {
-                await WriteErrorAsync(request.Id, "unknown-node", "no node '" + request.Node + "' on this host (it holds '" + _nodeName + "')", null, null, cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-
+            _nowNs = Math.Max(_nowNs, request.NowNs);
+            trial.SyncClock(_nowNs);
             switch (request.Op)
             {
                 case "choices":
-                {
-                    _trial.SyncClock(request.NowNs);
-                    var choices = await _trial.ChoicesAsync().ConfigureAwait(false);
-                    await WriteOkAsync(request.Id, choices, hasResult: true, _nodeName, cancellationToken).ConfigureAwait(false);
-                    return false;
-                }
-
+                    return Ok(request.Id, await trial.ChoicesAsync().ConfigureAwait(false));
                 case "act":
-                {
-                    _trial.SyncClock(request.NowNs);
-                    var result = await _trial.ActAsync(request.Action).ConfigureAwait(false);
-                    await WriteOkAsync(request.Id, result, hasResult: true, _nodeName, cancellationToken).ConfigureAwait(false);
-                    return false;
-                }
-
+                    return Ok(request.Id, await trial.ActAsync(request.Action).ConfigureAwait(false));
                 case "settle":
-                {
-                    _trial.SyncClock(request.NowNs);
-                    var observed = await _trial.SettleAsync().ConfigureAwait(false);
-                    await WriteOkAsync(request.Id, observed, hasResult: true, _nodeName, cancellationToken).ConfigureAwait(false);
-                    return false;
-                }
-
+                    return Ok(request.Id, await trial.SettleAsync().ConfigureAwait(false));
                 case "check":
-                {
-                    _trial.SyncClock(request.NowNs);
-                    await _trial.CheckAsync().ConfigureAwait(false);
-                    await WriteOkAsync(request.Id, null, hasResult: false, _nodeName, cancellationToken).ConfigureAwait(false);
-                    return false;
-                }
-
+                    await trial.CheckAsync().ConfigureAwait(false);
+                    return Ok(request.Id);
                 case "reply":
-                {
-                    _trial.SyncClock(request.NowNs);
-                    await WriteOkAsync(request.Id, null, hasResult: false, _nodeName, cancellationToken).ConfigureAwait(false);
-                    return false;
-                }
-
                 case "turn":
-                {
-                    if (request.HasDeliver)
-                    {
-                        await WriteErrorAsync(request.Id, "protocol", "a test host takes no messages", null, "turn", cancellationToken).ConfigureAwait(false);
-                        return false;
-                    }
-
-                    _trial.SyncClock(request.NowNs);
-                    await WriteOkAsync(request.Id, null, hasResult: false, _nodeName, cancellationToken).ConfigureAwait(false);
-                    return false;
-                }
-
-                case "evict":
-                    await WriteErrorAsync(request.Id, "protocol", "a test host's nodes aren't evicted", null, "evict", cancellationToken).ConfigureAwait(false);
-                    return false;
-                case "close":
-                    return await CloseAsync(request, cancellationToken).ConfigureAwait(false);
+                    return Ok(request.Id);
                 default:
-                    await WriteErrorAsync(request.Id, "protocol", "unknown op: " + request.Op, null, PhaseOf(request.Op), cancellationToken).ConfigureAwait(false);
-                    return false;
+                    return Error(request.Id, "protocol", "unknown op: " + request.Op);
             }
         }
 
-        private async Task<bool> OpenAsync(TearRequest request, CancellationToken cancellationToken)
+        private async Task<string> OpenAsync(TearRequest request)
         {
             if (_trial is not null)
             {
-                await WriteErrorAsync(request.Id, "protocol", "the trial is already open", null, "open", cancellationToken).ConfigureAwait(false);
-                return false;
+                return Error(request.Id, "protocol", "the trial is already open");
             }
 
             if (request.Nodes.Length != 1)
             {
-                await WriteErrorAsync(request.Id, "unknown-node", "a test host holds one node, but open names " + request.Nodes.Length, null, "open", cancellationToken).ConfigureAwait(false);
-                return false;
-            }
-
-            var testId = request.Test;
-            if (testId is null)
-            {
-                await WriteErrorAsync(request.Id, "protocol", "the host serves 2 tests: open must name one with 'test'", null, "open", cancellationToken).ConfigureAwait(false);
-                return false;
+                return Error(request.Id, "unknown-node", "a test host holds one node, but open names " + request.Nodes.Length);
             }
 
             ITearTest trial;
+            switch (request.Test)
+            {
+                case "live-differ":
+                    trial = await LiveTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
+                case "replication-convergence":
+                    trial = await ReplicationTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
+                case null:
+                    return Error(request.Id, "protocol", "the host serves 2 tests: open must name one with 'test'");
+                default:
+                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence)");
+            }
+
             try
             {
-                ITearTest created = testId switch
-                {
-                    "live-differ" => await LiveTrial.OpenAsync(request).ConfigureAwait(false),
-                    "replication-convergence" => await ReplicationTrial.OpenAsync(request).ConfigureAwait(false),
-                    _ => throw new ProtocolErrorException("no test named '" + testId + "' (this host serves: live-differ, replication-convergence)", request.Id),
-                };
-                trial = created;
+                trial.SyncClock(request.NowNs);
+                await trial.SettleAsync().ConfigureAwait(false);
+                await trial.CheckAsync().ConfigureAwait(false);
             }
-            catch (ProtocolErrorException error)
+            catch
             {
-                await WriteErrorAsync(request.Id, "protocol", error.Message, null, "open", cancellationToken).ConfigureAwait(false);
-                return false;
+                await trial.DisposeAsync().ConfigureAwait(false);
+                throw;
             }
 
             _trial = trial;
             _nodeName = request.Nodes[0];
-            _trial.SyncClock(request.NowNs);
-            await WriteOkAsync(request.Id, null, hasResult: false, _nodeName, cancellationToken).ConfigureAwait(false);
-            return false;
+            _nowNs = request.NowNs;
+            return Ok(request.Id);
         }
 
-        private async Task<bool> CloseAsync(TearRequest request, CancellationToken cancellationToken)
-        {
-            if (_trial is null)
-            {
-                await WriteOkAsync(request.Id, null, hasResult: false, nodeName: null, cancellationToken).ConfigureAwait(false);
-                return false;
-            }
+        private string Ok(long id, JsonElement? result = null) =>
+            Protocol.EncodeOk(id, result, result.HasValue, _nodeName, _nowNs);
 
-            var trial = _trial;
-            _trial = null;
-            _nodeName = null;
-            await trial.DisposeAsync().ConfigureAwait(false);
-            await WriteOkAsync(request.Id, null, hasResult: false, nodeName: null, cancellationToken).ConfigureAwait(false);
-            return false;
-        }
-
-        private async Task WriteOkAsync(long id, JsonElement? result, bool hasResult, string? nodeName, CancellationToken cancellationToken)
-        {
-            var frame = Protocol.EncodeOk(id, result, hasResult, nodeName);
-            await channel.WriteFrameAsync(frame, cancellationToken).ConfigureAwait(false);
-        }
-
-        private Task WriteErrorAsync(long id, string kind, string message, AssertFailureException? failure, string? phase, CancellationToken cancellationToken = default) =>
-            WriteErrorAsync(id, kind, message, failure, phase, _nodeName, cancellationToken);
-
-        private async Task WriteErrorAsync(long id, string kind, string message, AssertFailureException? failure, string? phase, string? nodeName, CancellationToken cancellationToken)
-        {
-            var frame = Protocol.EncodeError(id, kind, message, failure, phase, nodeName);
-            await channel.WriteFrameAsync(frame, cancellationToken).ConfigureAwait(false);
-        }
-
-        private static string PhaseOf(string op) => op;
+        private string Error(long id, string kind, string message, string? phase = null, AssertFailureException? failure = null) =>
+            Protocol.EncodeError(id, kind, message, failure, phase, _nodeName, _nowNs);
 
         private static JsonElement DescribeResult()
         {

@@ -4,8 +4,8 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 {
     private readonly Lock _gate = new();
     private readonly List<ManualTimer> _timers = [];
-    private DateTimeOffset _now = now;
-    private long _timestamp;
+    private DateTimeOffset _now = now.ToUniversalTime();
+    private bool _firing;
 
     public override DateTimeOffset GetUtcNow()
     {
@@ -15,14 +15,7 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
         }
     }
 
-    public override long GetTimestamp()
-    {
-        lock (_gate)
-        {
-            _timestamp += TimeSpan.TicksPerMillisecond;
-            return _timestamp;
-        }
-    }
+    public override long GetTimestamp() => GetUtcNow().UtcTicks;
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
@@ -30,13 +23,18 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
     {
         ArgumentNullException.ThrowIfNull(callback);
         var timer = new ManualTimer(this, callback, state);
+        bool fireNow;
         lock (_gate)
         {
+            TryReschedule(timer, dueTime, period, out fireNow);
             _timers.Add(timer);
         }
 
-        timer.Change(dueTime, period);
-        FireDue();
+        if (fireNow)
+        {
+            FireDue();
+        }
+
         return timer;
     }
 
@@ -46,7 +44,7 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
         {
             if (value > _now)
             {
-                _now = value;
+                _now = value.ToUniversalTime();
             }
         }
 
@@ -55,14 +53,10 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 
     public void Advance(TimeSpan delta)
     {
-        DateTimeOffset next;
+        ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
         lock (_gate)
         {
-            next = _now + delta;
-            if (next > _now)
-            {
-                _now = next;
-            }
+            _now += delta;
         }
 
         FireDue();
@@ -78,16 +72,19 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
                 return false;
             }
 
-            timer.Period = period;
-            if (dueTime == Timeout.InfiniteTimeSpan)
+            if (dueTime != Timeout.InfiniteTimeSpan)
             {
-                timer.Due = null;
-                return true;
+                ArgumentOutOfRangeException.ThrowIfLessThan(dueTime, TimeSpan.Zero);
             }
 
-            var due = dueTime <= TimeSpan.Zero ? _now : _now + dueTime;
-            timer.Due = due;
-            fireNow = due <= _now;
+            if (period != Timeout.InfiniteTimeSpan)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(period, TimeSpan.Zero);
+            }
+
+            timer.Due = dueTime == Timeout.InfiniteTimeSpan ? null : _now + dueTime;
+            timer.Period = period;
+            fireNow = dueTime == TimeSpan.Zero;
             return true;
         }
     }
@@ -102,49 +99,52 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 
     private void FireDue()
     {
-        while (true)
+        lock (_gate)
         {
-            List<ManualTimer>? dueTimers = null;
-            lock (_gate)
-            {
-                for (var i = 0; i < _timers.Count; i++)
-                {
-                    var timer = _timers[i];
-                    if (timer.DisposedFlag || timer.Due is not { } due || due > _now)
-                    {
-                        continue;
-                    }
-
-                    if (timer.Period == Timeout.InfiniteTimeSpan)
-                    {
-                        timer.Due = null;
-                    }
-                    else
-                    {
-                        var next = due + timer.Period;
-                        var guard = 0;
-                        while (next <= _now && guard < 10000)
-                        {
-                            next += timer.Period;
-                            guard++;
-                        }
-
-                        timer.Due = next;
-                    }
-
-                    (dueTimers ??= []).Add(timer);
-                }
-            }
-
-            if (dueTimers is null || dueTimers.Count == 0)
+            if (_firing)
             {
                 return;
             }
 
-            for (var i = 0; i < dueTimers.Count; i++)
+            _firing = true;
+        }
+
+        try
+        {
+            while (true)
             {
-                dueTimers[i].Invoke();
+                ManualTimer? next = null;
+                lock (_gate)
+                {
+                    foreach (var timer in _timers)
+                    {
+                        if (timer.Due is { } due && due <= _now && (next is null || due < next.Due))
+                        {
+                            next = timer;
+                        }
+                    }
+
+                    if (next?.Due is not { } scheduled)
+                    {
+                        _firing = false;
+                        return;
+                    }
+
+                    var period = next.Period.Ticks;
+                    next.Due = period > 0 ? _now.AddTicks(period - (_now - scheduled).Ticks % period) : null;
+                }
+
+                next.Invoke();
             }
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                _firing = false;
+            }
+
+            throw;
         }
     }
 
@@ -173,14 +173,17 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 
         public void Dispose()
         {
-            if (DisposedFlag)
+            lock (owner._gate)
             {
-                return;
-            }
+                if (DisposedFlag)
+                {
+                    return;
+                }
 
-            DisposedFlag = true;
-            Due = null;
-            owner.RemoveTimer(this);
+                DisposedFlag = true;
+                Due = null;
+                owner.RemoveTimer(this);
+            }
         }
 
         public ValueTask DisposeAsync()
@@ -191,10 +194,15 @@ public sealed class ManualTimeProvider(DateTimeOffset now) : TimeProvider
 
         internal void Invoke()
         {
-            if (!DisposedFlag)
+            lock (owner._gate)
             {
-                callback(state);
+                if (DisposedFlag)
+                {
+                    return;
+                }
             }
+
+            callback(state);
         }
     }
 }
@@ -225,9 +233,10 @@ public sealed class TrialClock
 
     public void Advance(long milliseconds)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(milliseconds);
         var delta = TimeSpan.FromMilliseconds(milliseconds);
-        _offset += delta;
         Provider.Advance(delta);
+        _offset += delta;
     }
 
     public static DateTimeOffset FromNs(ulong nowNs) =>

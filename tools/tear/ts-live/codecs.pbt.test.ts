@@ -1,10 +1,19 @@
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { bookmarkScope, isNewerBookmark, newerMark, parseBookmark, toMark } from "../../../sdk/ts/src/bookmark.ts";
+import {
+  createFilterHelpers,
+  isCanonicalFilter,
+  isNewerBookmark,
+  parseBookmark,
+  parseWebhookSignature,
+  resolveFilter,
+  toFilterValue,
+  verifyWebhookSignature,
+  type QueryRequest,
+} from "@terrascale/sdk";
+import { bookmarkScope, newerMark, toMark } from "../../../sdk/ts/src/bookmark.ts";
 import { canonicalJson, tryCountGetParams, tryQueryGetParams, trySearchGetParams } from "../../../sdk/ts/src/canonical-query.ts";
-import { createFilterHelpers, isCanonicalFilter, resolveFilter, toFilterValue } from "../../../sdk/ts/src/filter.ts";
-import { parseWebhookSignature, verifyWebhookSignature } from "../../../sdk/ts/src/webhook-signature.ts";
 
 function textFrom(chars: string, minLength: number, maxLength: number) {
   return gen.stringOf(gen.constantFrom(...chars.split("")), { minLength, maxLength });
@@ -43,16 +52,21 @@ propTest(
 propTest(
   "tryQueryGetParams encodes where canonically and deterministically",
   property(smallInt, smallText, (limit, word) => {
-    const request = { where: { op: "Eq", field: "name", value: word }, limit: Math.abs(limit) + 1 };
+    const request = { where: { op: "Eq", field: "name", value: word }, limit: Math.abs(limit) + 1 } satisfies QueryRequest;
+    const where = canonicalJson(request.where);
+    expect(where).not.toBeNull();
+    if (where === null) {
+      return;
+    }
     const first = tryQueryGetParams(request);
     expect(first).not.toBeNull();
     expect(tryQueryGetParams(request)).toEqual(first);
-    expect(first?.["where"]).toBe(canonicalJson(request.where));
-    expect(tryCountGetParams(request.where)?.["where"]).toBe(canonicalJson(request.where));
+    expect(first?.["where"]).toBe(where);
+    expect(tryCountGetParams(request.where)?.["where"]).toBe(where);
     const search = trySearchGetParams({ query: word, where: request.where, limit: 3 });
     expect(search).not.toBeNull();
     expect(search?.["q"]).toBe(word);
-    expect(search?.["where"]).toBe(canonicalJson(request.where));
+    expect(search?.["where"]).toBe(where);
   }),
 );
 

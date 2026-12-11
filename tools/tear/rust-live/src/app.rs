@@ -66,7 +66,7 @@ pub fn slot_options(slot: u8) -> LiveQueryOptions {
 
 impl App {
     pub fn open(bug: bool) -> Result<App, String> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| format!("runtime: {e}"))?;
@@ -170,47 +170,32 @@ impl App {
         ids
     }
 
-    fn wait_slot(&self, slot: u8, want_ids: &[String]) -> bool {
+    fn wait_views(&self, min_frame: i64) -> bool {
         let Ok(runtime) = self.runtime() else {
             return false;
         };
-        let Some(cached) = self.handles.get(&slot) else {
-            return false;
-        };
-        let mut query = cached.query().clone();
-        let want: Vec<String> = want_ids.to_vec();
-        runtime
-            .block_on(async move {
-                tokio::time::timeout(WAIT, query.wait_for(|snap| {
-                    if snap.status != LiveStatus::Live {
-                        return false;
+        runtime.block_on(async {
+            tokio::time::timeout(WAIT, async {
+                for (&slot, cached) in &self.handles {
+                    let mut query = cached.query().clone();
+                    if query.is_closed() {
+                        continue;
                     }
-                    let mut ids: Vec<String> = snap.items().iter().map(|row| row.id.clone()).collect();
-                    ids.sort();
-                    ids == want
-                }))
-                .await
+                    let want = self.expected_ids(slot);
+                    query.wait_for(|snap| {
+                        if snap.status != LiveStatus::Live || snap.at.as_ref().is_none_or(|at| at.s < min_frame) {
+                            return false;
+                        }
+                        let mut ids: Vec<_> = snap.items().iter().map(|row| &row.id).collect();
+                        ids.sort();
+                        ids.into_iter().eq(&want)
+                    }).await?;
+                }
+                Some(())
             })
+            .await
             .is_ok_and(|result| result.is_some())
-    }
-
-    fn wait_contains(&self, slot: u8, id: &str) -> bool {
-        let Ok(runtime) = self.runtime() else {
-            return false;
-        };
-        let Some(cached) = self.handles.get(&slot) else {
-            return false;
-        };
-        let mut query = cached.query().clone();
-        let wanted = id.to_owned();
-        runtime
-            .block_on(async move {
-                tokio::time::timeout(WAIT, query.wait_for(|snap| {
-                    snap.status == LiveStatus::Live && snap.items().iter().any(|row| row.id == wanted)
-                }))
-                .await
-            })
-            .is_ok_and(|result| result.is_some())
+        })
     }
 
     fn wait_not_contains(&self, slot: u8, id: &str) -> bool {
@@ -252,8 +237,7 @@ impl App {
             Err(_) => return self.reply(Some(slot)),
         };
         self.handles.insert(slot, acquired);
-        let want = self.expected_ids(slot);
-        let live = self.wait_slot(slot, &want);
+        let live = !self.slot_closed(slot) && self.wait_views(0);
         let mut reply = self.reply(Some(slot));
         reply.ok = live;
         reply.live = live;
@@ -290,6 +274,7 @@ impl App {
     }
 
     fn close_query(&mut self, slot: u8) -> HostReply {
+        let next_frame = mock::lock(&self.server).frame_seq + 1;
         let closed = match (self.runtime(), self.handles.get(&slot).cloned()) {
             (Ok(runtime), Some(cached)) => runtime.block_on(async move {
                 let query = cached.query().clone();
@@ -299,14 +284,15 @@ impl App {
             _ => false,
         };
         let mut reply = self.reply(Some(slot));
-        reply.ok = closed;
+        reply.ok = closed && self.wait_views(next_frame);
         reply.closed = closed;
         reply
     }
 
     fn server_put(&mut self, id: &str, title: &str) -> HostReply {
         mock::put_doc(&self.server, id, json!({"title": title, "n": 1}));
-        let visible = self.wait_contains(0, id);
+        let frame = mock::lock(&self.server).frame_seq;
+        let visible = self.wait_views(frame);
         let mut reply = self.reply(Some(0));
         reply.ok = visible;
         reply
@@ -314,7 +300,8 @@ impl App {
 
     fn server_remove(&mut self, id: &str) -> HostReply {
         mock::remove_doc(&self.server, id);
-        let gone = self.wait_not_contains(0, id);
+        let frame = mock::lock(&self.server).frame_seq;
+        let gone = self.wait_views(frame);
         let mut reply = self.reply(Some(0));
         reply.ok = gone;
         reply
@@ -412,7 +399,8 @@ impl App {
             }
             _ => false,
         };
-        let visible = self.wait_contains(0, id);
+        let frame = mock::lock(&self.server).frame_seq;
+        let visible = self.wait_views(frame);
         let row_settled = visible && self.wait_row_settled(0, id);
         let mut reply = self.reply(Some(0));
         reply.ok = confirmed && visible;
@@ -461,12 +449,12 @@ impl App {
 
     fn reconnect(&mut self) -> HostReply {
         let primary = [0u8, 1, 2].into_iter().find(|slot| self.handles.contains_key(slot) && !self.slot_closed(*slot));
+        let next_frame = mock::lock(&self.server).frame_seq + 1;
         mock::kick_all(&self.server);
         let mut reply = self.reply(primary);
         if let Some(slot) = primary {
             let dropped = self.wait_reconnecting(slot);
-            let want = self.expected_ids(slot);
-            let live = dropped && self.wait_slot(slot, &want);
+            let live = dropped && self.wait_views(next_frame);
             reply.ok = live;
             reply.live = live;
             reply.slot_ids = self.slot_ids(slot);

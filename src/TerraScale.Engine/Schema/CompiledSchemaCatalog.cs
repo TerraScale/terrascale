@@ -735,7 +735,7 @@ internal sealed class CompiledCollection
     private static string BuildUpdateReturningPositionalSql(
         CollectionDefinition schema, string quotedTable, string[] quotedFieldColumns, string returningColumns)
     {
-        var sets = new StringBuilder("_updated_at = ?2");
+        var sets = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         var nextParam = 3;
         if (schema.Mode == CollectionMode.Schemaless) { sets.Append(", _data = ?3"); }
         else

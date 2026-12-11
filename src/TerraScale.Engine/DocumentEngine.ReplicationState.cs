@@ -187,6 +187,11 @@ public sealed partial class DocumentEngine
     {
         await using (conn)
         {
+            if (!string.Equals(bookmark.OriginNode, nodeId, StringComparison.Ordinal) && (bookmark.Hlc > 0 || bookmark.Seq > 0))
+            {
+                return await CheckRemoteBookmarkAsync(conn, bookmark, cancellationToken).ConfigureAwait(false);
+            }
+
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
@@ -211,6 +216,36 @@ public sealed partial class DocumentEngine
         }
     }
 
+    private static async ValueTask<CheckWatermarkOutcome> CheckRemoteBookmarkAsync(
+        SqliteConnection conn,
+        CausalBookmark bookmark,
+        CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            transaction: null,
+            """
+            SELECT CASE WHEN @hlc > 0 THEN
+                EXISTS (SELECT 1 FROM _ts_oplog WHERE origin_node = @origin AND hlc = @hlc)
+                OR EXISTS (SELECT 1 FROM _ts_superseded_bookmarks WHERE origin_node = @origin AND hlc = @hlc)
+                OR EXISTS (SELECT 1 FROM _ts_origin_watermarks WHERE origin_node = @origin AND max_hlc = @hlc)
+            ELSE
+                EXISTS (SELECT 1 FROM _ts_peer_cursors WHERE peer_node = @origin AND last_seq >= @seq)
+                AND NOT EXISTS (SELECT 1 FROM _ts_deferred_ops WHERE source_peer = @origin AND source_seq = @seq)
+                AND NOT EXISTS (SELECT 1 FROM _ts_dead_letters WHERE source_peer = @origin AND source_seq = @seq)
+            END;
+            """,
+            [("@origin", bookmark.OriginNode), ("@hlc", bookmark.Hlc), ("@seq", bookmark.Seq)],
+            static reader => reader.GetBoolean(0),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<bool> found => found.Count > 0 && found[0],
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
     private bool CacheAndCheckWatermark(string databaseKey, CausalBookmark bookmark, OpLogStats watermark)
     {
         _hot.Peek(databaseKey)?.UpdateOriginWatermark(bookmark.OriginNode, watermark.LastSeq, watermark.MaxHlc);
@@ -220,7 +255,7 @@ public sealed partial class DocumentEngine
     private bool HasReached(CausalBookmark bookmark, OpLogStats watermark) =>
         string.Equals(bookmark.OriginNode, nodeId, StringComparison.Ordinal)
             ? watermark.LastSeq >= bookmark.Seq && watermark.MaxHlc >= bookmark.Hlc
-            : watermark.MaxHlc >= bookmark.Hlc;
+            : bookmark.Hlc > 0 ? watermark.MaxHlc == bookmark.Hlc : bookmark.Seq == 0;
 
     private async ValueTask<ExportSnapshotOutcome> RunExportSnapshotAsync(
         SqliteConnection conn,

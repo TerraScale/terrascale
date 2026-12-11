@@ -338,8 +338,7 @@ public sealed partial class DocumentEngine
 
         CompiledBulkPatch? compiledPatch = null;
         PatchedColumn?[]? patchedByIndex = null;
-        var now = string.Empty;
-        Span<byte> nowUtf8 = stackalloc byte[28];
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var written = new List<string>(128);
         var rowids = new List<long>(128);
         var pending = new List<PendingOp>(128);
@@ -347,7 +346,7 @@ public sealed partial class DocumentEngine
         List<BulkFtsChange>? ftsChanges = null;
         var buffer = EngineJson.AcquireBuffer();
         var db = SqliteRaw.GetHandle(conn);
-        var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;";
+        var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid, {QueryCompiler.NextUpdatedAtSql("@_now")} FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;";
         if (SqliteRaw.Prepare(db, selectSql, out var selectStmt) is { } selectPrepErr)
         {
             EngineJson.ReleaseBuffer(buffer);
@@ -357,6 +356,7 @@ public sealed partial class DocumentEngine
         try
         {
             SqliteRaw.BindNamedParameters(selectStmt, clause.Parameters);
+            raw.sqlite3_bind_text(selectStmt, raw.sqlite3_bind_parameter_index(selectStmt, "@_now"), now);
             var idsIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkIds");
             if (idsIdx > 0)
             {
@@ -409,8 +409,6 @@ public sealed partial class DocumentEngine
                         }
                     }
 
-                    now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-                    Encoding.UTF8.GetBytes(now, nowUtf8);
                     if (activePatch.TouchesExtras)
                     {
                         extraJsons = new List<string>(128);
@@ -461,7 +459,8 @@ public sealed partial class DocumentEngine
                 writer.WriteStartObject();
                 writer.WriteString("id"u8, idSpan);
                 writer.WriteString("createdAt"u8, createdAtSpan);
-                writer.WriteString("updatedAt"u8, nowUtf8);
+                var updatedAtSpan = raw.sqlite3_column_blob(selectStmt, rowidOrdinal + 1);
+                writer.WriteString("updatedAt"u8, updatedAtSpan);
                 writer.WritePropertyName("data"u8);
                 writer.Flush();
                 var dataStart = buffer.WrittenCount;
@@ -510,7 +509,7 @@ public sealed partial class DocumentEngine
                 if (dataBytes > _maxDocumentBytes)
                 {
                     var createdAtText = Encoding.UTF8.GetString(createdAtSpan);
-                    var valueBytes = EngineJson.DocumentValueBytes(id, createdAtText, now, new DocumentSnapshotJson(snapshotJson, dataBytes));
+                    var valueBytes = EngineJson.DocumentValueBytes(id, createdAtText, Encoding.UTF8.GetString(updatedAtSpan), new DocumentSnapshotJson(snapshotJson, dataBytes));
                     if (valueBytes > _maxDocumentBytes)
                     {
                         return new BulkApplied(new EngineValidationFailure($"Document '{id}': Document is {valueBytes} bytes; the maximum is {_maxDocumentBytes} bytes."), []);
@@ -587,7 +586,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var typedCols = compiledPatch.TypedColumns;
-        var setBuilder = new StringBuilder("_updated_at = ?1");
+        var setBuilder = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?1"));
         for (var c = 0; c < typedCols.Count; c++)
         {
             setBuilder.Append(", ").Append(typedCols[c].QuotedColumn).Append(" = ?").Append(c + 2);
@@ -652,7 +651,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var typedCols = compiledPatch.TypedColumns;
-        var setSql = new StringBuilder("_updated_at = ?2");
+        var setSql = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         var paramIdx = 3;
         for (var c = 0; c < typedCols.Count; c++)
         {

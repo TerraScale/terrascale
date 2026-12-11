@@ -382,7 +382,7 @@ fn unset_rejections() {
     property(
         (
             gen::vec(gen::u64_range(0..=3), 0..=3),
-            gen::u64_range(0..=2),
+            gen::usize_range(0..=4),
             gen::bool(),
         ),
         |_cx, (valid_idx, bad_kind, in_extra)| {
@@ -410,7 +410,7 @@ fn unset_rejections() {
                     json!(null),
                     json!([null]),
                 ];
-                let shape = shapes.get((bad_kind as usize) % shapes.len()).cloned().unwrap_or(Value::Null);
+                let shape = shapes.get(bad_kind).cloned().unwrap_or(Value::Null);
                 let mut patch = Map::new();
                 patch.insert("x".to_owned(), json!(1));
                 patch.insert("$unset".to_owned(), shape);

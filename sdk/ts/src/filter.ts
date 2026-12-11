@@ -159,6 +159,8 @@ export const filter: FilterHelpers = createFilterHelpers();
 
 const SHARED_HELPERS: FilterHelpers = Object.freeze(createFilterHelpers());
 
+export function resolveFilter(input: LooseShorthandFilter): FilterNode;
+export function resolveFilter<TField extends string, TRelation extends string>(input: FilterInput<TField, TRelation>): FilterNode;
 export function resolveFilter<TField extends string, TRelation extends string>(
   input: FilterInput<TField, TRelation>,
 ): FilterNode {

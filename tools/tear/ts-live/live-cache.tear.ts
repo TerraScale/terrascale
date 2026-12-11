@@ -26,7 +26,7 @@ function snapshotOf(app: LiveApp) {
   const snap = app.handle.get();
   const items = snap.items.map((row) => ({
     id: row.id,
-    data: row.data as Record<string, unknown>,
+    data: row.data,
     pending: row.pending === true,
   }));
   return {
@@ -44,7 +44,12 @@ function snapshotOf(app: LiveApp) {
     server: [...app.server.docs.values()]
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((doc) => ({ id: doc.id, data: doc.data })),
-    pendingWrites: app.server.writes.map((w) => ({ kind: w.kind, id: w.id, applied: w.applied, doomed: w.doomed })),
+    pendingWrites: app.server.writes.map((w) => ({
+      kind: w.kind,
+      id: w.id,
+      applied: w.response !== null,
+      doomed: w.response?.ok === false,
+    })),
     outbox: app.server.outbox.length,
     connected: app.server.streamOpen,
     held: app.server.holdStreams,
@@ -237,11 +242,14 @@ export default test<Act, State, { live: typeof liveHost }>({
         expect(item?.data, "rejected-mutation-reverts").toEqual(server?.data);
       }
     }
-    const active = snap.mutations.filter((m) => m.status === "pending" || m.status === "written").length;
-    if (active === 0) {
+    if (activeById.size === 0) {
       expect(snap.pending, "no-pending-flag-when-settled").toEqual(false);
     }
-    if (snap.connected && !snap.held && snap.pendingWrites.length === 0 && snap.outbox === 0 && active === 0) {
+    if (!snap.held) {
+      assert(snap.connected && snap.status === "live", "stream-connected", `stream open=${snap.connected}, status=${snap.status}`);
+    }
+    if (!snap.held && snap.pendingWrites.length === 0 && snap.outbox === 0) {
+      expect(activeById.size, "all-delivered-writes-settle").toEqual(0);
       expect(byIdObject(snap.items), "settled-view-matches-server").toEqual(byIdObject(snap.server));
     }
     expect(snap.cacheSize, "cache-keeps-retained-entry").toEqual(1);

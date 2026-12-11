@@ -206,7 +206,7 @@ public sealed partial class DocumentEngine
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var sb = new StringBuilder(256);
-        sb.Append("SELECT t0.id, t0.rowid, json_object('id', t0.id, 'createdAt', t0._created_at, 'updatedAt', @_now, 'data', ");
+        sb.Append("SELECT t0.id, t0.rowid, json_object('id', t0.id, 'createdAt', t0._created_at, 'updatedAt', ").Append(QueryCompiler.NextUpdatedAtSql("@_now")).Append(", 'data', ");
         if (fieldCount == 0) { sb.Append("json('{}')"); }
         else
         {
@@ -432,15 +432,15 @@ public sealed partial class DocumentEngine
         var fieldCount = compiled.Schema.Fields.Count;
         var fieldToRetCol = new int[fieldCount];
         var sb = new StringBuilder(128);
-        sb.Append("UPDATE ").Append(compiled.QuotedTable).Append(" SET _updated_at = ?2");
+        sb.Append("UPDATE ").Append(compiled.QuotedTable).Append(" SET _updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         for (var i = 0; i < fastPatch.Count; i++)
         {
             var fIdx = fastPatch.Columns[i].FieldIndex;
             fieldToRetCol[fIdx] = -(i + 1);
             sb.Append(", ").Append(compiled.QuotedFieldColumns[fIdx]).Append(" = ?").Append(i + 3);
         }
-        sb.Append(" WHERE id = ?1 RETURNING _created_at");
-        var nextCol = 1;
+        sb.Append(" WHERE id = ?1 RETURNING _created_at, _updated_at");
+        var nextCol = 2;
         for (var i = 0; i < fieldCount; i++)
         {
             if (fieldToRetCol[i] < 0) { continue; }
@@ -463,7 +463,7 @@ public sealed partial class DocumentEngine
         if (DirectUpdateSqlFallback.TryGetValue(key, out var cached)) { return cached; }
 
         var sb = new StringBuilder(128);
-        sb.Append("UPDATE ").Append(compiled.QuotedTable).Append(" SET _updated_at = ?2");
+        sb.Append("UPDATE ").Append(compiled.QuotedTable).Append(" SET _updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         for (var i = 0; i < cols.Count; i++) { sb.Append(", ").Append(cols[i].QuotedColumn).Append(" = ?").Append(i + 3); }
         sb.Append(" WHERE id = ?1 RETURNING ").Append(compiled.ReturningColumns).Append(';');
         var built = sb.ToString();
@@ -590,7 +590,8 @@ public sealed partial class DocumentEngine
         var createdUtf8 = createdSpan.Length == 28 && createdSpan[4] == (byte)'-' && createdSpan[10] == (byte)'T' && createdSpan[27] == (byte)'Z'
             ? createdSpan
             : createdFallback[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(createdAt, createdFallback)];
-        var utcTs = new DateTimeOffset(utcNow.UtcDateTime, TimeSpan.Zero);
+        var updatedSpan = pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, 1) : raw.sqlite3_column_blob(stmt, 1);
+        var utcTs = updatedSpan.SequenceEqual(nowUtf8) ? utcNow.ToUniversalTime() : QueryCompiler.ParseTimestampUtf8(updatedSpan);
 
         Span<byte> idBuf = stackalloc byte[128];
         var idChars = id.AsSpan();
@@ -612,9 +613,9 @@ public sealed partial class DocumentEngine
             Span<byte> dst;
             if (canWriteEnvelope)
             {
-                var prefixLen = EngineJson.SnapshotEnvelopePrefixOverhead + idUtf8.Length + createdUtf8.Length + nowUtf8.Length;
+                var prefixLen = EngineJson.SnapshotEnvelopePrefixOverhead + idUtf8.Length + createdUtf8.Length + updatedSpan.Length;
                 dst = buffer.GetSpan(Math.Max(prefixLen + 512, 512));
-                pos = EngineJson.WriteSnapshotEnvelopePrefix(dst, idUtf8, createdUtf8, nowUtf8);
+                pos = EngineJson.WriteSnapshotEnvelopePrefix(dst, idUtf8, createdUtf8, updatedSpan);
                 dataStart = pos; dst[pos++] = (byte)'{';
             }
             else { dst = buffer.GetSpan(512); dst[0] = (byte)'{'; pos = 1; dataStart = 0; }

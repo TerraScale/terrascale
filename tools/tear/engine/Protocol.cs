@@ -54,11 +54,15 @@ public sealed record TearRequest
 
     public bool HasAction { get; init; }
 
+    internal long RuntimeCalls { get; init; } = 1;
+
     public bool HasDeliver { get; init; }
 }
 
 public static class Protocol
 {
+    internal const long MaxSafeInteger = 9_007_199_254_740_991;
+
     public static bool IsDecimalU64String(string value)
     {
         if (value.Length == 0)
@@ -102,16 +106,7 @@ public static class Protocol
                 throw new ProtocolErrorException("frame must be a JSON object", null);
             }
 
-            long id;
-            try
-            {
-                id = ReadId(root);
-            }
-            catch (ProtocolErrorException)
-            {
-                throw;
-            }
-
+            var id = ReadId(root);
             var reader = new Reader(id);
             if (!root.TryGetProperty("v", out var version) || version.ValueKind != JsonValueKind.Number
                 || !version.TryGetInt32(out var v) || v != 4)
@@ -138,7 +133,7 @@ public static class Protocol
         }
     }
 
-    public static string EncodeOk(long id, JsonElement? result, bool hasResult, string? nodeName)
+    public static string EncodeOk(long id, JsonElement? result, bool hasResult, string? nodeName, ulong? nowNs = null)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -160,7 +155,7 @@ public static class Protocol
                 }
             }
 
-            WriteCommon(writer, nodeName);
+            WriteCommon(writer, nodeName, nowNs);
             writer.WriteEndObject();
             writer.Flush();
         }
@@ -168,7 +163,7 @@ public static class Protocol
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
-    public static string EncodeError(long id, string kind, string message, AssertFailureException? failure, string? phase, string? nodeName)
+    public static string EncodeError(long id, string kind, string message, AssertFailureException? failure, string? phase, string? nodeName, ulong? nowNs = null)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -207,7 +202,7 @@ public static class Protocol
             }
 
             writer.WriteEndObject();
-            WriteCommon(writer, nodeName);
+            WriteCommon(writer, nodeName, nowNs);
             writer.WriteEndObject();
             writer.Flush();
         }
@@ -215,7 +210,7 @@ public static class Protocol
         return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
-    private static void WriteCommon(Utf8JsonWriter writer, string? nodeName)
+    private static void WriteCommon(Utf8JsonWriter writer, string? nodeName, ulong? nowNs)
     {
         writer.WriteBoolean("idle", true);
         writer.WritePropertyName("out");
@@ -246,6 +241,10 @@ public static class Protocol
         writer.WritePropertyName("nodes");
         writer.WriteStartArray();
         writer.WriteEndArray();
+        if (nodeName is not null && nowNs is { } now)
+        {
+            writer.WriteString("nowNs", now.ToString(CultureInfo.InvariantCulture));
+        }
     }
 
     private static void WriteEmptyLog(Utf8JsonWriter writer)
@@ -308,7 +307,6 @@ public static class Protocol
     {
         reader.Keys(root, [.. head, "node", "nowNs", "action", "schedules"]);
         var action = reader.Has(root, "action").Clone();
-        _ = ReadSchedules(reader, root);
         return new TearRequest
         {
             Id = reader.Id,
@@ -317,6 +315,7 @@ public static class Protocol
             NowNs = reader.U64(root, "nowNs"),
             Action = action,
             HasAction = true,
+            RuntimeCalls = ReadSchedules(reader, root) ?? 1,
         };
     }
 
@@ -378,11 +377,11 @@ public static class Protocol
         return new TearRequest { Id = reader.Id, Op = "turn", Node = node, NowNs = nowNs, HasDeliver = hasDeliver };
     }
 
-    private static int? ReadSchedules(Reader reader, JsonElement root)
+    private static long? ReadSchedules(Reader reader, JsonElement root)
     {
         var schedules = reader.Obj(reader.Has(root, "schedules"), "schedules");
         reader.Keys(schedules, ["platform", "runtime", "db"]);
-        int? calls = null;
+        long? calls = null;
         foreach (var stream in new[] { "platform", "runtime", "db" })
         {
             if (!schedules.TryGetProperty(stream, out var schedule))
@@ -400,7 +399,7 @@ public static class Protocol
         return calls;
     }
 
-    private static int? ReadSchedule(Reader reader, JsonElement value, string field)
+    private static long? ReadSchedule(Reader reader, JsonElement value, string field)
     {
         var schedule = reader.Obj(value, field);
         if (schedule.TryGetProperty("replay", out var replay))
@@ -417,9 +416,15 @@ public static class Protocol
                 reader.Keys(decision, ["at", "pick", "among", "nth"]);
                 _ = reader.Int(decision, "at", 0);
                 _ = reader.Int(decision, "pick", 0);
+                if (decision.TryGetProperty("among", out _))
+                {
+                    _ = reader.Strings(decision, "among");
+                }
+
+                _ = reader.OptionalCount(decision, "nth");
             }
 
-            return schedule.TryGetProperty("calls", out _) ? (int)reader.Int(schedule, "calls", 1) : null;
+            return reader.OptionalCount(schedule, "calls");
         }
 
         reader.Keys(schedule, ["strategy", "seed", "depth", "points", "calls"]);
@@ -430,7 +435,9 @@ public static class Protocol
         }
 
         _ = reader.U64(schedule, "seed");
-        return schedule.TryGetProperty("calls", out _) ? (int)reader.Int(schedule, "calls", 1) : null;
+        _ = reader.OptionalCount(schedule, "depth");
+        _ = reader.OptionalCount(schedule, "points");
+        return reader.OptionalCount(schedule, "calls");
     }
 
     private static void ReadCalls(Reader reader, JsonElement root)
@@ -450,7 +457,23 @@ public static class Protocol
             _ = reader.NonEmpty(obj, "service");
             _ = reader.NonEmpty(obj, "method");
             _ = reader.NonEmpty(obj, "path");
-            _ = reader.Obj(reader.Has(obj, "headers"), "headers");
+            var headers = reader.Obj(reader.Has(obj, "headers"), "headers");
+            foreach (var header in headers.EnumerateObject())
+            {
+                if (header.Name.Length == 0)
+                {
+                    reader.Fail("an open call's header name must not be empty");
+                }
+
+                if (header.Value.ValueKind != JsonValueKind.String
+                    && (header.Value.ValueKind != JsonValueKind.Array || header.Value.GetArrayLength() < 2
+                        || header.Value.EnumerateArray().Any(static item => item.ValueKind != JsonValueKind.String)))
+                {
+                    reader.Fail($"'headers.{header.Name}' must be a string or an array of two or more strings");
+                }
+            }
+
+            _ = reader.Has(obj, "body");
             _ = reader.Bool(obj, "started");
         }
     }
@@ -461,7 +484,7 @@ public static class Protocol
             || id.ValueKind != JsonValueKind.Number
             || !id.TryGetInt64(out var value)
             || value < 0
-            || value > 9007199254740991)
+            || value > MaxSafeInteger)
         {
             throw new ProtocolErrorException("missing or invalid id", null);
         }
@@ -557,22 +580,17 @@ public static class Protocol
             return value.GetBoolean();
         }
 
+        public long? OptionalCount(JsonElement obj, string field) =>
+            obj.TryGetProperty(field, out _) ? Int(obj, field, 1) : null;
+
         public long Int(JsonElement obj, string field, long min)
         {
             var value = Has(obj, field);
-            if (value.ValueKind != JsonValueKind.Number)
+            long number = 0;
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out number)
+                || number < min || number > MaxSafeInteger)
             {
-                Fail("'" + field + "' must be an integer in " + min.ToString(CultureInfo.InvariantCulture) + "..");
-            }
-
-            if (!value.TryGetInt64(out var number))
-            {
-                Fail("'" + field + "' must be an integer in " + min.ToString(CultureInfo.InvariantCulture) + "..");
-            }
-
-            if (number < min)
-            {
-                Fail("'" + field + "' must be an integer in " + min.ToString(CultureInfo.InvariantCulture) + "..");
+                Fail($"'{field}' must be an integer in {min}..{MaxSafeInteger}");
             }
 
             return number;

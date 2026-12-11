@@ -1,4 +1,4 @@
-import type { FetchLike } from "../../../sdk/ts/src/http.ts";
+import type { FetchLike } from "@terrascale/sdk";
 
 export interface ServerDoc {
   id: string;
@@ -12,9 +12,7 @@ export interface PendingWrite {
   kind: "insert" | "update" | "delete";
   id: string;
   body: Record<string, unknown>;
-  applied: boolean;
-  doomed: boolean;
-  seq: number;
+  response: Response | null;
   resolve: (response: Response) => void;
 }
 
@@ -109,47 +107,25 @@ export class FakeServer {
   }
 
   applyOldest(): boolean {
-    const write = this.writes.find((candidate) => !candidate.applied);
+    const write = this.writes.find((candidate) => candidate.response === null);
     if (write === undefined) {
       return false;
     }
-    this.#apply(write);
+    write.response = this.#apply(write);
     return true;
   }
 
   ackOldest(): boolean {
-    const write = this.writes[0];
+    const write = this.writes.shift();
     if (write === undefined) {
       return false;
     }
-    if (!write.applied) {
-      this.#apply(write);
-    }
-    this.writes = this.writes.filter((candidate) => candidate !== write);
-    if (write.doomed) {
-      write.resolve(jsonResponse(404, { code: "document_not_found", message: "document not found" }));
-      return true;
-    }
-    const doc = this.docs.get(write.id);
-    const body =
-      write.kind === "delete"
-        ? { id: write.id, deleted: true }
-        : {
-            id: write.id,
-            createdAt: doc?.createdAt ?? stamp(write.seq),
-            updatedAt: doc?.updatedAt ?? stamp(write.seq),
-            data: doc?.data ?? {},
-          };
-    write.resolve(
-      jsonResponse(write.kind === "insert" ? 201 : 200, body, {
-        "x-terrascale-bookmark": `n1:${write.seq}:${write.seq}`,
-      }),
-    );
+    write.resolve(write.response ?? this.#apply(write));
     return true;
   }
 
   rejectOldest(): boolean {
-    const write = this.writes.find((candidate) => !candidate.applied);
+    const write = this.writes.find((candidate) => candidate.response === null);
     if (write === undefined) {
       return false;
     }
@@ -193,11 +169,9 @@ export class FakeServer {
     return doc.id;
   }
 
-  #apply(write: PendingWrite): void {
-    write.applied = true;
+  #apply(write: PendingWrite): Response {
     if (write.kind === "insert") {
       this.seq++;
-      write.seq = this.seq;
       const data: Record<string, unknown> = { ...write.body };
       delete data["id"];
       const doc: ServerDoc = {
@@ -207,22 +181,17 @@ export class FakeServer {
         data,
         h: `h${this.seq}`,
       };
-      this.docs.set(write.id, doc);
-      this.outbox.push({ seq: this.seq, delta: { put: [this.#wire(doc)] } });
-      return;
+      return this.#put(doc, 201);
     }
     const existing = this.docs.get(write.id);
     if (existing === undefined) {
-      write.doomed = true;
-      write.seq = this.seq;
-      return;
+      return jsonResponse(404, { code: "document_not_found", message: "document not found" });
     }
     this.seq++;
-    write.seq = this.seq;
     if (write.kind === "delete") {
       this.docs.delete(write.id);
       this.outbox.push({ seq: this.seq, delta: { rm: [write.id] } });
-      return;
+      return this.#success(200, { id: write.id, deleted: true });
     }
     const data: Record<string, unknown> = { ...existing.data };
     const unset = write.body["$unset"];
@@ -239,8 +208,18 @@ export class FakeServer {
       }
     }
     const doc: ServerDoc = { ...existing, updatedAt: stamp(this.seq), h: `h${this.seq}`, data };
-    this.docs.set(write.id, doc);
+    return this.#put(doc, 200);
+  }
+
+  #put(doc: ServerDoc, status: number): Response {
+    this.docs.set(doc.id, doc);
     this.outbox.push({ seq: this.seq, delta: { put: [this.#wire(doc)] } });
+    const { id, createdAt, updatedAt, data } = doc;
+    return this.#success(status, { id, createdAt, updatedAt, data });
+  }
+
+  #success(status: number, body: unknown): Response {
+    return jsonResponse(status, body, { "x-terrascale-bookmark": `n1:${this.seq}:${this.seq}` });
   }
 
   #wire(doc: ServerDoc): Record<string, unknown> {
@@ -271,14 +250,18 @@ export class FakeServer {
 
   #openStream(): Response {
     this.streamsOpened++;
+    let owner: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({
       start: (controller) => {
+        owner = controller;
         this.#controller = controller;
         this.streamOpen = true;
       },
       cancel: () => {
-        this.streamOpen = false;
-        this.#controller = null;
+        if (this.#controller === owner) {
+          this.streamOpen = false;
+          this.#controller = null;
+        }
       },
     });
     const put = [...this.docs.values()].sort((a, b) => a.id.localeCompare(b.id)).map((doc) => this.#wire(doc));
@@ -347,8 +330,12 @@ export class FakeServer {
     }
     return new Promise<Response>((resolve, reject) => {
       const signal = init?.signal ?? null;
+      const finish = (response: Response): void => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(response);
+      };
       const onAbort = (): void => {
-        this.#heldStreams = this.#heldStreams.filter((entry) => entry.resolve !== resolve);
+        this.#heldStreams = this.#heldStreams.filter((entry) => entry.resolve !== finish);
         reject(abortError());
       };
       if (signal !== null) {
@@ -359,16 +346,13 @@ export class FakeServer {
         signal.addEventListener("abort", onAbort, { once: true });
       }
       this.#heldStreams.push({
-        resolve: (response) => {
-          signal?.removeEventListener("abort", onAbort);
-          resolve(response);
-        },
+        resolve: finish,
         open: () => this.#openStream(),
       });
     });
   }
 
-  #write(method: string, url: string, init?: RequestInit): Promise<Response> {
+  #write(method: string, url: URL, init?: RequestInit): Promise<Response> {
     let body: Record<string, unknown> = {};
     try {
       body = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as Record<string, unknown>;
@@ -397,9 +381,7 @@ export class FakeServer {
         kind,
         id,
         body,
-        applied: false,
-        doomed: false,
-        seq: 0,
+        response: null,
         resolve: (response) => {
           signal?.removeEventListener("abort", onAbort);
           resolve(response);

@@ -1,18 +1,30 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using TerraScale.Engine;
 using TerraScale.Engine.Live;
+using TerraScale.Engine.Query;
 
 namespace TerraScale.TearHost;
 
 public sealed class LiveTrial : ITearTest
 {
+    private const int WindowSize = 2;
+    private static readonly Dictionary<string, LiveQuerySpec> Queries = new(StringComparer.Ordinal)
+    {
+        ["all"] = new(EngineHelpers.CollectionName, Query: EngineHelpers.ItemsQuery()),
+        ["flagged"] = new(EngineHelpers.CollectionName, Query: new QueryRequest(
+            Where: new FilterNode(FilterOperator.Eq, "flag", EngineHelpers.ParseElement("true")),
+            Sort: [new SortSpec("score", SortDirection.Desc), new SortSpec("title")],
+            Limit: WindowSize), IncludeTotal: true),
+    };
+
     private readonly DocumentEngine _engine;
     private readonly TrialClock _clock;
     private readonly string _directory;
     private readonly string _rootDirectory;
     private readonly Dictionary<string, int> _counters = new(StringComparer.Ordinal);
-    private LiveQuerySnapshot? _previous;
+    private readonly Dictionary<string, LiveQuerySnapshot> _previous = new(StringComparer.Ordinal);
     private bool _closed;
 
     private LiveTrial(DocumentEngine engine, TrialClock clock, string directory, string rootDirectory, bool bug)
@@ -39,7 +51,7 @@ public sealed class LiveTrial : ITearTest
         try
         {
             await EngineHelpers.CreateItemsCollectionAsync(engine).ConfigureAwait(false);
-            trial._previous = await EngineHelpers.LiveSnapshotAsync(engine).ConfigureAwait(false);
+            await trial.EvaluateAsync().ConfigureAwait(false);
         }
         catch
         {
@@ -52,15 +64,9 @@ public sealed class LiveTrial : ITearTest
 
     public void SyncClock(ulong nowNs) => _clock.Sync(nowNs);
 
-    public async Task<JsonElement> ChoicesAsync()
+    public Task<JsonElement> ChoicesAsync()
     {
-        var docs = await EngineHelpers.QueryItemsAsync(_engine).ConfigureAwait(false);
-        var byId = new Dictionary<string, TerraScale.Engine.Query.StoredDocument>(StringComparer.Ordinal);
-        for (var i = 0; i < docs.Count; i++)
-        {
-            byId[docs[i].Id] = docs[i];
-        }
-
+        var byId = _previous["all"].Rows.ToDictionary(static row => row.Id, StringComparer.Ordinal);
         var choices = new JsonArray();
         foreach (var id in EngineHelpers.Pool)
         {
@@ -72,32 +78,31 @@ public sealed class LiveTrial : ITearTest
                     ["op"] = "create",
                     ["id"] = id,
                     ["doc"] = EngineHelpers.MakeDoc(id, count),
-                }, weight: 2));
+                }, weight: 5));
                 continue;
             }
 
-            var score = current.Data.TryGetValue("score", out var scoreElement) && scoreElement.ValueKind == JsonValueKind.Number
-                ? scoreElement.GetInt32()
-                : 0;
-            choices.Add(Choice(new JsonObject
+            var score = current.Data["score"].GetInt32();
+            choices.Add(Patch(id, "score", score == 0 ? 4 : 0));
+            choices.Add(Patch(id, "flag", !IsFlagged(current.Data)));
+            choices.Add(Patch(id, "meta", new JsonObject
             {
-                ["op"] = "patch",
-                ["id"] = id,
-                ["doc"] = new JsonObject { ["score"] = (score + 1) % 4 },
-            }, weight: 2));
-            choices.Add(Choice(new JsonObject
-            {
-                ["op"] = "patch",
-                ["id"] = id,
-                ["doc"] = new JsonObject
+                ["x"] = count + 1,
+                ["details"] = new JsonObject
                 {
-                    ["meta"] = new JsonObject
-                    {
-                        ["x"] = count + 1,
-                        ["y"] = id,
-                    },
+                    [count % 2 == 0 ? "a.b" : "a/b"] = null,
+                    ["values"] = new JsonArray(id, count, null),
                 },
-            }, weight: 1));
+            }));
+
+            choices.Add(Choice(new JsonObject
+            {
+                ["op"] = "conditional",
+                ["id"] = id,
+                ["version"] = current.UpdatedAt.ToString("O", CultureInfo.InvariantCulture),
+                ["partial"] = count % 2 == 1,
+                ["doc"] = EngineHelpers.MakeDoc(id, count + 1),
+            }, weight: 2));
             var replace = EngineHelpers.MakeDoc(id, count + 1);
             if (count % 3 == 0)
             {
@@ -113,7 +118,7 @@ public sealed class LiveTrial : ITearTest
                 ["op"] = "replace",
                 ["id"] = id,
                 ["doc"] = replace,
-            }, weight: 1));
+            }, weight: 2));
             choices.Add(Choice(new JsonObject
             {
                 ["op"] = "delete",
@@ -121,12 +126,17 @@ public sealed class LiveTrial : ITearTest
             }, weight: 1));
         }
 
+        if (byId.Count >= 3)
+        {
+            choices.Add(Choice(new JsonObject { ["op"] = "reverse" }, weight: 3));
+        }
+
         choices.Add(Choice(new JsonObject
         {
             ["op"] = "advance",
             ["ms"] = 3,
         }, weight: 1));
-        return EngineHelpers.ToElement(new JsonObject { ["choices"] = choices });
+        return Task.FromResult(EngineHelpers.ToElement(new JsonObject { ["choices"] = choices }));
     }
 
     public async Task<JsonElement> ActAsync(JsonElement action)
@@ -139,7 +149,7 @@ public sealed class LiveTrial : ITearTest
         {
             case "create":
             {
-                var payload = EngineHelpers.ParseElement(action.GetProperty("doc").GetRawText());
+                var payload = action.GetProperty("doc");
                 var outcome = await _engine.InsertDocumentAsync(EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, payload, id).ConfigureAwait(false);
                 _ = EngineHelpers.RequireStored(outcome, "create " + id);
                 Bump(id);
@@ -147,28 +157,33 @@ public sealed class LiveTrial : ITearTest
             }
 
             case "patch":
-            {
-                var payload = EngineHelpers.ParseElement(action.GetProperty("doc").GetRawText());
-                var outcome = await _engine.UpdateDocumentAsync(EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, payload, partial: true).ConfigureAwait(false);
-                _ = EngineHelpers.RequireStored(outcome, "patch " + id);
-                Bump(id);
-                break;
-            }
-
             case "replace":
-            {
-                var payload = EngineHelpers.ParseElement(action.GetProperty("doc").GetRawText());
-                var outcome = await _engine.UpdateDocumentAsync(EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, payload, partial: false).ConfigureAwait(false);
-                _ = EngineHelpers.RequireStored(outcome, "replace " + id);
-                Bump(id);
+                await UpdateAsync(id, action.GetProperty("doc"), op).ConfigureAwait(false);
                 break;
-            }
 
             case "delete":
             {
                 var outcome = await _engine.DeleteDocumentAsync(EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id).ConfigureAwait(false);
                 _ = EngineHelpers.RequireDeleted(outcome, "delete " + id);
                 Bump(id);
+                break;
+            }
+
+            case "conditional":
+                await CheckConditionalWriteAsync(id, action).ConfigureAwait(false);
+                Bump(id);
+                break;
+
+            case "reverse":
+            {
+                var rows = _previous["all"].Rows;
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var rowId = rows[i].Id;
+                    var patch = EngineHelpers.ToElement(new JsonObject { ["score"] = rows.Count - i });
+                    await UpdateAsync(rowId, patch, op).ConfigureAwait(false);
+                }
+
                 break;
             }
 
@@ -183,48 +198,161 @@ public sealed class LiveTrial : ITearTest
                 throw new DefectException("unknown live action op '" + op + "'");
         }
 
-        var live = await EvaluateAsync().ConfigureAwait(false);
+        await EvaluateAsync().ConfigureAwait(false);
         var result = new JsonObject
         {
             ["op"] = op,
             ["id"] = id,
-            ["docs"] = live.Rows.Count,
+            ["docs"] = _previous["all"].Rows.Count,
         };
         return EngineHelpers.ToElement(result);
     }
 
     public async Task<JsonElement> SettleAsync()
     {
-        var live = await EngineHelpers.LiveSnapshotAsync(_engine).ConfigureAwait(false);
-        return EngineHelpers.ToElement(EngineHelpers.SnapshotJson(live));
+        await CheckAsync().ConfigureAwait(false);
+        var result = EngineHelpers.SnapshotJson(_previous["all"]);
+        var window = EngineHelpers.SnapshotJson(_previous["flagged"]);
+        window["total"] = _previous["flagged"].Total;
+        result["flagged"] = window;
+        return EngineHelpers.ToElement(result);
     }
 
-    public async Task CheckAsync()
-    {
-        var live = await EngineHelpers.LiveSnapshotAsync(_engine).ConfigureAwait(false);
-        var full = EngineHelpers.FullSnapshot(await EngineHelpers.QueryItemsAsync(_engine).ConfigureAwait(false));
-        EngineHelpers.AssertSnapshotsEqual(full, live, "live-equals-full");
-        if (_previous is null)
-        {
-            _previous = live;
-            return;
-        }
-
-        EngineHelpers.AssertSnapshotsEqual(_previous, live, "live-stable");
-    }
+    public Task CheckAsync() => EvaluateAsync(stable: true);
 
     public async ValueTask DisposeAsync() => await DisposeCoreAsync().ConfigureAwait(false);
 
-    private async Task<LiveQuerySnapshot> EvaluateAsync()
+    private static bool IsFlagged(IReadOnlyDictionary<string, JsonElement> data) =>
+        data.TryGetValue("flag", out var flag) && flag.ValueKind == JsonValueKind.True;
+
+    private async Task EvaluateAsync(bool stable = false)
     {
-        var live = await EngineHelpers.LiveSnapshotAsync(_engine).ConfigureAwait(false);
-        var full = EngineHelpers.FullSnapshot(await EngineHelpers.QueryItemsAsync(_engine).ConfigureAwait(false));
-        EngineHelpers.AssertSnapshotsEqual(full, live, "live-equals-full");
-        var delta = LiveOrderDiffer.ComputeDelta(_previous, live);
-        var applied = ApplyDelta(_previous, delta, Bug);
-        EngineHelpers.AssertSnapshotsEqual(live, applied, "apply-diff-equals-live");
-        _previous = live;
-        return live;
+        var outcome = await _engine.ExecuteLiveBatchAsync(EngineHelpers.DatabaseKey, Queries).ConfigureAwait(false);
+        var batch = outcome switch
+        {
+            LiveBatchResult result => result,
+            DatabaseAbsent => throw new DefectException("live batch: database absent"),
+            StorageFailure failure => throw new DefectException("live batch: " + failure.Detail),
+        };
+        var docs = await EngineHelpers.QueryItemsAsync(_engine).ConfigureAwait(false);
+        var all = docs.OrderBy(static doc => doc.Data["score"].GetInt32())
+            .ThenBy(static doc => doc.Data["title"].GetString(), StringComparer.Ordinal).ToArray();
+        var flagged = docs.Where(static doc => IsFlagged(doc.Data))
+            .OrderByDescending(static doc => doc.Data["score"].GetInt32())
+            .ThenBy(static doc => doc.Data["title"].GetString(), StringComparer.Ordinal).ToArray();
+
+        var window = flagged.Take(WindowSize).Select(LiveCanonical.ToLiveRow).ToArray();
+        var top = new LiveQuerySnapshot(LiveCanonical.QueryDigest(flagged.Length, window), window, flagged.Length);
+        VerifyQuery(batch, "all", EngineHelpers.FullSnapshot(all), stable);
+        VerifyQuery(batch, "flagged", top, stable);
+    }
+
+    private void VerifyQuery(LiveBatchResult batch, string key, LiveQuerySnapshot full, bool stable)
+    {
+        if (!batch.Results.TryGetValue(key, out var item))
+        {
+            throw new AssertFailureException("live-batch", $"missing query {key}");
+        }
+
+        var live = item switch
+        {
+            LiveQuerySnapshot snapshot => snapshot,
+            LiveQueryError error => throw new AssertFailureException("live-batch", $"{key}: {error.Code}: {error.Message}"),
+        };
+        AssertEqual(full, live, "live-equals-full-" + key);
+
+        _previous.TryGetValue(key, out var before);
+        if (stable && before is not null)
+        {
+            AssertEqual(before, live, "live-stable-" + key);
+        }
+
+        var delta = LiveOrderDiffer.ComputeDelta(before, live);
+        if (Bug && delta is { Changed.Count: > 0 })
+        {
+            var first = delta.Changed[0];
+            delta = delta with { Changed = [first with { Ops = first.Ops.Skip(1).ToArray() }, .. delta.Changed.Skip(1)] };
+        }
+
+        var applied = ApplyDelta(before, delta, resume: false);
+        AssertEqual(full, applied, "apply-diff-equals-live-" + key);
+        if (before is not null)
+        {
+            var known = before.Rows.ToDictionary(static row => row.Id, static row => row.Hash, StringComparer.Ordinal);
+            var resume = LiveOrderDiffer.ComputeDelta(null, live, new LiveResumeState(before.Digest, known));
+            AssertEqual(full, ApplyDelta(before, resume, resume: true), "resume-equals-live-" + key);
+        }
+
+        _previous[key] = applied;
+    }
+
+    private static void AssertEqual(LiveQuerySnapshot expected, LiveQuerySnapshot observed, string name)
+    {
+        if (observed.Total != expected.Total || observed.AggregateRows is not null)
+        {
+            throw new AssertFailureException(name, $"expected row total {expected.Total}, observed {observed.Total}, aggregate={observed.AggregateRows is not null}");
+        }
+
+        EngineHelpers.AssertSnapshotsEqual(expected, observed, name);
+    }
+
+    private async Task UpdateAsync(string id, JsonElement payload, string op)
+    {
+        var outcome = await _engine.UpdateDocumentAsync(
+            EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, payload, partial: op != "replace").ConfigureAwait(false);
+        _ = EngineHelpers.RequireStored(outcome, op + " " + id);
+        Bump(id);
+    }
+
+    private async Task CheckConditionalWriteAsync(string id, JsonElement action)
+    {
+        var version = ReadString(action, "version");
+        var partial = action.GetProperty("partial").GetBoolean();
+        var first = await _engine.UpdateDocumentConditionalAsync(
+            EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, action.GetProperty("doc"), partial, version).ConfigureAwait(false);
+        var winner = first switch
+        {
+            StoredDocument doc => doc,
+            CollectionNotFound or DocumentNotFound => throw new AssertFailureException("conditional-write", $"missing {id}"),
+            PreconditionFailed conflict => throw new AssertFailureException("conditional-write", $"rejected {id} at {version}, current {conflict.CurrentUpdatedAt:O}"),
+            EngineValidationFailure invalid => throw new AssertFailureException("conditional-write", invalid.Message),
+            UniqueConstraintFailure unique => throw new AssertFailureException("conditional-write", unique.Detail),
+            ForeignKeyFailure foreign => throw new AssertFailureException("conditional-write", foreign.Detail),
+            StorageFailure failure => throw new DefectException(failure.Detail),
+        };
+
+        var retry = await _engine.UpdateDocumentConditionalAsync(
+            EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, EngineHelpers.ParseElement("""{"score":99}"""), true, version).ConfigureAwait(false);
+        var stale = retry switch
+        {
+            PreconditionFailed conflict => conflict,
+            StoredDocument accepted => throw new AssertFailureException("conditional-retry", $"accepted stale version {version} for {id} after write at {winner.UpdatedAt:O}, retry stored at {accepted.UpdatedAt:O}"),
+            CollectionNotFound or DocumentNotFound => throw new AssertFailureException("conditional-retry", $"missing {id}"),
+            EngineValidationFailure invalid => throw new AssertFailureException("conditional-retry", invalid.Message),
+            UniqueConstraintFailure unique => throw new AssertFailureException("conditional-retry", unique.Detail),
+            ForeignKeyFailure foreign => throw new AssertFailureException("conditional-retry", foreign.Detail),
+            StorageFailure failure => throw new DefectException(failure.Detail),
+        };
+        if (stale.CurrentUpdatedAt != winner.UpdatedAt)
+        {
+            throw new AssertFailureException("conditional-retry", $"expected current version {winner.UpdatedAt:O} for {id}, observed {stale.CurrentUpdatedAt:O}");
+        }
+
+        var deletion = await _engine.DeleteDocumentConditionalAsync(
+            EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, version).ConfigureAwait(false);
+        var rejected = deletion switch
+        {
+            PreconditionFailed conflict => conflict,
+            DocumentDeleted => throw new AssertFailureException("conditional-delete", $"deleted {id} at stale version {version} after write at {winner.UpdatedAt:O}"),
+            CollectionNotFound or DocumentNotFound => throw new AssertFailureException("conditional-delete", $"missing {id}"),
+            EngineValidationFailure invalid => throw new AssertFailureException("conditional-delete", invalid.Message),
+            ForeignKeyFailure foreign => throw new AssertFailureException("conditional-delete", foreign.Detail),
+            StorageFailure failure => throw new DefectException(failure.Detail),
+        };
+        if (rejected.CurrentUpdatedAt != winner.UpdatedAt)
+        {
+            throw new AssertFailureException("conditional-delete", $"expected current version {winner.UpdatedAt:O} for {id}, observed {rejected.CurrentUpdatedAt:O}");
+        }
     }
 
     private async Task DisposeCoreAsync()
@@ -249,6 +377,14 @@ public sealed class LiveTrial : ITearTest
             ? value.GetString() ?? string.Empty
             : string.Empty;
 
+    private static JsonObject Patch(string id, string field, JsonNode value) =>
+        Choice(new JsonObject
+        {
+            ["op"] = "patch",
+            ["id"] = id,
+            ["doc"] = new JsonObject { [field] = value },
+        }, weight: 2);
+
     private static JsonObject Choice(JsonObject action, int weight) =>
         new()
         {
@@ -256,97 +392,87 @@ public sealed class LiveTrial : ITearTest
             ["action"] = action,
         };
 
-    private static LiveQuerySnapshot ApplyDelta(LiveQuerySnapshot? previous, LiveQueryDelta? delta, bool bug)
+    private static LiveQuerySnapshot ApplyDelta(LiveQuerySnapshot? previous, LiveQueryDelta? delta, bool resume)
     {
         if (delta is null)
         {
-            return previous ?? throw new DefectException("delta is null without a previous snapshot");
+            return previous ?? throw new AssertFailureException("live-reset", "missing initial snapshot");
         }
 
-        if (delta.Reset || previous is null)
+        if (delta.Digest == previous?.Digest || delta.AggregateRows is not null
+            || delta.Reset != (previous is null || (resume && previous.Rows.Count == 0))
+            || (delta.Reset && (delta.Removed.Count != 0 || delta.Changed.Count != 0 || delta.Moved.Count != 0))
+            || (resume && delta.Changed.Count != 0))
         {
-            var rows = bug ? new List<LiveRowSnapshot>() : delta.Put.ToList();
-            return new LiveQuerySnapshot(delta.Digest, rows, delta.Total);
+            throw new AssertFailureException("live-delta-shape", $"invalid delta for digest {delta.Digest}, reset={delta.Reset}, resume={resume}");
         }
 
-        var removed = new HashSet<string>(delta.Removed, StringComparer.Ordinal);
-        var order = new List<string>();
-        var byId = new Dictionary<string, LiveRowSnapshot>(StringComparer.Ordinal);
-        for (var i = 0; i < previous.Rows.Count; i++)
+        var rows = delta.Reset ? new List<LiveRowSnapshot>() : previous!.Rows.ToList();
+        var touched = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in delta.Removed)
         {
-            var row = previous.Rows[i];
-            if (removed.Contains(row.Id))
+            if (!touched.Add(id) || rows.RemoveAll(row => row.Id == id) != 1)
             {
-                continue;
-            }
-
-            byId[row.Id] = row;
-            order.Add(row.Id);
-        }
-
-        var putIds = new HashSet<string>(StringComparer.Ordinal);
-        if (!bug)
-        {
-            for (var i = 0; i < delta.Put.Count; i++)
-            {
-                var put = delta.Put[i];
-                putIds.Add(put.Id);
-                byId[put.Id] = put;
-                if (!order.Contains(put.Id))
-                {
-                    order.Add(put.Id);
-                }
-            }
-        }
-        else
-        {
-            for (var i = 0; i < delta.Put.Count; i++)
-            {
-                putIds.Add(delta.Put[i].Id);
+                throw new AssertFailureException("live-remove", $"duplicate or unknown removal {id}");
             }
         }
 
-        for (var i = 0; i < delta.Changed.Count; i++)
+        foreach (var change in delta.Changed)
         {
-            var change = delta.Changed[i];
-            if (byId.TryGetValue(change.Id, out var existing))
+            var index = rows.FindIndex(row => row.Id == change.Id);
+            if (!touched.Add(change.Id) || index < 0 || rows[index].Hash == change.Hash)
             {
-                byId[change.Id] = ApplyChange(existing, change);
+                throw new AssertFailureException("live-change", $"duplicate, unknown or unchanged row {change.Id}");
             }
+
+            rows[index] = ApplyChange(rows[index], change);
         }
 
-        for (var i = 0; i < delta.Moved.Count; i++)
+        foreach (var put in delta.Put)
         {
-            var move = delta.Moved[i];
-            if (bug && putIds.Contains(move.Id))
+            var index = rows.FindIndex(row => row.Id == put.Id);
+            if (!touched.Add(put.Id) || (index >= 0 && (!resume || rows[index].Hash == put.Hash)))
             {
-                continue;
+                throw new AssertFailureException("live-put", $"unexpected put for {put.Id}");
             }
 
-            if (!byId.ContainsKey(move.Id))
+            if (index < 0)
             {
-                continue;
-            }
-
-            order.Remove(move.Id);
-            var index = move.AfterId is null ? 0 : order.IndexOf(move.AfterId) + 1;
-            if (move.AfterId is not null && index == 0)
-            {
-                order.Add(move.Id);
+                rows.Add(put);
             }
             else
             {
-                order.Insert(index, move.Id);
+                rows[index] = put;
             }
         }
 
-        var rows2 = new List<LiveRowSnapshot>(order.Count);
-        for (var i = 0; i < order.Count; i++)
+        var moved = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var move in delta.Moved)
         {
-            rows2.Add(byId[order[i]]);
+            var index = rows.FindIndex(row => row.Id == move.Id);
+            if (index < 0 || !moved.Add(move.Id))
+            {
+                throw new AssertFailureException("live-move", $"unknown or duplicate move {move.Id}");
+            }
+
+            var row = rows[index];
+            rows.RemoveAt(index);
+            var target = move.AfterId is null ? 0 : rows.FindIndex(item => item.Id == move.AfterId) + 1;
+            if (move.AfterId is not null && target == 0)
+            {
+                throw new AssertFailureException("live-move", $"invalid anchor {move.AfterId} for {move.Id}");
+            }
+
+            rows.Insert(target, row);
         }
 
-        return new LiveQuerySnapshot(delta.Digest, rows2, delta.Total);
+        var digest = LiveCanonical.QueryDigest(delta.Total, rows);
+        if (digest != delta.Digest)
+        {
+            throw new AssertFailureException("live-replay-digest", $"replayed [{string.Join(",", rows.Select(static row => row.Id))}] with total {delta.Total}", delta.Digest, digest);
+        }
+
+        return new LiveQuerySnapshot(digest, rows, delta.Total);
     }
 
     private static LiveRowSnapshot ApplyChange(LiveRowSnapshot row, LiveRowChange change)
@@ -359,28 +485,20 @@ public sealed class LiveTrial : ITearTest
 
         var createdAt = row.CreatedAt;
         var updatedAt = row.UpdatedAt;
-        for (var i = 0; i < change.Ops.Count; i++)
+        foreach (var op in change.Ops)
         {
-            switch (change.Ops[i])
+            var (path, value) = FieldParts(op);
+            if (path is ["createdAt"] && value is { } created)
             {
-                case LiveFieldSet set:
-                    if (set.Path.Count == 1 && set.Path[0] == "createdAt")
-                    {
-                        createdAt = set.Value.GetDateTimeOffset();
-                    }
-                    else if (set.Path.Count == 1 && set.Path[0] == "updatedAt")
-                    {
-                        updatedAt = set.Value.GetDateTimeOffset();
-                    }
-                    else
-                    {
-                        ApplySet(data, set.Path, JsonNode.Parse(set.Value.GetRawText()));
-                    }
-
-                    break;
-                case LiveFieldUnset unset:
-                    ApplyUnset(data, unset.Path);
-                    break;
+                createdAt = created.GetDateTimeOffset();
+            }
+            else if (path is ["updatedAt"] && value is { } updated)
+            {
+                updatedAt = updated.GetDateTimeOffset();
+            }
+            else
+            {
+                ApplyField(data, path, value);
             }
         }
 
@@ -390,54 +508,42 @@ public sealed class LiveTrial : ITearTest
             nextData[key] = EngineHelpers.ParseElement(value?.ToJsonString() ?? "null");
         }
 
-        return row with { Hash = change.Hash, CreatedAt = createdAt, UpdatedAt = updatedAt, Data = nextData };
+        var next = LiveCanonical.ToLiveRow(new StoredDocument(row.Id, createdAt, updatedAt, nextData));
+        if (next.Hash != change.Hash)
+        {
+            throw new AssertFailureException("live-replay-hash", $"field operations for {row.Id} produced the wrong row hash", change.Hash, next.Hash);
+        }
+
+        return next;
     }
 
-    private static void ApplySet(JsonObject data, IReadOnlyList<string> path, JsonNode? value)
+    private static (IReadOnlyList<string> Path, JsonElement? Value) FieldParts(LiveFieldOp op) => op switch
+    {
+        LiveFieldSet set => (set.Path, set.Value),
+        LiveFieldUnset unset => (unset.Path, null),
+    };
+
+    private static void ApplyField(JsonObject data, IReadOnlyList<string> path, JsonElement? value)
     {
         if (path.Count < 2 || path[0] != "data")
         {
-            return;
+            throw new AssertFailureException("live-field-path", $"invalid field path [{string.Join(",", path)}]");
         }
 
         var current = data;
         for (var i = 1; i < path.Count - 1; i++)
         {
-            if (current[path[i]] is JsonObject child)
-            {
-                current = child;
-            }
-            else
-            {
-                var created = new JsonObject();
-                current[path[i]] = created;
-                current = created;
-            }
+            current = current[path[i]] as JsonObject
+                ?? throw new AssertFailureException("live-field-path", $"missing parent for [{string.Join(",", path)}]");
         }
 
-        current[path[^1]] = value;
-    }
-
-    private static void ApplyUnset(JsonObject data, IReadOnlyList<string> path)
-    {
-        if (path.Count < 2 || path[0] != "data")
+        if (value is { } set)
         {
-            return;
+            current[path[^1]] = JsonNode.Parse(set.GetRawText());
         }
-
-        var current = data;
-        for (var i = 1; i < path.Count - 1; i++)
+        else if (!current.Remove(path[^1]))
         {
-            if (current[path[i]] is JsonObject child)
-            {
-                current = child;
-            }
-            else
-            {
-                return;
-            }
+            throw new AssertFailureException("live-field-unset", $"missing field [{string.Join(",", path)}]");
         }
-
-        current.Remove(path[^1]);
     }
 }

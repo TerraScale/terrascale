@@ -115,6 +115,15 @@ internal static class ReplicationSchema
             max_hlc INTEGER NOT NULL,
             updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS _ts_superseded_bookmarks (
+            origin_node TEXT NOT NULL,
+            hlc INTEGER NOT NULL,
+            PRIMARY KEY (origin_node, hlc)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS _ts_oplog_compact_bookmark AFTER DELETE ON _ts_oplog
+        BEGIN
+            INSERT OR IGNORE INTO _ts_superseded_bookmarks (origin_node, hlc) VALUES (OLD.origin_node, OLD.hlc);
+        END;
         CREATE TABLE IF NOT EXISTS _ts_local_consumers (
             consumer TEXT NOT NULL,
             node_id TEXT NOT NULL,

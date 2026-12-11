@@ -3,17 +3,20 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "tear:ts": "./node_modules/.bin/tear test ts-live/live-cache.tear.ts --fixed --runs 200",
+    "typecheck": "tsc --noEmit",
+    "tear:ts": "tear test ts-live/live-cache.tear.ts --fixed --runs 200",
     "tear:ts-pbt": "bun test ts-live/codecs.pbt.test.ts",
     "tear:engine-build": "dotnet build engine/TerraScale.TearHost.csproj -c Release -warnaserror",
-    "tear:engine-live": "./node_modules/.bin/tear test --host 'dotnet engine/bin/Release/net11.0/TerraScale.TearHost.dll' --test live-differ --fixed --runs 50",
-    "tear:engine-repl": "./node_modules/.bin/tear test --host 'dotnet engine/bin/Release/net11.0/TerraScale.TearHost.dll' --test replication-convergence --fixed --runs 50",
-    "tear:rust-pbt": "cargo test --manifest-path rust-live/Cargo.toml",
-    "tear:rust-live": "cargo build --manifest-path rust-live/Cargo.toml && ./node_modules/.bin/tear test --host rust-live/target/debug/terrascale-tear-rust-live --fixed --runs 200",
-    "tear:all": "bun run tear:ts && bun run tear:ts-pbt && bun run tear:engine-build && bun run tear:engine-live && bun run tear:engine-repl && bun run tear:rust-pbt && bun run tear:rust-live"
+    "tear:engine": "bun run tear:engine-build && tear test --host 'dotnet engine/bin/Release/net11.0/TerraScale.TearHost.dll' --fixed",
+    "tear:engine-live": "bun run tear:engine --test live-differ",
+    "tear:engine-repl": "bun run tear:engine --test replication-convergence",
+    "tear:rust-pbt": "cargo test --locked --manifest-path rust-live/Cargo.toml",
+    "tear:rust-live": "cargo build --locked --manifest-path rust-live/Cargo.toml && tear test --host rust-live/target/debug/terrascale-tear-rust-live --fixed --runs 200",
+    "tear:all": "bun run typecheck && bun run tear:ts && bun run tear:ts-pbt && bun run tear:engine && bun run tear:rust-pbt && bun run tear:rust-live"
   },
   "devDependencies": {
-    "@anomaly/tear": "^0.3.1",
-    "@types/bun": "latest"
+    "@anomaly/tear": "0.3.1",
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
   }
 }

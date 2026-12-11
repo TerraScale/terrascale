@@ -46,9 +46,11 @@ public sealed class FdChannel(Stream input, Stream output, StreamReader reader) 
 
     public async ValueTask DisposeAsync()
     {
-        reader.Dispose();
-        await input.DisposeAsync().ConfigureAwait(false);
-        await output.DisposeAsync().ConfigureAwait(false);
+        await using (output.ConfigureAwait(false))
+        await using (input.ConfigureAwait(false))
+        {
+            reader.Dispose();
+        }
     }
 }
 
@@ -63,58 +65,64 @@ public static class ChannelFactory
         var socketPath = Environment.GetEnvironmentVariable("TEAR_SOCKET");
         if (fds is { } pair)
         {
-            var inputHandle = new SafeFileHandle((nint)pair.Input, ownsHandle: false);
-            var outputHandle = new SafeFileHandle((nint)pair.Output, ownsHandle: false);
-            var input = new FileStream(inputHandle, FileAccess.Read, bufferSize: 8192);
-            var output = new FileStream(outputHandle, FileAccess.Write, bufferSize: 8192);
-            var reader = new StreamReader(input, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 8192, leaveOpen: true);
-            return new FdChannel(input, output, reader);
+            var inputHandle = new SafeFileHandle((nint)pair.Input, ownsHandle: true);
+            var outputHandle = new SafeFileHandle((nint)pair.Output, ownsHandle: pair.Input != pair.Output);
+            try
+            {
+                var input = new FileStream(inputHandle, FileAccess.Read, bufferSize: 8192);
+                var output = new FileStream(outputHandle, FileAccess.Write, bufferSize: 8192);
+                return new FdChannel(input, output, CreateReader(input));
+            }
+            catch
+            {
+                inputHandle.Dispose();
+                outputHandle.Dispose();
+                throw;
+            }
         }
 
         if (!string.IsNullOrEmpty(channelAddr))
         {
             var (host, port) = ParseChannelAddr(channelAddr);
-            var client = new TcpClient();
-            await client.ConnectAsync(host, port, cancellationToken).ConfigureAwait(false);
-            var stream = client.GetStream();
-            var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 8192, leaveOpen: true);
-            return new StreamChannel(stream, reader);
+            return await ConnectAsync(new DnsEndPoint(host, port), cancellationToken).ConfigureAwait(false);
         }
 
         if (!string.IsNullOrEmpty(socketPath))
         {
-            var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            await socket.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cancellationToken).ConfigureAwait(false);
-            var stream = new NetworkStream(socket, ownsSocket: true);
-            var name = Environment.GetEnvironmentVariable("TEAR_HOST");
-            if (string.IsNullOrEmpty(name))
-            {
-                name = "main";
-            }
-
-            var hello = "{\"v\":4,\"hello\":\"host\",\"name\":" + JsonSerializerString(name) + "}\n";
-            await stream.WriteAsync(Encoding.UTF8.GetBytes(hello), cancellationToken).ConfigureAwait(false);
-            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 8192, leaveOpen: true);
-            return new StreamChannel(stream, reader);
+            return await ConnectAsync(new UnixDomainSocketEndPoint(socketPath), cancellationToken).ConfigureAwait(false);
         }
 
         var stdin = Console.OpenStandardInput();
-        var stdout = Console.OpenStandardOutput();
-        var stdReader = new StreamReader(stdin, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 8192, leaveOpen: true);
-        return new FdChannel(stdin, stdout, stdReader);
+        return new FdChannel(stdin, Console.OpenStandardOutput(), CreateReader(stdin));
     }
 
-    private static string JsonSerializerString(string value)
-    {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStringValue(value);
-            writer.Flush();
-        }
+    private static StreamReader CreateReader(Stream stream) =>
+        new(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, bufferSize: 8192, leaveOpen: true);
 
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    private static async Task<StreamChannel> ConnectAsync(EndPoint endpoint, CancellationToken cancellationToken)
+    {
+        var socket = endpoint is UnixDomainSocketEndPoint
+            ? new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified)
+            : new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+        try
+        {
+            await socket.ConnectAsync(endpoint, cancellationToken).ConfigureAwait(false);
+            var stream = new NetworkStream(socket, ownsSocket: true);
+            var channel = new StreamChannel(stream, CreateReader(stream));
+            if (endpoint is UnixDomainSocketEndPoint)
+            {
+                var name = Environment.GetEnvironmentVariable("TEAR_HOST") ?? "main";
+                var hello = JsonSerializer.Serialize(new { v = 4, hello = "host", name }) + "\n";
+                await channel.WriteAsync(Encoding.UTF8.GetBytes(hello), cancellationToken).ConfigureAwait(false);
+            }
+
+            return channel;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     private readonly record struct ChannelFds(int Input, int Output);
@@ -232,12 +240,16 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
 
     public async Task WriteFrameAsync(string frame, CancellationToken cancellationToken)
     {
-        var bytes = Encoding.UTF8.GetBytes(frame);
+        var bytes = Encoding.UTF8.GetBytes(frame.EndsWith('\n') ? frame : frame + "\n");
         if (bytes.Length <= MaxFrameBytes)
         {
-            var withNewline = frame.EndsWith('\n') ? bytes : [.. bytes, (byte)'\n'];
-            await inner.WriteAsync(withNewline, cancellationToken).ConfigureAwait(false);
+            await inner.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
             return;
+        }
+
+        if (bytes.Length > MaxReassembledBytes)
+        {
+            throw new ProtocolErrorException($"frame too large: {bytes.Length} bytes exceeds limit {MaxReassembledBytes}", null);
         }
 
         var streamId = _nextStreamId.ToString(CultureInfo.InvariantCulture);
@@ -249,7 +261,6 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
         {
             var start = seq * rawPerChunk;
             var length = Math.Min(rawPerChunk, bytes.Length - start);
-            var data = Convert.ToBase64String(bytes, start, length);
             var buffer = new ArrayBufferWriter<byte>();
             using (var writer = new Utf8JsonWriter(buffer))
             {
@@ -260,17 +271,14 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
                 writer.WriteString("id", streamId);
                 writer.WriteNumber("seq", seq);
                 writer.WriteNumber("total", total);
-                writer.WriteString("data", data);
+                writer.WriteBase64String("data", bytes.AsSpan(start, length));
                 writer.WriteEndObject();
                 writer.WriteEndObject();
                 writer.Flush();
             }
 
-            var line = buffer.WrittenSpan.ToArray();
-            var framed = new byte[line.Length + 1];
-            line.CopyTo(framed, 0);
-            framed[^1] = (byte)'\n';
-            await inner.WriteAsync(framed, cancellationToken).ConfigureAwait(false);
+            buffer.Write("\n"u8);
+            await inner.WriteAsync(buffer.WrittenMemory, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -316,7 +324,8 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
                 }
             }
 
-            if (!root.TryGetProperty("v", out var version) || !version.TryGetInt32(out var v) || v != 4)
+            if (!root.TryGetProperty("v", out var version) || version.ValueKind != JsonValueKind.Number
+                || !version.TryGetInt32(out var v) || v != 4)
             {
                 throw new ProtocolErrorException("chunk: unsupported protocol version", null);
             }
@@ -340,12 +349,18 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
             }
 
             var idStr = idElement.GetString() ?? string.Empty;
-            if (!Protocol.IsDecimalU64String(idStr) || !ulong.TryParse(idStr, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            if (!Protocol.IsDecimalU64String(idStr) || !ulong.TryParse(idStr, NumberStyles.None, CultureInfo.InvariantCulture, out var id))
             {
                 throw new ProtocolErrorException("chunk: 'id' must be a decimal u64 string", null);
             }
 
-            if (!chunk.TryGetProperty("total", out var totalElement) || !totalElement.TryGetInt32(out var total) || total < 1)
+            if (id > Protocol.MaxSafeInteger)
+            {
+                throw new ProtocolErrorException($"chunk: id {idStr} exceeds MAX_ID", null);
+            }
+
+            if (!chunk.TryGetProperty("total", out var totalElement) || totalElement.ValueKind != JsonValueKind.Number
+                || !totalElement.TryGetInt32(out var total) || total < 1)
             {
                 throw new ProtocolErrorException("chunk: 'total' must be at least 1", null);
             }
@@ -355,7 +370,8 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
                 throw new ProtocolErrorException($"chunk: 'total' {total} exceeds limit {MaxChunksPerFrame}", null);
             }
 
-            if (!chunk.TryGetProperty("seq", out var seqElement) || !seqElement.TryGetInt32(out var seq) || seq < 0 || seq >= total)
+            if (!chunk.TryGetProperty("seq", out var seqElement) || seqElement.ValueKind != JsonValueKind.Number
+                || !seqElement.TryGetInt32(out var seq) || seq < 0 || seq >= total)
             {
                 throw new ProtocolErrorException("chunk: seq is out of range for total", null);
             }
@@ -366,6 +382,11 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
             }
 
             var dataStr = dataElement.GetString() ?? string.Empty;
+            if (dataStr.AsSpan().ContainsAny(" \t\r\n"))
+            {
+                throw new ProtocolErrorException("chunk: invalid base64 payload", null);
+            }
+
             byte[] decoded;
             try
             {
@@ -442,15 +463,14 @@ public sealed class ChunkedChannel(IFrameChannel inner) : IAsyncDisposable
 
     private static byte[] JoinParts(ChunkEntry entry)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        for (var i = 0; i < entry.Parts.Length; i++)
+        var buffer = new byte[entry.Bytes];
+        var offset = 0;
+        foreach (var part in entry.Parts)
         {
-            if (entry.Parts[i] is { } part)
-            {
-                buffer.Write(part);
-            }
+            part!.CopyTo(buffer, offset);
+            offset += part.Length;
         }
 
-        return buffer.WrittenSpan.ToArray();
+        return buffer;
     }
 }

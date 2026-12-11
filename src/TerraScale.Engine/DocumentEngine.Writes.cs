@@ -306,7 +306,7 @@ public sealed partial class DocumentEngine
         }
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var setSql = new StringBuilder("_updated_at = ?2");
+        var setSql = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         var paramIndex = 3;
         for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { setSql.Append(", ").Append(compiledPatch.TypedColumns[i].QuotedColumn).Append(" = ?").Append(paramIndex++); }
         if (compiledPatch.TouchesExtras) { setSql.Append(", _extra = ?").Append(paramIndex); }
