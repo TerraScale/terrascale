@@ -2,10 +2,6 @@
   --docs-header-h: 56px;
   --docs-sidebar-w: 240px;
   --docs-frost: blur(20px) saturate(1.15);
-  --docs-blue: #4797e4;
-  --docs-cyan: #00a7bf;
-  --docs-violet: #b2a0ec;
-  --docs-indigo: #a1bbfe;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -742,7 +738,7 @@
   padding: 0 16px;
   border-radius: var(--radius);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--ts-on-accent);
   font-weight: 500;
   box-shadow: var(--ts-shadow-bevel);
   transition: background-color var(--transition);
@@ -750,7 +746,7 @@
 
 .docs-actions .docs-primary:hover {
   background: var(--accent-hover);
-  color: #ffffff;
+  color: var(--ts-on-accent);
 }
 
 .docs-secondary-link {
@@ -831,24 +827,8 @@
   width: 40px;
   height: 40px;
   border-radius: var(--radius-lg);
-  background: color-mix(in oklab, var(--hue) 16%, transparent);
-  color: color-mix(in oklab, var(--hue) 72%, var(--text));
-}
-
-.docs-card[data-tone="blue"] {
-  --hue: var(--docs-blue);
-}
-
-.docs-card[data-tone="cyan"] {
-  --hue: var(--docs-cyan);
-}
-
-.docs-card[data-tone="violet"] {
-  --hue: var(--docs-violet);
-}
-
-.docs-card[data-tone="indigo"] {
-  --hue: var(--docs-indigo);
+  background: color-mix(in oklab, var(--tone, var(--link)) 16%, transparent);
+  color: color-mix(in oklab, var(--tone, var(--link)) 72%, var(--text));
 }
 
 .docs-sdk-strip {
@@ -1095,7 +1075,7 @@
   padding: 0 16px;
   border-radius: var(--radius);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--ts-on-accent);
   font-family: var(--font-sans);
   font-size: 14px;
   font-weight: 500;
@@ -1107,7 +1087,7 @@
 
 .docs-footer__cta:hover {
   background: var(--accent-hover);
-  color: #ffffff;
+  color: var(--ts-on-accent);
 }
 
 .docs-footer__column {

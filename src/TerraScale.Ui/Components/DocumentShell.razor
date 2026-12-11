@@ -25,27 +25,39 @@
     <script>
     (function () {
       const system = window.matchMedia('(prefers-color-scheme: dark)');
-      const fallback = '@(BodyClass == "auth-page" ? "system" : "dark")';
-      let choice = fallback;
-      try { choice = localStorage.getItem('ts_auth_theme') || fallback; } catch {}
-      if (!['light', 'dark', 'system'].includes(choice)) choice = fallback;
+      const key = 'ts_auth_theme';
+      function savedTheme() {
+        let saved;
+        try { saved = localStorage.getItem(key); } catch {}
+        return saved === 'light' || saved === 'system' ? saved : 'dark';
+      }
+      let choice = savedTheme();
       function apply() {
         document.documentElement.dataset.theme = choice === 'system' ? (system.matches ? 'dark' : 'light') : choice;
-      }
-      apply();
-      system.addEventListener('change', apply);
-      document.addEventListener('DOMContentLoaded', () => {
+        document.querySelectorAll('select.theme-picker').forEach(el => el.value = choice);
         const picker = document.querySelector('.auth-theme-picker');
         if (picker) {
           picker.querySelector('input[value="' + choice + '"]').checked = true;
           picker.hidden = false;
         }
-        document.querySelectorAll('select.theme-picker').forEach(el => el.value = choice);
+      }
+      function restore() {
+        choice = savedTheme();
+        apply();
+      }
+      apply();
+      document.addEventListener('DOMContentLoaded', apply);
+      system.addEventListener('change', apply);
+      window.addEventListener('storage', event => {
+        if (event.key === key || event.key === null) restore();
+      });
+      window.addEventListener('pageshow', event => {
+        if (event.persisted) restore();
       });
       document.addEventListener('change', event => {
         if (!event.target.matches('select.theme-picker, .auth-theme-picker input')) return;
         choice = event.target.value;
-        try { localStorage.setItem('ts_auth_theme', choice); } catch {}
+        try { localStorage.setItem(key, choice); } catch {}
         apply();
       });
     })();
