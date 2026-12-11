@@ -28,6 +28,15 @@ public sealed partial class DocumentEngine
         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER);
         """;
 
+    private const string FlushOriginWatermarksSql = """
+        INSERT INTO _ts_origin_watermarks (origin_node, max_seq, max_hlc, updated_at)
+        SELECT origin_node, MAX(seq), MAX(hlc), @now FROM _ts_oplog GROUP BY origin_node
+        ON CONFLICT(origin_node) DO UPDATE SET
+            max_seq = MAX(max_seq, excluded.max_seq),
+            max_hlc = MAX(max_hlc, excluded.max_hlc),
+            updated_at = excluded.updated_at;
+        """;
+
     private static readonly string CompactionCandidatesSql = $"""
         SELECT o.seq FROM _ts_oplog o
         WHERE o.seq IN (
@@ -385,6 +394,21 @@ public sealed partial class DocumentEngine
         long[] seqs,
         CancellationToken cancellationToken)
     {
+        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        var flushed = await SqliteAdapter.ExecuteAsync(conn, tx, FlushOriginWatermarksSql, [("@now", now)], cancellationToken).ConfigureAwait(false);
+        if (flushed is not int)
+        {
+            return flushed switch
+            {
+                SqliteUniqueViolation u => new StorageFailure(u.Detail),
+                SqliteForeignKeyViolation fk => new StorageFailure(fk.Detail),
+                SqliteConstraintViolation c => new StorageFailure(c.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
+                SqliteStorageFailure f => new StorageFailure(f.Detail),
+                int => new StorageFailure("Unexpected watermark flush outcome."),
+            };
+        }
+
         var list = string.Join(',', Array.ConvertAll(seqs, static seq => seq.ToString(CultureInfo.InvariantCulture)));
         var deleted = await SqliteAdapter.ReturningAsync(
             conn,

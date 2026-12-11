@@ -1,45 +1,69 @@
+using System.Buffers;
 using System.Text.RegularExpressions;
 
 namespace TerraScale.Engine;
 
 public static partial class Identifiers
 {
-    [GeneratedRegex("^[a-z][a-z0-9_]{0,62}$", RegexOptions.CultureInvariant)]
-    private static partial Regex NameRegex();
+    private static readonly SearchValues<char> DocumentIdChars =
+        SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+
+    private static readonly SearchValues<char> NameTailChars =
+        SearchValues.Create("abcdefghijklmnopqrstuvwxyz0123456789_");
 
     [GeneratedRegex("^[a-zA-Z][a-zA-Z0-9_]{0,62}(\\.[a-zA-Z][a-zA-Z0-9_]{0,62}){0,7}$", RegexOptions.CultureInvariant)]
     private static partial Regex FieldPathRegex();
 
-    [GeneratedRegex("^[a-zA-Z0-9_-]{1,128}$", RegexOptions.CultureInvariant)]
-    private static partial Regex DocumentIdRegex();
-
     public static bool IsValidName(string? value) =>
-        value is { Length: > 0 } && NameRegex().IsMatch(value);
+        value is { Length: >= 1 and <= 63 }
+        && (uint)(value[0] - 'a') <= ('z' - 'a')
+        && (value.Length == 1 || value.AsSpan(1).IndexOfAnyExcept(NameTailChars) < 0);
 
     public static bool IsValidFieldPath(string? value) =>
         value is { Length: > 0 } && FieldPathRegex().IsMatch(value);
 
     public static bool IsValidDocumentId(string? value) =>
-        value is { Length: > 0 } && DocumentIdRegex().IsMatch(value);
+        value is { Length: >= 1 and <= 128 }
+        && value.AsSpan().IndexOfAnyExcept(DocumentIdChars) < 0;
 
     public const int MaxDatabaseKeyLength = 200;
 
     public static bool IsValidDatabaseKey(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.Length > MaxDatabaseKeyLength || value.Contains("..", StringComparison.Ordinal))
+        if (value is not { Length: >= 1 and <= MaxDatabaseKeyLength } || value[0] == '.')
         {
             return false;
         }
 
+        var hasNonWhitespace = false;
+        var prevDot = false;
         for (var i = 0; i < value.Length; i++)
         {
-            if (char.IsControl(value[i]))
+            var ch = value[i];
+            if (char.IsControl(ch))
             {
                 return false;
             }
+            if (ch == '.')
+            {
+                if (prevDot)
+                {
+                    return false;
+                }
+                prevDot = true;
+                hasNonWhitespace = true;
+            }
+            else
+            {
+                prevDot = false;
+                if (!char.IsWhiteSpace(ch))
+                {
+                    hasNonWhitespace = true;
+                }
+            }
         }
 
-        return value[0] != '.';
+        return hasNonWhitespace;
     }
 
     public static string CollectionTable(string collectionName) =>

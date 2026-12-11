@@ -35,22 +35,37 @@ public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, Document
 
     private async ValueTask<IResult> SearchAsync(AuthorizedDocumentRead db, string collection, SearchRequest request, CancellationToken cancellationToken)
     {
-        var res = await engine.SearchAsync(db.EngineKey, collection, request, cancellationToken);
-        return res switch
+        var buf = DirectJson.RentAsyncBuffer();
+        var handedOff = false;
+        try
         {
-            QueryResponse resp => FormatSuccess(db, collection, resp),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            StorageFailure s => RequestAuth.MapEngineError(s),
-        };
+            var res = await engine.WriteSearchJsonAsync(db.EngineKey, collection, request, buf, cancellationToken);
+            return res switch
+            {
+                DirectJsonWritten => HandOffSuccess(db, collection, buf, ref handedOff),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                buf.Dispose();
+            }
+        }
     }
 
-    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, QueryResponse resp)
+    private IResult HandOffSuccess(AuthorizedDocumentRead db, string collection, PooledUtf8Buffer buf, ref bool handedOff)
     {
         if (!db.EdgeCacheable)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return DirectJson.Query(resp);
+            var uncached = DirectJson.RawUtf8(buf);
+            handedOff = true;
+            return uncached;
         }
 
         string[] tags =
@@ -58,6 +73,8 @@ public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, Document
             ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
             ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
         ];
-        return DirectJson.CacheableQuery(resp, config, tags);
+        var cached = DirectJson.CacheableRawUtf8(buf, config, tags);
+        handedOff = true;
+        return cached;
     }
 }

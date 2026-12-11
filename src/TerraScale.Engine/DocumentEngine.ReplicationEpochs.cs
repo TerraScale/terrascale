@@ -1,5 +1,5 @@
-using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 
@@ -7,8 +7,6 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    private readonly ConditionalWeakTable<DbLeaseSlot, CollectionHistoryCache> _collectionHistories = new();
-
     private sealed class LocalEpochs(CollectionHistoryCache? histories)
     {
         public CollectionHistoryCache? Histories { get; } = histories;
@@ -19,14 +17,28 @@ public sealed partial class DocumentEngine
     }
 
     private CollectionHistoryCache? HistoriesFor(string databaseKey) =>
-        _hot.Peek(databaseKey) is { } slot ? _collectionHistories.GetValue(slot, static _ => new CollectionHistoryCache()) : null;
+        _hot.Peek(databaseKey) is { } slot ? slot.GetOrCreateCollectionHistories() : null;
 
     private void ForgetCollectionEpoch(string databaseKey, string collection)
     {
-        if (_hot.Peek(databaseKey) is { } slot && _collectionHistories.TryGetValue(slot, out var histories))
+        if (_hot.Peek(databaseKey) is { } slot && slot.CollectionHistories is { } histories)
         {
             histories.Forget(collection);
         }
+    }
+
+    private bool TryGetCachedLocalEpoch(DbLeaseSlot slot, string databaseKey, string collection, out CollectionEpoch epoch)
+    {
+        if (slot.CollectionHistories is { } histories
+            && histories.Find(collection) is { } read
+            && histories.FindTombstone(TombstoneEpoch(databaseKey)) is { } deleted)
+        {
+            epoch = read.EpochDrop.CompareTo(deleted) >= 0 ? read.EpochDrop : deleted;
+            return true;
+        }
+
+        epoch = default;
+        return false;
     }
 
     private async ValueTask<CollectionEpochOutcome> LocalEpochAsync(
@@ -95,5 +107,100 @@ public sealed partial class DocumentEngine
         }
 
         return outcome;
+    }
+
+    private SqliteWriteOutcome CommitSingleWriteRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        DbLeaseSlot slot,
+        string databaseKey,
+        PendingOp op,
+        CollectionEpoch epoch,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+            return new SqliteStorageFailure($"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+        }
+
+        List<OpLogEntry>? entries = null;
+        long maxSeq = 0;
+        long maxHlc = 0;
+        if (IsDatabaseOpLogPersistenceEnabled(databaseKey))
+        {
+            if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(1); }
+            var appended = OpLogWriter.AppendLocalSingleRaw(db, state, nodeId, Clock, in op, epoch, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken);
+            if (appended is not int)
+            {
+                SqliteRaw.RollbackQuietlyRaw(db, state);
+                return appended;
+            }
+        }
+        else if (HasLocalCommitListeners)
+        {
+            entries = [OpLogWriter.CreateTransientEntry(nodeId, Clock, in op, epoch, now, timeProvider)];
+        }
+
+        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc);
+    }
+
+    private SqliteWriteOutcome CommitBatchWriteRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        DbLeaseSlot slot,
+        string databaseKey,
+        List<PendingOp> ops,
+        CollectionEpoch singleEpoch,
+        IReadOnlyList<CollectionEpoch>? epochs,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+            return new SqliteStorageFailure($"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+        }
+
+        List<OpLogEntry>? entries = null;
+        long maxSeq = 0;
+        long maxHlc = 0;
+        if (IsDatabaseOpLogPersistenceEnabled(databaseKey))
+        {
+            if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(ops.Count); }
+            var appended = OpLogWriter.AppendLocalBatchRaw(db, state, nodeId, Clock, ops, singleEpoch, epochs, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken);
+            if (appended is not int)
+            {
+                SqliteRaw.RollbackQuietlyRaw(db, state);
+                return appended;
+            }
+        }
+        else if (HasLocalCommitListeners && ops.Count > 0)
+        {
+            entries = OpLogWriter.CreateTransientEntries(nodeId, Clock, ops, singleEpoch, epochs, now, timeProvider);
+        }
+
+        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc);
+    }
+
+    private SqliteWriteOutcome FinalizeCommitRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        DbLeaseSlot slot,
+        string databaseKey,
+        List<OpLogEntry>? entries,
+        long maxSeq,
+        long maxHlc)
+    {
+        var commit = SqliteRaw.CommitRaw(db, state);
+        if (commit is not int rows)
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+            return commit;
+        }
+
+        if (maxSeq > 0) { slot.UpdateOriginWatermark(nodeId, maxSeq, maxHlc); }
+        return entries is { Count: > 0 } ? RaiseLocalCommit(databaseKey, entries, rows, slot.RestoreEpoch) : rows;
     }
 }

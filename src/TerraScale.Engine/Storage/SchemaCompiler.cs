@@ -426,9 +426,14 @@ internal static class SchemaCompiler
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var idxName = Identifiers.Quote(Identifiers.IndexName(schema.Name, index.Name));
         var unique = index.Unique ? "UNIQUE " : string.Empty;
+        var hasId = false;
         var expressions = new string[index.Fields.Count];
         for (var i = 0; i < index.Fields.Count; i++)
         {
+            if (string.Equals(index.Fields[i], "id", StringComparison.Ordinal))
+            {
+                hasId = true;
+            }
             var resolved = ResolveFieldExpression(schema, index.Fields[i], string.Empty);
             var error = resolved switch
             {
@@ -440,7 +445,10 @@ internal static class SchemaCompiler
                 return failed;
             }
         }
-        return new DdlSql($"CREATE {unique}INDEX IF NOT EXISTS {idxName} ON {table} ({string.Join(", ", expressions)});");
+        var cols = !index.Unique && !hasId
+            ? $"{string.Join(", ", expressions)}, id"
+            : string.Join(", ", expressions);
+        return new DdlSql($"CREATE {unique}INDEX IF NOT EXISTS {idxName} ON {table} ({cols});");
     }
 
     public static string BuildDropIndexSql(string collectionName, string indexName)
@@ -714,8 +722,19 @@ internal static class SchemaCompiler
         return null;
     }
 
-    private static int CountCharacters(string value) =>
-        value.EnumerateRunes().Count();
+    private static int CountCharacters(string value)
+    {
+        if (Ascii.IsValid(value))
+        {
+            return value.Length;
+        }
+        var count = 0;
+        foreach (var _ in value.EnumerateRunes())
+        {
+            count++;
+        }
+        return count;
+    }
 
     private static SchemaValidationError? AppendColumn(StringBuilder sb, string ddl)
     {

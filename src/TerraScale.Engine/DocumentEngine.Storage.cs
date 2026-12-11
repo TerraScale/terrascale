@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.Sqlite;
@@ -370,14 +371,11 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < evicted.Count; i++)
         {
             var slot = evicted[i];
-            if (_hot.Peek(slot.DatabaseKey) is { } current && !ReferenceEquals(current, slot))
-            {
-                slot.DrainOpenConnections();
-                continue;
-            }
-
             slot.DrainOpenConnections();
-            SqliteAdapter.ClearPool(slot.Path);
+            if (_hot.Peek(slot.DatabaseKey) is not { } current || ReferenceEquals(current, slot))
+            {
+                SqliteAdapter.ClearPool(slot.Path);
+            }
         }
     }
 
@@ -389,10 +387,7 @@ public sealed partial class DocumentEngine
             var wal = new FileInfo($"{path}-wal");
             return (main.Exists ? main.Length : 0) + (wal.Exists ? wal.Length : 0);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return 0;
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
     }
 
     private static async ValueTask<SqliteOpenOutcome> DisposeAndFailAsync(SqliteConnection conn, SqliteStorageFailure failure)
@@ -558,36 +553,103 @@ public sealed partial class DocumentEngine
     {
         _ = tx;
         cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(FetchSingleSync(conn, compiled, id));
+    }
+
+    private static FetchSingleOutcome FetchSingleSync(
+        SqliteConnection conn,
+        CompiledCollection compiled,
+        string id)
+    {
         var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.RentStatement(db, compiled.SelectByIdPositionalSql, out var lease) is { } prepErr)
+        return FetchSingleSync(db, SqliteAdapter.GetPooledHandleState(db), compiled, id);
+    }
+
+    private static FetchSingleOutcome FetchSingleSync(
+        sqlite3 db,
+        RawHandleState? state,
+        CompiledCollection compiled,
+        string id)
+    {
+        if (SqliteRaw.RentStatement(db, state, compiled.SelectByIdPositionalSql, out var lease, skipClearBindings: true) is { } prepErr)
         {
-            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
+            return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
         }
 
         var healthy = false;
+        var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
-            raw.sqlite3_bind_text(stmt, 1, id);
-            var rc = raw.sqlite3_step(stmt);
-            if (rc == raw.SQLITE_ROW)
+            if (lease.StmtPtr != 0)
             {
-                var doc = DocumentCodec.ReadRowRaw(compiled.Schema, stmt);
-                healthy = true;
-                return ValueTask.FromResult<FetchSingleOutcome>(doc);
+                return FetchSingleNative(db, compiled, id, stmt, lease.StmtPtr, out healthy, out wasReset);
             }
-            if (rc == raw.SQLITE_DONE)
+            if (NativeSqlite.IsAvailable)
             {
-                healthy = true;
-                return ValueTask.FromResult<FetchSingleOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
+                var added = false;
+                try
+                {
+                    stmt.DangerousAddRef(ref added);
+                    return FetchSingleNative(db, compiled, id, stmt, stmt.DangerousGetHandle(), out healthy, out wasReset);
+                }
+                finally
+                {
+                    if (added) { stmt.DangerousRelease(); }
+                }
             }
 
-            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var fallbackRc = raw.sqlite3_step(stmt);
+            if (fallbackRc == raw.SQLITE_ROW)
+            {
+                var doc = DocumentCodec.ReadRowRaw(compiled, stmt);
+                healthy = true;
+                return doc;
+            }
+            if (fallbackRc == raw.SQLITE_DONE)
+            {
+                healthy = true;
+                return new DocumentNotFound(compiled.Schema.Name, id);
+            }
+
+            return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, fallbackRc)));
         }
         finally
         {
-            lease.Return(healthy);
+            lease.Return(healthy, alreadyReset: wasReset);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static FetchSingleOutcome FetchSingleNative(
+        sqlite3 db,
+        CompiledCollection compiled,
+        string id,
+        sqlite3_stmt stmt,
+        nint pStmt,
+        out bool healthy,
+        out bool wasReset)
+    {
+        healthy = false;
+        wasReset = false;
+        NativeSqlite.BindText(pStmt, 1, id);
+        var rc = NativeSqlite.Step(pStmt);
+        if (rc == raw.SQLITE_ROW)
+        {
+            var doc = DocumentCodec.ReadRowRaw(compiled, stmt, pStmt);
+            wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+            healthy = true;
+            return doc;
+        }
+        if (rc == raw.SQLITE_DONE)
+        {
+            wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+            healthy = true;
+            return new DocumentNotFound(compiled.Schema.Name, id);
+        }
+
+        return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
     }
 
     private static ValueTask<FetchSingleOutcome> FetchSingleProjectedAsync(

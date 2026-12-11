@@ -244,6 +244,26 @@ internal static partial class QueryCompiler
             return new CompiledSql(node.Op == FilterOperator.And ? "1 = 1" : "1 = 0");
         }
         var joiner = node.Op == FilterOperator.And ? " AND " : " OR ";
+        if (node.Children.Count == 1)
+        {
+            return CompileNode(schema, node.Children[0], allCollections, alias, parameters, counter, depth + 1) switch
+            {
+                CompiledSql sql => new CompiledSql($"({sql.Sql})"),
+                QueryCompileError err => err,
+            };
+        }
+        if (node.Children.Count == 2)
+        {
+            return CompileNode(schema, node.Children[0], allCollections, alias, parameters, counter, depth + 1) switch
+            {
+                QueryCompileError err => err,
+                CompiledSql first => CompileNode(schema, node.Children[1], allCollections, alias, parameters, counter, depth + 1) switch
+                {
+                    QueryCompileError err => err,
+                    CompiledSql second => new CompiledSql(string.Concat("(", first.Sql, ")", joiner, "(", second.Sql, ")")),
+                },
+            };
+        }
         var parts = new List<string>(node.Children.Count);
         for (var i = 0; i < node.Children.Count; i++)
         {
@@ -326,6 +346,8 @@ internal static partial class QueryCompiler
 
     private sealed class Counter
     {
+        private static readonly string[] ParamNames = ["@p1", "@p2", "@p3", "@p4", "@p5", "@p6", "@p7", "@p8", "@p9", "@p10", "@p11", "@p12", "@p13", "@p14", "@p15", "@p16", "@p17", "@p18", "@p19", "@p20", "@p21", "@p22", "@p23", "@p24", "@p25", "@p26", "@p27", "@p28", "@p29", "@p30", "@p31", "@p32"];
+
         private int _param;
         private int _alias;
 
@@ -333,7 +355,12 @@ internal static partial class QueryCompiler
 
         public int RelationDepth { get; set; }
 
-        public string NextParam() => $"@p{++_param}";
+        public string NextParam()
+        {
+            var next = ++_param;
+            var idx = next - 1;
+            return idx < ParamNames.Length ? ParamNames[idx] : $"@p{next}";
+        }
 
         public int NextAlias() => ++_alias;
     }
@@ -392,6 +419,17 @@ internal static partial class QueryCompiler
             : DateTimeOffset.UnixEpoch;
     }
 
+    private struct CachedUtcDay
+    {
+        public int Year;
+        public int Month;
+        public int Day;
+        public long DayTicks;
+    }
+
+    [ThreadStatic]
+    private static CachedUtcDay _cachedDay;
+
     public static DateTimeOffset ParseTimestampUtf8(ReadOnlySpan<byte> utf8)
     {
         if (utf8.Length == 28
@@ -409,16 +447,31 @@ internal static partial class QueryCompiler
             && TryParse2Utf8(utf8, 14, out var minute)
             && TryParse2Utf8(utf8, 17, out var second)
             && TryParse7Utf8(utf8, 20, out var frac)
-            && year is >= 1 and <= 9999
-            && month is >= 1 and <= 12
-            && day >= 1
-            && day <= DateTime.DaysInMonth(year, month)
-            && hour is >= 0 and <= 23
-            && minute is >= 0 and <= 59
-            && second is >= 0 and <= 59)
+            && hour <= 23
+            && minute <= 59
+            && second <= 59)
         {
-            var dt = new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc).AddTicks(frac);
-            return new DateTimeOffset(dt, TimeSpan.Zero);
+            long dayTicks;
+            var cached = _cachedDay;
+            if (year != 0 && cached.Year == year && cached.Month == month && cached.Day == day)
+            {
+                dayTicks = cached.DayTicks;
+            }
+            else if (year is >= 1 and <= 9999
+                && month is >= 1 and <= 12
+                && day >= 1
+                && day <= DateTime.DaysInMonth(year, month))
+            {
+                dayTicks = new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc).Ticks;
+                _cachedDay = new CachedUtcDay { Year = year, Month = month, Day = day, DayTicks = dayTicks };
+            }
+            else
+            {
+                return ParseTimestamp(System.Text.Encoding.UTF8.GetString(utf8));
+            }
+
+            var ticks = dayTicks + ((hour * 3600L) + (minute * 60L) + second) * TimeSpan.TicksPerSecond + frac;
+            return new DateTimeOffset(new DateTime(ticks, DateTimeKind.Utc), TimeSpan.Zero);
         }
 
         return ParseTimestamp(System.Text.Encoding.UTF8.GetString(utf8));

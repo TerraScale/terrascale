@@ -46,14 +46,50 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
     {
     }
 
-    public async ValueTask<WriteDocumentOutcome> InsertDocumentAsync(
+    public ValueTask<WriteDocumentOutcome> InsertDocumentAsync(
         string databaseKey,
         string collectionName,
         JsonElement payload,
         string? explicitId = null,
         CancellationToken cancellationToken = default)
     {
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
+
+        return TryInsertDocumentFastOrGroup(databaseKey, collectionName, payload, explicitId, cancellationToken, out var fastTask)
+            ? fastTask
+            : InsertDocumentSlowAsync(databaseKey, collectionName, payload, explicitId, cancellationToken);
+    }
+
+    private async ValueTask<WriteDocumentOutcome> InsertDocumentSlowAsync(
+        string databaseKey,
+        string collectionName,
+        JsonElement payload,
+        string? explicitId,
+        CancellationToken cancellationToken)
+    {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
+        {
+            using (hot)
+            {
+                if (hot.Slot.Catalog is { } fastCatalog)
+                {
+                    return fastCatalog.TryGetCollection(collectionName, out var fastCompiled)
+                        ? await InsertAndCommitAsync(hot.Connection, databaseKey, fastCompiled, payload, explicitId, cancellationToken).ConfigureAwait(false)
+                        : new CollectionNotFound(collectionName);
+                }
+
+                var catalogOutcome = await LoadCatalogAsync(databaseKey, hot.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
+                return catalogOutcome switch
+                {
+                    StorageFailure f => f,
+                    CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                        await InsertAndCommitAsync(hot.Connection, databaseKey, compiled, payload, explicitId, cancellationToken).ConfigureAwait(false),
+                    CompiledSchemaCatalog => new CollectionNotFound(collectionName),
+                };
+            }
+        }
+
         var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
@@ -63,7 +99,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    public async ValueTask<WriteDocumentOutcome> UpdateDocumentAsync(
+    public ValueTask<WriteDocumentOutcome> UpdateDocumentAsync(
         string databaseKey,
         string collectionName,
         string id,
@@ -71,12 +107,45 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         bool partial = true,
         CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id))
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<WriteDocumentOutcome>(cancellationToken); }
+
+        return partial && TryUpdateDocumentFastOrGroup(databaseKey, collectionName, id, payload, cancellationToken, out var fastTask)
+            ? fastTask
+            : UpdateDocumentSlowAsync(databaseKey, collectionName, id, payload, partial, cancellationToken);
+    }
+
+    private async ValueTask<WriteDocumentOutcome> UpdateDocumentSlowAsync(
+        string databaseKey,
+        string collectionName,
+        string id,
+        JsonElement payload,
+        bool partial,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
-            return new EngineValidationFailure("Invalid document id.");
+            using (hot)
+            {
+                if (hot.Slot.Catalog is { } fastCatalog)
+                {
+                    return fastCatalog.TryGetCollection(collectionName, out var fastCompiled)
+                        ? await UpdateAndCommitAsync(hot.Connection, databaseKey, fastCatalog, fastCompiled, id, payload, partial, cancellationToken).ConfigureAwait(false)
+                        : new CollectionNotFound(collectionName);
+                }
+
+                var catalogOutcome = await LoadCatalogAsync(databaseKey, hot.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
+                return catalogOutcome switch
+                {
+                    StorageFailure f => f,
+                    CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
+                        await UpdateAndCommitAsync(hot.Connection, databaseKey, catalog, compiled, id, payload, partial, cancellationToken).ConfigureAwait(false),
+                    CompiledSchemaCatalog => new CollectionNotFound(collectionName),
+                };
+            }
         }
 
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
@@ -124,21 +193,44 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         };
     }
 
-    public async ValueTask<TransactionOutcome> ExecuteTransactionAsync(
+    public ValueTask<TransactionOutcome> ExecuteTransactionAsync(
         string databaseKey,
         TransactionRequest request,
         CancellationToken cancellationToken = default)
     {
-        if (request.Operations is null || request.Operations.Count == 0)
+        if (request.Operations is null || request.Operations.Count == 0) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure("Transaction must contain at least one operation.")); }
+        if (request.Operations.Count > MaxTransactionOperations) { return ValueTask.FromResult<TransactionOutcome>(new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<TransactionOutcome>(cancellationToken); }
+
+        return TryExecuteTransactionFast(databaseKey, request, cancellationToken, out var fastOutcome)
+            ? ValueTask.FromResult(fastOutcome)
+            : ExecuteTransactionSlowAsync(databaseKey, request, cancellationToken);
+    }
+
+    private async ValueTask<TransactionOutcome> ExecuteTransactionSlowAsync(
+        string databaseKey,
+        TransactionRequest request,
+        CancellationToken cancellationToken)
+    {
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
-            return new EngineValidationFailure("Transaction must contain at least one operation.");
-        }
-        if (request.Operations.Count > MaxTransactionOperations)
-        {
-            return new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.");
+            using (hot)
+            {
+                if (hot.Slot.Catalog is { } fastCatalog)
+                {
+                    return await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, fastCatalog, cancellationToken).ConfigureAwait(false);
+                }
+
+                var catalogOutcome = await LoadCatalogAsync(databaseKey, hot.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
+                return catalogOutcome switch
+                {
+                    StorageFailure f => f,
+                    CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, catalog, cancellationToken).ConfigureAwait(false),
+                };
+            }
         }
 
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
@@ -564,7 +656,8 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 var runCount = runEnd - i;
                 if (runCount >= 2)
                 {
-                    var batchFailure = ExecuteBulkCreateRun(conn, compiled, operations, i, runCount, results, pendingOps, cancellationToken);
+                    var db = SqliteRaw.GetHandle(conn);
+                    var batchFailure = ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), compiled, operations, i, runCount, results, pendingOps, cancellationToken);
                     if (batchFailure is { } failedBatch)
                     {
                         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

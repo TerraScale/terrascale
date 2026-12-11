@@ -41,54 +41,37 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         DocumentReadOptions options,
         CancellationToken cancellationToken)
     {
-        if (options.Include is not { Count: > 0 })
+        var buf = DirectJson.RentAsyncBuffer();
+        var handedOff = false;
+        try
         {
-            var buffer = DirectJson.RentRawBuffer();
-            var handedOff = false;
-            try
+            var res = await engine.WriteDocumentJsonAsync(db.EngineKey, collection, id, buf, options.Include, options.Select, cancellationToken);
+            return res switch
             {
-                var rawRes = await engine.GetDocumentJsonAsync(db.EngineKey, collection, id, options.Select, buffer, cancellationToken);
-                switch (rawRes)
-                {
-                    case RawJsonWritten:
-                        handedOff = true;
-                        return FormatRawSuccess(db, collection, id, buffer);
-                    case CollectionNotFound nf:
-                        return RequestAuth.MapEngineError(nf);
-                    case DocumentNotFound dnf:
-                        return RequestAuth.MapEngineError(dnf);
-                    case EngineValidationFailure v:
-                        return RequestAuth.MapEngineError(v);
-                    case StorageFailure s:
-                        return RequestAuth.MapEngineError(s);
-                }
-            }
-            finally
+                DirectJsonWritten => HandOffSuccess(db, collection, id, buf, ref handedOff),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+        finally
+        {
+            if (!handedOff)
             {
-                if (!handedOff)
-                {
-                    DirectJson.ReturnRawBuffer(buffer);
-                }
+                buf.Dispose();
             }
         }
-
-        var res = await engine.GetDocumentAsync(db.EngineKey, collection, id, options.Include, options.Select, cancellationToken);
-        return res switch
-        {
-            StoredDocument doc => FormatSuccess(db, collection, doc),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            StorageFailure s => RequestAuth.MapEngineError(s),
-        };
     }
 
-    private IResult FormatRawSuccess(AuthorizedDocumentRead db, string collection, string id, System.Buffers.ArrayBufferWriter<byte> buffer)
+    private IResult HandOffSuccess(AuthorizedDocumentRead db, string collection, string id, PooledUtf8Buffer buf, ref bool handedOff)
     {
         if (!db.EdgeCacheable)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return DirectJson.RawBytes(buffer);
+            var uncached = DirectJson.RawUtf8(buf);
+            handedOff = true;
+            return uncached;
         }
 
         string[] tags =
@@ -97,23 +80,8 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
             ReadCacheHeaders.DocumentTag(db.Project.Id, db.Database.Name, collection, id),
         ];
-        return DirectJson.CacheableRawBytes(buffer, config, tags);
-    }
-
-    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, StoredDocument doc)
-    {
-        if (!db.EdgeCacheable)
-        {
-            ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return DirectJson.Document(doc);
-        }
-
-        string[] tags =
-        [
-            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
-            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
-            ReadCacheHeaders.DocumentTag(db.Project.Id, db.Database.Name, collection, doc.Id),
-        ];
-        return DirectJson.CacheableDocument(doc, config, tags);
+        var cached = DirectJson.CacheableRawUtf8(buf, config, tags);
+        handedOff = true;
+        return cached;
     }
 }

@@ -101,7 +101,7 @@ internal static partial class SqliteAdapter
 
     private static readonly ConcurrentDictionary<string, HandleBucket> PooledHandleBuckets = new(StringComparer.Ordinal);
 
-    public const string NewDatabasePragma = "PRAGMA auto_vacuum = INCREMENTAL;";
+    public const string NewDatabasePragma = "PRAGMA auto_vacuum = NONE;";
 
     public const string WalPragma = "PRAGMA journal_mode = WAL;";
 
@@ -126,6 +126,11 @@ internal static partial class SqliteAdapter
     public static RawHandleState? GetPooledHandleState(sqlite3 handle) =>
         ConfiguredHandles.TryGetValue(handle, out var state) && state.IsPooled ? state : null;
 
+    internal static bool IsHandleCurrent(SqliteConnection connection) =>
+        connection.Handle is { } handle
+        && ConfiguredHandles.TryGetValue(handle, out var state)
+        && state.CacheSizeKb == Volatile.Read(ref _cacheSizeKb);
+
     public static ValueTask<SqliteOpenOutcome> OpenAsync(string path, CancellationToken cancellationToken) =>
         OpenWith(BuildPooledConnectionString(path), path, cancellationToken);
 
@@ -137,6 +142,82 @@ internal static partial class SqliteAdapter
 
     public static ValueTask<SqliteOpenOutcome> OpenDirectAsync(string path, CancellationToken cancellationToken) =>
         OpenWith(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite), poolPath: null, cancellationToken);
+
+    internal static bool TryOpenPooledLive(
+        string connectionString,
+        string poolPath,
+        [NotNullWhen(true)] out LiveConnectionEntry? entry)
+    {
+        SqliteConnection? connection = null;
+        try
+        {
+            connection = new SqliteConnection(connectionString);
+            connection.Open();
+            var handle = connection.Handle;
+            if (handle is null)
+            {
+                connection.Dispose();
+                entry = null;
+                return false;
+            }
+
+            var cacheKb = Volatile.Read(ref _cacheSizeKb);
+            if (!ConfiguredHandles.TryGetValue(handle, out var state) || state.CacheSizeKb != cacheKb)
+            {
+                using var pragma = connection.CreateCommand();
+                pragma.CommandText = Volatile.Read(ref _cachedPragmas);
+                pragma.ExecuteNonQuery();
+                if (state is not null)
+                {
+                    state.CacheSizeKb = cacheKb;
+                }
+                else
+                {
+                    state = new RawHandleState(cacheKb, isPooled: true);
+                    ConfiguredHandles.AddOrUpdate(handle, state);
+                    RegisterPooledHandle(poolPath, state);
+                }
+            }
+
+            var opened = connection;
+            connection = null;
+            entry = new LiveConnectionEntry(opened, handle, state);
+            return true;
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
+        {
+            connection?.Dispose();
+            entry = null;
+            return false;
+        }
+    }
+
+    internal static bool TryOpenHotRawLive(
+        string path,
+        int schemaVersion,
+        [NotNullWhen(true)] out RawHotEntry? entry)
+    {
+        var rc = raw.sqlite3_open_v2(path, out var db, raw.SQLITE_OPEN_READWRITE | raw.SQLITE_OPEN_NOMUTEX, null);
+        if (rc != raw.SQLITE_OK || db is null || db.IsInvalid)
+        {
+            db?.Dispose();
+            entry = null;
+            return false;
+        }
+
+        var pragmas = ConnectionPragmas;
+        var cacheSizeKb = CacheSizeKb;
+        if (raw.sqlite3_exec(db, pragmas) != raw.SQLITE_OK)
+        {
+            db.Dispose();
+            entry = null;
+            return false;
+        }
+
+        var state = new RawHandleState(cacheSizeKb, isPooled: true, isExclusiveHot: true);
+        entry = new RawHotEntry(db, state, schemaVersion);
+        return true;
+    }
 
     private static ValueTask<SqliteOpenOutcome> OpenWith(string connectionString, string? poolPath, CancellationToken cancellationToken)
     {

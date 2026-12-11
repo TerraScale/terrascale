@@ -8,7 +8,7 @@ public sealed class KeyedGatePool : IDisposable
 
     private readonly Lock _lock = new();
     private readonly Dictionary<string, GateEntry> _entries;
-    private readonly Stack<SemaphoreSlim> _spare = new();
+    private readonly Stack<GateEntry> _spare = new();
     private bool _disposed;
 
     public KeyedGatePool(StringComparer? comparer = null)
@@ -85,6 +85,21 @@ public sealed class KeyedGatePool : IDisposable
         return false;
     }
 
+    internal bool TryAcquireFast(string key, out FastGateLease lease)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var entry = Reserve(key);
+        if (entry.Semaphore.Wait(0))
+        {
+            lease = new FastGateLease(this, key, entry);
+            return true;
+        }
+
+        Return(key, entry, releaseSemaphore: false);
+        lease = default;
+        return false;
+    }
+
     public void Dispose()
     {
         lock (_lock)
@@ -97,7 +112,7 @@ public sealed class KeyedGatePool : IDisposable
             _disposed = true;
             while (_spare.TryPop(out var spare))
             {
-                spare.Dispose();
+                spare.Semaphore.Dispose();
             }
         }
     }
@@ -109,7 +124,7 @@ public sealed class KeyedGatePool : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_entries.TryGetValue(key, out var entry))
             {
-                entry = new GateEntry(_spare.TryPop(out var pooled) ? pooled : new SemaphoreSlim(1, 1));
+                entry = _spare.TryPop(out var pooled) ? pooled : new GateEntry(new SemaphoreSlim(1, 1));
                 _entries[key] = entry;
             }
 
@@ -137,7 +152,7 @@ public sealed class KeyedGatePool : IDisposable
             _entries.Remove(key);
             if (!_disposed && _spare.Count < MaxPooledSemaphores && entry.Semaphore.CurrentCount == 1)
             {
-                _spare.Push(entry.Semaphore);
+                _spare.Push(entry);
             }
             else
             {
@@ -153,6 +168,37 @@ public sealed class KeyedGatePool : IDisposable
         public SemaphoreSlim Semaphore { get; } = semaphore;
 
         public int References { get; set; }
+    }
+
+    internal struct FastGateLease : IDisposable
+    {
+        private KeyedGatePool? _pool;
+        private string? _key;
+        private GateEntry? _entry;
+
+        internal FastGateLease(KeyedGatePool pool, string key, GateEntry entry)
+        {
+            _pool = pool;
+            _key = key;
+            _entry = entry;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (_pool is not null && _entry is not null && _key is not null)
+                {
+                    _pool.Return(_key, _entry, releaseSemaphore: true);
+                }
+            }
+            finally
+            {
+                _pool = null;
+                _key = null;
+                _entry = null;
+            }
+        }
     }
 }
 

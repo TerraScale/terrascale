@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -45,6 +47,36 @@ internal readonly union HotOpenOutcome(HotConnectionScope, SqliteBusy, SqliteSto
 internal readonly union HotOpenExistingOutcome(HotConnectionScope, DatabaseAbsent, SqliteBusy, SqliteStorageFailure);
 
 internal readonly record struct ReadScope(SqliteConnection Conn, SqliteTransaction? Tx, CancellationToken Token);
+
+internal readonly struct HotConnLease(DbLeaseSlot slot, LiveConnectionEntry entry) : IDisposable
+{
+    private readonly LiveConnectionEntry _entry = entry;
+
+    public DbLeaseSlot Slot { get; } = slot;
+
+    public SqliteConnection Connection => _entry.Connection;
+
+    public sqlite3 Handle => _entry.Handle;
+
+    public RawHandleState State => _entry.State;
+
+    public void Dispose() => Slot.ReturnLive(_entry);
+}
+
+internal readonly struct FastRawLease(DbLeaseSlot slot, RawHotEntry entry) : IDisposable
+{
+    private readonly RawHotEntry _entry = entry;
+
+    public DbLeaseSlot Slot { get; } = slot;
+
+    public sqlite3 Handle => _entry.Handle;
+
+    public RawHandleState State => _entry.State;
+
+    public nint DbPtr => _entry.DbPtr;
+
+    public void Dispose() => Slot.ReturnRawLive(_entry);
+}
 
 public sealed partial class DocumentEngine
 {
@@ -173,6 +205,80 @@ public sealed partial class DocumentEngine
     {
         slot.ExitReader();
         return outcome;
+    }
+
+    private bool TryRentHotConnection(string databaseKey, out HotConnLease lease)
+    {
+        if (Identifiers.IsValidDatabaseKey(databaseKey) && _hot.TryEnterReader(databaseKey) is { } slot)
+        {
+            if (slot.TryPopLive(out var entry))
+            {
+                lease = new HotConnLease(slot, entry);
+                return true;
+            }
+
+            if (SqliteAdapter.TryOpenPooledLive(slot.ConnectionString, slot.Path, out var opened))
+            {
+                lease = new HotConnLease(slot, opened);
+                return true;
+            }
+
+            slot.ExitReader();
+        }
+
+        lease = default;
+        return false;
+    }
+
+    private bool TryRentFastRawHandle(string databaseKey, out FastRawLease lease)
+    {
+        if (Identifiers.IsValidDatabaseKey(databaseKey) && _hot.TryEnterReader(databaseKey) is { } slot)
+        {
+            if (slot.Catalog is not null)
+            {
+                if (slot.TryPopRawLive(out var entry))
+                {
+                    lease = new FastRawLease(slot, entry);
+                    return true;
+                }
+
+                if (SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out var opened))
+                {
+                    lease = new FastRawLease(slot, opened);
+                    return true;
+                }
+            }
+
+            slot.ExitReader();
+        }
+
+        lease = default;
+        return false;
+    }
+
+    internal bool BeginFastDeadline(sqlite3 handle, RawHandleState? state, TimeSpan budget)
+    {
+        if (!ReferenceEquals(timeProvider, TimeProvider.System) || state is null)
+        {
+            return false;
+        }
+
+        state.EnsureProgressHandler(handle);
+        var budgetTicks = (long)(budget.TotalSeconds * Stopwatch.Frequency);
+        state.SetDeadline(Stopwatch.GetTimestamp() + budgetTicks);
+        return true;
+    }
+
+    internal static bool EndFastDeadline(RawHandleState? state)
+    {
+        if (state is null)
+        {
+            return false;
+        }
+
+        var expired = state.IsDeadlineExpired();
+        state.SetDeadline(0);
+        return expired;
     }
 
     private async ValueTask<OpenExistingOutcome> OpenExistingAsync(string databaseKey, CancellationToken cancellationToken)
@@ -391,6 +497,26 @@ public sealed partial class DocumentEngine
         Func<TimeSpan, T> timedOut,
         CancellationToken cancellationToken)
     {
+        if (!cancellationToken.CanBeCanceled
+            && conn.Handle is { } handle
+            && SqliteAdapter.GetPooledHandleState(handle) is { } state
+            && BeginFastDeadline(handle, state, budget))
+        {
+            try
+            {
+                var result = await body(CancellationToken.None).ConfigureAwait(false);
+                return EndFastDeadline(state) ? timedOut(budget) : result;
+            }
+            catch (OperationCanceledException) when (EndFastDeadline(state))
+            {
+                return timedOut(budget);
+            }
+            finally
+            {
+                state.SetDeadline(0);
+            }
+        }
+
         using var deadline = new CommandDeadline(conn, budget, timeProvider, cancellationToken);
         try
         {

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Data;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
@@ -30,6 +31,7 @@ public sealed class DbLeaseSlot
     private const int NotHotBit = 1 << 30;
     private const int ReaderCountMask = NotHotBit - 1;
     private const int MaxCachedConnections = 8;
+    private const int MaxLiveConnections = 16;
 
     private int _leaseState = NotHotBit;
     private int _state = (int)HotState.Unknown;
@@ -37,8 +39,15 @@ public sealed class DbLeaseSlot
     private long _diskBytes;
     private long _restoreEpoch;
     private CompiledSchemaCatalog? _catalog;
+    private int _schemaVersion;
     private int _displacedUniquesState;
     private int _deferredOpsState;
+    private LiveConnectionEntry? _fastLive;
+    private readonly LiveConnectionEntry?[] _overflowPool = new LiveConnectionEntry?[MaxLiveConnections];
+    private int _overflowCount;
+    private readonly Lock _poolLock = new();
+    private readonly RawHotEntry?[] _rawPool = new RawHotEntry?[MaxLiveConnections];
+    private CollectionHistoryCache? _collectionHistories;
     private readonly ConcurrentDictionary<string, (long MaxSeq, long MaxHlc)> _originWatermarks = new(StringComparer.Ordinal);
     private readonly Lock _tombstoneLock = new();
     private ConcurrentDictionary<string, DatabaseTombstone>? _tombstones;
@@ -46,6 +55,9 @@ public sealed class DbLeaseSlot
     private readonly ConcurrentBag<SqliteConnection> _openConnections = [];
     private int _openConnectionCount;
     private int _cacheSizeKb = SqliteAdapter.CacheSizeKb;
+    private int _groupLeaderActive;
+
+    internal readonly ConcurrentQueue<PendingGroupWrite> GroupWrites = new();
 
     internal DbLeaseSlot(string databaseKey, string path)
     {
@@ -78,6 +90,8 @@ public sealed class DbLeaseSlot
 
     internal CompiledSchemaCatalog? Catalog => Volatile.Read(ref _catalog);
 
+    internal int SchemaVersion => Volatile.Read(ref _schemaVersion);
+
     internal int DisplacedUniquesState => Volatile.Read(ref _displacedUniquesState);
 
     internal DeferredOpsState DeferredOpsState => (DeferredOpsState)Volatile.Read(ref _deferredOpsState);
@@ -86,9 +100,46 @@ public sealed class DbLeaseSlot
 
     internal long TombstoneVersion => Interlocked.Read(ref _tombstoneVersion);
 
+    internal CollectionHistoryCache? CollectionHistories
+    {
+        get => Volatile.Read(ref _collectionHistories);
+        set => Volatile.Write(ref _collectionHistories, value);
+    }
+
+    internal CollectionHistoryCache GetOrCreateCollectionHistories()
+    {
+        var existing = Volatile.Read(ref _collectionHistories);
+        if (existing is not null)
+        {
+            return existing;
+        }
+
+        var created = new CollectionHistoryCache();
+        return Interlocked.CompareExchange(ref _collectionHistories, created, null) ?? created;
+    }
+
     internal void SetCatalog(CompiledSchemaCatalog catalog) => Volatile.Write(ref _catalog, catalog);
 
-    internal void InvalidateCatalog() => Volatile.Write(ref _catalog, null);
+    internal void InvalidateCatalog()
+    {
+        Volatile.Write(ref _catalog, null);
+        Interlocked.Increment(ref _schemaVersion);
+        CancelPendingGroupWrites();
+    }
+
+    internal bool IsGroupLeaderActive => Volatile.Read(ref _groupLeaderActive) != 0;
+
+    internal void EnterGroupLeader() => Interlocked.Exchange(ref _groupLeaderActive, 1);
+
+    internal void ExitGroupLeader() => Interlocked.Exchange(ref _groupLeaderActive, 0);
+
+    internal void CancelPendingGroupWrites()
+    {
+        while (GroupWrites.TryDequeue(out var pending))
+        {
+            pending.CancelToSlowPath();
+        }
+    }
 
     internal void SetDisplacedUniquesState(int state) => Volatile.Write(ref _displacedUniquesState, state);
 
@@ -147,14 +198,209 @@ public sealed class DbLeaseSlot
 
     internal void ResetTransientState()
     {
+        DrainLivePool();
         InvalidateCatalog();
         SetDisplacedUniquesState(0);
         SetDeferredOpsState(DeferredOpsState.Unknown);
         ClearOriginWatermarks();
         ClearTombstones();
+        Volatile.Write(ref _collectionHistories, null);
+        CancelPendingGroupWrites();
     }
 
+    internal bool TryPopLive([NotNullWhen(true)] out LiveConnectionEntry? entry)
+    {
+        var fast = Interlocked.Exchange(ref _fastLive, null);
+        if (fast is not null)
+        {
+            if (IsLiveEntryReusable(fast))
+            {
+                entry = fast;
+                return true;
+            }
+
+            fast.Connection.Dispose();
+        }
+
+        while (Volatile.Read(ref _overflowCount) > 0)
+        {
+            LiveConnectionEntry? candidate;
+            lock (_poolLock)
+            {
+                if (_overflowCount == 0)
+                {
+                    break;
+                }
+
+                var idx = --_overflowCount;
+                candidate = _overflowPool[idx];
+                _overflowPool[idx] = null;
+            }
+
+            if (candidate is not null)
+            {
+                if (IsLiveEntryReusable(candidate))
+                {
+                    entry = candidate;
+                    return true;
+                }
+
+                candidate.Connection.Dispose();
+            }
+        }
+
+        entry = null;
+        return false;
+    }
+
+    internal void ReturnLive(LiveConnectionEntry entry)
+    {
+        var pooled = false;
+        if (IsLiveEntryReusable(entry)
+            && State == HotState.Hot
+            && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+        {
+            if (Interlocked.CompareExchange(ref _fastLive, entry, null) is null)
+            {
+                pooled = true;
+            }
+            else
+            {
+                lock (_poolLock)
+                {
+                    if (_overflowCount < _overflowPool.Length
+                        && State == HotState.Hot
+                        && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+                    {
+                        _overflowPool[_overflowCount++] = entry;
+                        pooled = true;
+                    }
+                }
+            }
+
+            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _leaseState) & NotHotBit) != 0))
+            {
+                DrainLivePool();
+            }
+        }
+
+        if (!pooled)
+        {
+            entry.Connection.Dispose();
+        }
+
+        ExitReader();
+    }
+
+    internal void DrainLivePool()
+    {
+        var fast = Interlocked.Exchange(ref _fastLive, null);
+        fast?.Connection.Dispose();
+
+        while (true)
+        {
+            LiveConnectionEntry? entry;
+            lock (_poolLock)
+            {
+                if (_overflowCount == 0)
+                {
+                    break;
+                }
+
+                var idx = --_overflowCount;
+                entry = _overflowPool[idx];
+                _overflowPool[idx] = null;
+            }
+
+            entry?.Connection.Dispose();
+        }
+
+        for (var i = 0; i < _rawPool.Length; i++)
+        {
+            Interlocked.Exchange(ref _rawPool[i], null)?.Dispose();
+        }
+    }
+
+    internal bool TryPopRawLive([NotNullWhen(true)] out RawHotEntry? entry)
+    {
+        for (var i = 0; i < _rawPool.Length; i++)
+        {
+            if (Volatile.Read(ref _rawPool[i]) is not null && Interlocked.Exchange(ref _rawPool[i], null) is { } candidate)
+            {
+                if (IsRawEntryReusable(candidate))
+                {
+                    SyncRawSchemaVersion(candidate);
+                    entry = candidate;
+                    return true;
+                }
+
+                candidate.Dispose();
+            }
+        }
+
+        entry = null;
+        return false;
+    }
+
+    internal void ReturnRawLive(RawHotEntry entry)
+    {
+        var pooled = false;
+        if (IsRawEntryReusable(entry)
+            && State == HotState.Hot
+            && (Volatile.Read(ref _leaseState) & NotHotBit) == 0)
+        {
+            for (var i = 0; i < _rawPool.Length; i++)
+            {
+                if (Volatile.Read(ref _rawPool[i]) is null && Interlocked.CompareExchange(ref _rawPool[i], entry, null) is null)
+                {
+                    pooled = true;
+                    break;
+                }
+            }
+
+            if (pooled && (State != HotState.Hot || (Volatile.Read(ref _leaseState) & NotHotBit) != 0))
+            {
+                DrainLivePool();
+            }
+        }
+
+        if (!pooled)
+        {
+            entry.Dispose();
+        }
+
+        ExitReader();
+    }
+
+    private void SyncRawSchemaVersion(RawHotEntry entry)
+    {
+        var ver = Volatile.Read(ref _schemaVersion);
+        if (entry.SchemaVersion != ver)
+        {
+            entry.State.DisposeCollectionStatements();
+            entry.SchemaVersion = ver;
+        }
+    }
+
+    private static bool IsRawEntryReusable(RawHotEntry entry) =>
+        !entry.Handle.IsInvalid
+        && !entry.Handle.IsClosed
+        && entry.State.CacheSizeKb == SqliteAdapter.CacheSizeKb;
+
+    private static bool IsLiveEntryReusable(LiveConnectionEntry entry) =>
+        entry.Connection.State == System.Data.ConnectionState.Open
+        && entry.State.CacheSizeKb == SqliteAdapter.CacheSizeKb;
+
     internal void Touch(long timestamp) => Interlocked.Exchange(ref _lastAccessTimestamp, timestamp);
+
+    internal void TouchSampled(long now, long intervalTicks)
+    {
+        var prev = Volatile.Read(ref _lastAccessTimestamp);
+        if (now - prev >= intervalTicks)
+        {
+            Volatile.Write(ref _lastAccessTimestamp, now);
+        }
+    }
 
     internal void SetDiskBytes(long bytes) => Interlocked.Exchange(ref _diskBytes, bytes);
 
@@ -272,6 +518,8 @@ public sealed class DbLeaseSlot
             Interlocked.Decrement(ref _openConnectionCount);
             connection.Dispose();
         }
+
+        DrainLivePool();
     }
 
     internal SqliteConnection Track(SqliteConnection connection)
@@ -303,11 +551,13 @@ public sealed class HotDatabaseCache
 {
     public const int DefaultCapacity = 4096;
 
+    private static readonly long TouchIntervalTicks = Stopwatch.Frequency / 10;
+
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<string, DbLeaseSlot> _slots = new(StringComparer.Ordinal);
     private readonly LinkedList<DbLeaseSlot> _lru = new();
     private readonly TimeProvider _timeProvider;
-    private readonly long _touchGranularityTicks;
+    private readonly bool _isSystemTime;
     private DbLeaseSlot? _lruHead;
     private long _evictions;
 
@@ -316,7 +566,7 @@ public sealed class HotDatabaseCache
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         Capacity = capacity;
         _timeProvider = timeProvider;
-        _touchGranularityTicks = timeProvider.TimestampFrequency;
+        _isSystemTime = ReferenceEquals(timeProvider, TimeProvider.System);
     }
 
     public int Capacity { get; }
@@ -338,10 +588,13 @@ public sealed class HotDatabaseCache
             return null;
         }
 
-        var now = _timeProvider.GetTimestamp();
-        if (now - slot.LastAccessTimestamp >= _touchGranularityTicks)
+        if (_isSystemTime)
         {
-            slot.Touch(now);
+            slot.TouchSampled(Stopwatch.GetTimestamp(), TouchIntervalTicks);
+        }
+        else
+        {
+            slot.Touch(_timeProvider.GetTimestamp());
         }
         if (!ReferenceEquals(Volatile.Read(ref _lruHead), slot))
         {
@@ -425,6 +678,8 @@ public sealed class HotDatabaseCache
 
             slot.State = HotState.Evicting;
             slot.DrainOpenConnections();
+            slot.DrainLivePool();
+            slot.CancelPendingGroupWrites();
             return true;
         }
     }

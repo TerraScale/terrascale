@@ -110,7 +110,8 @@ internal static partial class QueryCompiler
 
         if (!hasId)
         {
-            keys.Add(new SortKey("id", string.IsNullOrEmpty(alias) ? "id" : $"{alias}.id", Descending: false));
+            var descending = keys.Count > 0 && keys[^1].Descending;
+            keys.Add(new SortKey("id", string.IsNullOrEmpty(alias) ? "id" : $"{alias}.id", Descending: descending));
         }
 
         return keys;
@@ -125,24 +126,24 @@ internal static partial class QueryCompiler
     public static string EncodeCursor(IReadOnlyList<SortKey> keys, IReadOnlyList<object?> values)
     {
         var buffer = EngineJson.AcquireBuffer();
+        var writer = EngineJson.AcquireFastWriter(buffer);
         try
         {
-            using (var writer = new Utf8JsonWriter(buffer, EngineJson.FastWriterOptions))
+            writer.WriteStartObject();
+            writer.WriteString("s"u8, SortFingerprint(keys));
+            writer.WriteStartArray("v"u8);
+            for (var i = 0; i < values.Count; i++)
             {
-                writer.WriteStartObject();
-                writer.WriteString(CursorSortProperty, SortFingerprint(keys));
-                writer.WriteStartArray(CursorValuesProperty);
-                for (var i = 0; i < values.Count; i++)
-                {
-                    WriteCursorValue(writer, values[i]);
-                }
-                writer.WriteEndArray();
-                writer.WriteEndObject();
+                WriteCursorValue(writer, values[i]);
             }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+            writer.Flush();
             return Base64Url.EncodeToString(buffer.WrittenSpan);
         }
         finally
         {
+            EngineJson.ReleaseFastWriter(writer);
             EngineJson.ReleaseBuffer(buffer);
         }
     }

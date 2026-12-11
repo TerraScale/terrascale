@@ -19,6 +19,8 @@ public readonly union ParseCollectionSchemaOutcome(CollectionDefinition, JsonPar
 
 internal readonly record struct DocumentSnapshotJson(string Json, long DataBytes);
 
+internal readonly record struct DocumentSnapshotUtf8(byte[] Utf8Json, long DataBytes);
+
 internal readonly union ParseDocumentSnapshotOutcome(DocumentSnapshotPayload, JsonParseFailed);
 
 internal readonly union ParseCollectionAddFieldOutcome(CollectionAddFieldPayload, JsonParseFailed);
@@ -47,6 +49,9 @@ internal static class EngineJson
 
     [ThreadStatic]
     private static ArrayBufferWriter<byte>? _writerBuffer;
+
+    [ThreadStatic]
+    private static Utf8JsonWriter? _fastWriter;
 
     public static readonly JsonElement NullElement = ParseStatic("null"u8);
 
@@ -89,6 +94,25 @@ internal static class EngineJson
             buffer.ResetWrittenCount();
             _writerBuffer = buffer;
         }
+    }
+
+    public static Utf8JsonWriter AcquireFastWriter(ArrayBufferWriter<byte> buffer)
+    {
+        var writer = _fastWriter;
+        if (writer is null)
+        {
+            return new Utf8JsonWriter(buffer, FastWriterOptions);
+        }
+
+        _fastWriter = null;
+        writer.Reset(buffer);
+        return writer;
+    }
+
+    public static void ReleaseFastWriter(Utf8JsonWriter writer)
+    {
+        writer.Reset();
+        _fastWriter = writer;
     }
 
     public static JsonElement CloneNormalized(JsonElement element) => element.ValueKind switch
@@ -164,34 +188,31 @@ internal static class EngineJson
 
     public static string SerializeObject(IReadOnlyDictionary<string, JsonElement> fields)
     {
-        if (fields.Count == 0)
+        if (fields is RawJsonDocumentData raw)
+        {
+            return Encoding.UTF8.GetString(raw.Utf8Json);
+        }
+
+        if (fields is not IncludedDataDictionary && fields.Count == 0)
         {
             return "{}";
         }
 
         var buffer = AcquireBuffer();
+        var writer = AcquireFastWriter(buffer);
         try
         {
-            using (var writer = new Utf8JsonWriter(buffer, FastWriterOptions))
-            {
-                writer.WriteStartObject();
-                foreach (var kvp in fields)
-                {
-                    writer.WritePropertyName(kvp.Key);
-                    kvp.Value.WriteTo(writer);
-                }
-                writer.WriteEndObject();
-            }
+            DocumentDataJsonConverter.WriteData(writer, fields);
+            writer.Flush();
 
             return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
         finally
         {
+            ReleaseFastWriter(writer);
             ReleaseBuffer(buffer);
         }
     }
-
-    private static readonly IReadOnlyDictionary<string, JsonElement> NoData = new Dictionary<string, JsonElement>();
 
     public static DocumentSnapshotJson SerializeDocumentSnapshot(DocumentSnapshotPayload payload) =>
         SerializeDocumentSnapshot(payload.Id, payload.CreatedAt, payload.UpdatedAt, payload.Data);
@@ -203,35 +224,85 @@ internal static class EngineJson
         IReadOnlyDictionary<string, JsonElement> data)
     {
         var buffer = AcquireBuffer();
+        var writer = AcquireFastWriter(buffer);
         try
         {
-            int dataStart;
-            int dataEnd;
-            using (var writer = new Utf8JsonWriter(buffer, FastWriterOptions))
-            {
-                writer.WriteStartObject();
-                writer.WriteString("id"u8, id);
-                writer.WriteString("createdAt"u8, createdAt);
-                writer.WriteString("updatedAt"u8, updatedAt);
-                writer.WritePropertyName("data"u8);
-                writer.Flush();
-                dataStart = buffer.WrittenCount;
-                writer.WriteStartObject();
-                foreach (var kvp in data)
-                {
-                    writer.WritePropertyName(kvp.Key);
-                    kvp.Value.WriteTo(writer);
-                }
-                writer.WriteEndObject();
-                writer.Flush();
-                dataEnd = buffer.WrittenCount;
-                writer.WriteEndObject();
-            }
+            writer.WriteStartObject();
+            writer.WriteString("id"u8, id);
+            writer.WriteString("createdAt"u8, createdAt);
+            writer.WriteString("updatedAt"u8, updatedAt);
+            writer.WritePropertyName("data"u8);
+            writer.Flush();
+            var dataStart = buffer.WrittenCount;
+            DocumentDataJsonConverter.WriteData(writer, data);
+            writer.Flush();
+            var dataEnd = buffer.WrittenCount;
+            writer.WriteEndObject();
+            writer.Flush();
 
             return new DocumentSnapshotJson(Encoding.UTF8.GetString(buffer.WrittenSpan), dataEnd - dataStart);
         }
         finally
         {
+            ReleaseFastWriter(writer);
+            ReleaseBuffer(buffer);
+        }
+    }
+
+    public static DocumentSnapshotUtf8 SerializeDocumentSnapshotUtf8(
+        string id,
+        string createdAt,
+        string updatedAt,
+        IReadOnlyDictionary<string, JsonElement> data)
+    {
+        if (data is RawJsonDocumentData rawData
+            && !id.AsSpan().ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars)
+            && !createdAt.AsSpan().ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars)
+            && !updatedAt.AsSpan().ContainsAnyExcept(StoredDocumentJsonConverter.SafeIdChars))
+        {
+            var rawJson = rawData.Utf8Json;
+            var total = 47 + id.Length + createdAt.Length + updatedAt.Length + rawJson.Length;
+            var bytes = GC.AllocateUninitializedArray<byte>(total);
+            var dst = bytes.AsSpan();
+            "{\"id\":\""u8.CopyTo(dst);
+            var pos = 7;
+            if (id.Length > 0) { Ascii.FromUtf16(id.AsSpan(), dst.Slice(pos, id.Length), out _); pos += id.Length; }
+            "\",\"createdAt\":\""u8.CopyTo(dst.Slice(pos));
+            pos += 15;
+            if (createdAt.Length > 0) { Ascii.FromUtf16(createdAt.AsSpan(), dst.Slice(pos, createdAt.Length), out _); pos += createdAt.Length; }
+            "\",\"updatedAt\":\""u8.CopyTo(dst.Slice(pos));
+            pos += 15;
+            if (updatedAt.Length > 0) { Ascii.FromUtf16(updatedAt.AsSpan(), dst.Slice(pos, updatedAt.Length), out _); pos += updatedAt.Length; }
+            "\",\"data\":"u8.CopyTo(dst.Slice(pos));
+            pos += 9;
+            rawJson.CopyTo(dst.Slice(pos));
+            pos += rawJson.Length;
+            dst[pos] = (byte)'}';
+            return new DocumentSnapshotUtf8(bytes, rawJson.Length);
+        }
+
+        var buffer = AcquireBuffer();
+        var writer = AcquireFastWriter(buffer);
+        try
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id"u8, id);
+            writer.WriteString("createdAt"u8, createdAt);
+            writer.WriteString("updatedAt"u8, updatedAt);
+            writer.WritePropertyName("data"u8);
+            writer.Flush();
+            var dataStart = buffer.WrittenCount;
+            DocumentDataJsonConverter.WriteData(writer, data);
+            writer.Flush();
+            var dataEnd = buffer.WrittenCount;
+            writer.WriteEndObject();
+            writer.Flush();
+
+            return new DocumentSnapshotUtf8(buffer.WrittenSpan.ToArray(), dataEnd - dataStart);
+        }
+        finally
+        {
+            ReleaseFastWriter(writer);
             ReleaseBuffer(buffer);
         }
     }
@@ -242,7 +313,61 @@ internal static class EngineJson
     public static long DocumentValueBytes(string id, string createdAt, string updatedAt, DocumentSnapshotJson snapshot) =>
         snapshot.DataBytes
         - EscapeSurplus(snapshot.Json)
-        + EscapeSurplus(SerializeDocumentSnapshot(id, createdAt, updatedAt, NoData).Json);
+        + EscapeSurplus(id)
+        + EscapeSurplus(createdAt)
+        + EscapeSurplus(updatedAt);
+
+    public static long DocumentValueBytesUtf8(string id, string createdAt, string updatedAt, DocumentSnapshotUtf8 snapshot) =>
+        snapshot.DataBytes
+        - EscapeSurplus(snapshot.Utf8Json)
+        + EscapeSurplus(id)
+        + EscapeSurplus(createdAt)
+        + EscapeSurplus(updatedAt);
+
+    private static long EscapeSurplus(ReadOnlySpan<byte> json)
+    {
+        long surplus = 0;
+        var offset = 0;
+        while (offset < json.Length)
+        {
+            var rel = json[offset..].IndexOf((byte)'\\');
+            if (rel < 0)
+            {
+                break;
+            }
+
+            var at = offset + rel;
+            if (at + 1 >= json.Length)
+            {
+                break;
+            }
+
+            var step = 2;
+            if (json[at + 1] == (byte)'u' && at + 6 <= json.Length)
+            {
+                var unit = EscapedUnitUtf8(json, at);
+                var paired = char.IsHighSurrogate(unit)
+                    && at + 12 <= json.Length
+                    && json[at + 6] == (byte)'\\'
+                    && json[at + 7] == (byte)'u'
+                    && char.IsLowSurrogate(EscapedUnitUtf8(json, at + 6));
+                surplus += paired ? 8 : 6 - RequiredBytes(unit);
+                step = paired ? 12 : 6;
+            }
+
+            offset = at + step;
+        }
+
+        return surplus;
+    }
+
+    private static char EscapedUnitUtf8(ReadOnlySpan<byte> json, int at) =>
+        (char)((HexDigitByte(json[at + 2]) << 12)
+            | (HexDigitByte(json[at + 3]) << 8)
+            | (HexDigitByte(json[at + 4]) << 4)
+            | HexDigitByte(json[at + 5]));
+
+    private static int HexDigitByte(byte digit) => digit <= (byte)'9' ? digit - '0' : (digit | ' ') - 'a' + 10;
 
     private static long EscapeSurplus(string json)
     {

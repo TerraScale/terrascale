@@ -19,6 +19,8 @@ public readonly record struct PreparedDocument(
     internal IReadOnlyDictionary<string, JsonElement>? MaterializedData { get; init; }
 
     internal object?[]? ColumnValues { get; init; }
+
+    internal Dictionary<string, JsonElement>? Extras { get; init; }
 }
 
 public readonly union PrepareDocumentOutcome(PreparedDocument, DocumentValidationError);
@@ -71,14 +73,12 @@ internal static partial class DocumentCodec
         var schema = compiled.Schema;
         var fields = schema.Fields;
         var fieldCount = fields.Count;
-        var detachedInput = input.Clone();
         var columnValues = new object?[fieldCount];
         var seen = fieldCount <= 64 ? stackalloc bool[fieldCount] : new bool[fieldCount];
-        var materialized = new Dictionary<string, JsonElement>(fieldCount + 2, StringComparer.Ordinal);
         Dictionary<string, JsonElement>? extras = null;
         string? payloadId = null;
 
-        foreach (var prop in detachedInput.EnumerateObject())
+        foreach (var prop in input.EnumerateObject())
         {
             if (prop.Name == "id")
             {
@@ -105,8 +105,7 @@ internal static partial class DocumentCodec
                     return new DocumentValidationError("Document payload contains a non-finite number.");
                 }
 
-                var normalized = EngineJson.NormalizeDetached(prop.Value);
-                var coerced = CoerceField(fieldDef, normalized);
+                var coerced = CoerceField(fieldDef, prop.Value);
                 switch (coerced)
                 {
                     case DocumentValidationError err:
@@ -114,24 +113,6 @@ internal static partial class DocumentCodec
                     case CoercedValue ok:
                         seen[fIdx] = true;
                         columnValues[fIdx] = ok.Value;
-                        if (ok.Value is null)
-                        {
-                            materialized[fieldDef.Name] = EngineJson.NullElement;
-                        }
-                        else if (fieldDef.Type == FieldType.Bool)
-                        {
-                            materialized[fieldDef.Name] = ok.Value is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement;
-                        }
-                        else if (fieldDef.Type == FieldType.DateTime && ok.Value is string normTs)
-                        {
-                            materialized[fieldDef.Name] = normalized.ValueKind == JsonValueKind.String && string.Equals(normalized.GetString(), normTs, StringComparison.Ordinal)
-                                ? normalized
-                                : EngineJson.ToElement(normTs);
-                        }
-                        else
-                        {
-                            materialized[fieldDef.Name] = normalized;
-                        }
                         break;
                 }
             }
@@ -146,13 +127,12 @@ internal static partial class DocumentCodec
                     return new DocumentValidationError("Document payload contains a non-finite number.");
                 }
 
-                var normalized = EngineJson.NormalizeDetached(prop.Value);
-                (extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal))[prop.Name] = normalized;
-                materialized[prop.Name] = normalized;
+                extras ??= new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                extras[prop.Name] = EngineJson.CloneNormalized(prop.Value);
             }
         }
 
-        var id = explicitId ?? payloadId ?? (timeProvider is null ? Ulid.NewUlid() : Ulid.NewUlid(timeProvider.GetUtcNow())).ToString();
+        var id = explicitId ?? payloadId ?? FastUlid.NewString((timeProvider ?? TimeProvider.System).GetUtcNow());
         if (!Identifiers.IsValidDocumentId(id))
         {
             return new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$.");
@@ -169,7 +149,6 @@ internal static partial class DocumentCodec
                     if (compiled.HasDefault[i])
                     {
                         columnValues[i] = compiled.DefaultValues[i];
-                        materialized[f.Name] = compiled.DefaultElements[i];
                     }
                     else
                     {
@@ -180,13 +159,6 @@ internal static partial class DocumentCodec
                                 return new DocumentValidationError(err.Message);
                             case DefaultLiteral literal:
                                 columnValues[i] = literal.Value;
-                                materialized[f.Name] = literal.Value is null
-                                    ? EngineJson.NullElement
-                                    : f.Type == FieldType.Bool
-                                        ? (literal.Value is long flag && flag != 0 ? EngineJson.TrueElement : EngineJson.FalseElement)
-                                        : f.Type == FieldType.Json && literal.Value is string raw
-                                            ? ParseOrString(raw)
-                                            : EngineJson.ToElement(literal.Value);
                                 break;
                         }
                     }
@@ -198,13 +170,12 @@ internal static partial class DocumentCodec
                 else
                 {
                     columnValues[i] = null;
-                    materialized[f.Name] = EngineJson.NullElement;
                 }
             }
 
-            if (searchBuilder is not null && f.Searchable)
+            if (searchBuilder is not null && f.Searchable && columnValues[i] is { } val)
             {
-                AppendSearchValue(searchBuilder, materialized[f.Name], includeScalars: true);
+                AppendSearchColumnValue(searchBuilder, f.Type, val);
             }
         }
 
@@ -220,8 +191,8 @@ internal static partial class DocumentCodec
         var docSearchText = searchBuilder is null ? string.Empty : searchBuilder.ToString();
         return new PreparedDocument(id, EmptyColumns, extraJson, "{}", docSearchText)
         {
-            MaterializedData = materialized,
             ColumnValues = columnValues,
+            Extras = extras,
         };
     }
 
@@ -293,7 +264,7 @@ internal static partial class DocumentCodec
             return unsetFailure;
         }
 
-        var id = explicitId ?? payloadId ?? (timeProvider is null ? Ulid.NewUlid() : Ulid.NewUlid(timeProvider.GetUtcNow())).ToString();
+        var id = explicitId ?? payloadId ?? FastUlid.NewString((timeProvider ?? TimeProvider.System).GetUtcNow());
         if (!Identifiers.IsValidDocumentId(id))
         {
             return new DocumentValidationError("Document id must match ^[a-zA-Z0-9_-]{1,128}$.");
@@ -402,6 +373,7 @@ internal static partial class DocumentCodec
         {
             MaterializedData = materialized,
             ColumnValues = columnValues,
+            Extras = extras,
         };
     }
 
@@ -688,6 +660,32 @@ internal static partial class DocumentCodec
         }
 
         return null;
+    }
+
+    private static void AppendSearchColumnValue(StringBuilder sb, FieldType type, object value)
+    {
+        switch (type)
+        {
+            case FieldType.Text:
+            case FieldType.DateTime:
+            case FieldType.Ref:
+                AppendToken(sb, (string)value);
+                break;
+            case FieldType.Whole:
+                AppendToken(sb, ((long)value).ToString(CultureInfo.InvariantCulture));
+                break;
+            case FieldType.Real:
+                AppendToken(sb, ((double)value).ToString(CultureInfo.InvariantCulture));
+                break;
+            case FieldType.Bool:
+                AppendToken(sb, (long)value != 0 ? "true" : "false");
+                break;
+            case FieldType.Json:
+                AppendSearchValue(sb, ParseOrString((string)value), includeScalars: true);
+                break;
+            default:
+                throw new UnreachableException();
+        }
     }
 
     internal static void AppendSearchValue(StringBuilder sb, JsonElement element, bool includeScalars)

@@ -276,12 +276,60 @@ public sealed class IncludedDataDictionary : IReadOnlyDictionary<string, JsonEle
 public sealed class DocumentDataJsonConverter : JsonConverter<IReadOnlyDictionary<string, JsonElement>>
 {
     public override IReadOnlyDictionary<string, JsonElement>? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
-        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(ref reader, options);
+        ReadData(ref reader);
 
     public override void Write(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement> value, JsonSerializerOptions options)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
+        WriteData(writer, value);
+    }
+
+    internal static Dictionary<string, JsonElement>? ReadData(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+        {
+            return null;
+        }
+
+        if (reader.TokenType != JsonTokenType.StartObject)
+        {
+            throw new JsonException("Expected JSON object for document data.");
+        }
+
+        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            if (reader.TokenType == JsonTokenType.EndObject)
+            {
+                return result;
+            }
+
+            if (reader.TokenType != JsonTokenType.PropertyName)
+            {
+                throw new JsonException("Expected property name in document data.");
+            }
+
+            var key = reader.GetString()!;
+            if (!reader.Read())
+            {
+                throw new JsonException("Unexpected end of JSON in document data.");
+            }
+
+            result[key] = EngineJson.NormalizeDetached(JsonElement.ParseValue(ref reader));
+        }
+
+        throw new JsonException("Unexpected end of JSON in document data.");
+    }
+
+    internal static void WriteData(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement> value)
+    {
+        if (value is RawJsonDocumentData raw)
+        {
+            writer.WriteRawValue(raw.Utf8Json, skipInputValidation: true);
+            return;
+        }
+
         writer.WriteStartObject();
         if (value is IncludedDataDictionary included)
         {

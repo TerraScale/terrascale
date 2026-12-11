@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Query;
@@ -10,236 +12,389 @@ public sealed partial class DocumentEngine
 {
     private const int MaxQueryLimit = 1000;
 
-    private const int MaxSelectFields = 256;
-
-    private const int MaxSearchLimit = 200;
-
-    private static readonly string SearchTokensExceededMessage = $"Search query may contain at most {QueryLimits.MaxSearchTokens} terms.";
-
-    public async ValueTask<GetDocumentOutcome> GetDocumentAsync(
-        string databaseKey,
-        string collectionName,
-        string id,
-        IReadOnlyList<IncludeSpec>? include = null,
-        IReadOnlyList<string>? select = null,
-        CancellationToken cancellationToken = default)
+    public ValueTask<GetDocumentOutcome> GetDocumentAsync(
+        string databaseKey, string collectionName, string id,
+        IReadOnlyList<IncludeSpec>? include = null, IReadOnlyList<string>? select = null, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDocumentId(id))
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure("Collection name is required.")); }
+        if (ValidateSelect(select) is { } selectError) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(selectError)); }
+        if (ValidateIncludes(include) is { } includeError) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(includeError)); }
+
+        if (include is not { Count: > 0 } && select is not { Count: > 0 } && !cancellationToken.IsCancellationRequested)
         {
-            return new EngineValidationFailure("Invalid document id.");
-        }
-        if (string.IsNullOrWhiteSpace(collectionName))
-        {
-            return new EngineValidationFailure("Collection name is required.");
-        }
-        if (ValidateSelect(select) is { } selectError)
-        {
-            return new EngineValidationFailure(selectError);
-        }
-        if (ValidateIncludes(include) is { } includeError)
-        {
-            return new EngineValidationFailure(includeError);
+            if (TryRentFastRawHandle(databaseKey, out var rawHot))
+            {
+                using (rawHot)
+                {
+                    if (rawHot.Slot.Catalog is { } fastCatalog)
+                    {
+                        if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<GetDocumentOutcome>(new CollectionNotFound(collectionName)); }
+                        var fast = FetchSingleSync(rawHot.Handle, rawHot.State, fastCompiled, id);
+                        return ValueTask.FromResult<GetDocumentOutcome>(fast switch { StoredDocument d => d, DocumentNotFound nf => nf, StorageFailure f => f });
+                    }
+                }
+            }
+            if (TryRentHotConnection(databaseKey, out var hot)) { return GetDocumentWithHotAsync(hot, databaseKey, collectionName, id, include, select, cancellationToken); }
         }
 
+        return GetDocumentSlowAsync(databaseKey, collectionName, id, include, select, cancellationToken);
+    }
+
+    public ValueTask<DirectJsonReadOutcome> WriteDocumentJsonAsync(
+        string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
+        IReadOnlyList<IncludeSpec>? include = null, IReadOnlyList<string>? select = null, CancellationToken cancellationToken = default)
+    {
+        if (!Identifiers.IsValidDocumentId(id)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Invalid document id.")); }
+        if (string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure("Collection name is required.")); }
+        if (ValidateSelect(select) is { } selectError) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(selectError)); }
+        if (ValidateIncludes(include) is { } includeError) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(includeError)); }
+
+        if (include is not { Count: > 0 } && select is not { Count: > 0 } && !cancellationToken.IsCancellationRequested
+            && TryRentFastRawHandle(databaseKey, out var rawHot))
+        {
+            using (rawHot)
+            {
+                if (rawHot.Slot.Catalog is { } fastCatalog)
+                {
+                    if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
+                    return ValueTask.FromResult(WriteSingleDocumentJsonSync(rawHot.Handle, rawHot.State, fastCompiled, id, destination));
+                }
+            }
+        }
+
+        return WriteDocumentJsonFallbackAsync(databaseKey, collectionName, id, destination, include, select, cancellationToken);
+    }
+
+    private async ValueTask<DirectJsonReadOutcome> WriteDocumentJsonFallbackAsync(
+        string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
+        IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
+    {
+        var outcome = await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
+        return outcome switch
+        {
+            StoredDocument doc => WriteStoredDocumentDirectOutcome(destination, doc),
+            CollectionNotFound nf => nf,
+            DocumentNotFound dnf => dnf,
+            EngineValidationFailure v => v,
+            StorageFailure f => f,
+        };
+    }
+
+    private static DirectJsonReadOutcome WriteStoredDocumentDirectOutcome(IBufferWriter<byte> destination, StoredDocument doc)
+    {
+        StoredDocumentJsonConverter.WriteDocumentUtf8(destination, doc);
+        return new DirectJsonWritten(1);
+    }
+
+    internal static DirectJsonReadOutcome WriteQueryResponseDirectOutcome(IBufferWriter<byte> destination, QueryResponse resp)
+    {
+        QueryResponseJsonConverter.WriteQueryResponseUtf8(destination, resp);
+        return new DirectJsonWritten(resp.Items?.Count ?? 0);
+    }
+
+    private static DirectJsonReadOutcome WriteSingleDocumentJsonSync(
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, string id, IBufferWriter<byte> destination)
+    {
+        if (SqliteRaw.RentStatement(db, state, compiled.SelectByIdPositionalSql, out var lease, skipClearBindings: true) is { } prepErr)
+        {
+            return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+        }
+
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            if (pStmt != 0 || NativeSqlite.IsAvailable)
+            {
+                var added = false;
+                try
+                {
+                    if (pStmt == 0) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                    NativeSqlite.BindText(pStmt, 1, id);
+                    var rc = NativeSqlite.Step(pStmt);
+                    if (rc == raw.SQLITE_ROW)
+                    {
+                        if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, stmt, pStmt, destination))
+                        {
+                            StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt, pStmt));
+                        }
+                        wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                        healthy = true;
+                        return new DirectJsonWritten(1);
+                    }
+                    if (rc == raw.SQLITE_DONE)
+                    {
+                        wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                        healthy = true;
+                        return new DocumentNotFound(compiled.Schema.Name, id);
+                    }
+                    return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
+                }
+                finally { if (added) { stmt.DangerousRelease(); } }
+            }
+
+            raw.sqlite3_bind_text(stmt, 1, id);
+            var fallbackRc = raw.sqlite3_step(stmt);
+            if (fallbackRc == raw.SQLITE_ROW)
+            {
+                if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, stmt, 0, destination))
+                {
+                    StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt));
+                }
+                healthy = true;
+                return new DirectJsonWritten(1);
+            }
+            if (fallbackRc == raw.SQLITE_DONE) { healthy = true; return new DocumentNotFound(compiled.Schema.Name, id); }
+            return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, fallbackRc)));
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private async ValueTask<GetDocumentOutcome> GetDocumentWithHotAsync(
+        HotConnLease hot, string databaseKey, string collectionName, string id, IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
+    {
+        using (hot) { return await LoadAndGetDocumentAsync(databaseKey, new ReadScope(hot.Connection, null, cancellationToken), collectionName, id, include, select, cancellationToken).ConfigureAwait(false); }
+    }
+
+    private async ValueTask<GetDocumentOutcome> GetDocumentSlowAsync(
+        string databaseKey, string collectionName, string id, IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
+    {
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             HotConnectionScope connScope when include is { Count: > 0 } => await RunReadAsync<GetDocumentOutcome>(
-                connScope,
-                scope => LoadAndGetDocumentAsync(databaseKey, scope, collectionName, id, include, select, scope.Token),
-                static failure => failure,
-                cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndGetDocumentAsync(databaseKey, scope, collectionName, id, include, select, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
             HotConnectionScope connScope => await RunSingleReadAsync<GetDocumentOutcome>(
-                connScope,
-                scope => LoadAndGetDocumentAsync(databaseKey, scope, collectionName, id, include, select, scope.Token),
-                static failure => failure,
-                useDeadline: false,
-                cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndGetDocumentAsync(databaseKey, scope, collectionName, id, include, select, scope.Token), static failure => failure, useDeadline: false, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new DocumentNotFound(collectionName, id),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    public async ValueTask<QueryDocumentsOutcome> QueryAsync(
-        string databaseKey,
-        string collectionName,
-        QueryRequest request,
-        CancellationToken cancellationToken = default)
+    public ValueTask<QueryDocumentsOutcome> QueryAsync(
+        string databaseKey, string collectionName, QueryRequest request, CancellationToken cancellationToken = default)
     {
-        if (ValidateQueryRequest(collectionName, request) is { } invalid)
+        if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
+
+        var singleStatement = !request.IncludeTotal && request.Include is not { Count: > 0 };
+        if (singleStatement && !cancellationToken.IsCancellationRequested)
         {
-            return new EngineValidationFailure(invalid);
+            if (!cancellationToken.CanBeCanceled && TryRentFastRawHandle(databaseKey, out var rawHot))
+            {
+                using (rawHot)
+                {
+                    if (rawHot.Slot.Catalog is { } fastCatalog && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout))
+                    {
+                        try
+                        {
+                            var result = ExecuteQueryHotSync(rawHot.Handle, rawHot.State, fastCatalog, collectionName, request);
+                            return ValueTask.FromResult<QueryDocumentsOutcome>(EndFastDeadline(rawHot.State) ? StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout) : result);
+                        }
+                        finally { rawHot.State.SetDeadline(0); }
+                    }
+                }
+            }
+            if (TryRentHotConnection(databaseKey, out var hot)) { return QueryWithHotAsync(hot, databaseKey, collectionName, request, cancellationToken); }
         }
 
+        return QuerySlowAsync(databaseKey, collectionName, request, singleStatement, cancellationToken);
+    }
+
+    public ValueTask<DirectJsonReadOutcome> WriteQueryJsonAsync(
+        string databaseKey, string collectionName, QueryRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken = default)
+    {
+        if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }
+
+        if (request.Cursor is null
+            && !request.IncludeTotal
+            && request.Select is not { Count: > 0 }
+            && request.Include is not { Count: > 0 }
+            && !cancellationToken.CanBeCanceled
+            && !cancellationToken.IsCancellationRequested
+            && TryRentFastRawHandle(databaseKey, out var rawHot))
+        {
+            using (rawHot)
+            {
+                if (rawHot.Slot.Catalog is { } fastCatalog)
+                {
+                    if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
+                    if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
+                        && fastCompiled.Schema.Fields.Count > 0
+                        && fastCompiled.TryMatchSimpleQuery(request, out var plan, out var filterCount, out var v0, out var v1, out var v2, out var v3)
+                        && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout))
+                    {
+                        try
+                        {
+                            var direct = WriteFastSimpleQueryJsonSync(rawHot.Handle, rawHot.State, fastCompiled, plan, request, filterCount, v0, v1, v2, v3, destination);
+                            return ValueTask.FromResult<DirectJsonReadOutcome>(EndFastDeadline(rawHot.State) ? StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout) : direct);
+                        }
+                        finally { rawHot.State.SetDeadline(0); }
+                    }
+                }
+            }
+        }
+
+        return WriteQueryJsonFallbackAsync(databaseKey, collectionName, request, destination, cancellationToken);
+    }
+
+    private async ValueTask<DirectJsonReadOutcome> WriteQueryJsonFallbackAsync(
+        string databaseKey, string collectionName, QueryRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken)
+    {
+        var outcome = await QueryAsync(databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false);
+        return outcome switch
+        {
+            QueryResponse resp => WriteQueryResponseDirectOutcome(destination, resp),
+            CollectionNotFound nf => nf,
+            EngineValidationFailure v => v,
+            StorageFailure f => f,
+        };
+    }
+
+    private static DirectJsonReadOutcome WriteFastSimpleQueryJsonSync(
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, CompiledSimpleQueryPlan plan, QueryRequest request,
+        int filterCount, SimpleScalarValue v0, SimpleScalarValue v1, SimpleScalarValue v2, SimpleScalarValue v3, IBufferWriter<byte> destination)
+    {
+        if (SqliteRaw.RentStatement(db, state, plan.Sql, out var lease, skipClearBindings: true) is { } prepErr)
+        {
+            return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+        }
+
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            int rc;
+            int itemCount;
+            if (pStmt != 0 || NativeSqlite.IsAvailable)
+            {
+                var added = false;
+                try
+                {
+                    if (pStmt == 0) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                    BindSimpleQueryNative(pStmt, plan, request, filterCount, v0, v1, v2, v3);
+                    rc = DocumentCodec.WriteRowsBatchDirectUtf8(
+                        compiled, stmt, pStmt, request.Limit, request.Offset, captureKeysAtCount: request.Limit,
+                        plan.KeyOrdinal, plan.KeyCount, plan.KeyColumnOrdinals, plan.CursorPrefixUtf8, destination, out itemCount);
+                    if (rc == raw.SQLITE_DONE) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
+                }
+                finally { if (added) { stmt.DangerousRelease(); } }
+            }
+            else
+            {
+                BindSimpleQueryManaged(stmt, plan, request, filterCount, v0, v1, v2, v3);
+                rc = DocumentCodec.WriteRowsBatchDirectUtf8(
+                    compiled, stmt, 0, request.Limit, request.Offset, captureKeysAtCount: request.Limit,
+                    plan.KeyOrdinal, plan.KeyCount, plan.KeyColumnOrdinals, plan.CursorPrefixUtf8, destination, out itemCount);
+            }
+
+            if (rc != raw.SQLITE_DONE) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))); }
+            healthy = true;
+            return new DirectJsonWritten(itemCount);
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private async ValueTask<QueryDocumentsOutcome> QueryWithHotAsync(
+        HotConnLease hot, string databaseKey, string collectionName, QueryRequest request, CancellationToken cancellationToken)
+    {
+        using (hot)
+        {
+            return await WithinDeadlineAsync<QueryDocumentsOutcome>(
+                hot.Connection, SqliteAdapter.ReadCommandTimeout,
+                token => LoadAndQueryAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, token),
+                static budget => StorageFailure.TimedOut(budget), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<QueryDocumentsOutcome> QuerySlowAsync(
+        string databaseKey, string collectionName, QueryRequest request, bool singleStatement, CancellationToken cancellationToken)
+    {
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var singleStatement = !request.IncludeTotal && request.Include is not { Count: > 0 };
         return openOutcome switch
         {
             HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                connScope,
-                scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token),
-                static failure => failure,
-                useDeadline: true,
-                cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
             HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
-                connScope,
-                scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token),
-                static failure => failure,
-                cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndQueryAsync(databaseKey, scope, collectionName, request, scope.Token), static failure => failure, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    public async ValueTask<AggregateDocumentsOutcome> AggregateAsync(
-        string databaseKey,
-        string collectionName,
-        AggregateRequest request,
-        CancellationToken cancellationToken = default)
+    public ValueTask<AggregateDocumentsOutcome> AggregateAsync(
+        string databaseKey, string collectionName, AggregateRequest request, CancellationToken cancellationToken = default)
     {
-        if (request is null || string.IsNullOrWhiteSpace(collectionName))
+        if (request is null || string.IsNullOrWhiteSpace(collectionName)) { return ValueTask.FromResult<AggregateDocumentsOutcome>(new EngineValidationFailure("Aggregate request and collection are required.")); }
+
+        if (!cancellationToken.IsCancellationRequested)
         {
-            return new EngineValidationFailure("Aggregate request and collection are required.");
+            if (!cancellationToken.CanBeCanceled && TryRentFastRawHandle(databaseKey, out var rawHot))
+            {
+                using (rawHot)
+                {
+                    if (rawHot.Slot.Catalog is { } fastCatalog && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout))
+                    {
+                        try
+                        {
+                            var result = ExecuteAggregateSync(rawHot.Handle, rawHot.State, collectionName, request, fastCatalog.Schemas, CancellationToken.None);
+                            return ValueTask.FromResult<AggregateDocumentsOutcome>(EndFastDeadline(rawHot.State) ? StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout) : result);
+                        }
+                        finally { rawHot.State.SetDeadline(0); }
+                    }
+                }
+            }
+            if (TryRentHotConnection(databaseKey, out var hot)) { return AggregateWithHotAsync(hot, databaseKey, collectionName, request, cancellationToken); }
         }
 
+        return AggregateSlowAsync(databaseKey, collectionName, request, cancellationToken);
+    }
+
+    private async ValueTask<AggregateDocumentsOutcome> AggregateWithHotAsync(
+        HotConnLease hot, string databaseKey, string collectionName, AggregateRequest request, CancellationToken cancellationToken)
+    {
+        using (hot)
+        {
+            return await WithinDeadlineAsync<AggregateDocumentsOutcome>(
+                hot.Connection, SqliteAdapter.ReadCommandTimeout,
+                token => LoadAndAggregateAsync(databaseKey, new ReadScope(hot.Connection, null, token), collectionName, request, token),
+                static budget => StorageFailure.TimedOut(budget), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask<AggregateDocumentsOutcome> AggregateSlowAsync(
+        string databaseKey, string collectionName, AggregateRequest request, CancellationToken cancellationToken)
+    {
         var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
             HotConnectionScope connScope => await RunSingleReadAsync<AggregateDocumentsOutcome>(
-                connScope,
-                scope => LoadAndAggregateAsync(databaseKey, scope, collectionName, request, scope.Token),
-                static failure => failure,
-                useDeadline: true,
-                cancellationToken).ConfigureAwait(false),
+                connScope, scope => LoadAndAggregateAsync(databaseKey, scope, collectionName, request, scope.Token), static failure => failure, useDeadline: true, cancellationToken).ConfigureAwait(false),
             DatabaseAbsent => new AggregateResponse([]),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
 
-    public async ValueTask<QueryDocumentsOutcome> SearchAsync(
-        string databaseKey,
-        string collectionName,
-        SearchRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        if (request is null)
-        {
-            return new EngineValidationFailure("Search query cannot be empty.");
-        }
-        if (ValidateSearchRequest(collectionName, request) is { } invalid)
-        {
-            return new EngineValidationFailure(invalid);
-        }
-
-        var ftsQuery = BuildSafeFtsQuery(request.Query);
-        if (ftsQuery.Tokens > QueryLimits.MaxSearchTokens)
-        {
-            return new EngineValidationFailure(SearchTokensExceededMessage);
-        }
-
-        var openOutcome = await OpenHotExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        var singleStatement = request.Include is not { Count: > 0 } && (!request.IncludeTotal || request.Offset == 0);
-        return openOutcome switch
-        {
-            HotConnectionScope connScope when singleStatement => await RunSingleReadAsync<QueryDocumentsOutcome>(
-                connScope,
-                scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery.Expression, scope.Token),
-                static failure => failure,
-                useDeadline: true,
-                cancellationToken).ConfigureAwait(false),
-            HotConnectionScope connScope => await RunReadAsync<QueryDocumentsOutcome>(
-                connScope,
-                scope => LoadAndSearchAsync(databaseKey, scope, collectionName, request, ftsQuery.Expression, scope.Token),
-                static failure => failure,
-                cancellationToken).ConfigureAwait(false),
-            DatabaseAbsent => new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset),
-            SqliteBusy b => StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => new StorageFailure(f.Detail),
-        };
-    }
-
-    private static string? ValidateSearchRequest(string collectionName, SearchRequest request)
-    {
-        if (string.IsNullOrWhiteSpace(request.Query))
-        {
-            return "Search query cannot be empty.";
-        }
-        if (request.Query.Length > QueryLimits.MaxSearchQueryLength)
-        {
-            return $"Search query may be at most {QueryLimits.MaxSearchQueryLength} characters.";
-        }
-        if (request.Limit is < 1 or > MaxSearchLimit)
-        {
-            return $"Search limit must be between 1 and {MaxSearchLimit}.";
-        }
-        if (request.Offset < 0)
-        {
-            return "Search offset must be non-negative.";
-        }
-        if (string.IsNullOrWhiteSpace(collectionName))
-        {
-            return "Collection name is required.";
-        }
-        return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
-    }
-
     private static string? ValidateQueryRequest(string collectionName, QueryRequest? request)
     {
-        if (request is null)
-        {
-            return "Query request body is required.";
-        }
-        if (string.IsNullOrWhiteSpace(collectionName))
-        {
-            return "Collection name is required.";
-        }
-        if (request.Limit is < 1 or > MaxQueryLimit)
-        {
-            return $"Limit must be between 1 and {MaxQueryLimit}.";
-        }
-        if (request.Offset < 0)
-        {
-            return "Offset must be non-negative.";
-        }
-        if (request.Cursor is not null && request.Offset > 0)
-        {
-            return "Cursor and offset cannot be combined.";
-        }
+        if (request is null) { return "Query request body is required."; }
+        if (string.IsNullOrWhiteSpace(collectionName)) { return "Collection name is required."; }
+        if (request.Limit is < 1 or > MaxQueryLimit) { return $"Limit must be between 1 and {MaxQueryLimit}."; }
+        if (request.Offset < 0) { return "Offset must be non-negative."; }
+        if (request.Cursor is not null && request.Offset > 0) { return "Cursor and offset cannot be combined."; }
         return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
-    }
-
-    private static string? ValidateSelect(IReadOnlyList<string>? select)
-    {
-        if (select is null)
-        {
-            return null;
-        }
-        if (select.Count > MaxSelectFields)
-        {
-            return $"Select accepts at most {MaxSelectFields} fields.";
-        }
-        for (var i = 0; i < select.Count; i++)
-        {
-            if (string.IsNullOrWhiteSpace(select[i]))
-            {
-                return $"Select entry {i} must name a field.";
-            }
-        }
-
-        return null;
     }
 
     private async ValueTask<GetDocumentOutcome> LoadAndGetDocumentAsync(
-        string databaseKey,
-        ReadScope scope,
-        string collectionName,
-        string id,
-        IReadOnlyList<IncludeSpec>? include,
-        IReadOnlyList<string>? select,
-        CancellationToken cancellationToken)
+        string databaseKey, ReadScope scope, string collectionName, string id,
+        IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
         var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
@@ -250,18 +405,10 @@ public sealed partial class DocumentEngine
     }
 
     private static async ValueTask<GetDocumentOutcome> ExecuteGetDocumentCatalogAsync(
-        ReadScope scope,
-        string collectionName,
-        string id,
-        IReadOnlyList<IncludeSpec>? include,
-        IReadOnlyList<string>? select,
-        CompiledSchemaCatalog catalog,
-        CancellationToken cancellationToken)
+        ReadScope scope, string collectionName, string id, IReadOnlyList<IncludeSpec>? include,
+        IReadOnlyList<string>? select, CompiledSchemaCatalog catalog, CancellationToken cancellationToken)
     {
-        if (!catalog.TryGetCollection(collectionName, out var compiled))
-        {
-            return new CollectionNotFound(collectionName);
-        }
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
 
         var projection = ResolveProjection(compiled, compiled.Schema, select, include, catalog.Schemas);
         if (projection is not null)
@@ -286,10 +433,7 @@ public sealed partial class DocumentEngine
         return ProjectSingle(hydrated, select, include);
     }
 
-    private static GetDocumentOutcome ProjectSingle(
-        GetDocumentOutcome outcome,
-        IReadOnlyList<string>? select,
-        IReadOnlyList<IncludeSpec>? include) => outcome switch
+    private static GetDocumentOutcome ProjectSingle(GetDocumentOutcome outcome, IReadOnlyList<string>? select, IReadOnlyList<IncludeSpec>? include) => outcome switch
     {
         StoredDocument doc => ProjectSelect([doc], select, include)[0],
         CollectionNotFound nf => nf,
@@ -299,18 +443,10 @@ public sealed partial class DocumentEngine
     };
 
     private static async ValueTask<GetDocumentOutcome> ExecuteGetDocumentAsync(
-        ReadScope scope,
-        string collectionName,
-        string id,
-        IReadOnlyList<IncludeSpec>? include,
-        Dictionary<string, CollectionDefinition> schemas,
-        CancellationToken cancellationToken)
+        ReadScope scope, string collectionName, string id, IReadOnlyList<IncludeSpec>? include,
+        Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken)
     {
-        if (!schemas.TryGetValue(collectionName, out var schema))
-        {
-            return new CollectionNotFound(collectionName);
-        }
-
+        if (!schemas.TryGetValue(collectionName, out var schema)) { return new CollectionNotFound(collectionName); }
         var fetched = await FetchSingleAsync(scope.Conn, scope.Tx, schema, id, cancellationToken).ConfigureAwait(false);
         return fetched switch
         {
@@ -321,33 +457,16 @@ public sealed partial class DocumentEngine
     }
 
     private static async ValueTask<GetDocumentOutcome> HydrateSingleAsync(
-        ReadScope scope,
-        CollectionDefinition schema,
-        StoredDocument doc,
-        IReadOnlyList<IncludeSpec>? include,
-        Dictionary<string, CollectionDefinition> schemas,
-        CompiledSchemaCatalog? catalog,
-        CancellationToken cancellationToken)
+        ReadScope scope, CollectionDefinition schema, StoredDocument doc, IReadOnlyList<IncludeSpec>? include,
+        Dictionary<string, CollectionDefinition> schemas, CompiledSchemaCatalog? catalog, CancellationToken cancellationToken)
     {
-        if (include is null || include.Count == 0)
-        {
-            return doc;
-        }
+        if (include is null || include.Count == 0) { return doc; }
         var expanded = await HydrateIncludesAsync(scope, schema, [doc], include, schemas, cancellationToken, catalog).ConfigureAwait(false);
-        return expanded switch
-        {
-            IReadOnlyList<StoredDocument> list => list[0],
-            EngineValidationFailure v => v,
-            StorageFailure f => f,
-        };
+        return expanded switch { IReadOnlyList<StoredDocument> list => list[0], EngineValidationFailure v => v, StorageFailure f => f };
     }
 
     private async ValueTask<QueryDocumentsOutcome> LoadAndQueryAsync(
-        string databaseKey,
-        ReadScope scope,
-        string collectionName,
-        QueryRequest request,
-        CancellationToken cancellationToken)
+        string databaseKey, ReadScope scope, string collectionName, QueryRequest request, CancellationToken cancellationToken)
     {
         var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
         return loaded switch
@@ -357,141 +476,204 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private readonly record struct QueryPlan(
-        CollectionDefinition Schema,
-        CompiledCollection? Compiled,
-        CompiledWhere Where,
-        IReadOnlyList<SortKey> Keys,
-        CursorPredicate? Cursor);
+    private readonly record struct QueryPlan(CollectionDefinition Schema, CompiledCollection? Compiled, CompiledWhere Where, IReadOnlyList<SortKey> Keys, CursorPredicate? Cursor);
 
     private readonly record struct PagedRows(List<StoredDocument> Docs, object?[]? LastKeys);
 
     private readonly union FetchPagedOutcome(PagedRows, StorageFailure);
 
-    private static ValueTask<QueryDocumentsOutcome> ExecuteQueryAsync(
-        ReadScope scope,
-        string collectionName,
-        QueryRequest request,
-        Dictionary<string, CollectionDefinition> schemas,
-        CancellationToken cancellationToken) =>
-        ExecuteQueryCoreAsync(scope, collectionName, request, schemas, compiled: null, cancellationToken);
+    private readonly union CompileQueryPlanOutcome(QueryPlan, EngineValidationFailure);
 
-    private static ValueTask<QueryDocumentsOutcome> ExecuteQueryCatalogAsync(
-        ReadScope scope,
-        string collectionName,
-        QueryRequest request,
-        CompiledSchemaCatalog catalog,
-        CancellationToken cancellationToken)
+    private static QueryDocumentsOutcome ExecuteQueryHotSync(
+        sqlite3 db, RawHandleState state, CompiledSchemaCatalog catalog, string collectionName, QueryRequest request)
     {
-        if (!catalog.TryGetCollection(collectionName, out var compiled))
+        if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
+        if (request.Cursor is null && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 }
+            && TryExecuteFastSimpleQuery(db, state, compiled, request, out var fastResult))
         {
-            return ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName));
+            return fastResult;
         }
-
-        return ExecuteQueryCoreAsync(scope, collectionName, request, catalog.Schemas, compiled, cancellationToken);
+        return ExecuteQueryCatalogSync(db, state, compiled, request, catalog.Schemas);
     }
 
-    private static async ValueTask<QueryDocumentsOutcome> ExecuteQueryCoreAsync(
-        ReadScope scope,
-        string collectionName,
-        QueryRequest request,
-        Dictionary<string, CollectionDefinition> schemas,
-        CompiledCollection? compiled,
-        CancellationToken cancellationToken)
+    private static bool TryExecuteFastSimpleQuery(
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, QueryRequest request, out QueryDocumentsOutcome outcome)
     {
-        CollectionDefinition schema;
-        if (compiled is not null)
+        if (!compiled.TryMatchSimpleQuery(request, out var plan, out var filterCount, out var v0, out var v1, out var v2, out var v3))
         {
-            schema = compiled.Schema;
-        }
-        else if (!schemas.TryGetValue(collectionName, out schema!))
-        {
-            return new CollectionNotFound(collectionName);
+            outcome = default;
+            return false;
         }
 
+        if (SqliteRaw.RentStatement(db, state, plan.Sql, out var lease, skipClearBindings: true) is { } prepErr)
+        {
+            outcome = new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            return true;
+        }
+
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            int rc;
+            List<StoredDocument> docs;
+            object?[]? lastKeys;
+            if (pStmt != 0 || NativeSqlite.IsAvailable)
+            {
+                var added = false;
+                try
+                {
+                    if (pStmt == 0) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                    BindSimpleQueryNative(pStmt, plan, request, filterCount, v0, v1, v2, v3);
+                    rc = DocumentCodec.ReadRowsBatchRaw(
+                        compiled.Schema, compiled, plan: null, stmt, pStmt, request.Limit,
+                        captureKeysAtCount: request.Limit, plan.KeyOrdinal, plan.KeyCount,
+                        totalOrdinal: null, out docs, out lastKeys, out _, keyColumnOrdinals: plan.KeyColumnOrdinals);
+                    if (rc == raw.SQLITE_DONE) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
+                }
+                finally { if (added) { stmt.DangerousRelease(); } }
+            }
+            else
+            {
+                BindSimpleQueryManaged(stmt, plan, request, filterCount, v0, v1, v2, v3);
+                rc = DocumentCodec.ReadRowsBatchRaw(
+                    compiled.Schema, compiled, plan: null, stmt, request.Limit,
+                    captureKeysAtCount: request.Limit, plan.KeyOrdinal, plan.KeyCount,
+                    plan.KeyColumnOrdinals, totalOrdinal: null, out docs, out lastKeys, out _);
+            }
+
+            if (rc != raw.SQLITE_DONE) { outcome = new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))); return true; }
+            healthy = true;
+            var nextCursor = lastKeys is not null ? DocumentCodec.EncodeCursorFast(plan.CursorPrefixUtf8, lastKeys) : null;
+            outcome = new QueryResponse(docs, -1, request.Limit, request.Offset, nextCursor);
+            return true;
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void BindSimpleQueryNative(
+        nint pStmt, CompiledSimpleQueryPlan plan, QueryRequest request, int filterCount,
+        SimpleScalarValue v0, SimpleScalarValue v1, SimpleScalarValue v2, SimpleScalarValue v3)
+    {
+        if (filterCount > 0)
+        {
+            BindSimpleScalarNative(pStmt, 1, v0);
+            if (filterCount > 1) { BindSimpleScalarNative(pStmt, 2, v1); }
+            if (filterCount > 2) { BindSimpleScalarNative(pStmt, 3, v2); }
+            if (filterCount > 3) { BindSimpleScalarNative(pStmt, 4, v3); }
+        }
+        NativeSqlite.BindInt64(pStmt, plan.LimitParamIndex, request.Limit);
+        if (plan.OffsetParamIndex > 0) { NativeSqlite.BindInt64(pStmt, plan.OffsetParamIndex, request.Offset); }
+    }
+
+    private static void BindSimpleQueryManaged(
+        sqlite3_stmt stmt, CompiledSimpleQueryPlan plan, QueryRequest request, int filterCount,
+        SimpleScalarValue v0, SimpleScalarValue v1, SimpleScalarValue v2, SimpleScalarValue v3)
+    {
+        if (filterCount > 0)
+        {
+            BindSimpleScalar(stmt, 1, v0);
+            if (filterCount > 1) { BindSimpleScalar(stmt, 2, v1); }
+            if (filterCount > 2) { BindSimpleScalar(stmt, 3, v2); }
+            if (filterCount > 3) { BindSimpleScalar(stmt, 4, v3); }
+        }
+        raw.sqlite3_bind_int64(stmt, plan.LimitParamIndex, request.Limit);
+        if (plan.OffsetParamIndex > 0) { raw.sqlite3_bind_int64(stmt, plan.OffsetParamIndex, request.Offset); }
+    }
+
+    private static void BindSimpleScalarNative(nint pStmt, int index, SimpleScalarValue value)
+    {
+        if (value.Kind == SimpleScalarValue.TextKind) { NativeSqlite.BindText(pStmt, index, value.TextValue!); }
+        else if (value.Kind == SimpleScalarValue.Int64Kind) { NativeSqlite.BindInt64(pStmt, index, value.IntValue); }
+        else { NativeSqlite.BindDouble(pStmt, index, value.DoubleValue); }
+    }
+
+    private static void BindSimpleScalar(sqlite3_stmt stmt, int index, SimpleScalarValue value)
+    {
+        if (value.Kind == SimpleScalarValue.TextKind) { raw.sqlite3_bind_text(stmt, index, value.TextValue!); }
+        else if (value.Kind == SimpleScalarValue.Int64Kind) { raw.sqlite3_bind_int64(stmt, index, value.IntValue); }
+        else { raw.sqlite3_bind_double(stmt, index, value.DoubleValue); }
+    }
+
+    private static QueryDocumentsOutcome ExecuteQueryCatalogSync(
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas)
+    {
+        var compiledPlan = CompileQueryPlan(compiled.Schema, compiled, request, schemas);
+        if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
+        var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
+        var fetched = ExecutePagedQueryPlan(db, state, plan, request, schemas, out var projection);
+        if (fetched is StorageFailure fetchFailure) { return fetchFailure; }
+        var paged = fetched switch { PagedRows p => p, StorageFailure => new PagedRows([], null) };
+        var nextCursor = paged.LastKeys is not null ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys) : null;
+        var alreadyProjected = projection is not null && !projection.NeedsPostSelectFilter;
+        var items = alreadyProjected ? paged.Docs : ProjectSelect(paged.Docs, request.Select, request.Include);
+        return new QueryResponse(items, -1, request.Limit, request.Offset, nextCursor);
+    }
+
+    private static CompileQueryPlanOutcome CompileQueryPlan(
+        CollectionDefinition schema, CompiledCollection? compiled, QueryRequest request, Dictionary<string, CollectionDefinition> schemas)
+    {
         var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
         var keysOutcome = QueryCompiler.BuildSortKeys(schema, request.Sort, "t0");
-        if (whereOutcome is QueryCompileError whereError)
-        {
-            return new EngineValidationFailure(whereError.Message);
-        }
-        if (keysOutcome is QueryCompileError sortError)
-        {
-            return new EngineValidationFailure(sortError.Message);
-        }
-
-        var where = whereOutcome switch
-        {
-            CompiledWhere w => w,
-            QueryCompileError => new CompiledWhere("1 = 0", []),
-        };
-        var keys = keysOutcome switch
-        {
-            IReadOnlyList<SortKey> list => list,
-            QueryCompileError => [],
-        };
+        if (whereOutcome is QueryCompileError whereError) { return new EngineValidationFailure(whereError.Message); }
+        if (keysOutcome is QueryCompileError sortError) { return new EngineValidationFailure(sortError.Message); }
+        var where = whereOutcome switch { CompiledWhere w => w, QueryCompileError => new CompiledWhere("1 = 0", []) };
+        var keys = keysOutcome switch { IReadOnlyList<SortKey> list => list, QueryCompileError => [] };
 
         CursorPredicate? cursor = null;
         if (request.Cursor is { } rawCursor)
         {
             var decoded = QueryCompiler.DecodeCursor(rawCursor, keys);
-            if (decoded is QueryCompileError cursorError)
-            {
-                return new EngineValidationFailure(cursorError.Message);
-            }
-            cursor = decoded switch
-            {
-                CursorPredicate predicate => predicate,
-                QueryCompileError => null,
-            };
+            if (decoded is QueryCompileError cursorError) { return new EngineValidationFailure(cursorError.Message); }
+            cursor = decoded switch { CursorPredicate predicate => predicate, QueryCompileError => null };
         }
+        return new QueryPlan(schema, compiled, where, keys, cursor);
+    }
 
-        var plan = new QueryPlan(schema, compiled, where, keys, cursor);
+    private static ValueTask<QueryDocumentsOutcome> ExecuteQueryAsync(
+        ReadScope scope, string collectionName, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken) =>
+        ExecuteQueryCoreAsync(scope, collectionName, request, schemas, compiled: null, cancellationToken);
+
+    private static ValueTask<QueryDocumentsOutcome> ExecuteQueryCatalogAsync(
+        ReadScope scope, string collectionName, QueryRequest request, CompiledSchemaCatalog catalog, CancellationToken cancellationToken) =>
+        !catalog.TryGetCollection(collectionName, out var compiled)
+            ? ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName))
+            : ExecuteQueryCoreAsync(scope, collectionName, request, catalog.Schemas, compiled, cancellationToken);
+
+    private static async ValueTask<QueryDocumentsOutcome> ExecuteQueryCoreAsync(
+        ReadScope scope, string collectionName, QueryRequest request, Dictionary<string, CollectionDefinition> schemas,
+        CompiledCollection? compiled, CancellationToken cancellationToken)
+    {
+        CollectionDefinition schema;
+        if (compiled is not null)
+        {
+            schema = compiled.Schema;
+            if (!request.IncludeTotal && request.Cursor is null && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 })
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var db = SqliteRaw.GetHandle(scope.Conn);
+                if (TryExecuteFastSimpleQuery(db, SqliteAdapter.GetPooledHandleState(db), compiled, request, out var fastResult)) { return fastResult; }
+            }
+        }
+        else if (!schemas.TryGetValue(collectionName, out schema!)) { return new CollectionNotFound(collectionName); }
+
+        var compiledPlan = CompileQueryPlan(schema, compiled, request, schemas);
+        if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
+        var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
         return await FetchQueryRowsAsync(scope, plan, request, schemas, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<QueryDocumentsOutcome> FetchQueryRowsAsync(
-        ReadScope scope,
-        QueryPlan plan,
-        QueryRequest request,
-        Dictionary<string, CollectionDefinition> schemas,
-        CancellationToken cancellationToken)
+        ReadScope scope, QueryPlan plan, QueryRequest request, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken)
     {
-        var schema = plan.Schema;
-        var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var queryParams = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + plan.Keys.Count + 2);
-        queryParams.AddRange(plan.Where.Parameters);
-        var predicate = plan.Where.Sql;
-        if (plan.Cursor is { } cursor)
-        {
-            queryParams.AddRange(cursor.Parameters);
-            predicate = $"({predicate}) AND {cursor.Sql}";
-        }
-        queryParams.Add(("@_limit", request.Limit));
-        queryParams.Add(("@_offset", request.Offset));
-
-        var projection = ResolveProjection(plan.Compiled, schema, request.Select, request.Include, schemas);
-        var selectCols = projection is not null
-            ? DocumentCodec.BuildProjectedSelectColumns(projection, "t0")
-            : plan.Compiled?.SelectColumnsT0 ?? DocumentCodec.BuildSelectColumns(schema, "t0");
-        var keyOrdinal = projection is not null
-            ? projection.SelectColumnCount
-            : plan.Compiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(schema);
-        var keyCols = QueryCompiler.KeyColumnsSql(plan.Keys);
-        var keyCount = plan.Keys.Count;
-        var sql = $"SELECT {selectCols}, {keyCols} FROM {table} t0 WHERE {predicate} ORDER BY {QueryCompiler.OrderBySql(plan.Keys)} LIMIT @_limit OFFSET @_offset;";
-
-        var fetched = ExecutePagedQuery(scope, sql, queryParams, schema, projection, request.Limit, keyOrdinal, keyCount, cancellationToken);
-        if (fetched is StorageFailure fetchFailure)
-        {
-            return fetchFailure;
-        }
-
-        var paged = fetched switch
-        {
-            PagedRows p => p,
-            StorageFailure => new PagedRows([], null),
-        };
+        cancellationToken.ThrowIfCancellationRequested();
+        var db = SqliteRaw.GetHandle(scope.Conn);
+        var fetched = ExecutePagedQueryPlan(db, SqliteAdapter.GetPooledHandleState(db), plan, request, schemas, out var projection);
+        if (fetched is StorageFailure fetchFailure) { return fetchFailure; }
+        var paged = fetched switch { PagedRows p => p, StorageFailure => new PagedRows([], null) };
 
         long total = -1;
         if (request.IncludeTotal)
@@ -499,33 +681,20 @@ public sealed partial class DocumentEngine
             var canDeriveTotal = request.Cursor is null
                 && ((request.Offset == 0 && paged.Docs.Count < request.Limit)
                     || (request.Offset > 0 && paged.Docs.Count > 0 && paged.Docs.Count < request.Limit));
-            if (canDeriveTotal)
-            {
-                total = request.Offset + paged.Docs.Count;
-            }
+            if (canDeriveTotal) { total = request.Offset + paged.Docs.Count; }
             else
             {
+                var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(plan.Schema.Name));
                 var countOutcome = await SqliteAdapter.ScalarAsync(
-                    scope.Conn,
-                    scope.Tx,
-                    $"SELECT COUNT(*) FROM {table} t0 WHERE {plan.Where.Sql};",
-                    plan.Where.Parameters,
-                    cancellationToken).ConfigureAwait(false);
+                    scope.Conn, scope.Tx, $"SELECT COUNT(*) FROM {table} t0 WHERE {plan.Where.Sql};", plan.Where.Parameters, cancellationToken).ConfigureAwait(false);
                 switch (countOutcome)
                 {
-                    case SqliteScalarValue sv:
-                        total = ToInt64(sv.Value);
-                        break;
-                    case SqliteBusy b:
-                        return StorageFailure.Busy(b.Detail);
-                    case SqliteStorageFailure f:
-                        return new StorageFailure(f.Detail);
-                    case SqliteUniqueViolation u:
-                        return new StorageFailure(u.Detail);
-                    case SqliteForeignKeyViolation fk:
-                        return new StorageFailure(fk.Detail);
-                    case SqliteConstraintViolation c:
-                        return new StorageFailure(c.Detail);
+                    case SqliteScalarValue sv: total = ToInt64(sv.Value); break;
+                    case SqliteBusy b: return StorageFailure.Busy(b.Detail);
+                    case SqliteStorageFailure f: return new StorageFailure(f.Detail);
+                    case SqliteUniqueViolation u: return new StorageFailure(u.Detail);
+                    case SqliteForeignKeyViolation fk: return new StorageFailure(fk.Detail);
+                    case SqliteConstraintViolation c: return new StorageFailure(c.Detail);
                 }
             }
         }
@@ -534,70 +703,56 @@ public sealed partial class DocumentEngine
         return await FinalizeQueryRowsAsync(scope, plan, paged, request, total, alreadyProjected, schemas, cancellationToken).ConfigureAwait(false);
     }
 
-    private static FetchPagedOutcome ExecutePagedQuery(
-        ReadScope scope,
-        string sql,
-        List<(string Name, object? Value)> parameters,
-        CollectionDefinition schema,
-        ProjectedSelectPlan? projection,
-        int limit,
-        int keyOrdinal,
-        int keyCount,
-        CancellationToken cancellationToken)
+    private static FetchPagedOutcome ExecutePagedQueryPlan(
+        sqlite3 db, RawHandleState? state, QueryPlan plan, QueryRequest request,
+        Dictionary<string, CollectionDefinition> schemas, out ProjectedSelectPlan? projection)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var db = SqliteRaw.GetHandle(scope.Conn);
-        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
-        {
-            return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
-        }
+        var schema = plan.Schema;
+        var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
+        var queryParams = new List<(string Name, object? Value)>(plan.Where.Parameters.Count + plan.Keys.Count + 2);
+        queryParams.AddRange(plan.Where.Parameters);
+        var predicate = plan.Where.Sql;
+        if (plan.Cursor is { } cursor) { queryParams.AddRange(cursor.Parameters); predicate = $"({predicate}) AND {cursor.Sql}"; }
+        queryParams.Add(("@_limit", request.Limit));
+        queryParams.Add(("@_offset", request.Offset));
 
+        projection = ResolveProjection(plan.Compiled, schema, request.Select, request.Include, schemas);
+        var selectCols = projection is not null
+            ? DocumentCodec.BuildProjectedSelectColumns(projection, "t0")
+            : plan.Compiled?.SelectColumnsT0 ?? DocumentCodec.BuildSelectColumns(schema, "t0");
+        var keyOrdinal = projection is not null
+            ? projection.SelectColumnCount
+            : plan.Compiled?.SelectColumnCount ?? DocumentCodec.SelectColumnCount(schema);
+        var sql = $"SELECT {selectCols}, {QueryCompiler.KeyColumnsSql(plan.Keys)} FROM {table} t0 WHERE {predicate} ORDER BY {QueryCompiler.OrderBySql(plan.Keys)} LIMIT @_limit OFFSET @_offset;";
+        return ExecutePagedQueryRaw(db, state, sql, queryParams, schema, plan.Compiled, projection, request.Limit, keyOrdinal, plan.Keys.Count);
+    }
+
+    private static FetchPagedOutcome ExecutePagedQueryRaw(
+        sqlite3 db, RawHandleState? state, string sql, List<(string Name, object? Value)> parameters,
+        CollectionDefinition schema, CompiledCollection? compiled, ProjectedSelectPlan? projection,
+        int limit, int keyOrdinal, int keyCount)
+    {
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
         var healthy = false;
         try
         {
             var stmt = lease.Stmt!;
             SqliteRaw.BindNamedParameters(stmt, parameters);
             var rc = DocumentCodec.ReadRowsBatchRaw(
-                schema,
-                projection,
-                stmt,
-                limit,
-                captureKeysAtCount: limit,
-                keyOrdinal,
-                keyCount,
-                totalOrdinal: null,
-                out var docs,
-                out var lastKeys,
-                out _);
-
-            if (rc != raw.SQLITE_DONE)
-            {
-                return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
-            }
-
+                schema, compiled, projection, stmt, lease.StmtPtr, limit, captureKeysAtCount: limit,
+                keyOrdinal, keyCount, totalOrdinal: null, out var docs, out var lastKeys, out _);
+            if (rc != raw.SQLITE_DONE) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))); }
             healthy = true;
             return new PagedRows(docs, lastKeys);
         }
-        finally
-        {
-            lease.Return(healthy);
-        }
+        finally { lease.Return(healthy); }
     }
 
     private static async ValueTask<QueryDocumentsOutcome> FinalizeQueryRowsAsync(
-        ReadScope scope,
-        QueryPlan plan,
-        PagedRows paged,
-        QueryRequest request,
-        long total,
-        bool alreadyProjected,
-        Dictionary<string, CollectionDefinition> schemas,
-        CancellationToken cancellationToken)
+        ReadScope scope, QueryPlan plan, PagedRows paged, QueryRequest request, long total,
+        bool alreadyProjected, Dictionary<string, CollectionDefinition> schemas, CancellationToken cancellationToken)
     {
-        var nextCursor = paged.LastKeys is not null
-            ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys)
-            : null;
-
+        var nextCursor = paged.LastKeys is not null ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys) : null;
         if (request.Include is { Count: > 0 } includes && paged.Docs.Count > 0)
         {
             var hydrated = await HydrateIncludesAsync(scope, plan.Schema, paged.Docs, includes, schemas, cancellationToken).ConfigureAwait(false);
@@ -612,156 +767,4 @@ public sealed partial class DocumentEngine
         var items = alreadyProjected ? paged.Docs : ProjectSelect(paged.Docs, request.Select, request.Include);
         return new QueryResponse(items, total, request.Limit, request.Offset, nextCursor);
     }
-
-    internal static ProjectedSelectPlan? ResolveProjection(
-        CompiledCollection? compiled,
-        CollectionDefinition schema,
-        IReadOnlyList<string>? select,
-        IReadOnlyList<IncludeSpec>? includes,
-        Dictionary<string, CollectionDefinition>? schemas)
-    {
-        if (select is not { Count: > 0 })
-        {
-            return null;
-        }
-
-        var wanted = new HashSet<string>(select, StringComparer.Ordinal);
-        var needsPostFilter = false;
-        if (includes is { Count: > 0 })
-        {
-            if (schemas is null)
-            {
-                return null;
-            }
-
-            for (var i = 0; i < includes.Count; i++)
-            {
-                var relOutcome = QueryCompiler.ResolveRelation(schema, includes[i].Relation, schemas);
-                if (relOutcome is not ResolvedRelation rel)
-                {
-                    return null;
-                }
-
-                var rootField = rel.LocalField;
-                var dot = rootField.IndexOf('.');
-                if (dot > 0)
-                {
-                    rootField = rootField[..dot];
-                }
-                if (rootField is not ("id" or "createdAt" or "updatedAt") && wanted.Add(rootField))
-                {
-                    needsPostFilter = true;
-                }
-            }
-        }
-
-        if (schema.Mode == CollectionMode.Schemaless)
-        {
-            wanted.Remove("id");
-            wanted.Remove("createdAt");
-            wanted.Remove("updatedAt");
-            return new ProjectedSelectPlan(CollectionMode.Schemaless, [], IncludeExtra: false, ExtraWhitelist: wanted, NeedsPostSelectFilter: needsPostFilter);
-        }
-
-        var typedFields = new List<FieldDefinition>(Math.Min(schema.Fields.Count, wanted.Count));
-        if (schema.Mode == CollectionMode.Schema)
-        {
-            for (var i = 0; i < schema.Fields.Count; i++)
-            {
-                if (wanted.Contains(schema.Fields[i].Name))
-                {
-                    typedFields.Add(schema.Fields[i]);
-                }
-            }
-
-            return new ProjectedSelectPlan(CollectionMode.Schema, typedFields, IncludeExtra: false, ExtraWhitelist: null, NeedsPostSelectFilter: needsPostFilter);
-        }
-
-        HashSet<string>? extraKeys = null;
-        if (compiled is not null)
-        {
-            foreach (var name in wanted)
-            {
-                if (name is "id" or "createdAt" or "updatedAt")
-                {
-                    continue;
-                }
-                if (compiled.FieldMap.TryGetValue(name, out var field))
-                {
-                    typedFields.Add(field);
-                }
-                else
-                {
-                    (extraKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
-                }
-            }
-        }
-        else
-        {
-            var matched = new HashSet<string>(StringComparer.Ordinal);
-            for (var i = 0; i < schema.Fields.Count; i++)
-            {
-                var field = schema.Fields[i];
-                if (wanted.Contains(field.Name))
-                {
-                    typedFields.Add(field);
-                    matched.Add(field.Name);
-                }
-            }
-
-            foreach (var name in wanted)
-            {
-                if (name is "id" or "createdAt" or "updatedAt" || matched.Contains(name))
-                {
-                    continue;
-                }
-                (extraKeys ??= new HashSet<string>(StringComparer.Ordinal)).Add(name);
-            }
-        }
-
-        return new ProjectedSelectPlan(
-            CollectionMode.Hybrid,
-            typedFields,
-            IncludeExtra: extraKeys is { Count: > 0 },
-            ExtraWhitelist: extraKeys,
-            NeedsPostSelectFilter: needsPostFilter);
-    }
-
-    private static IReadOnlyList<StoredDocument> ProjectSelect(
-        IReadOnlyList<StoredDocument> items,
-        IReadOnlyList<string>? select,
-        IReadOnlyList<IncludeSpec>? includes)
-    {
-        if (select is not { Count: > 0 })
-        {
-            return items;
-        }
-
-        var allowed = new HashSet<string>(select.Count + (includes?.Count ?? 0), StringComparer.Ordinal);
-        for (var i = 0; i < select.Count; i++)
-        {
-            allowed.Add(select[i]);
-        }
-        if (includes is not null)
-        {
-            for (var i = 0; i < includes.Count; i++)
-            {
-                allowed.Add(IncludePropertyName(includes[i]));
-            }
-        }
-
-        var projected = new StoredDocument[items.Count];
-        for (var i = 0; i < items.Count; i++)
-        {
-            projected[i] = DocumentCodec.ApplySelect(items[i], allowed);
-        }
-        return projected;
-    }
-
-    private static long ToInt64(object? value) => value switch
-    {
-        null => 0L,
-        long l => l,
-        _ => Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture),
-    };
 }

@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -8,9 +10,26 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
+    private readonly ConcurrentDictionary<string, byte> _opLogDisabledDbs = new(StringComparer.Ordinal);
+
     public string NodeId => nodeId;
 
     public HybridLogicalClock Clock { get; } = new(timeProvider);
+
+    public void SetDatabaseOpLogPersistence(string databaseKey, bool enabled)
+    {
+        if (enabled)
+        {
+            _opLogDisabledDbs.TryRemove(databaseKey, out _);
+        }
+        else
+        {
+            _opLogDisabledDbs[databaseKey] = 0;
+        }
+    }
+
+    public bool IsDatabaseOpLogPersistenceEnabled(string databaseKey) =>
+        _opLogDisabledDbs.IsEmpty || !_opLogDisabledDbs.ContainsKey(databaseKey);
 
     public async ValueTask<ApplyRemoteOpOutcome> ApplyRemoteOpAsync(
         string databaseKey,
@@ -453,18 +472,16 @@ public sealed partial class DocumentEngine
 
     private readonly union DocumentOpOutcome(PendingOp, EngineValidationFailure);
 
-    private DocumentOpOutcome DocumentWriteOp(string kind, string collection, StoredDocument doc)
+    private DocumentOpOutcome DocumentWriteOp(string kind, string collection, StoredDocument doc) =>
+        DocumentWriteOp(kind, collection, doc, QueryCompiler.FormatTimestamp(doc.CreatedAt), QueryCompiler.FormatTimestamp(doc.UpdatedAt));
+
+    private DocumentOpOutcome DocumentWriteOp(string kind, string collection, StoredDocument doc, string createdAt, string updatedAt)
     {
-        var payload = new DocumentSnapshotPayload(
-            doc.Id,
-            QueryCompiler.FormatTimestamp(doc.CreatedAt),
-            QueryCompiler.FormatTimestamp(doc.UpdatedAt),
-            doc.Data);
-        var snapshot = EngineJson.SerializeDocumentSnapshot(payload);
-        var bytes = snapshot.DataBytes > _maxDocumentBytes ? EngineJson.DocumentValueBytes(payload, snapshot) : snapshot.DataBytes;
+        var snapshot = EngineJson.SerializeDocumentSnapshotUtf8(doc.Id, createdAt, updatedAt, doc.Data);
+        var bytes = snapshot.DataBytes > _maxDocumentBytes ? EngineJson.DocumentValueBytesUtf8(doc.Id, createdAt, updatedAt, snapshot) : snapshot.DataBytes;
         return bytes > _maxDocumentBytes
             ? new EngineValidationFailure($"Document is {bytes} bytes; the maximum is {_maxDocumentBytes} bytes.")
-            : new PendingOp(kind, collection, doc.Id, snapshot.Json);
+            : new PendingOp(kind, collection, doc.Id, string.Empty, 0, snapshot.Utf8Json);
     }
 
     private static StoredDocument AttachPreSerializedData(StoredDocument doc, string? snapshotJson)
@@ -509,8 +526,9 @@ public sealed partial class DocumentEngine
         }
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var entries = new List<OpLogEntry>(ops.Count);
-        var epochs = new LocalEpochs(HistoriesFor(databaseKey));
+        List<OpLogEntry>? entries = null;
+        long maxSeq = 0;
+        long maxHlc = 0;
         var hasDdl = false;
         for (var i = 0; i < ops.Count; i++)
         {
@@ -523,41 +541,41 @@ public sealed partial class DocumentEngine
 
         if (!hasDdl)
         {
-            var opEpochs = new CollectionEpoch[ops.Count];
-            for (var i = 0; i < ops.Count; i++)
+            if (IsDatabaseOpLogPersistenceEnabled(databaseKey))
             {
-                var read = await LocalEpochAsync(conn, tx, databaseKey, ops[i].Collection, epochs, cancellationToken).ConfigureAwait(false);
-                if (read is StorageFailure readFailure)
+                var epochs = new LocalEpochs(HistoriesFor(databaseKey));
+                var opEpochs = new CollectionEpoch[ops.Count];
+                for (var i = 0; i < ops.Count; i++)
                 {
-                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return new SqliteStorageFailure(readFailure.Detail);
+                    var read = await LocalEpochAsync(conn, tx, databaseKey, ops[i].Collection, epochs, cancellationToken).ConfigureAwait(false);
+                    if (read is StorageFailure readFailure)
+                    {
+                        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                        return new SqliteStorageFailure(readFailure.Detail);
+                    }
+
+                    opEpochs[i] = read is CollectionEpoch found ? found : CollectionEpoch.None;
                 }
 
-                opEpochs[i] = read switch
+                if (HasLocalCommitListeners) { entries = new List<OpLogEntry>(ops.Count); }
+                var db = SqliteRaw.GetHandle(conn);
+                var appended = OpLogWriter.AppendLocalBatchRaw(
+                    db, SqliteAdapter.GetPooledHandleState(db), nodeId, Clock, ops, CollectionEpoch.None, opEpochs, now, timeProvider, entries, out maxSeq, out maxHlc, cancellationToken);
+                if (appended is not int)
                 {
-                    CollectionEpoch found => found,
-                    StorageFailure => CollectionEpoch.None,
-                };
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return appended;
+                }
             }
-
-            var appended = OpLogWriter.AppendLocalBatch(conn, tx, nodeId, Clock, ops, opEpochs, now, timeProvider, entries, cancellationToken);
-            var appendFailure = appended switch
+            else if (HasLocalCommitListeners && ops.Count > 0)
             {
-                int => (SqliteWriteOutcome?)null,
-                SqliteUniqueViolation u => u,
-                SqliteForeignKeyViolation fk => fk,
-                SqliteConstraintViolation c => c,
-                SqliteBusy b => b,
-                SqliteStorageFailure f => f,
-            };
-            if (appendFailure is { } failed)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return failed;
+                entries = OpLogWriter.CreateTransientEntries(nodeId, Clock, ops, CollectionEpoch.None, null, now, timeProvider);
             }
         }
         else
         {
+            var epochs = new LocalEpochs(HistoriesFor(databaseKey));
+            entries = new List<OpLogEntry>(ops.Count);
             for (var i = 0; i < ops.Count; i++)
             {
                 var recorded = await RecordLocalOpAsync(conn, tx, databaseKey, ops[i], epochs, now, cancellationToken).ConfigureAwait(false);
@@ -576,34 +594,38 @@ public sealed partial class DocumentEngine
                     return failed;
                 }
             }
-        }
 
-        long committedEpoch;
-        if (_hot.Peek(databaseKey) is { State: HotState.Hot } hotSlot)
-        {
-            committedEpoch = hotSlot.RestoreEpoch;
-        }
-        else
-        {
-            var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
-            var (readEpoch, epochFailure) = epochRead switch
+            for (var i = 0; i < entries.Count; i++)
             {
-                long epoch => (epoch, (StorageFailure?)null),
-                StorageFailure f => (0L, f),
-            };
-            if (epochFailure is { } unreadEpoch)
-            {
-                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                return new SqliteStorageFailure(unreadEpoch.Detail);
+                if (entries[i].Seq > maxSeq) { maxSeq = entries[i].Seq; }
+                if (entries[i].Hlc > maxHlc) { maxHlc = entries[i].Hlc; }
             }
+        }
 
-            committedEpoch = readEpoch;
+        long committedEpoch = 0;
+        if (entries is { Count: > 0 })
+        {
+            if (_hot.Peek(databaseKey) is { State: HotState.Hot } hotEpochSlot)
+            {
+                committedEpoch = hotEpochSlot.RestoreEpoch;
+            }
+            else
+            {
+                var epochRead = await ReadMetaLongAsync(conn, tx, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+                if (epochRead is StorageFailure unreadEpoch)
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return new SqliteStorageFailure(unreadEpoch.Detail);
+                }
+
+                committedEpoch = epochRead is long epoch ? epoch : 0L;
+            }
         }
 
         var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
         return commit switch
         {
-            int rows => OnLocalBatchCommitted(databaseKey, DrainAfterLocalDrop(databaseKey, entries), rows, committedEpoch),
+            int rows => OnLocalBatchCommitted(databaseKey, entries, hasDdl, maxSeq, maxHlc, rows, committedEpoch),
             SqliteUniqueViolation u => u,
             SqliteForeignKeyViolation fk => fk,
             SqliteConstraintViolation c => c,
@@ -612,25 +634,21 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private SqliteWriteOutcome OnLocalBatchCommitted(string databaseKey, List<OpLogEntry> entries, int rows, long restoreEpoch)
+    private SqliteWriteOutcome OnLocalBatchCommitted(string databaseKey, List<OpLogEntry>? entries, bool hasDdl, long maxSeq, long maxHlc, int rows, long restoreEpoch)
     {
-        if (entries.Count > 0 && _hot.Peek(databaseKey) is { } slot)
+        if (maxSeq > 0 && _hot.Peek(databaseKey) is { } slot)
         {
-            long maxSeq = 0;
-            long maxHlc = 0;
-            for (var i = 0; i < entries.Count; i++)
-            {
-                if (entries[i].Seq > maxSeq)
-                {
-                    maxSeq = entries[i].Seq;
-                }
-                if (entries[i].Hlc > maxHlc)
-                {
-                    maxHlc = entries[i].Hlc;
-                }
-            }
-
             slot.UpdateOriginWatermark(nodeId, maxSeq, maxHlc);
+        }
+
+        if (entries is not { Count: > 0 })
+        {
+            return rows;
+        }
+
+        if (hasDdl)
+        {
+            DrainAfterLocalDrop(databaseKey, entries);
         }
 
         return RaiseLocalCommit(databaseKey, entries, rows, restoreEpoch);
@@ -651,12 +669,9 @@ public sealed partial class DocumentEngine
             return new SqliteStorageFailure(readFailure.Detail);
         }
 
-        var epoch = read switch
-        {
-            CollectionEpoch found => found,
-            StorageFailure => CollectionEpoch.None,
-        };
-        var payload = op.Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionDrop ? EngineJson.StampDdlEpoch(op.Payload, epoch) : op.Payload;
+        var epoch = read is CollectionEpoch found ? found : CollectionEpoch.None;
+        var rawPayload = OpLogWriter.ResolvePayloadText(in op);
+        var payload = op.Kind is OpLogKinds.CollectionCreate or OpLogKinds.CollectionDrop ? EngineJson.StampDdlEpoch(rawPayload, epoch) : rawPayload;
         var entry = OpLogWriter.CreateLocal(nodeId, op.Hlc > 0 ? op.Hlc : Clock.Next(), op.Kind, op.Collection, op.DocId, payload, now, timeProvider) with { Epoch = epoch };
         if (string.Equals(op.Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal))
         {

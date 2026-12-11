@@ -254,7 +254,12 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            "SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1;",
+            """
+            SELECT MAX(
+                COALESCE((SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1), 0),
+                COALESCE((SELECT MAX(hlc) FROM _ts_oplog WHERE origin_node = @origin), 0)
+            );
+            """,
             [("@origin", originNode)],
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);

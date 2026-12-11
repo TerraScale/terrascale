@@ -96,7 +96,13 @@ public sealed partial class DocumentEngine
         var rows = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            "SELECT origin_node, max_seq FROM _ts_origin_watermarks;",
+            """
+            SELECT origin_node, MAX(max_seq) FROM (
+                SELECT origin_node, max_seq FROM _ts_origin_watermarks
+                UNION ALL
+                SELECT origin_node, MAX(seq) AS max_seq FROM _ts_oplog GROUP BY origin_node
+            ) GROUP BY origin_node;
+            """,
             [],
             static reader => (Origin: reader.GetString(0), Seq: reader.GetInt64(1)),
             cancellationToken).ConfigureAwait(false);
@@ -154,7 +160,12 @@ public sealed partial class DocumentEngine
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                "SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1;",
+                """
+                SELECT MAX(
+                    COALESCE((SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1), 0),
+                    COALESCE((SELECT MAX(hlc) FROM _ts_oplog WHERE origin_node = @origin), 0)
+                );
+                """,
                 [("@origin", originNode)],
                 static reader => reader.GetInt64(0),
                 cancellationToken).ConfigureAwait(false);
@@ -179,13 +190,20 @@ public sealed partial class DocumentEngine
             var rows = await SqliteAdapter.QueryAsync(
                 conn,
                 transaction: null,
-                "SELECT max_seq, max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1;",
+                """
+                SELECT MAX(
+                    COALESCE((SELECT max_seq FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1), 0),
+                    COALESCE((SELECT MAX(seq) FROM _ts_oplog WHERE origin_node = @origin), 0)),
+                       MAX(
+                    COALESCE((SELECT max_hlc FROM _ts_origin_watermarks WHERE origin_node = @origin LIMIT 1), 0),
+                    COALESCE((SELECT MAX(hlc) FROM _ts_oplog WHERE origin_node = @origin), 0));
+                """,
                 [("@origin", bookmark.OriginNode)],
                 static reader => new OpLogStats(reader.GetInt64(0), reader.GetInt64(1)),
                 cancellationToken).ConfigureAwait(false);
             return rows switch
             {
-                IReadOnlyList<OpLogStats> found when found.Count > 0 => CacheAndCheckWatermark(databaseKey, bookmark, found[0]),
+                IReadOnlyList<OpLogStats> found when found.Count > 0 && (found[0].LastSeq > 0 || found[0].MaxHlc > 0) => CacheAndCheckWatermark(databaseKey, bookmark, found[0]),
                 IReadOnlyList<OpLogStats> => false,
                 SqliteBusy b => new StorageFailure(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),

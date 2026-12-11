@@ -3,6 +3,7 @@
     <RootNamespace>TerraScale.Server</RootNamespace>
     <AssemblyName>terrascale</AssemblyName>
     <IsPackable>false</IsPackable>
+    <PublishReadyToRun>true</PublishReadyToRun>
     <InterceptorsNamespaces>$(InterceptorsNamespaces);Microsoft.AspNetCore.OpenApi.Generated</InterceptorsNamespaces>
   </PropertyGroup>
   <ItemGroup>

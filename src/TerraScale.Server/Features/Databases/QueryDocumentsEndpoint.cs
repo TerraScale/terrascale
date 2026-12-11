@@ -31,42 +31,33 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> QueryAsync(string dbKey, string collection, QueryRequest request, CancellationToken cancellationToken)
     {
-        if (request is not { Include.Count: > 0 })
+        var buf = DirectJson.RentAsyncBuffer();
+        var handedOff = false;
+        try
         {
-            var buffer = DirectJson.RentRawBuffer();
-            var handedOff = false;
-            try
+            var res = await engine.WriteQueryJsonAsync(dbKey, collection, request, buf, cancellationToken);
+            return res switch
             {
-                var rawRes = await engine.QueryJsonAsync(dbKey, collection, request, buffer, cancellationToken);
-                switch (rawRes)
-                {
-                    case RawJsonWritten:
-                        handedOff = true;
-                        return DirectJson.RawBytes(buffer);
-                    case CollectionNotFound nf:
-                        return RequestAuth.MapEngineError(nf);
-                    case EngineValidationFailure v:
-                        return RequestAuth.MapEngineError(v);
-                    case StorageFailure s:
-                        return RequestAuth.MapEngineError(s);
-                }
-            }
-            finally
+                DirectJsonWritten => HandOffSuccess(buf, ref handedOff),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
+        finally
+        {
+            if (!handedOff)
             {
-                if (!handedOff)
-                {
-                    DirectJson.ReturnRawBuffer(buffer);
-                }
+                buf.Dispose();
             }
         }
+    }
 
-        var res = await engine.QueryAsync(dbKey, collection, request, cancellationToken);
-        return res switch
-        {
-            QueryResponse resp => DirectJson.Query(resp),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            StorageFailure s => RequestAuth.MapEngineError(s),
-        };
+    private static IResult HandOffSuccess(PooledUtf8Buffer buf, ref bool handedOff)
+    {
+        var result = DirectJson.RawUtf8(buf);
+        handedOff = true;
+        return result;
     }
 }

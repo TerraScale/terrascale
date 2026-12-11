@@ -302,7 +302,7 @@ public sealed partial class DocumentEngine
         return ToLiveDocument(ProjectSingle(fetched, spec.Select, include));
     }
 
-    private static async ValueTask<LiveQueryItemOutcome> EvaluateLiveAggregateAsync(
+    private static ValueTask<LiveQueryItemOutcome> EvaluateLiveAggregateAsync(
         ReadScope scope,
         string collection,
         AggregateRequest aggregate,
@@ -310,8 +310,8 @@ public sealed partial class DocumentEngine
         Dictionary<string, CollectionDefinition> schemas,
         CancellationToken cancellationToken)
     {
-        var outcome = await ExecuteAggregateAsync(scope, collection, aggregate, schemas, cancellationToken).ConfigureAwait(false);
-        return outcome switch
+        var outcome = ExecuteAggregateSync(scope, collection, aggregate, schemas, cancellationToken);
+        LiveQueryItemOutcome result = outcome switch
         {
             AggregateResponse response when response.Rows.Count > limits.MaxAggregateRows => new LiveQueryError(
                 LiveErrorCodes.LimitExceeded,
@@ -322,6 +322,7 @@ public sealed partial class DocumentEngine
             EngineValidationFailure v => LiveValidationFailure(v),
             StorageFailure f => LiveStorageFailure(f),
         };
+        return ValueTask.FromResult(result);
     }
 
     private static async ValueTask<LiveQueryItemOutcome> EvaluateLiveSearchAsync(

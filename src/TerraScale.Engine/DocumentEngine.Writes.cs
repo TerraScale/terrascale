@@ -1,7 +1,5 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Unicode;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Query;
@@ -16,67 +14,6 @@ public sealed partial class DocumentEngine
     private readonly record struct DeletedRefs(IReadOnlyDictionary<string, string>? Values);
 
     private readonly union DeletedRefsOutcome(DeletedRefs, StorageFailure);
-
-    private static EngineValidationFailure? CheckPayloadText(JsonElement payload)
-    {
-        if (payload.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var rawBytes = JsonMarshal.GetRawUtf8Value(payload);
-        if (!Utf8.IsValid(rawBytes))
-        {
-            return new EngineValidationFailure("Document payload is not valid UTF-8.");
-        }
-
-        return HasUnpairedSurrogateEscape(rawBytes)
-            ? new EngineValidationFailure("Document payload contains an unpaired UTF-16 surrogate escape.")
-            : null;
-    }
-
-    private static bool HasUnpairedSurrogateEscape(ReadOnlySpan<byte> json)
-    {
-        var i = json.IndexOf((byte)'\\');
-        while (i >= 0)
-        {
-            var next = i + 2;
-            if (json[i + 1] == (byte)'u')
-            {
-                var unit = ReadHex4(json.Slice(i + 2, 4));
-                next = i + 6;
-                if (unit is >= 0xDC00 and <= 0xDFFF) { return true; }
-                if (unit is >= 0xD800 and <= 0xDBFF)
-                {
-                    if (next + 6 > json.Length || json[next] != (byte)'\\' || json[next + 1] != (byte)'u' || ReadHex4(json.Slice(next + 2, 4)) is < 0xDC00 or > 0xDFFF)
-                    {
-                        return true;
-                    }
-                    next += 6;
-                }
-            }
-
-            var rest = json[next..].IndexOf((byte)'\\');
-            i = rest < 0 ? -1 : next + rest;
-        }
-        return false;
-    }
-
-    private static int ReadHex4(ReadOnlySpan<byte> digits)
-    {
-        var value = 0;
-        for (var i = 0; i < digits.Length; i++)
-        {
-            var digit = digits[i];
-            value = (value << 4) | digit switch
-            {
-                >= (byte)'0' and <= (byte)'9' => digit - '0',
-                >= (byte)'a' and <= (byte)'f' => digit - 'a' + 10,
-                _ => digit - 'A' + 10,
-            };
-        }
-        return value;
-    }
 
     private static EngineValidationFailure? CheckTypedText(CollectionDefinition schema, JsonElement payload, bool partial, PreparedDocument prepared)
     {
@@ -154,43 +91,70 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         _ = tx;
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var utcNow = timeProvider.GetUtcNow().ToUniversalTime();
-        var now = QueryCompiler.FormatTimestamp(utcNow);
         var db = SqliteRaw.GetHandle(conn);
-        var useDirect = prepared.MaterializedData is not null;
-        var sql = useDirect ? compiled.InsertPositionalSql : compiled.InsertReturningPositionalSql;
-        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr) { return MapWriteError(prepErr); }
+        var utcNow = timeProvider.GetUtcNow();
+        var now = QueryCompiler.FormatTimestamp(utcNow);
+        return ExecuteInsertPreparedRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, prepared, utcNow, now, cancellationToken);
+    }
 
-        StoredDocument? stored;
-        long rowid;
+    private static WriteDocumentOutcome ExecuteInsertPreparedRaw(
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, PreparedDocument prepared,
+        DateTimeOffset utcNow, string now, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (SqliteRaw.RentStatement(db, state, compiled.InsertPositionalSql, out var lease, skipClearBindings: true) is { } prepErr) { return MapWriteError(prepErr); }
+
+        long rowid = 0;
+        var needRowid = compiled.HasSearchableFields && prepared.SearchText.Length > 0;
         var healthy = false;
+        var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
-            raw.sqlite3_bind_text(stmt, 1, prepared.Id);
-            raw.sqlite3_bind_text(stmt, 2, now);
-            raw.sqlite3_bind_text(stmt, 3, now);
-            BindPreparedColumns(stmt, compiled, prepared, startIndex: 4);
-            if (useDirect)
+            var pStmt = lease.StmtPtr;
+            if (pStmt != 0 || NativeSqlite.IsAvailable)
             {
-                if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return MapWriteError(stepErr); }
-                rowid = compiled.HasSearchableFields ? raw.sqlite3_last_insert_rowid(db) : 0;
-                stored = new StoredDocument(prepared.Id, utcNow, utcNow, prepared.MaterializedData!);
+                var stmtAdded = false;
+                var dbAdded = false;
+                try
+                {
+                    if (pStmt == 0) { stmt.DangerousAddRef(ref stmtAdded); pStmt = stmt.DangerousGetHandle(); }
+                    nint pDb = state?.DbPtr ?? 0;
+                    if (needRowid && pDb == 0) { db.DangerousAddRef(ref dbAdded); pDb = db.DangerousGetHandle(); }
+                    NativeSqlite.BindText(pStmt, 1, prepared.Id);
+                    NativeSqlite.BindText(pStmt, 2, now);
+                    NativeSqlite.BindText(pStmt, 3, now);
+                    BindPreparedColumnsNative(pStmt, compiled, prepared, startIndex: 4);
+                    var rc = NativeSqlite.Step(pStmt);
+                    if (rc != raw.SQLITE_DONE) { return MapWriteError(SqliteRaw.MapError(db, rc)); }
+                    if (needRowid) { rowid = NativeSqlite.LastInsertRowid(pDb); }
+                    healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                    wasReset = healthy;
+                }
+                finally
+                {
+                    if (dbAdded) { db.DangerousRelease(); }
+                    if (stmtAdded) { stmt.DangerousRelease(); }
+                }
             }
-            else if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
-            healthy = true;
+            else
+            {
+                raw.sqlite3_bind_text(stmt, 1, prepared.Id);
+                raw.sqlite3_bind_text(stmt, 2, now);
+                raw.sqlite3_bind_text(stmt, 3, now);
+                BindPreparedColumns(stmt, compiled, prepared, startIndex: 4);
+                if (SqliteRaw.StepDone(db, stmt) is { } stepErr) { return MapWriteError(stepErr); }
+                if (needRowid) { rowid = raw.sqlite3_last_insert_rowid(db); }
+                healthy = true;
+            }
         }
-        finally { lease.Return(healthy); }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
 
-        if (stored is null) { return new StorageFailure("Document insert did not return the stored row."); }
-        if (compiled.HasSearchableFields && prepared.SearchText.Length > 0 && ExecuteFtsUpsertRaw(db, compiled, rowid, prepared.Id, prepared.SearchText) is { } ftsErr)
-        {
-            return MapWriteError(ftsErr);
-        }
+        if (needRowid && ExecuteFtsUpsertRaw(db, state, compiled, rowid, prepared.Id, prepared.SearchText) is { } ftsErr) { return MapWriteError(ftsErr); }
 
-        return stored;
+        var rawData = DocumentCodec.BuildRawJsonForPrepared(compiled, prepared);
+        var ts = new DateTimeOffset(utcNow.UtcDateTime, TimeSpan.Zero);
+        return new StoredDocument(prepared.Id, ts, ts, rawData);
     }
 
     private async ValueTask<WriteDocumentOutcome> UpdateInTransactionAsync(
@@ -207,6 +171,25 @@ public sealed partial class DocumentEngine
         if (!Identifiers.IsValidDocumentId(id))
         {
             return new EngineValidationFailure("Invalid document id.");
+        }
+
+        if (partial && compiled.Schema.Mode != CollectionMode.Schemaless && CheckPayloadText(payload) is null
+            && (!compiled.HasUniqueGroups || slot?.DisplacedUniquesState == 1))
+        {
+            var db = SqliteRaw.GetHandle(conn);
+            var state = SqliteAdapter.GetPooledHandleState(db);
+            if (TryCompileFastDirectPatch(compiled, payload, out var fastPatch))
+            {
+                var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+                return ExecuteDirectPartialTypedUpdate(db, state, compiled, id, ref fastPatch, now, out _, cancellationToken);
+            }
+            if (CompileBulkPatch(compiled, payload) is CompiledBulkPatch compiledPatch
+                && !compiledPatch.TouchesExtras && (!compiledPatch.TouchesSearchable || !compiled.HasSearchableFields)
+                && CheckPatchedTypedText(compiled, compiledPatch) is null)
+            {
+                var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+                return ExecuteDirectPartialTypedUpdate(db, state, compiled, id, compiledPatch, now, out _, cancellationToken);
+            }
         }
 
         var existingOutcome = await FetchSingleAsync(conn, tx, compiled, id, cancellationToken).ConfigureAwait(false);
@@ -250,49 +233,26 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<WriteDocumentOutcome> ExecutePartialTypedUpdateAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        DbLeaseSlot? slot,
-        CompiledSchemaCatalog catalog,
-        CompiledCollection compiled,
-        string id,
-        JsonElement payload,
-        StoredDocument existing,
-        CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
+        CompiledCollection compiled, string id, JsonElement payload, StoredDocument existing, CancellationToken cancellationToken)
     {
-        if (payload.ValueKind != JsonValueKind.Object)
-        {
-            return new EngineValidationFailure("Document payload must be a JSON object.");
-        }
+        if (payload.ValueKind != JsonValueKind.Object) { return new EngineValidationFailure("Document payload must be a JSON object."); }
 
         var patchOutcome = CompileBulkPatch(compiled, payload);
-        if (patchOutcome is EngineValidationFailure invalid)
-        {
-            return invalid;
-        }
+        if (patchOutcome is EngineValidationFailure invalid) { return invalid; }
 
         var compiledPatch = patchOutcome switch
         {
             CompiledBulkPatch p => p,
             EngineValidationFailure => new CompiledBulkPatch([], [], [], false, false),
         };
-        if (CheckPatchedTypedText(compiled, compiledPatch) is { } nul)
-        {
-            return nul;
-        }
+        if (CheckPatchedTypedText(compiled, compiledPatch) is { } nul) { return nul; }
 
         var released = await CaptureUniqueValuesIfNeededAsync(conn, tx, slot, compiled, id, cancellationToken).ConfigureAwait(false);
-        if (released.Failure is { } captureFailure)
-        {
-            return captureFailure;
-        }
+        if (released.Failure is { } captureFailure) { return captureFailure; }
 
         var nextData = new Dictionary<string, JsonElement>(existing.Data.Count + compiledPatch.ExtraSets.Count, StringComparer.Ordinal);
-        foreach (var kvp in existing.Data)
-        {
-            nextData[kvp.Key] = kvp.Value;
-        }
-
+        foreach (var kvp in existing.Data) { nextData[kvp.Key] = kvp.Value; }
         for (var i = 0; i < compiledPatch.TypedColumns.Count; i++)
         {
             var col = compiledPatch.TypedColumns[i];
@@ -302,22 +262,13 @@ public sealed partial class DocumentEngine
         string? nextExtraJson = null;
         if (compiledPatch.TouchesExtras)
         {
-            foreach (var kvp in compiledPatch.ExtraSets)
-            {
-                nextData[kvp.Key] = kvp.Value;
-            }
-            foreach (var removedKey in compiledPatch.ExtraUnsets)
-            {
-                nextData.Remove(removedKey);
-            }
+            foreach (var kvp in compiledPatch.ExtraSets) { nextData[kvp.Key] = kvp.Value; }
+            foreach (var removedKey in compiledPatch.ExtraUnsets) { nextData.Remove(removedKey); }
 
             var extras = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             foreach (var kvp in nextData)
             {
-                if (!compiled.FieldMap.ContainsKey(kvp.Key))
-                {
-                    extras[kvp.Key] = kvp.Value;
-                }
+                if (!compiled.FieldMap.ContainsKey(kvp.Key)) { extras[kvp.Key] = kvp.Value; }
             }
             nextExtraJson = extras.Count == 0 ? "{}" : EngineJson.SerializeObject(extras);
         }
@@ -338,21 +289,12 @@ public sealed partial class DocumentEngine
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var setSql = new StringBuilder("_updated_at = ?2");
         var paramIndex = 3;
-        for (var i = 0; i < compiledPatch.TypedColumns.Count; i++)
-        {
-            setSql.Append(", ").Append(compiledPatch.TypedColumns[i].QuotedColumn).Append(" = ?").Append(paramIndex++);
-        }
-        if (compiledPatch.TouchesExtras)
-        {
-            setSql.Append(", _extra = ?").Append(paramIndex);
-        }
+        for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { setSql.Append(", ").Append(compiledPatch.TypedColumns[i].QuotedColumn).Append(" = ?").Append(paramIndex++); }
+        if (compiledPatch.TouchesExtras) { setSql.Append(", _extra = ?").Append(paramIndex); }
 
         var sql = $"UPDATE {compiled.QuotedTable} SET {setSql} WHERE id = ?1 RETURNING {compiled.ReturningColumns}, rowid;";
         var db = SqliteRaw.GetHandle(conn);
-        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
-        {
-            return MapWriteError(prepErr);
-        }
+        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr) { return MapWriteError(prepErr); }
 
         StoredDocument? stored;
         long rowid;
@@ -363,41 +305,22 @@ public sealed partial class DocumentEngine
             raw.sqlite3_bind_text(stmt, 1, id);
             raw.sqlite3_bind_text(stmt, 2, now);
             var idx = 3;
-            for (var i = 0; i < compiledPatch.TypedColumns.Count; i++)
-            {
-                SqliteRaw.BindValue(stmt, idx++, compiledPatch.TypedColumns[i].SqlValue);
-            }
-            if (compiledPatch.TouchesExtras)
-            {
-                raw.sqlite3_bind_text(stmt, idx, nextExtraJson!);
-            }
+            for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { SqliteRaw.BindValue(stmt, idx++, compiledPatch.TypedColumns[i].SqlValue); }
+            if (compiledPatch.TouchesExtras) { raw.sqlite3_bind_text(stmt, idx, nextExtraJson!); }
 
-            if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr)
-            {
-                return MapWriteError(stepErr);
-            }
-
+            if (StepReturningRow(db, stmt, compiled, out stored, out rowid) is { } stepErr) { return MapWriteError(stepErr); }
             healthy = true;
         }
-        finally
-        {
-            lease.Return(healthy);
-        }
+        finally { lease.Return(healthy); }
 
-        if (stored is null)
-        {
-            return new StorageFailure("Document update did not return the stored row.");
-        }
+        if (stored is null) { return new StorageFailure("Document update did not return the stored row."); }
 
         if (updateFts && rowid != 0)
         {
             var ftsErr = newSearchText!.Length == 0
                 ? ExecuteFtsDeleteRaw(db, compiled, rowid)
                 : ExecuteFtsUpsertRaw(db, compiled, rowid, id, newSearchText);
-            if (ftsErr is { } err)
-            {
-                return MapWriteError(err);
-            }
+            if (ftsErr is { } err) { return MapWriteError(err); }
         }
 
         return await FinishUpdatedRowAsync(conn, tx, catalog, compiled, released, stored, id, now, cancellationToken).ConfigureAwait(false);
@@ -541,19 +464,91 @@ public sealed partial class DocumentEngine
             return SqliteRaw.MapError(db, rc);
         }
 
-        doc = DocumentCodec.ReadRowRaw(compiled.Schema, stmt);
+        doc = DocumentCodec.ReadRowRaw(compiled, stmt);
         rowid = raw.sqlite3_column_int64(stmt, compiled.SelectColumnCount);
         var doneRc = raw.sqlite3_step(stmt);
         return doneRc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, doneRc);
     }
 
-    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, CompiledCollection compiled, long rowid, string id, string content)
+    private static SqliteWriteOutcome? StepReturningDocOnlyNative(
+        sqlite3 db, sqlite3_stmt stmt, nint pStmt, CompiledCollection compiled,
+        out StoredDocument? doc, out string createdAtText)
     {
-        if (SqliteRaw.RentStatement(db, compiled.FtsUpsertPositionalSql, out var lease) is { } prepErr) { return prepErr; }
+        doc = null;
+        createdAtText = string.Empty;
+        var rc = NativeSqlite.Step(pStmt);
+        if (rc == raw.SQLITE_DONE) { return null; }
+        if (rc != raw.SQLITE_ROW) { return SqliteRaw.MapError(db, rc); }
+
+        doc = DocumentCodec.ReadRowRaw(compiled, stmt, pStmt);
+        var createdSpan = NativeSqlite.ColumnBlobSpan(pStmt, 1);
+        createdAtText = createdSpan.Length == 28 && createdSpan[4] == (byte)'-' && createdSpan[10] == (byte)'T' && createdSpan[27] == (byte)'Z'
+            ? Encoding.UTF8.GetString(createdSpan)
+            : QueryCompiler.FormatTimestamp(doc.CreatedAt);
+        var doneRc = NativeSqlite.Step(pStmt);
+        return doneRc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, doneRc);
+    }
+
+    private static SqliteWriteOutcome? StepReturningDocOnly(
+        sqlite3 db, sqlite3_stmt stmt, CompiledCollection compiled,
+        out StoredDocument? doc, out string createdAtText)
+    {
+        if (NativeSqlite.IsAvailable)
+        {
+            var added = false;
+            try
+            {
+                stmt.DangerousAddRef(ref added);
+                return StepReturningDocOnlyNative(db, stmt, stmt.DangerousGetHandle(), compiled, out doc, out createdAtText);
+            }
+            finally { if (added) { stmt.DangerousRelease(); } }
+        }
+
+        doc = null;
+        createdAtText = string.Empty;
+        var rc = raw.sqlite3_step(stmt);
+        if (rc == raw.SQLITE_DONE) { return null; }
+        if (rc != raw.SQLITE_ROW) { return SqliteRaw.MapError(db, rc); }
+
+        doc = DocumentCodec.ReadRowRaw(compiled, stmt);
+        var createdSpan = raw.sqlite3_column_blob(stmt, 1);
+        createdAtText = createdSpan.Length == 28 && createdSpan[4] == (byte)'-' && createdSpan[10] == (byte)'T' && createdSpan[27] == (byte)'Z'
+            ? Encoding.UTF8.GetString(createdSpan)
+            : QueryCompiler.FormatTimestamp(doc.CreatedAt);
+        var doneRc = raw.sqlite3_step(stmt);
+        return doneRc == raw.SQLITE_DONE ? null : SqliteRaw.MapError(db, doneRc);
+    }
+
+    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, CompiledCollection compiled, long rowid, string id, string content) =>
+        ExecuteFtsUpsertRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, rowid, id, content);
+
+    private static SqliteWriteOutcome? ExecuteFtsUpsertRaw(sqlite3 db, RawHandleState? state, CompiledCollection compiled, long rowid, string id, string content)
+    {
+        if (SqliteRaw.RentStatement(db, state, compiled.FtsUpsertPositionalSql, out var lease, skipClearBindings: true) is { } prepErr) { return prepErr; }
         var healthy = false;
+        var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            if (pStmt != 0 || NativeSqlite.IsAvailable)
+            {
+                var added = false;
+                try
+                {
+                    if (pStmt == 0) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                    NativeSqlite.BindInt64(pStmt, 1, rowid);
+                    NativeSqlite.BindText(pStmt, 2, id);
+                    NativeSqlite.BindText(pStmt, 3, content);
+                    var rc = NativeSqlite.Step(pStmt);
+                    if (rc != raw.SQLITE_DONE) { return SqliteRaw.MapError(db, rc); }
+                    healthy = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                    wasReset = healthy;
+                    return null;
+                }
+                finally { if (added) { stmt.DangerousRelease(); } }
+            }
+
             raw.sqlite3_bind_int64(stmt, 1, rowid);
             raw.sqlite3_bind_text(stmt, 2, id);
             raw.sqlite3_bind_text(stmt, 3, content);
@@ -561,7 +556,7 @@ public sealed partial class DocumentEngine
             healthy = err is null;
             return err;
         }
-        finally { lease.Return(healthy); }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
     private static SqliteWriteOutcome? ExecuteFtsDeleteRaw(sqlite3 db, CompiledCollection compiled, long rowid)
@@ -589,20 +584,14 @@ public sealed partial class DocumentEngine
         string id,
         CancellationToken cancellationToken)
     {
-        if (!compiled.HasUniqueGroups)
-        {
-            return new UniqueCapture(null, null);
-        }
+        if (!compiled.HasUniqueGroups) { return new UniqueCapture(null, null); }
 
         var hasDisplaced = await OpLogApplier.HasDisplacedUniquesAsync(conn, tx, slot, cancellationToken).ConfigureAwait(false);
         switch (hasDisplaced)
         {
-            case bool present when !present:
-                return new UniqueCapture(null, null);
-            case bool:
-                break;
-            case StorageFailure f:
-                return new UniqueCapture(null, f);
+            case bool present when !present: return new UniqueCapture(null, null);
+            case bool: break;
+            case StorageFailure f: return new UniqueCapture(null, f);
         }
 
         var captured = await OpLogApplier.CaptureUniqueValuesAsync(conn, tx, compiled.Schema, id, cancellationToken).ConfigureAwait(false);
@@ -624,10 +613,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken,
         long? knownRowid = null)
     {
-        if (!Identifiers.IsValidDocumentId(id))
-        {
-            return new DocumentNotFound(compiled.Schema.Name, id);
-        }
+        if (!Identifiers.IsValidDocumentId(id)) { return new DocumentNotFound(compiled.Schema.Name, id); }
 
         var needReinstate = false;
         if (compiled.HasUniqueGroups)
@@ -746,6 +732,26 @@ public sealed partial class DocumentEngine
         return new DocumentDeleted(compiled.Schema.Name, id) { Refs = deletedRefs };
     }
 
+    private static void BindPreparedColumnsNative(nint pStmt, CompiledCollection compiled, PreparedDocument prepared, int startIndex)
+    {
+        var schema = compiled.Schema;
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            NativeSqlite.BindText(pStmt, startIndex, prepared.FullDataJson);
+            return;
+        }
+
+        var fieldCount = schema.Fields.Count;
+        var colValues = prepared.ColumnValues;
+        for (var i = 0; i < fieldCount; i++)
+        {
+            var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name);
+            NativeSqlite.BindValue(pStmt, startIndex + i, val);
+        }
+
+        if (schema.Mode == CollectionMode.Hybrid) { NativeSqlite.BindText(pStmt, startIndex + fieldCount, prepared.ExtraJson); }
+    }
+
     private static void BindPreparedColumns(sqlite3_stmt stmt, CompiledCollection compiled, PreparedDocument prepared, int startIndex)
     {
         var schema = compiled.Schema;
@@ -763,10 +769,7 @@ public sealed partial class DocumentEngine
             SqliteRaw.BindValue(stmt, startIndex + i, val);
         }
 
-        if (schema.Mode == CollectionMode.Hybrid)
-        {
-            raw.sqlite3_bind_text(stmt, startIndex + fieldCount, prepared.ExtraJson);
-        }
+        if (schema.Mode == CollectionMode.Hybrid) { raw.sqlite3_bind_text(stmt, startIndex + fieldCount, prepared.ExtraJson); }
     }
 
     private static DeleteDocumentOutcome? MapDeleteFailure(SqliteWriteOutcome outcome) =>

@@ -25,6 +25,8 @@ public sealed partial class DocumentEngine
 
     public long ListenerFaults => Interlocked.Read(ref _listenerFaults);
 
+    internal bool HasLocalCommitListeners => Volatile.Read(ref _localCommitListeners).Length > 0;
+
     public IDisposable AddLocalCommitListener(Action<CommittedOpBatch> listener) =>
         Subscribe(ref _localCommitListeners, listener);
 

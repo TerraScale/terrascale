@@ -25,6 +25,10 @@ internal static class DirectJson
 
     private static readonly Action<Utf8JsonWriter, StoredDocument> StoredDocumentWriter = WriteStoredDocument;
     private static readonly Action<Utf8JsonWriter, QueryResponse> QueryResponseWriter = WriteQueryResponse;
+    private static readonly Func<ArrayBufferWriter<byte>, StoredDocument, bool> StoredDocumentDirectWriter =
+        static (buffer, doc) => StoredDocumentJsonConverter.TryWriteDirect(buffer, doc);
+    private static readonly Func<ArrayBufferWriter<byte>, QueryResponse, bool> QueryResponseDirectWriter =
+        static (buffer, resp) => QueryResponseJsonConverter.TryWriteDirect(buffer, resp, ignoreNull: true);
     private static readonly Action<Utf8JsonWriter, AggregateResponse> AggregateResponseWriter = WriteAggregateResponse;
     private static readonly Action<Utf8JsonWriter, TransactionResponse> BulkInsertWriter = WriteBulkInsertResponse;
     private static readonly Action<Utf8JsonWriter, BulkWriteResponse> BulkWriteWriter = WriteBulkWriteResponse;
@@ -33,16 +37,16 @@ internal static class DirectJson
     private static readonly Action<Utf8JsonWriter, string> DeletedWriter = WriteDeletedResponse;
 
     public static IResult Document(StoredDocument document, int statusCode = StatusCodes.Status200OK) =>
-        new DirectJsonResult<StoredDocument>(document, StoredDocumentWriter, statusCode);
+        new DirectJsonResult<StoredDocument>(document, StoredDocumentWriter, statusCode, StoredDocumentDirectWriter);
 
     public static IResult CacheableDocument(StoredDocument document, ServerConfig config, string[] tags) =>
-        new CacheableDirectJsonResult<StoredDocument>(document, StoredDocumentWriter, config, tags);
+        new CacheableDirectJsonResult<StoredDocument>(document, StoredDocumentWriter, config, tags, StoredDocumentDirectWriter);
 
     public static IResult Query(QueryResponse response) =>
-        new DirectJsonResult<QueryResponse>(response, QueryResponseWriter, StatusCodes.Status200OK);
+        new DirectJsonResult<QueryResponse>(response, QueryResponseWriter, StatusCodes.Status200OK, QueryResponseDirectWriter);
 
     public static IResult CacheableQuery(QueryResponse response, ServerConfig config, string[] tags) =>
-        new CacheableDirectJsonResult<QueryResponse>(response, QueryResponseWriter, config, tags);
+        new CacheableDirectJsonResult<QueryResponse>(response, QueryResponseWriter, config, tags, QueryResponseDirectWriter);
 
     public static IResult Aggregate(AggregateResponse response) =>
         new DirectJsonResult<AggregateResponse>(response, AggregateResponseWriter, StatusCodes.Status200OK);
@@ -65,15 +69,20 @@ internal static class DirectJson
     public static IResult Deleted(string id) =>
         new DirectJsonResult<string>(id, DeletedWriter, StatusCodes.Status200OK);
 
-    public static ArrayBufferWriter<byte> RentRawBuffer() => RentBuffer();
+    public static PooledUtf8Buffer RentAsyncBuffer(int initialCapacity = InitialBufferCapacity) =>
+        new(initialCapacity);
 
-    public static void ReturnRawBuffer(ArrayBufferWriter<byte> buffer) => ReturnBuffer(buffer);
+    public static IResult RawUtf8(PooledUtf8Buffer buffer, int statusCode = StatusCodes.Status200OK)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return new RawUtf8Result(buffer, statusCode);
+    }
 
-    public static IResult RawBytes(ArrayBufferWriter<byte> buffer, int statusCode = StatusCodes.Status200OK) =>
-        new RawBytesResult(buffer, statusCode);
-
-    public static IResult CacheableRawBytes(ArrayBufferWriter<byte> buffer, ServerConfig config, string[] tags) =>
-        new CacheableRawBytesResult(buffer, config, tags);
+    public static IResult CacheableRawUtf8(PooledUtf8Buffer buffer, ServerConfig config, string[] tags)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        return new CacheableRawUtf8Result(buffer, config, tags);
+    }
 
     public static void WriteStoredDocument(Utf8JsonWriter writer, StoredDocument doc)
     {
@@ -103,25 +112,20 @@ internal static class DirectJson
 
     public static void WriteObjectMap(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement> data)
     {
-        writer.WriteStartObject();
         if (data is Dictionary<string, JsonElement> dict)
         {
+            writer.WriteStartObject();
             foreach (var kvp in dict)
             {
                 writer.WritePropertyName(kvp.Key);
                 kvp.Value.WriteTo(writer);
             }
-        }
-        else
-        {
-            foreach (var kvp in data)
-            {
-                writer.WritePropertyName(kvp.Key);
-                kvp.Value.WriteTo(writer);
-            }
+
+            writer.WriteEndObject();
+            return;
         }
 
-        writer.WriteEndObject();
+        StoredDocumentJsonConverter.WriteData(writer, data);
     }
 
     public static void WriteQueryResponse(Utf8JsonWriter writer, QueryResponse resp)
@@ -337,18 +341,33 @@ internal static class DirectJson
         }
     }
 
-    private sealed class DirectJsonResult<T>(T value, Action<Utf8JsonWriter, T> write, int statusCode) : IResult
+    private sealed class DirectJsonResult<T>(
+        T value,
+        Action<Utf8JsonWriter, T> write,
+        int statusCode,
+        Func<ArrayBufferWriter<byte>, T, bool>? tryDirect = null) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             var buffer = RentBuffer();
-            var writer = RentWriter(buffer);
             PipeWriter pipe;
             try
             {
-                write(writer, value);
-                writer.Flush();
+                if (tryDirect is null || !tryDirect(buffer, value))
+                {
+                    var writer = RentWriter(buffer);
+                    try
+                    {
+                        write(writer, value);
+                        writer.Flush();
+                    }
+                    finally
+                    {
+                        ReturnWriter(writer);
+                    }
+                }
+
                 var written = buffer.WrittenSpan;
                 var response = httpContext.Response;
                 response.StatusCode = statusCode;
@@ -359,7 +378,6 @@ internal static class DirectJson
             }
             finally
             {
-                ReturnWriter(writer);
                 ReturnBuffer(buffer);
             }
 
@@ -374,18 +392,30 @@ internal static class DirectJson
         T value,
         Action<Utf8JsonWriter, T> write,
         ServerConfig config,
-        string[] tags) : IResult
+        string[] tags,
+        Func<ArrayBufferWriter<byte>, T, bool>? tryDirect = null) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             var buffer = RentBuffer();
-            var writer = RentWriter(buffer);
             PipeWriter pipe;
             try
             {
-                write(writer, value);
-                writer.Flush();
+                if (tryDirect is null || !tryDirect(buffer, value))
+                {
+                    var writer = RentWriter(buffer);
+                    try
+                    {
+                        write(writer, value);
+                        writer.Flush();
+                    }
+                    finally
+                    {
+                        ReturnWriter(writer);
+                    }
+                }
+
                 var written = buffer.WrittenSpan;
                 var etag = ReadCacheHeaders.ComputeWeakEtag(written);
                 var response = httpContext.Response;
@@ -404,7 +434,6 @@ internal static class DirectJson
             }
             finally
             {
-                ReturnWriter(writer);
                 ReturnBuffer(buffer);
             }
 
@@ -415,14 +444,14 @@ internal static class DirectJson
         private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
     }
 
-    private sealed class RawBytesResult(ArrayBufferWriter<byte> buffer, int statusCode) : IResult
+    private sealed class RawUtf8Result(PooledUtf8Buffer buffer, int statusCode) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
-            ArgumentNullException.ThrowIfNull(httpContext);
             PipeWriter pipe;
             try
             {
+                ArgumentNullException.ThrowIfNull(httpContext);
                 var written = buffer.WrittenSpan;
                 var response = httpContext.Response;
                 response.StatusCode = statusCode;
@@ -433,7 +462,7 @@ internal static class DirectJson
             }
             finally
             {
-                ReturnBuffer(buffer);
+                buffer.Dispose();
             }
 
             var flush = pipe.FlushAsync(httpContext.RequestAborted);
@@ -443,17 +472,14 @@ internal static class DirectJson
         private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
     }
 
-    private sealed class CacheableRawBytesResult(
-        ArrayBufferWriter<byte> buffer,
-        ServerConfig config,
-        string[] tags) : IResult
+    private sealed class CacheableRawUtf8Result(PooledUtf8Buffer buffer, ServerConfig config, string[] tags) : IResult
     {
         public Task ExecuteAsync(HttpContext httpContext)
         {
-            ArgumentNullException.ThrowIfNull(httpContext);
             PipeWriter pipe;
             try
             {
+                ArgumentNullException.ThrowIfNull(httpContext);
                 var written = buffer.WrittenSpan;
                 var etag = ReadCacheHeaders.ComputeWeakEtag(written);
                 var response = httpContext.Response;
@@ -472,7 +498,7 @@ internal static class DirectJson
             }
             finally
             {
-                ReturnBuffer(buffer);
+                buffer.Dispose();
             }
 
             var flush = pipe.FlushAsync(httpContext.RequestAborted);
@@ -480,5 +506,103 @@ internal static class DirectJson
         }
 
         private static async Task AwaitFlushAsync(ValueTask<FlushResult> flush) => await flush;
+    }
+}
+
+internal sealed class PooledUtf8Buffer(int initialCapacity = 4096) : IBufferWriter<byte>, IDisposable
+{
+    private readonly int _initialCapacity = initialCapacity > 0 ? initialCapacity : 4096;
+    private byte[]? _buffer;
+    private int _written;
+    private bool _disposed;
+
+    public ReadOnlySpan<byte> WrittenSpan
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return _buffer is null ? [] : _buffer.AsSpan(0, _written);
+        }
+    }
+
+    public int WrittenCount => _written;
+
+    public void Advance(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (count == 0)
+        {
+            return;
+        }
+
+        if (_buffer is null || _written > _buffer.Length - count)
+        {
+            throw new InvalidOperationException("Cannot advance past the end of the buffer.");
+        }
+
+        _written += count;
+    }
+
+    public Memory<byte> GetMemory(int sizeHint = 0)
+    {
+        var buffer = EnsureCapacity(sizeHint);
+        return buffer.AsMemory(_written);
+    }
+
+    public Span<byte> GetSpan(int sizeHint = 0)
+    {
+        var buffer = EnsureCapacity(sizeHint);
+        return buffer.AsSpan(_written);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        var buffer = _buffer;
+        _buffer = null;
+        _written = 0;
+        if (buffer is not null)
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private byte[] EnsureCapacity(int sizeHint)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentOutOfRangeException.ThrowIfNegative(sizeHint);
+        if (sizeHint == 0)
+        {
+            sizeHint = 1;
+        }
+
+        if (_buffer is null)
+        {
+            _buffer = ArrayPool<byte>.Shared.Rent(Math.Max(sizeHint, _initialCapacity));
+            return _buffer;
+        }
+
+        if (_buffer.Length - _written >= sizeHint)
+        {
+            return _buffer;
+        }
+
+        var required = checked(_written + sizeHint);
+        var nextSize = _buffer.Length <= int.MaxValue / 2 ? Math.Max(required, _buffer.Length * 2) : required;
+        var next = ArrayPool<byte>.Shared.Rent(nextSize);
+        if (_written > 0)
+        {
+            _buffer.AsSpan(0, _written).CopyTo(next);
+        }
+
+        ArrayPool<byte>.Shared.Return(_buffer);
+        _buffer = next;
+        return next;
     }
 }
