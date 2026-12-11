@@ -28,8 +28,17 @@
   gap: 8px;
   height: 48px;
   margin-inline: -12px;
-  padding-inline: 20px 12px;
+  padding-inline: 12px;
   border-bottom: 1px solid var(--border);
+}
+
+.sidebar-logout-form {
+  margin-inline-start: auto;
+}
+
+.sidebar-top .btn {
+  gap: 6px;
+  padding-inline: 8px;
 }
 
 .sidebar-toggle {
@@ -47,7 +56,7 @@
 .sidebar-brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
   color: var(--text);
   text-decoration: none;
@@ -64,6 +73,8 @@
 }
 
 .sidebar-brand-word {
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text);
   font-size: 16px;
   font-weight: 600;
@@ -204,12 +215,6 @@
   gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
-}
-
-.sidebar-footer .btn-block {
-  justify-content: flex-start;
-  padding-inline: 10px;
-  border-color: var(--border);
 }
 
 .user-chip {
@@ -630,6 +635,10 @@
     padding-inline: 16px;
   }
 
+  .sidebar-top .btn {
+    min-height: 40px;
+  }
+
   .sidebar-toggle {
     display: inline-flex;
   }
@@ -759,13 +768,9 @@
 
 .sidebar-footer-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.sidebar-logout-form {
-  flex: 1;
-  min-width: 0;
 }
 
 .ts-topbar-context {

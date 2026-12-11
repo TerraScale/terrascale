@@ -14,6 +14,9 @@
                     <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="22" height="25" />
                     <span class="sidebar-brand-word">TerraScale</span>
                 </a>
+                <form method="post" action="@DashboardUrls.Logout" class="sidebar-logout-form">
+                    <button type="submit" class="btn btn-secondary btn-sm">@UiIcons.Svg("LogOut", 14) Sign out</button>
+                </form>
                 <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
                     @UiIcons.Svg("Menu", 16)
                     <span data-text="@($"${DashboardTabs.NavSignal} ? 'Close' : 'Menu'")">Menu</span>
@@ -90,11 +93,8 @@
                         <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
                         <span class="user-chip-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
                     </a>
-                    <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
                     <div class="sidebar-footer-row">
-                        <form method="post" action="@DashboardUrls.Logout" class="sidebar-logout-form">
-                            <button type="submit" class="btn btn-ghost btn-sm btn-block">@UiIcons.Svg("LogOut", 14) Sign out</button>
-                        </form>
+                        <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
                         <span class="badge badge-muted mono" title="Console node">@Options.Region · @Options.Node</span>
                     </div>
                 </div>
