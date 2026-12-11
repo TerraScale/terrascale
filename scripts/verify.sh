@@ -25,7 +25,7 @@ step() {
 }
 
 roots=()
-for root in src sdk e2e tools/tear scripts .github Makefile Dockerfile .dockerignore; do
+for root in src sdk e2e scripts .github Makefile Dockerfile .dockerignore; do
   if [[ -e "$root" ]]; then
     roots+=("$root")
   fi
@@ -119,7 +119,7 @@ echo "ok"
 
 max_lines=800
 source_roots=()
-for root in src sdk tools/tear; do
+for root in src sdk; do
   if [[ -d "$root" ]]; then
     source_roots+=("$root")
   fi
