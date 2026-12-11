@@ -276,6 +276,12 @@ public sealed partial class DocumentEngine
         return null;
     }
 
+    private static bool IsAggregateIntegerOverflow(int rc, SqliteWriteOutcome mapped) =>
+        rc == raw.SQLITE_ERROR && mapped is SqliteStorageFailure { Detail: "integer overflow" };
+
+    private static EngineValidationFailure AggregateOverflow() =>
+        new("Aggregate result exceeds the supported numeric range. Narrow the filter or group the data.");
+
     private static DirectJsonReadOutcome WriteSimpleAggregateJsonSync(
         sqlite3 db, RawHandleState state, CompiledSimpleAggregatePlan plan, IBufferWriter<byte> destination, CancellationToken cancellationToken)
     {
@@ -309,7 +315,7 @@ public sealed partial class DocumentEngine
                     if (rowCount > 0) { EnsureAggSpan(destination, ref dst, ref pos, 2); dst[pos++] = (byte)','; }
                     else { EnsureAggSpan(destination, ref dst, ref pos, 1); }
                     dst[pos++] = (byte)'{';
-                    WriteAggregateRowDirectNative(pStmt, keyPrefixes, isBool, destination, ref dst, ref pos);
+                    if (!TryWriteAggregateRowDirectNative(pStmt, keyPrefixes, isBool, destination, ref dst, ref pos)) { return AggregateOverflow(); }
                     EnsureAggSpan(destination, ref dst, ref pos, 1);
                     dst[pos++] = (byte)'}';
                     rowCount++;
@@ -328,7 +334,7 @@ public sealed partial class DocumentEngine
                     if (rowCount > 0) { EnsureAggSpan(destination, ref dst, ref pos, 2); dst[pos++] = (byte)','; }
                     else { EnsureAggSpan(destination, ref dst, ref pos, 1); }
                     dst[pos++] = (byte)'{';
-                    WriteAggregateRowDirectManaged(stmt, keyPrefixes, isBool, destination, ref dst, ref pos);
+                    if (!TryWriteAggregateRowDirectManaged(stmt, keyPrefixes, isBool, destination, ref dst, ref pos)) { return AggregateOverflow(); }
                     EnsureAggSpan(destination, ref dst, ref pos, 1);
                     dst[pos++] = (byte)'}';
                     rowCount++;
@@ -340,6 +346,7 @@ public sealed partial class DocumentEngine
             {
                 if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
                 var mapped = SqliteRaw.MapError(db, rc);
+                if (IsAggregateIntegerOverflow(rc, mapped)) { return AggregateOverflow(); }
                 return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
             }
 
@@ -418,7 +425,7 @@ public sealed partial class DocumentEngine
                     var sliceStart = buffer.WrittenCount + pos;
                     EnsureAggSpan(buffer, ref dst, ref pos, 1);
                     dst[pos++] = (byte)'{';
-                    WriteAggregateRowDirectNative(pStmt, keyPrefixes, isBool, buffer, ref dst, ref pos);
+                    if (!TryWriteAggregateRowDirectNative(pStmt, keyPrefixes, isBool, buffer, ref dst, ref pos)) { return AggregateOverflow(); }
                     EnsureAggSpan(buffer, ref dst, ref pos, 1);
                     dst[pos++] = (byte)'}';
                     slices.Add((sliceStart, (buffer.WrittenCount + pos) - sliceStart));
@@ -437,7 +444,7 @@ public sealed partial class DocumentEngine
                     var sliceStart = buffer.WrittenCount + pos;
                     EnsureAggSpan(buffer, ref dst, ref pos, 1);
                     dst[pos++] = (byte)'{';
-                    WriteAggregateRowDirectManaged(stmt, keyPrefixes, isBool, buffer, ref dst, ref pos);
+                    if (!TryWriteAggregateRowDirectManaged(stmt, keyPrefixes, isBool, buffer, ref dst, ref pos)) { return AggregateOverflow(); }
                     EnsureAggSpan(buffer, ref dst, ref pos, 1);
                     dst[pos++] = (byte)'}';
                     slices.Add((sliceStart, (buffer.WrittenCount + pos) - sliceStart));
@@ -449,6 +456,7 @@ public sealed partial class DocumentEngine
             {
                 if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
                 var mapped = SqliteRaw.MapError(db, rc);
+                if (IsAggregateIntegerOverflow(rc, mapped)) { return AggregateOverflow(); }
                 return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
             }
 
@@ -468,7 +476,7 @@ public sealed partial class DocumentEngine
         finally { ReleaseAggSlices(slices); EngineJson.ReleaseBuffer(buffer); }
     }
 
-    private static void WriteAggregateRowDirectNative(
+    private static bool TryWriteAggregateRowDirectNative(
         nint pStmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos)
     {
         for (var i = 0; i < keyPrefixes.Length; i++)
@@ -501,16 +509,17 @@ public sealed partial class DocumentEngine
                     break;
                 }
                 case raw.SQLITE_FLOAT:
-                    WriteAggDouble(destination, ref dst, ref pos, prefix, NativeSqlite.ColumnDouble(pStmt, i));
+                    if (!TryWriteAggDouble(destination, ref dst, ref pos, prefix, NativeSqlite.ColumnDouble(pStmt, i))) { return false; }
                     break;
                 default:
                     WriteAggUtf8String(destination, ref dst, ref pos, prefix, NativeSqlite.ColumnBlobSpan(pStmt, i));
                     break;
             }
         }
+        return true;
     }
 
-    private static void WriteAggregateRowDirectManaged(
+    private static bool TryWriteAggregateRowDirectManaged(
         sqlite3_stmt stmt, byte[][] keyPrefixes, bool[] isBool, IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos)
     {
         for (var i = 0; i < keyPrefixes.Length; i++)
@@ -543,13 +552,14 @@ public sealed partial class DocumentEngine
                     break;
                 }
                 case raw.SQLITE_FLOAT:
-                    WriteAggDouble(destination, ref dst, ref pos, prefix, raw.sqlite3_column_double(stmt, i));
+                    if (!TryWriteAggDouble(destination, ref dst, ref pos, prefix, raw.sqlite3_column_double(stmt, i))) { return false; }
                     break;
                 default:
                     WriteAggUtf8String(destination, ref dst, ref pos, prefix, raw.sqlite3_column_blob(stmt, i));
                     break;
             }
         }
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -562,15 +572,14 @@ public sealed partial class DocumentEngine
     private static void CopyAggBytes(Span<byte> dst, ref int pos, ReadOnlySpan<byte> src) { src.CopyTo(dst.Slice(pos)); pos += src.Length; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteAggDouble(IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos, byte[] prefix, double val)
+    private static bool TryWriteAggDouble(IBufferWriter<byte> destination, ref Span<byte> dst, ref int pos, byte[] prefix, double val)
     {
+        if (!double.IsFinite(val)) { return false; }
         EnsureAggSpan(destination, ref dst, ref pos, prefix.Length + 32);
         CopyAggBytes(dst, ref pos, prefix);
-        if (double.IsFinite(val) && Utf8Formatter.TryFormat(val, dst.Slice(pos), out var n)) { pos += n; return; }
-        destination.Advance(pos);
-        pos = 0;
-        WriteAggFallbackValue(destination, isDouble: true, val, default);
-        dst = destination.GetSpan(512);
+        if (!Utf8Formatter.TryFormat(val, dst.Slice(pos), out var n)) { return false; }
+        pos += n;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -589,16 +598,16 @@ public sealed partial class DocumentEngine
         CopyAggBytes(dst, ref pos, prefix);
         destination.Advance(pos);
         pos = 0;
-        WriteAggFallbackValue(destination, isDouble: false, 0, span);
+        WriteAggEscapedString(destination, span);
         dst = destination.GetSpan(512);
     }
 
-    private static void WriteAggFallbackValue(IBufferWriter<byte> destination, bool isDouble, double numVal, ReadOnlySpan<byte> strVal)
+    private static void WriteAggEscapedString(IBufferWriter<byte> destination, ReadOnlySpan<byte> strVal)
     {
         if (destination is ArrayBufferWriter<byte> abw)
         {
             var writer = EngineJson.AcquireFastWriter(abw);
-            try { if (isDouble) { writer.WriteNumberValue(numVal); } else { writer.WriteStringValue(strVal); } writer.Flush(); }
+            try { writer.WriteStringValue(strVal); writer.Flush(); }
             finally { EngineJson.ReleaseFastWriter(writer); }
             return;
         }
@@ -606,7 +615,7 @@ public sealed partial class DocumentEngine
         var tempWriter = EngineJson.AcquireFastWriter(temp);
         try
         {
-            if (isDouble) { tempWriter.WriteNumberValue(numVal); } else { tempWriter.WriteStringValue(strVal); }
+            tempWriter.WriteStringValue(strVal);
             tempWriter.Flush();
             var written = temp.WrittenSpan;
             if (!written.IsEmpty) { written.CopyTo(destination.GetSpan(written.Length)); destination.Advance(written.Length); }
@@ -665,7 +674,9 @@ public sealed partial class DocumentEngine
                         healthy = true;
                         return new EngineValidationFailure($"Aggregate produces more than {QueryLimits.MaxAggregateRows} rows; narrow the filter or group by fewer fields.");
                     }
-                    rows.Add(ReadAggregateRowRaw(columns, stmt, pStmt, buffer, writer));
+                    var row = ReadAggregateRowRaw(columns, stmt, pStmt, buffer, writer);
+                    if (row is null) { return AggregateOverflow(); }
+                    rows.Add(row);
                 }
 
                 if (rc == raw.SQLITE_DONE && pStmt != 0) { wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
@@ -673,6 +684,7 @@ public sealed partial class DocumentEngine
                 {
                     if (rc == raw.SQLITE_INTERRUPT && cancellationToken.IsCancellationRequested) { cancellationToken.ThrowIfCancellationRequested(); }
                     var mapped = SqliteRaw.MapError(db, rc);
+                    if (IsAggregateIntegerOverflow(rc, mapped)) { return AggregateOverflow(); }
                     return mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
                 }
 
@@ -689,7 +701,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static RawJsonDocumentData ReadAggregateRowRaw(
+    private static RawJsonDocumentData? ReadAggregateRowRaw(
         List<AggregateColumn> columns, sqlite3_stmt stmt, nint pStmt, ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer)
     {
         buffer.ResetWrittenCount();
@@ -707,7 +719,12 @@ public sealed partial class DocumentEngine
                 var v = pStmt != 0 ? NativeSqlite.ColumnInt64(pStmt, i) : raw.sqlite3_column_int64(stmt, i);
                 if (col.IsBool) { writer.WriteBooleanValue(v != 0); } else { writer.WriteNumberValue(v); }
             }
-            else if (colType == raw.SQLITE_FLOAT) { writer.WriteNumberValue(pStmt != 0 ? NativeSqlite.ColumnDouble(pStmt, i) : raw.sqlite3_column_double(stmt, i)); }
+            else if (colType == raw.SQLITE_FLOAT)
+            {
+                var value = pStmt != 0 ? NativeSqlite.ColumnDouble(pStmt, i) : raw.sqlite3_column_double(stmt, i);
+                if (!double.IsFinite(value)) { return null; }
+                writer.WriteNumberValue(value);
+            }
             else { writer.WriteStringValue(pStmt != 0 ? NativeSqlite.ColumnBlobSpan(pStmt, i) : raw.sqlite3_column_blob(stmt, i)); }
         }
         writer.WriteEndObject();

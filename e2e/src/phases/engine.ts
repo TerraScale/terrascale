@@ -192,6 +192,17 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     equal(seen.filter((doc, i) => seen.indexOf(doc) !== i), [], "no document is returned twice");
     equal(original.filter((doc) => !seen.includes(doc)), [], "every document present when paging began is returned");
     equal(seen, [...seen].sort(), "pages follow the id order");
+
+    const exact = (path: string, body: string) =>
+      http.send("POST", `${base}/collections/posts/${path}`, { token, body, contentType: "application/json" });
+    expectJson(await exact("bulk/insert", '{"documents":[{"id":"near","author_id":"u1","title":"Near","views":9007199254740992},{"id":"exact","author_id":"u1","title":"Exact","views":9007199254740993}]}'), 201, "adjacent Whole values");
+    const sorted = { sort: [{ field: "views", direction: "Desc" }], limit: 1 };
+    const first = expectJson(await post("/collections/posts/query", sorted), 200, "first Whole page");
+    equal(toItems(first, "first Whole page")[0]?.id, "exact", "larger integer sorts first");
+    const second = expectJson(await post("/collections/posts/query", { ...sorted, cursor: str(first["nextCursor"], "Whole cursor") }), 200, "second Whole page");
+    equal(toItems(second, "second Whole page")[0]?.id, "near", "cursor preserves the adjacent integer");
+    const deleted = expectJson(await exact("bulk/delete", '{"where":{"op":"Eq","field":"views","value":9007199254740993}}'), 200, "exact Whole delete");
+    equal(deleted["ids"], ["exact"], "bulk delete never rounds the predicate to the adjacent document");
   });
 
   await step("index and UNIQUE field added to a populated collection serve queries and refuse duplicates", async () => {

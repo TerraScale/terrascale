@@ -108,7 +108,7 @@ public enum TransactionOpKind
 }
 
 public sealed record TransactionOperation(
-    TransactionOpKind Op,
+    [property: JsonRequired] TransactionOpKind Op,
     string Collection,
     string? Id = null,
     JsonElement? Data = null);
