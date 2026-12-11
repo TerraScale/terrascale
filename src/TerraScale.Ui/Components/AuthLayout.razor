@@ -5,7 +5,7 @@
             <div class="ts-auth-hero">
                 <div class="ts-auth-hero-inner">
                     <div class="ts-auth-hero-copy">
-                        <span class="ts-auth-hero-kicker">TerraScale regions</span>
+                        <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) TerraScale regions</span>
                         <h2 class="ts-auth-hero-title">Keep your data close to your users.</h2>
                         <p class="ts-auth-hero-sub">Deploy your database in São Paulo, Frankfurt, or the San Francisco Bay Area.</p>
                     </div>
@@ -14,11 +14,10 @@
             </div>
             <div class="ts-auth-column">
                 <div class="auth-card ts-auth-panel">
-                    <a class="auth-brand" href="/">
-                        <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" class="auth-logo-img" width="28" height="32" />
-                        <span>TerraScale</span>
-                    </a>
                     <div class="auth-head">
+                        <a class="auth-mark" href="/" aria-label="TerraScale home">
+                            <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="36" height="40" />
+                        </a>
                         <h1 class="auth-title">@Heading</h1>
                         @if (Subtitle is { Length: > 0 })
                         {

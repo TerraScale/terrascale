@@ -1769,27 +1769,30 @@ button.ts-region-name::after {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40px;
+  padding: clamp(32px, 4.5vw, 80px);
   border-right: 1px solid var(--border);
-  background: var(--surface);
+  background: radial-gradient(ellipse at 52% 60%, color-mix(in oklab, var(--link) 9%, transparent), transparent 70%), var(--surface);
   overflow: hidden;
 }
 
 .ts-auth-hero-inner {
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: clamp(32px, 5vh, 60px);
   width: 100%;
-  max-width: 640px;
+  max-width: 595px;
 }
 
 .ts-auth-hero-copy {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
 
 .ts-auth-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   color: var(--link);
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -1800,17 +1803,19 @@ button.ts-region-name::after {
 .ts-auth-hero-title {
   margin: 0;
   color: var(--text);
-  font-size: 28px;
+  max-width: 18ch;
+  text-wrap: balance;
+  font-size: clamp(32px, 3.15vw, 48px);
   font-weight: 600;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
+  letter-spacing: -0.045em;
+  line-height: 1.08;
 }
 
 .ts-auth-hero-sub {
   text-wrap: balance;
   margin: 0;
   color: var(--text-secondary);
-  font-size: 14.5px;
+  font-size: 16px;
   line-height: 1.55;
   max-width: 52ch;
 }
@@ -1826,10 +1831,20 @@ button.ts-region-name::after {
 }
 
 .ts-auth-panel {
-  width: min(392px, 100%);
+  width: min(400px, 100%);
   padding: 0;
   border: 0;
   background: transparent;
+}
+
+@media (max-height: 760px) {
+  .ts-auth-column {
+    padding-block: 20px;
+  }
+
+  .ts-auth-panel {
+    gap: 16px;
+  }
 }
 
 @media (max-width: 960px) {

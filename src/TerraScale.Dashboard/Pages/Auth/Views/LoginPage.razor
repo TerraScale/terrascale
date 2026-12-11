@@ -1,5 +1,6 @@
 @inject DashboardAssets StaticAssets
 <AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale">
+    <p class="auth-switch">New here? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
     <SocialButtons Options="@Model.Options" Next="@Model.Next" />
     <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Model.Error" />
@@ -10,24 +11,31 @@
         <input type="hidden" name="next" value="@Model.Next" />
         <label class="field">
             <span class="field-label">Email</span>
-            <input class="input" type="email" name="email" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus="@(!Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
+            <span class="auth-input-icon">
+                @UiIcons.Svg("Mail", 17)
+                <input class="input" type="email" name="email" value="@Model.Email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(!Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
+            </span>
         </label>
         <div class="field">
             <div class="field-label-row">
                 <label class="field-label" for="login-password">Password</label>
                 <a href="@DashboardUrls.ForgotPassword" id="login-forgot-password" class="field-link">Forgot password?</a>
             </div>
-            <div class="password-control">
+            <div class="password-control auth-input-icon">
+                @UiIcons.Svg("LockKeyhole", 17)
                 <input id="login-password" class="input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="current-password" required />
-                <button type="button" class="password-toggle" aria-label="Show password" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
+                <button type="button" class="password-toggle" aria-controls="login-password" aria-label="Show password" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
                     <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
                     <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
                 </button>
             </div>
         </div>
-        <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Signing in…' : 'Sign in'">Sign in</button>
+        <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy">
+            <span data-text="$_busy ? 'Signing in…' : 'Sign in'">Sign in</span>
+            <span data-show="!$_busy">@UiIcons.Svg("ArrowRight", 17)</span>
+        </button>
     </form>
-    <div class="auth-divider">Other ways to sign in</div>
+    <div class="auth-divider">Sign in without a password</div>
     <div class="auth-alt-actions">
         <a id="login-with-code" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)">
             @UiIcons.Svg("Mail", 16)
@@ -43,7 +51,6 @@
         </button>
         <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
     </div>
-    <p class="auth-footer">New to TerraScale? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
     <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
 </AuthLayout>
 
