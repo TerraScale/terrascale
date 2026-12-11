@@ -48,6 +48,15 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
     public override async ValueTask<IResult> HandleAsync(OAuthTokenRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (HttpContext.Request.HasFormContentType)
+        {
+            var form = await HttpContext.Request.ReadFormAsync(cancellationToken);
+            if (form["scope"] is { Count: > 1 } or [{ Length: > OAuthClientAuth.MaxFormValueLength }])
+            {
+                return AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_request", $"scope may appear only once and must be at most {OAuthClientAuth.MaxFormValueLength} characters.");
+            }
+        }
+
         if (request.GrantType is not { Length: > 0 } grantType)
         {
             return AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_request", "grant_type is required.");

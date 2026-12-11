@@ -193,7 +193,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             writer.WriteString("updated_at", now);
         });
         var written = existing is { } doc
-            ? await ReplaceAsync(doc.Id, payload, cancellationToken)
+            ? await CompareAndSetAsync(UserMfaCol, doc.Id, doc.UpdatedAt, payload, cancellationToken, partial: false)
             : await InsertAsync(UserMfaCol, payload, cancellationToken);
         return written switch
         {
@@ -293,21 +293,6 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
         };
     }
 
-    private async ValueTask<CasResult> ReplaceAsync(string id, JsonElement payload, CancellationToken cancellationToken)
-    {
-        var updated = await engine.UpdateDocumentAsync(SystemDb, UserMfaCol, id, payload, partial: false, cancellationToken: cancellationToken);
-        return updated switch
-        {
-            StoredDocument doc => doc,
-            DocumentNotFound => new CasLost(UserMfaCol),
-            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
-
     private ValueTask<CasResult> CompareAndSetAsync(string collection, StoredDocument doc, JsonElement patch, CancellationToken cancellationToken) =>
         CompareAndSetAsync(collection, doc.Id, doc.UpdatedAt, patch, cancellationToken);
 
@@ -316,14 +301,15 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
         string id,
         DateTimeOffset expectedUpdatedAt,
         JsonElement patch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool partial = true)
     {
         var updated = await engine.UpdateDocumentConditionalAsync(
             SystemDb,
             collection,
             id,
             patch,
-            partial: true,
+            partial,
             expectedUpdatedAt.ToString("O", CultureInfo.InvariantCulture),
             cancellationToken);
         return updated switch

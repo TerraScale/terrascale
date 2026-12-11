@@ -422,7 +422,8 @@ public sealed partial class MailOutbox : BackgroundService
             opened.Text,
             opened.Html,
             record.Priority,
-            record.IdempotencyKey ?? record.Id);
+            record.IdempotencyKey ?? record.Id,
+            opened.ExpiresAt);
         var attempt = record.AttemptCount + 1;
         MailSendOutcome outcome;
         try
@@ -443,9 +444,9 @@ public sealed partial class MailOutbox : BackgroundService
         var updated = outcome switch
         {
             MailSent sent => await HandleSentAsync(record, attempt, sent, now),
-            MailDisabled disabled => await HandleDisabledAsync(record, attempt, disabled, now),
+            MailDisabled disabled => await HandleDisabledAsync(record, attempt, disabled, now, opened.ExpiresAt),
             MailRejected rejected => await HandleRejectedAsync(record, attempt, rejected),
-            MailTransientFailure transient => await HandleTransientFailureAsync(record, attempt, transient, now),
+            MailTransientFailure transient => await HandleTransientFailureAsync(record, attempt, transient, now, opened.ExpiresAt),
         };
         var failure = updated switch
         {
@@ -474,9 +475,15 @@ public sealed partial class MailOutbox : BackgroundService
         MailOutboxRecord record,
         int attempt,
         MailDisabled disabled,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        DateTimeOffset? expiresAt)
     {
         var delay = BackoffFor(attempt);
+        if (expiresAt is { } deadline && now + delay >= deadline)
+        {
+            return await HandleRejectedAsync(record, record.AttemptCount, new MailRejected("Email would expire before the next attempt."));
+        }
+
         var released = await _store.MarkRetryAsync(record.Id, record.Status, record.AttemptCount, now + delay, disabled.Reason, CancellationToken.None);
         LogDisabled(_logger, record.Id, Math.Round(delay.TotalSeconds, 1));
         return released;
@@ -496,7 +503,8 @@ public sealed partial class MailOutbox : BackgroundService
         MailOutboxRecord record,
         int attempt,
         MailTransientFailure transient,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        DateTimeOffset? expiresAt)
     {
         var maxAttempts = record.MaxAttempts > 0 ? record.MaxAttempts : _config.MaxAttempts;
         if (attempt >= maxAttempts)
@@ -510,6 +518,11 @@ public sealed partial class MailOutbox : BackgroundService
             ? TimeSpan.FromTicks(Math.Min(hinted.Ticks, RetryAfterCap.Ticks))
             : BackoffFor(attempt);
         var nextAttemptAt = now + delay;
+        if (expiresAt is { } deadline && nextAttemptAt >= deadline)
+        {
+            return await HandleRejectedAsync(record, attempt, new MailRejected("Email would expire before the next attempt."));
+        }
+
         var retried = await _store.MarkRetryAsync(record.Id, record.Status, attempt, nextAttemptAt, transient.Reason, CancellationToken.None);
         LogRetryScheduled(_logger, record.Id, attempt, maxAttempts, Math.Round(delay.TotalSeconds, 1), transient.Reason);
         return retried;

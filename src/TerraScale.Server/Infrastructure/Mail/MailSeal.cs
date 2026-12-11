@@ -10,7 +10,7 @@ public readonly record struct LegacyMailBody(string Text, string Html);
 
 public readonly union MailOutboxBody(SealedMailBody, LegacyMailBody);
 
-public readonly record struct OpenedMailBody(string Text, string Html);
+public readonly record struct OpenedMailBody(string Text, string Html, DateTimeOffset? ExpiresAt = null);
 
 public readonly record struct MailUnopenable(string Reason);
 
@@ -44,11 +44,11 @@ public sealed class MailSeal
 
     public string KeyId { get; }
 
-    public SealedMailBody Seal(string entryId, string text, string html)
+    public SealedMailBody Seal(string entryId, string text, string html, DateTimeOffset? expiresAt = null)
     {
         ArgumentNullException.ThrowIfNull(entryId);
 
-        var plain = JsonSerializer.SerializeToUtf8Bytes(new SealedContent(text, html), ServerJson.Options);
+        var plain = JsonSerializer.SerializeToUtf8Bytes(new SealedContent(text, html, expiresAt), ServerJson.Options);
         var buffer = new byte[NonceSize + TagSize + plain.Length];
         var nonce = buffer.AsSpan(0, NonceSize);
         RandomNumberGenerator.Fill(nonce);
@@ -81,7 +81,7 @@ public sealed class MailSeal
             aes.Decrypt(buffer.AsSpan(0, NonceSize), buffer.AsSpan(NonceSize + TagSize), buffer.AsSpan(NonceSize, TagSize), plain, Encoding.UTF8.GetBytes(entryId));
             var content = JsonSerializer.Deserialize<SealedContent>(plain, ServerJson.Options);
             return content is { Text: not null, Html: not null }
-                ? new OpenedMailBody(content.Text, content.Html)
+                ? new OpenedMailBody(content.Text, content.Html, content.ExpiresAt)
                 : new MailUnopenable("Queued email body is malformed.");
         }
         catch (CryptographicException)
@@ -98,5 +98,5 @@ public sealed class MailSeal
         }
     }
 
-    private sealed record SealedContent(string Text, string Html);
+    private sealed record SealedContent(string Text, string Html, DateTimeOffset? ExpiresAt = null);
 }

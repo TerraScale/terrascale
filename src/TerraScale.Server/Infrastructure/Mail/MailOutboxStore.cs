@@ -141,7 +141,7 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
         ArgumentNullException.ThrowIfNull(mail);
         var now = timeProvider.GetUtcNow();
         var id = Ulid.NewUlid(now).ToString();
-        var body = _seal.Seal(id, mail.Text, mail.Html);
+        var body = _seal.Seal(id, mail.Text, mail.Html, mail.ExpiresAt);
         var values = new Dictionary<string, object?>
         {
             ["origin_node"] = originNode,

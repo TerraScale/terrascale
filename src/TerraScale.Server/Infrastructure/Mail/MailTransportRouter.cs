@@ -88,6 +88,11 @@ public sealed partial class MailTransportRouter : IMailTransport
 
         for (var attempt = 0; attempt < candidates.Count; attempt++)
         {
+            if (mail.ExpiresAt is { } expiresAt && expiresAt <= _timeProvider.GetUtcNow())
+            {
+                return new MailRejected("Email expired before delivery.");
+            }
+
             var providerIndex = candidates[attempt];
             var provider = _providers[providerIndex];
             var hasNext = attempt + 1 < candidates.Count;

@@ -17,13 +17,15 @@ public sealed class MagicLinkPageEndpoint(DashboardSession session) : EndpointWi
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        var next = AuthRequest.NextFrom(HttpContext);
+        var token = DashboardUrls.Query(HttpContext, "token").Trim();
+        var next = token.Length > 0 && Guid.TryParseExact(DashboardUrls.Query(HttpContext, "flow"), "N", out var flow)
+            ? DashboardCookies.MagicLinkNext(HttpContext, flow)
+            : AuthRequest.NextFrom(HttpContext);
         if (await session.ResolveAsync(HttpContext, cancellationToken) is DashboardUser)
         {
             return Results.Redirect(next);
         }
 
-        var token = DashboardUrls.Query(HttpContext, "token").Trim();
         var email = DashboardUrls.Query(HttpContext, "email").Trim();
         return AuthRenderer.MagicLink(new MagicLinkPageModel(
             next,
@@ -59,7 +61,14 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
         }
 
         var email = form["email"].Trim();
-        var requested = await AuthViewModel.RequestMagicLinkAsync(sdk.Anonymous(HttpContext), email, cancellationToken);
+        var flow = next == DashboardUrls.AppHome ? Guid.Empty : Guid.NewGuid();
+        var client = flow == Guid.Empty ? sdk.Anonymous(HttpContext) : sdk.ForMagicLink(HttpContext, flow);
+        var requested = await AuthViewModel.RequestMagicLinkAsync(client, email, cancellationToken);
+        if (requested is PasswordlessRequestSent && flow != Guid.Empty)
+        {
+            DashboardCookies.SetMagicLinkNext(HttpContext, flow, next);
+        }
+
         return requested switch
         {
             PasswordlessRequestSent sent => AuthRenderer.MagicLink(new MagicLinkPageModel(next, email, Sent: sent.Message)),

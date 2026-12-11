@@ -15,6 +15,7 @@ public sealed class PasskeyRegisterOptionsEndpoint(RequestAuth auth, AuthStore a
         Description("Creates a single-use WebAuthn registration challenge valid for 5 minutes so the signed-in account can enroll a new passkey. Requires a user session. Rate limited.");
         Produces<PasskeyRegisterOptionsResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status429TooManyRequests);
     }
 
@@ -41,6 +42,7 @@ public sealed class PasskeyRegisterOptionsEndpoint(RequestAuth auth, AuthStore a
         return outcome switch
         {
             PasskeyRegisterOptionsResponse response => Results.Json(response, ServerJson.Options),
+            SystemConflict conflict => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

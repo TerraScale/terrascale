@@ -13,23 +13,34 @@ public sealed class LogoutEndpoint(SystemStore systemStore) : EndpointWithoutReq
         Summary("Log out");
         Description("Revokes the current session token or cookie and clears the session cookie.");
         Produces<LogoutResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status500InternalServerError);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        var failed = false;
         var bearer = AuthHttp.BearerToken(HttpContext);
         if (bearer is { } bearerToken && bearerToken.StartsWith("ts_sess_", StringComparison.Ordinal))
         {
-            await systemStore.RevokeSessionAsync(bearerToken, cancellationToken);
+            failed = RevocationFailed(await systemStore.RevokeSessionAsync(bearerToken, cancellationToken));
         }
 
         if (AuthHttp.SessionCookie(HttpContext) is { } cookieToken && !string.Equals(cookieToken, bearer, StringComparison.Ordinal))
         {
-            await systemStore.RevokeSessionAsync(cookieToken, cancellationToken);
+            failed |= RevocationFailed(await systemStore.RevokeSessionAsync(cookieToken, cancellationToken));
         }
 
         AuthHttp.DeleteSessionCookie(HttpContext);
-        return Results.Json(new LogoutResponse(true), ServerJson.Options);
+        return failed
+            ? RequestAuth.StorageErrorResult("Could not confirm session revocation.")
+            : Results.Json(new LogoutResponse(true), ServerJson.Options);
     }
+
+    private static bool RevocationFailed(SessionRevokeOutcome outcome) => outcome switch
+    {
+        bool revoked => !revoked,
+        SystemNotFound => false,
+        SystemStorageError => true,
+    };
 }

@@ -60,7 +60,7 @@ public readonly record struct PasskeyNotFound(string Id);
 
 public readonly record struct PasskeyLoginVerified(UserInfo User, bool UserVerified);
 
-public readonly union PasskeyRegisterOptionsOutcome(PasskeyRegisterOptionsResponse, SystemStorageError);
+public readonly union PasskeyRegisterOptionsOutcome(PasskeyRegisterOptionsResponse, SystemConflict, SystemStorageError);
 
 public readonly union PasskeyLoginOptionsOutcome(PasskeyLoginOptionsResponse, SystemStorageError);
 
