@@ -56,10 +56,20 @@ public sealed partial class BackupService
 
         var targetDir = Path.GetDirectoryName(_engine.ResolveDatabasePath(info.DatabaseKey)) ?? _config.WorkDirectory;
         Directory.CreateDirectory(targetDir);
+        if (!await _snapshotSlot.WaitAsync(0, cancellationToken))
+        {
+            return new BackupConflict("A backup or restore is already running on this node.");
+        }
+
         var rawPath = Path.Combine(targetDir, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore.sqlite");
         try
         {
             var rawLimit = info.RawBytes > 0 ? info.RawBytes : _config.MaxBytes;
+            if (!HasSnapshotSpace(targetDir, rawLimit))
+            {
+                return new BackupStorageFailure("Insufficient free disk space for a safe database restore.");
+            }
+
             var downloaded = await _codec.DownloadAndDecompressAsync(
                 _storage.Client,
                 info.ObjectKey,
@@ -86,6 +96,7 @@ public sealed partial class BackupService
         }
         finally
         {
+            _snapshotSlot.Release();
             StorageStreams.DeleteQuietly(rawPath);
         }
     }

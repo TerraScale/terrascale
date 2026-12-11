@@ -100,7 +100,7 @@ public readonly record struct BackupNotFound(string Message);
 
 public readonly record struct BackupInvalid(string Message);
 
-public readonly record struct BackupConflict(string Message);
+public readonly record struct BackupConflict(string Message, bool EmptyDatabase = false);
 
 public readonly record struct BackupCorrupt(string Message);
 

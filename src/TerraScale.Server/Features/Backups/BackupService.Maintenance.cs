@@ -35,7 +35,7 @@ public sealed partial class BackupService
         var pruned = 0;
         var now = _timeProvider.GetUtcNow();
         var freshness = _config.ScheduleInterval * 0.9;
-        await foreach (var target in EnumerateScheduleTargetsAsync(cancellationToken))
+        await foreach (var target in EnumerateScheduleTargetsAsync(() => failed++, cancellationToken))
         {
             if (shouldRunTarget is not null && !shouldRunTarget(target))
             {
@@ -58,19 +58,36 @@ public sealed partial class BackupService
             var latest = existing.Items.Where(static b => b.Status == BackupStatus.Completed).Select(static b => b.CreatedAt).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
             if (now - latest < freshness)
             {
+                pruned += await ApplyRetentionAsync(existing.Items, cancellationToken);
                 skipped++;
                 continue;
             }
 
-            pruned += await ApplyRetentionAsync(existing.Items, reserveSlot: true, cancellationToken);
+            if (existing.Items.Count(static item => item.Status == BackupStatus.Completed && item.Label != "scheduled") >= _config.MaxPerDatabase)
+            {
+                failed++;
+                continue;
+            }
+
             var outcome = await CreateBackupInternalAsync(target.ProjectId, target.DatabaseName, "scheduled", allowReservedLabel: true, cancellationToken);
             switch (outcome)
             {
                 case BackupInfo:
                     created++;
+                    if (await _store.ListAsync(target.ProjectId, target.DatabaseName, cancellationToken) is BackupListResponse updated)
+                    {
+                        pruned += await ApplyRetentionAsync(updated.Items, cancellationToken);
+                    }
+                    else
+                    {
+                        failed++;
+                    }
+                    break;
+                case BackupConflict { EmptyDatabase: true }:
+                    skipped++;
                     break;
                 case BackupConflict conflict:
-                    skipped++;
+                    failed++;
                     LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, conflict.Message);
                     break;
                 case BackupInvalid invalid:
@@ -197,13 +214,12 @@ public sealed partial class BackupService
         };
     }
 
-    private async ValueTask<int> ApplyRetentionAsync(IReadOnlyList<BackupInfo> items, bool reserveSlot, CancellationToken cancellationToken)
+    private async ValueTask<int> ApplyRetentionAsync(IReadOnlyList<BackupInfo> items, CancellationToken cancellationToken)
     {
         var cutoff = _config.RetentionDays > 0 ? _timeProvider.GetUtcNow() - TimeSpan.FromDays(_config.RetentionDays) : DateTimeOffset.MinValue;
         var manualCompleted = items.Count(static b => b.Status == BackupStatus.Completed && !string.Equals(b.Label, "scheduled", StringComparison.Ordinal));
-        var slotAllowance = Math.Max(0, _config.MaxPerDatabase - manualCompleted - (reserveSlot ? 1 : 0));
-        var retentionAllowance = Math.Max(0, _config.RetentionCount - (reserveSlot ? 1 : 0));
-        var keep = Math.Min(retentionAllowance, slotAllowance);
+        var slotAllowance = Math.Max(0, _config.MaxPerDatabase - manualCompleted);
+        var keep = Math.Min(_config.RetentionCount, slotAllowance);
         var scheduled = items
             .Where(static b => string.Equals(b.Label, "scheduled", StringComparison.Ordinal) || b.Status == BackupStatus.Failed)
             .OrderByDescending(static b => b.CreatedAt)
@@ -214,7 +230,7 @@ public sealed partial class BackupService
         {
             var completed = backup.Status == BackupStatus.Completed;
             var expired = backup.Status == BackupStatus.Failed
-                || (completed && (completedRank >= keep || backup.CreatedAt < cutoff));
+                || (completed && completedRank > 0 && (completedRank >= keep || backup.CreatedAt < cutoff));
             if (completed)
             {
                 completedRank++;
@@ -238,6 +254,7 @@ public sealed partial class BackupService
     }
 
     private async IAsyncEnumerable<ScheduledBackupTarget> EnumerateScheduleTargetsAsync(
+        Action onScanFailure,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
         for (var offset = 0; offset < MaxScheduleTargets; offset += ScheduleScanPage)
@@ -247,8 +264,14 @@ public sealed partial class BackupService
                 "databases",
                 new QueryRequest(Limit: ScheduleScanPage, Offset: offset),
                 cancellationToken);
+            if (page is CollectionNotFound)
+            {
+                yield break;
+            }
+
             if (page is not QueryResponse response)
             {
+                onScanFailure();
                 yield break;
             }
 

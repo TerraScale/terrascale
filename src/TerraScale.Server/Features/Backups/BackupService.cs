@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
@@ -15,6 +16,13 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             BackupStorageFailure failure => new StartupFailed("Backups", failure.Message),
         };
     public const int MaxLabelLength = 200;
+
+    private readonly SemaphoreSlim _snapshotSlot = new(1, 1);
+
+    private static bool HasSnapshotSpace(string directory, long bytes) =>
+        ReadinessProbe.FreeSpace(directory) is { } disk
+        && bytes >= 0
+        && disk.AvailableBytes - bytes >= Math.Max(ReadinessProbe.MinFreeBytes, disk.TotalBytes / 20);
 
     private const int PurgeListBatch = 1000;
 
@@ -134,8 +142,26 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupConflict("The internal system database cannot be backed up through project snapshots.");
         }
 
+        if (!await _snapshotSlot.WaitAsync(0, cancellationToken))
+        {
+            return new BackupConflict("A backup or restore is already running on this node.");
+        }
+
+        try
+        {
+            return await ExportBackupAsync(projectId, databaseName, trimmedLabel, allowReservedLabel, cancellationToken);
+        }
+        finally
+        {
+            _snapshotSlot.Release();
+        }
+    }
+
+    private async ValueTask<BackupCreateOutcome> ExportBackupAsync(
+        string projectId, string databaseName, string? trimmedLabel, bool scheduled, CancellationToken cancellationToken)
+    {
         var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
-        if (await CheckPerDatabaseCapAsync(projectId, databaseName, cancellationToken) is { } capped)
+        if (!scheduled && await CheckPerDatabaseCapAsync(projectId, databaseName, cancellationToken) is { } capped)
         {
             return capped;
         }
@@ -151,6 +177,14 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         var rawPath = Path.Combine(_config.WorkDirectory, $"{backupId}.sqlite");
         try
         {
+            var source = new FileInfo(_engine.ResolveDatabasePath(databaseKey));
+            var wal = new FileInfo(source.FullName + "-wal");
+            var required = (source.Exists ? source.Length : 0) + (wal.Exists ? wal.Length : 0);
+            if (!HasSnapshotSpace(_config.WorkDirectory, required))
+            {
+                return new BackupStorageFailure("Insufficient free disk space for a safe database snapshot.");
+            }
+
             var exported = await _engine.ExportSnapshotAsync(databaseKey, rawPath, durable: false, cancellationToken);
             return exported switch
             {
@@ -158,9 +192,13 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                     new BackupTooLarge($"Database snapshot is {snapshot.SizeBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}."),
                 SnapshotExported snapshot => await StreamUploadAndRecordAsync(
                     new BackupTarget(backupId, projectId, databaseName, databaseKey, trimmedLabel), snapshot, cancellationToken),
-                Engine.Replication.SnapshotNotFound => new BackupConflict("Database has no data to back up yet."),
+                Engine.Replication.SnapshotNotFound => new BackupConflict("Database has no data to back up yet.", EmptyDatabase: true),
                 StorageFailure failure => new BackupStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
             };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new BackupStorageFailure("Cannot access snapshot storage.");
         }
         finally
         {
@@ -208,6 +246,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         }
 
         _cleanup.Dispose();
+        _snapshotSlot.Dispose();
     }
 
     private async ValueTask<BackupCreateOutcome> StreamUploadAndRecordAsync(

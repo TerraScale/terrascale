@@ -68,6 +68,11 @@ public sealed partial class BackupSchedulerWorker(
             var now = timeProvider.GetUtcNow();
             var anchor = lastScheduledRun is { } previous && previous > now ? previous : now;
             var nextRun = BackupConfig.NextScheduledRunUtc(anchor, config.ScheduleDayOfWeek, hourUtc);
+            var previousWindow = nextRun.AddDays(config.ScheduleDayOfWeek.HasValue ? -7 : -1);
+            if (lastScheduledRun is null && now < previousWindow + DegradedRetryWindow)
+            {
+                nextRun = previousWindow;
+            }
             var delay = nextRun - now;
             if (delay > TimeSpan.Zero)
             {
@@ -82,27 +87,34 @@ public sealed partial class BackupSchedulerWorker(
                 await Task.Delay(DegradedRetryInterval, timeProvider, stoppingToken);
                 deferred = await RunTickAsync(stoppingToken);
             }
+
+            if (deferred)
+            {
+                LogWindowIncomplete(logger, nextRun);
+            }
         }
     }
 
     private async ValueTask<bool> RunTickAsync(CancellationToken stoppingToken)
     {
-        var deferredForRedundancy = false;
+        var retryNeeded = false;
         try
         {
-            await backups.RunScheduledBackupsAsync(
-                target => EvaluateTarget(target, ref deferredForRedundancy),
+            var result = await backups.RunScheduledBackupsAsync(
+                target => EvaluateTarget(target, ref retryNeeded),
                 stoppingToken);
+            retryNeeded |= result.Failed > 0;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             LogTickFailed(logger, ex);
+            retryNeeded = true;
         }
 
-        return deferredForRedundancy;
+        return retryNeeded;
     }
 
-    private bool EvaluateTarget(ScheduledBackupTarget target, ref bool deferredForRedundancy)
+    private bool EvaluateTarget(ScheduledBackupTarget target, ref bool retryNeeded)
     {
         var ownership = EvaluateOwnership(
             target.Regions,
@@ -111,7 +123,7 @@ public sealed partial class BackupSchedulerWorker(
             discovery);
         if (ownership == TargetOwnership.DeferredRegionDegraded)
         {
-            deferredForRedundancy = true;
+            retryNeeded = true;
             LogRegionDegradedDeferred(logger, target.ProjectId, target.DatabaseName, serverConfig?.Region ?? "local");
             return false;
         }
@@ -121,7 +133,9 @@ public sealed partial class BackupSchedulerWorker(
             return false;
         }
 
-        return coordinator is null || coordinator.ShouldBackUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName));
+        var ready = coordinator is null || coordinator.ShouldBackUp(SystemStore.ProjectDbKey(target.ProjectId, target.DatabaseName));
+        retryNeeded |= !ready;
+        return ready;
     }
 
     internal enum TargetOwnership
@@ -229,13 +243,16 @@ public sealed partial class BackupSchedulerWorker(
         return TargetOwnership.Owner;
     }
 
+    [LoggerMessage(EventId = 7529, Level = LogLevel.Error, Message = "Scheduled backup window {WindowUtc:O} ended with incomplete backups")]
+    private static partial void LogWindowIncomplete(ILogger logger, DateTimeOffset windowUtc);
+
     [LoggerMessage(EventId = 7525, Level = LogLevel.Information, Message = "Scheduled backups enabled every {IntervalHours}h (keep {RetentionCount}, max {RetentionDays} days)")]
     private static partial void LogScheduleEnabled(ILogger logger, double intervalHours, int retentionCount, int retentionDays);
 
     [LoggerMessage(EventId = 7526, Level = LogLevel.Information, Message = "Scheduled backups enabled on {DayOfWeek} at {HourUtc:00}:00 UTC (next run {NextRunUtc:O}, keep {RetentionCount}, max {RetentionDays} days)")]
     private static partial void LogWindowScheduleEnabled(ILogger logger, string dayOfWeek, int hourUtc, DateTimeOffset nextRunUtc, int retentionCount, int retentionDays);
 
-    [LoggerMessage(EventId = 7527, Level = LogLevel.Warning, Message = "Scheduled backup tick failed; retrying on the next interval")]
+    [LoggerMessage(EventId = 7527, Level = LogLevel.Warning, Message = "Scheduled backup tick failed")]
     private static partial void LogTickFailed(ILogger logger, Exception exception);
 
     [LoggerMessage(EventId = 7528, Level = LogLevel.Warning, Message = "Scheduled backup deferred for {ProjectId}/{DatabaseName}: region {Region} has no redundant healthy peer")]
