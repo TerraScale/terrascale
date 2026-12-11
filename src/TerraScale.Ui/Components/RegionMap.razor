@@ -1,0 +1,149 @@
+@inject DashboardAssets StaticAssets
+<div class="@MapClass" data-bleed="@(Bleed ? "true" : null)" aria-label="@AriaLabel" role="group">
+    <div class="ts-region-stage">
+        <img class="ts-region-art" src="@StaticAssets["assets/world-map.svg"]" alt="" width="1190" height="600" />
+        <svg class="ts-region-overlay" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+            @foreach (var arc in Arcs)
+            {
+                <path class="ts-region-arc" d="@arc" fill="none" />
+            }
+            @foreach (var item in Placed)
+            {
+                <g class="ts-region-pin @(item.Active ? "active" : "")">
+                    @if (item.Active)
+                    {
+                        <circle class="ts-region-pin-halo" cx="@F(item.Meta.MapX)" cy="@F(item.Meta.MapY)" r="2.2" />
+                    }
+                    <circle class="ts-region-pin-dot" cx="@F(item.Meta.MapX)" cy="@F(item.Meta.MapY)" r="1.05" />
+                </g>
+            }
+        </svg>
+    </div>
+    @if (ShowCards && Items.Count > 0)
+    {
+        <ul class="ts-region-callouts">
+            @foreach (var item in Items)
+            {
+                <li class="ts-region-card @(item.Active ? "active" : "")">
+                    <div class="ts-region-card-top">
+                        @if (item.Meta.FlagPath is { Length: > 0 } flag)
+                        {
+                            <img class="ts-region-flag" src="@StaticAssets[flag]" alt="" width="20" height="15" />
+                        }
+                        else
+                        {
+                            <span class="ts-region-globe" aria-hidden="true">@UiIcons.Svg("Globe", 15)</span>
+                        }
+                        <span class="ts-region-name" title="@item.Meta.Name">@item.Meta.Name</span>
+                    </div>
+                    <div class="ts-region-card-meta">
+                        <span class="row truncate">
+                            <code class="ts-region-code">@item.Meta.Code</code>
+                            @if (item.Detail is { Length: > 0 } detail)
+                            {
+                                <span class="ts-region-detail truncate">@detail</span>
+                            }
+                        </span>
+                        @if (ShowPings && item.PingUrl is { Length: > 0 } ping)
+                        {
+                            <span class="ts-region-ping" data-region-ping="@ping" data-ping-state="pending" title="@($"Round trip from your browser to {item.Meta.Name}")">
+                                <span class="ts-region-ping-dot" aria-hidden="true"></span>
+                                <span data-ping-text>Measuring…</span>
+                            </span>
+                        }
+                        else if (item.Status is { Length: > 0 } status)
+                        {
+                            <Badge Text="@status" Tone="@item.StatusTone" Dot="true" />
+                        }
+                    </div>
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    public sealed record RegionMapItem(
+        string Code,
+        bool Active = true,
+        string? Detail = null,
+        string? Status = null,
+        string StatusTone = DashboardTones.Ok,
+        string? PingUrl = null);
+
+    private sealed record ResolvedItem(
+        RegionMeta Meta,
+        bool Active,
+        string? Detail,
+        string? Status,
+        string StatusTone,
+        string? PingUrl,
+        bool HasCoords);
+
+    [Parameter]
+    public IReadOnlyList<RegionMapItem> Regions { get; set; } = [];
+
+    [Parameter]
+    public bool Bleed { get; set; }
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public bool ShowPings { get; set; } = true;
+
+    [Parameter]
+    public bool ShowCards { get; set; } = true;
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Global regions";
+
+    private IReadOnlyList<ResolvedItem> Items { get; set; } = [];
+
+    private IReadOnlyList<ResolvedItem> Placed { get; set; } = [];
+
+    private IReadOnlyList<string> Arcs { get; set; } = [];
+
+    private string MapClass =>
+        $"ts-region-map{(Bleed ? " ts-region-map-bleed" : string.Empty)}{(Compact ? " ts-region-map-compact" : string.Empty)}";
+
+    protected override void OnParametersSet()
+    {
+        var source = Regions.Count > 0
+            ? Regions
+            : RegionCatalog.DefaultRegions.Select(static r => new RegionMapItem(r.Code, true, r.Country, "Healthy", DashboardTones.Ok)).ToList();
+
+        var resolved = new List<ResolvedItem>(source.Count);
+        foreach (var item in source)
+        {
+            var meta = RegionCatalog.Resolve(item.Code);
+            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, item.PingUrl, RegionCatalog.HasKnownCoordinates(item.Code)));
+        }
+
+        Items = resolved;
+        Placed = resolved.Where(static r => r.HasCoords).ToList();
+
+        var active = Placed.Where(static r => r.Active).ToList();
+        var arcs = new List<string>();
+        if (active.Count >= 2)
+        {
+            for (var i = 0; i < active.Count; i++)
+            {
+                var a = active[i].Meta;
+                var b = active[(i + 1) % active.Count].Meta;
+                if (active.Count == 2 && i == 1)
+                {
+                    break;
+                }
+
+                var mx = (a.MapX + b.MapX) / 2d;
+                var my = Math.Min(a.MapY, b.MapY) - Math.Max(4d, Math.Abs(a.MapX - b.MapX) * 0.16d);
+                arcs.Add($"M {F(a.MapX)} {F(a.MapY)} Q {F(mx)} {F(Math.Max(2d, my))} {F(b.MapX)} {F(b.MapY)}");
+            }
+        }
+
+        Arcs = arcs;
+    }
+
+    private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+}

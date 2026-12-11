@@ -14,35 +14,33 @@
     {
         <span class="muted">Passkey list is unavailable right now. Reload the page to try again.</span>
     }
+    else if (items.Count == 0)
+    {
+        <EmptyState Title="No passkeys registered" Message="Add a passkey above for phishing-resistant passwordless sign-in." />
+    }
     else
     {
-        <DataTable TItem="PasskeyInfo" Items="@items" Id="account-passkeys-table" Caption="Registered passkeys" EmptyTitle="No passkeys registered" EmptyMessage="Add a passkey above for phishing-resistant passwordless sign-in.">
-            <Header>
-                <th>Passkey</th>
-                <th>Added</th>
-                <th>Last used</th>
-                <th class="sr-only">Actions</th>
-            </Header>
-            <Row Context="key">
-                <tr data-passkey-id="@key.Id">
-                    <td>
-                        <form action="@Model.RenameUrl" method="post" class="row" data-indicator="@Model.RenameBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RenameUrl)">
+        <ul class="ts-account-list" id="account-passkeys-table">
+            @foreach (var key in items)
+            {
+                <li class="ts-account-list-item" data-passkey-id="@key.Id">
+                    <div class="stack-sm" style="width: 100%;">
+                        <form action="@Model.RenameUrl" method="post" class="ts-role-form" data-indicator="@Model.RenameBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RenameUrl)">
                             <input type="hidden" name="passkeyId" value="@key.Id" />
-                            <input class="input input-sm" name="name" value="@key.Name" maxlength="80" required aria-label="Passkey name" />
-                            <SubmitButton Busy="@Model.RenameBusy(key.Id)" Class="btn btn-ghost btn-sm">Save</SubmitButton>
+                            <input class="input input-sm" style="flex: 1 1 160px; width: auto;" name="name" value="@key.Name" maxlength="80" required aria-label="Passkey name" />
+                            <SubmitButton Busy="@Model.RenameBusy(key.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
                         </form>
-                    </td>
-                    <td data-label="Added">@DashboardFormat.Date(key.CreatedAt)</td>
-                    <td data-label="Last used">@(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</td>
-                    <td>
-                        <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey will no longer sign in to your account.", "Remove passkey?", "Remove")">
-                            <input type="hidden" name="passkeyId" value="@key.Id" />
-                            <SubmitButton Busy="@Model.DeleteBusy(key.Id)" Class="btn btn-danger btn-sm">Remove</SubmitButton>
-                        </form>
-                    </td>
-                </tr>
-            </Row>
-        </DataTable>
+                        <div class="row-between">
+                            <span class="muted">Added @DashboardFormat.Date(key.CreatedAt) · Last used @(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</span>
+                            <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey will no longer sign in to your account.", "Remove passkey?", "Remove")">
+                                <input type="hidden" name="passkeyId" value="@key.Id" />
+                                <SubmitButton Busy="@Model.DeleteBusy(key.Id)" Class="btn btn-danger btn-sm">Remove</SubmitButton>
+                            </form>
+                        </div>
+                    </div>
+                </li>
+            }
+        </ul>
     }
 </section>
 

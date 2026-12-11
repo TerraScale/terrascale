@@ -1,24 +1,28 @@
 <section class="card stack" id="webhook-deliveries" data-webhook-id="@Model.Webhook?.Id">
-    <SectionHeader Title="Delivery log" Kicker="@(Model.Webhook?.Url ?? "No webhook selected")" Subtitle="@($"Signed attempts with retries, HTTP status and duration, newest first, {WebhooksRoutes.DeliveryLimit} per page. Updates live as deliveries land.")">
+    <SectionHeader Title="Delivery log" Kicker="@(Model.Webhook is not null ? "Selected endpoint" : "No webhook selected")" Subtitle="@($"Signed attempts with retries, HTTP status and duration, newest first, {WebhooksRoutes.DeliveryLimit} per page. Updates live as deliveries land.")">
         <Actions>
             @if (Model.Webhook is not null)
             {
-                <Badge Tone="@DashboardTones.Ok" Text="@($"{Model.Delivered} delivered")" />
-                <Badge Tone="@(Model.Failed > 0 ? DashboardTones.Danger : DashboardTones.Muted)" Text="@($"{Model.Failed} failed")" />
-                <button type="button" class="btn btn-ghost btn-sm" data-indicator="@Model.Busy("refresh")" data-attr:disabled="@($"${Model.Busy("refresh")}")" data-class:is-loading="@($"${Model.Busy("refresh")}")" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">Refresh</button>
+                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="@($"{Model.Delivered} delivered")" />
+                <Badge Tone="@(Model.Failed > 0 ? DashboardTones.Danger : DashboardTones.Muted)" Dot="true" Text="@($"{Model.Failed} failed")" />
+                <button type="button" class="btn btn-ghost btn-sm" data-indicator="@Model.Busy("refresh")" data-attr:disabled="@($"${Model.Busy("refresh")}")" data-class:is-loading="@($"${Model.Busy("refresh")}")" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">@UiIcons.Svg("RefreshCw", 13) Refresh</button>
             }
         </Actions>
     </SectionHeader>
     <ErrorBanner Error="@Model.Error" />
     @if (Model.Webhook is null)
     {
-        <EmptyState Title="No webhook selected" Message="Create a webhook, then send a test ping to see deliveries here." Icon="⇄" />
+        <EmptyState Title="No webhook selected" Message="Create a webhook, then send a test ping to see deliveries here." Icon="RadioTower" />
     }
     else
     {
+        <div class="row">
+            <span class="muted">Endpoint</span>
+            <CopyPill Value="@Model.Webhook.Url" Label="endpoint URL" />
+        </div>
         @if (Model.Deliveries.Count > 0)
         {
-            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter this page by status, event, HTTP code or error…" Label="Filter deliveries on this page" />
+            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by status, event, HTTP code or error…" Label="Filter deliveries on this page" />
         }
         <DataTable TItem="WebhookDeliveryInfo" Items="@Model.Deliveries" Id="webhook-deliveries-table" Caption="Webhook deliveries" EmptyTitle="@(Model.LinkExpired ? "This page link is no longer valid" : "No deliveries yet")" EmptyMessage="@(Model.LinkExpired ? "The deliveries this page started from are gone. Open the newest page instead." : "Send a test ping or trigger a subscribed event.")">
             <EmptyActions>
@@ -29,33 +33,61 @@
             </EmptyActions>
             <Header>
                 <th>Event</th>
-                <th>Status</th>
-                <th>Attempts</th>
-                <th>HTTP</th>
-                <th>Duration</th>
-                <th>Last error</th>
-                <th>Next attempt</th>
+                <th>Status &amp; HTTP</th>
+                <th>Attempts &amp; Duration</th>
+                <th>Response / error</th>
                 <th>Created</th>
-                <th class="sr-only">Actions</th>
+                <th><span class="sr-only">Actions</span></th>
             </Header>
             <Row Context="delivery">
+                @{
+                    var nextAttempt = WebhooksRoutes.NextAttemptText(delivery);
+                }
                 <tr data-delivery-id="@delivery.Id" data-status="@delivery.Status" data-filter-text="@DashboardFilter.Text(delivery.Status, delivery.EventType, delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture), delivery.LastError)" data-show="@DeliveriesFilterShow">
-                    <td class="mono">@delivery.EventType</td>
-                    <td><Badge Tone="@WebhooksRoutes.StatusTone(delivery.Status)" Text="@delivery.Status" Dot="true" /></td>
-                    <td class="mono" data-attempts="@delivery.AttemptCount">@delivery.AttemptCount / @delivery.MaxAttempts</td>
-                    <td class="mono" data-status-code="@delivery.LastStatusCode">@(delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture) ?? "—")</td>
-                    <td class="mono" data-duration-ms="@delivery.LastDurationMs">@(delivery.LastDurationMs is { } ms ? $"{ms.ToString(CultureInfo.InvariantCulture)} ms" : "—")</td>
-                    <td class="muted truncate delivery-error" title="@delivery.LastError">@(delivery.LastError ?? "—")</td>
-                    <td class="muted" data-next-attempt="@delivery.NextAttemptAt?.ToString("O", CultureInfo.InvariantCulture)">@WebhooksRoutes.NextAttemptText(delivery)</td>
-                    <td class="muted">@DashboardFormat.Date(delivery.CreatedAt)</td>
-                    <td>
+                    <td class="ts-nowrap"><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@delivery.EventType" /></td>
+                    <td class="ts-nowrap" data-status-code="@delivery.LastStatusCode">
+                        <span class="row">
+                            <Badge Tone="@WebhooksRoutes.StatusTone(delivery.Status)" Text="@delivery.Status" Dot="true" />
+                            @if (delivery.LastStatusCode is { } httpCode)
+                            {
+                                <Badge Tone="@HttpCodeTone(httpCode)" Mono="true" Text="@httpCode.ToString(CultureInfo.InvariantCulture)" />
+                            }
+                        </span>
+                    </td>
+                    <td class="ts-nowrap">
+                        <div class="stack-xs">
+                            <span class="mono" data-attempts="@delivery.AttemptCount">@delivery.AttemptCount / @delivery.MaxAttempts</span>
+                            <span class="muted mono" data-duration-ms="@delivery.LastDurationMs">@(delivery.LastDurationMs is { } ms ? $"{ms.ToString(CultureInfo.InvariantCulture)} ms" : "—")</span>
+                        </div>
+                    </td>
+                    <td data-next-attempt="@delivery.NextAttemptAt?.ToString("O", CultureInfo.InvariantCulture)">
+                        @if (delivery.LastError is { Length: > 0 } err)
+                        {
+                            <details>
+                                <summary class="muted">Inspect error</summary>
+                                <div class="delivery-error mono">@err</div>
+                            </details>
+                        }
+                        else if (nextAttempt == "—")
+                        {
+                            <span class="muted">—</span>
+                        }
+                        @if (nextAttempt != "—")
+                        {
+                            <div class="muted ts-nowrap">Next: @nextAttempt</div>
+                        }
+                    </td>
+                    <td class="muted ts-nowrap">@DashboardFormat.Date(delivery.CreatedAt)</td>
+                    <td class="ts-nowrap">
                         @if (WebhookDeliveriesModel.CanRedeliver(delivery))
                         {
-                            <form method="post" action="@Model.RedeliverUrl" data-indicator="@Model.Busy("redeliver", delivery.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RedeliverUrl)">
-                                <input type="hidden" name="target" value="@delivery.WebhookId" />
-                                <input type="hidden" name="deliveryId" value="@delivery.Id" />
-                                <SubmitButton Busy="@Model.Busy("redeliver", delivery.Id)" Class="btn btn-ghost btn-sm">Redeliver</SubmitButton>
-                            </form>
+                            <div class="ts-row-actions">
+                                <form method="post" action="@Model.RedeliverUrl" data-indicator="@Model.Busy("redeliver", delivery.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RedeliverUrl)">
+                                    <input type="hidden" name="target" value="@delivery.WebhookId" />
+                                    <input type="hidden" name="deliveryId" value="@delivery.Id" />
+                                    <SubmitButton Busy="@Model.Busy("redeliver", delivery.Id)" Class="btn btn-secondary btn-sm">Redeliver</SubmitButton>
+                                </form>
+                            </div>
                         }
                     </td>
                 </tr>
@@ -87,4 +119,9 @@
 
     [Parameter, EditorRequired]
     public WebhookDeliveriesModel Model { get; set; } = default!;
+
+    private static string HttpCodeTone(int statusCode) =>
+        statusCode is >= 200 and < 300 ? DashboardTones.Ok
+        : statusCode is >= 400 and < 500 ? DashboardTones.Warn
+        : DashboardTones.Danger;
 }

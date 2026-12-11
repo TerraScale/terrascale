@@ -1,11 +1,11 @@
-<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your TerraScale account" Subtitle="The Free plan includes 3 projects and the full platform.">
+<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="The Free plan includes 3 projects and the full platform.">
     <SocialButtons Options="@Model.Options" Next="@Model.Next" />
     <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Model.Error" />
         <input type="hidden" name="next" value="@Model.Next" />
         <label class="field">
             <span class="field-label">Name</span>
-            <input class="input" type="text" name="name" value="@Model.Name" autocomplete="name" placeholder="Ada Lovelace" required autofocus />
+            <input class="input" type="text" name="name" value="@Model.Name" autocomplete="name" placeholder="Ada Lovelace" required autofocus="@(!Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
         </label>
         <label class="field">
             <span class="field-label">Email</span>
@@ -14,13 +14,13 @@
         <div class="field">
             <label class="field-label" for="register-password">Password</label>
             <div class="password-control">
-                <input id="register-password" class="input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                <input id="register-password" class="input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" aria-describedby="password-hint" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
                 <button type="button" class="password-toggle" aria-label="Show password" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
                     <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
                     <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
                 </button>
             </div>
-            <span class="field-hint">Minimum 8 characters</span>
+            <span id="password-hint" class="field-hint">At least @PasswordPolicy.MinLength characters</span>
         </div>
         <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Creating account…' : 'Create account'">Create account</button>
         <p class="auth-legal">By creating an account you agree to the <a href="@DashboardUrls.Terms">Terms of Service</a> and <a href="@DashboardUrls.Privacy">Privacy Policy</a>.</p>

@@ -1,57 +1,80 @@
 <section class="card stack" id="bucket-objects" data-bucket="@Detail.Name">
     <div class="card-header">
-        <div>
-            <h3 class="card-title">Objects in <span class="mono">@Detail.Name</span></h3>
-            <p class="card-sub">Downloads are served as attachments with nosniff and sandbox headers using your console session.</p>
+        <div class="ts-media">
+            <span class="ts-icon-tile ts-icon-tile-lg" aria-hidden="true">@UiIcons.Svg("FolderOpen", 20)</span>
+            <div class="stack-sm">
+                <h3 class="card-title mono">@Detail.Name</h3>
+                <p class="card-sub">Downloads are served as sandboxed attachments with nosniff headers using your console session.</p>
+            </div>
         </div>
+        <CopyPill Value="@Detail.Name" Label="bucket name" />
     </div>
-    <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" class="inline-form" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
-        <input type="hidden" name="projectId" value="@Model.ProjectId" />
-        <input type="hidden" name="bucket" value="@Detail.Name" />
-        <label class="field">
-            <span class="field-label">Filter by key prefix</span>
-            <input class="input mono" name="prefix" value="@Detail.Prefix" maxlength="@FilesRoutes.MaxPrefixLength" placeholder="reports/2026/" />
-        </label>
-        <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-        @if (Detail.Prefix.Length > 0)
-        {
-            <a class="btn btn-ghost btn-sm" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Clear</a>
-        }
-    </form>
-    <form action="@Model.ActionUrl("objects/upload")" method="post" class="form-grid-3" id="@FilesRoutes.UploadFormId" enctype="multipart/form-data" data-indicator="@Model.Busy("upload", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
+
+    <form action="@Model.ActionUrl("objects/upload")" method="post" class="stack" id="@FilesRoutes.UploadFormId" enctype="multipart/form-data" data-indicator="@Model.Busy("upload", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
         <input type="hidden" name="bucket" value="@Detail.Name" />
         <input type="hidden" name="prefix" value="@Detail.Prefix" />
         <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-        <label class="field"><span class="field-label">File</span><input class="input" type="file" name="file" required /></label>
-        <label class="field"><span class="field-label">Object key (optional)</span><input class="input" name="key" placeholder="@KeyPlaceholder" maxlength="@FilesRoutes.MaxKeyLength" /></label>
-        <div class="field"><span class="field-label">&nbsp;</span><SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">Upload</SubmitButton></div>
-        <span class="field-hint">@UploadHint Existing objects are never replaced without asking.</span>
+        <label class="ts-files-drop">
+            <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
+            <strong>Drop a file here or click to browse</strong>
+            <span class="muted" data-drop-meta>@UploadHint</span>
+            <input type="file" name="file" required aria-label="Choose file to upload" />
+        </label>
+        <div class="inline-form">
+            <input class="input mono" name="key" placeholder="@KeyPlaceholder" maxlength="@FilesRoutes.MaxKeyLength" aria-label="Object key (optional)" />
+            <SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">@UiIcons.Svg("Upload", 14) Upload file</SubmitButton>
+        </div>
+        <span class="field-hint">Existing objects are never replaced without asking.</span>
         <div id="@FilesRoutes.ReplaceSlotId" hidden></div>
     </form>
+
+    <div class="row-between">
+        <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" class="inline-form" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
+            <input type="hidden" name="projectId" value="@Model.ProjectId" />
+            <input type="hidden" name="bucket" value="@Detail.Name" />
+            <input class="input input-sm mono" name="prefix" value="@Detail.Prefix" maxlength="@FilesRoutes.MaxPrefixLength" placeholder="Prefix (e.g. reports/)" aria-label="Filter by key prefix" />
+            <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+            @if (Detail.Prefix.Length > 0)
+            {
+                <a class="btn btn-ghost btn-sm" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Clear</a>
+            }
+        </form>
+        @if (Detail.Objects.Count > 0)
+        {
+            <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Search this page…" Label="Filter objects on this page" />
+        }
+    </div>
+
     <ErrorBanner Error="@Detail.Error" />
-    @if (Detail.Objects.Count > 0)
-    {
-        <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Filter this page by key or type…" Label="Filter objects on this page" />
-    }
-    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Objects" EmptyTitle="This bucket is empty" EmptyMessage="Upload a file to store it in TerraScale object storage.">
+
+    <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Objects" EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage">
         <Header>
             <th>Key</th>
-            <th>Type</th>
             <th>Size</th>
             <th>SHA-256</th>
             <th>Updated</th>
-            <th class="sr-only">Actions</th>
+            <th><span class="sr-only">Actions</span></th>
         </Header>
         <Row Context="item">
+            @{
+                var kind = FileKind(item.ContentType, item.Key);
+            }
             <tr data-object-key="@item.Key" data-filter-text="@DashboardFilter.Text(item.Key, item.ContentType)" data-show="@FilterShow">
-                <td class="mono">@item.Key</td>
-                <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@item.ContentType" /></td>
-                <td>@DashboardFormat.Bytes(item.SizeBytes)</td>
-                <td class="mono" title="@item.Sha256">@(item.Sha256.Length > 12 ? item.Sha256[..12] : item.Sha256)</td>
-                <td>@DashboardFormat.Date(item.UpdatedAt)</td>
+                <td class="ts-key-col">
+                    <div class="ts-media">
+                        <span class="ts-icon-tile" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 15)</span>
+                        <div class="stack-sm">
+                            <span class="mono ts-break">@item.Key</span>
+                            <span class="muted mono">@item.ContentType</span>
+                        </div>
+                    </div>
+                </td>
+                <td class="mono ts-nowrap">@DashboardFormat.Bytes(item.SizeBytes)</td>
+                <td class="ts-nowrap"><CopyPill Value="@item.Sha256" Display="@(item.Sha256.Length > 8 ? item.Sha256[..8] : item.Sha256)" Label="SHA-256 checksum" /></td>
+                <td class="muted ts-nowrap">@DashboardFormat.Date(item.UpdatedAt)</td>
                 <td>
-                    <div class="row">
-                        <a class="btn btn-ghost btn-sm" href="@Model.DownloadUrl(Detail.Name, item.Key)" download>Download</a>
+                    <div class="ts-row-actions">
+                        <a class="btn btn-secondary btn-sm" href="@Model.DownloadUrl(Detail.Name, item.Key)" download title="@($"Download {item.Key}")" aria-label="@($"Download {item.Key}")">@UiIcons.Svg("Download", 14)</a>
                         <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, item.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{item.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
                             <input type="hidden" name="bucket" value="@Detail.Name" />
                             <input type="hidden" name="prefix" value="@Detail.Prefix" />
@@ -64,6 +87,7 @@
             </tr>
         </Row>
     </DataTable>
+
     <div class="row-between" id="files-pager">
         <span class="muted" role="status">@Detail.PageSummary</span>
         <div class="row">
@@ -88,13 +112,31 @@
 
     private const string FilterSignal = "_objectsFilter";
 
-    private string KeyPlaceholder => Detail.Prefix.Length > 0 ? $"{Detail.Prefix.TrimEnd('/')}/summary.pdf" : "reports/2026/summary.pdf";
+    private string EmptyTitle => Detail.Prefix.Length > 0 ? "No objects match this prefix" : "This bucket is empty";
+
+    private string EmptyMessage => Detail.Prefix.Length > 0
+        ? $"No files start with '{Detail.Prefix}'. Clear the prefix filter or upload a file here."
+        : "Drop a file into the upload zone above to store it in TerraScale object storage.";
+
+    private string KeyPlaceholder => Detail.Prefix.Length > 0 ? $"{Detail.Prefix.TrimEnd('/')}/summary.pdf" : "Optional object key (e.g. reports/2026/summary.pdf)";
 
     private string UploadHint => Detail.Prefix.Length > 0
-        ? $"Leave the key empty to store the file as {Detail.Prefix.TrimEnd('/')}/<file name>, inside the prefix you are browsing."
-        : "Leave the key empty to store the file under its own name.";
+        ? $"Uploads inside '{Detail.Prefix.TrimEnd('/')}/' unless you specify a custom key below."
+        : "Leave the object key empty to store under the original filename.";
 
     private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
 
     private static readonly string PrefixSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(FilesRoutes.Key, null));
+
+    private static (string Kind, string Icon) FileKind(string contentType, string key)
+    {
+        var lowerType = contentType.ToLowerInvariant();
+        var lowerKey = key.ToLowerInvariant();
+        if (lowerType.StartsWith("image/", StringComparison.Ordinal)) return ("image", "Image");
+        if (lowerType.StartsWith("video/", StringComparison.Ordinal) || lowerType.StartsWith("audio/", StringComparison.Ordinal)) return ("media", "Play");
+        if (lowerType.Contains("json", StringComparison.Ordinal) || lowerKey.EndsWith(".json", StringComparison.Ordinal)) return ("code", "FileJson");
+        if (lowerType.Contains("csv", StringComparison.Ordinal) || lowerKey.EndsWith(".csv", StringComparison.Ordinal) || lowerKey.EndsWith(".sqlite", StringComparison.Ordinal)) return ("data", "Table");
+        if (lowerType.Contains("zip", StringComparison.Ordinal) || lowerType.Contains("gzip", StringComparison.Ordinal) || lowerKey.EndsWith(".tar", StringComparison.Ordinal) || lowerKey.EndsWith(".zst", StringComparison.Ordinal)) return ("archive", "Archive");
+        return ("file", "FileText");
+    }
 }

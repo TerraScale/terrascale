@@ -1,16 +1,28 @@
 <div class="stat-card stat-@Tone" id="@Id">
-    <span class="stat-label">@Label</span>
+    <div class="stat-top">
+        <span class="stat-label">
+            @if (Hue is >= 1 and <= 5)
+            {
+                <span class="stat-hue stat-hue-@Hue" aria-hidden="true"></span>
+            }
+            @Label
+        </span>
+        @if (Icon is { Length: > 0 })
+        {
+            <span class="stat-icon" aria-hidden="true">@UiIcons.Svg(Icon, 15)</span>
+        }
+    </div>
     @if (ValueExpression is { Length: > 0 } expression)
     {
-        <strong class="stat-value" data-text="@expression">@Value</strong>
+        <strong class="stat-value" title="@Title" data-text="@expression">@Value</strong>
     }
     else
     {
-        <strong class="stat-value">@Value</strong>
+        <strong class="stat-value" title="@Title">@Value</strong>
     }
     @if (Subtitle is { Length: > 0 })
     {
-        <span class="stat-sub">@Subtitle</span>
+        <span class="stat-sub" title="@Subtitle">@Subtitle</span>
     }
     @if (Ratio is { } ratio)
     {
@@ -32,6 +44,15 @@
 
     [Parameter]
     public string? Subtitle { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public int? Hue { get; set; }
 
     [Parameter]
     public string Tone { get; set; } = DashboardTones.Muted;

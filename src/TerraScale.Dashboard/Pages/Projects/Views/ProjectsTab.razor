@@ -1,11 +1,115 @@
+@inject DashboardOptions Options
 <div class="stack-lg" data-tab="projects" id="projects-tab">
-    <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Every project owns its databases, files, keys and billing. Switch context or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
+    @if (Model.Active is { } heroProject)
+    {
+        <section class="ts-page-banner" id="projects-hero">
+            <div class="row">
+                <span class="ts-org-mark" data-tone="@RegionCatalog.ToneFor(heroProject.Id)" aria-hidden="true">@RegionCatalog.InitialOf(heroProject.Name)</span>
+                <div class="stack-sm">
+                    <div class="row">
+                        <h2 class="card-title">@heroProject.Name</h2>
+                        <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active workspace" />
+                        <Badge Tone="@DashboardTones.Muted" Text="@ProjectsModel.RoleOf(heroProject)" />
+                    </div>
+                    <div class="row">
+                        <CopyPill Value="@heroProject.Id" Label="project id" />
+                        <span class="muted">Created @DashboardFormat.Date(heroProject.CreatedAt)</span>
+                    </div>
+                </div>
+            </div>
+            <div class="row">
+                <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) API keys</a>
+                <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Explorer</a>
+                <a class="btn btn-primary btn-sm" href="@DashboardTabs.PageUrl("databases", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 14) New database</a>
+            </div>
+        </section>
+    }
+    else
+    {
+        <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Every project owns its databases, files, keys and billing. Create a project or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
+    }
+
     <ErrorBanner Error="@Model.Error" Id="projects-error" />
+
     <div class="grid-3">
-        <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="@($"{DashboardFormat.Count(Model.OwnedCount)} owned by you, the rest shared with you")" Tone="@DashboardTones.Accent" Id="projects-total" />
-        <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active?.Id ?? "Create a project to begin")" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
-        <StatCard Label="Last refresh" Value="@(Model.LastEvent?.Kind ?? "Up to date")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Info" Id="projects-live" />
+        <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="@($"{DashboardFormat.Count(Model.OwnedCount)} owned by you, {DashboardFormat.Count(Model.Projects.Count - Model.OwnedCount)} shared")" Hue="1" Icon="FolderKanban" Tone="@DashboardTones.Accent" Id="projects-total" />
+        <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active?.Id ?? "Create a project to begin")" Hue="2" Icon="Layers" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
+        <StatCard Label="Last refresh" Value="@(Model.LastEvent?.Kind ?? "Up to date")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Info" Id="projects-live" />
     </div>
+
+    <div class="ts-overview-split">
+        <section class="card stack" id="projects-getting-started">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Getting started</h3>
+                    <p class="card-sub">Everything needed to take a project from zero to live multi-region queries.</p>
+                </div>
+            </div>
+            <ol class="ts-checklist">
+                <li class="ts-checklist-item @(Model.Projects.Count > 0 ? "done" : string.Empty)">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg(Model.Projects.Count > 0 ? "Check" : "FolderKanban", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Create a workspace project</strong>
+                            <span class="muted">Isolates databases, buckets, API keys, webhooks and audit history.</span>
+                        </div>
+                    </div>
+                    <Badge Tone="@(Model.Projects.Count > 0 ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(Model.Projects.Count > 0 ? "Done" : "Step 1")" />
+                </li>
+                <li class="ts-checklist-item">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("Database", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Provision a database or seed the starter demo</strong>
+                            <span class="muted">Mix schema-full, hybrid and schemaless collections with foreign-key relations.</span>
+                        </div>
+                    </div>
+                    @if (Model.Active is { } dbProj)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("databases", dbProj.Id)" data-on:click="@DashboardNav.Page">Open Databases</a>
+                    }
+                </li>
+                <li class="ts-checklist-item">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("KeyRound", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Issue a scoped API key</strong>
+                            <span class="muted">Authenticate .NET, TypeScript, Go, Rust SDKs or MCP clients.</span>
+                        </div>
+                    </div>
+                    @if (Model.Active is { } keyProj)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", keyProj.Id)" data-on:click="@DashboardNav.Page">API keys</a>
+                    }
+                </li>
+                <li class="ts-checklist-item">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("RadioTower", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Explore live queries &amp; webhooks</strong>
+                            <span class="muted">Inspect documents live or stream signed change events to your backend.</span>
+                        </div>
+                    </div>
+                    @if (Model.Active is { } expProj)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", expProj.Id)" data-on:click="@DashboardNav.Page">Explorer</a>
+                    }
+                </li>
+            </ol>
+        </section>
+
+        <section class="card stack" id="projects-regions-card">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Global regions</h3>
+                    <p class="card-sub">Multi-region SQLite replication footprint.</p>
+                </div>
+                <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("health", Model.ActiveProjectId)" data-on:click="@DashboardNav.Page">Health @UiIcons.Svg("ArrowRight", 13)</a>
+            </div>
+            <RegionMap Bleed="true" Compact="true" ShowPings="false" AriaLabel="Global deployment regions" />
+        </section>
+    </div>
+
     <div class="grid-2">
         <section class="card stack" id="projects-create">
             <div class="card-header">
@@ -44,87 +148,108 @@
             }
         </section>
     </div>
+
     @if (Model.Active is { } connect)
     {
-        <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
-            <div class="row">
-                @if (ProjectsModel.CanManageKeys(connect))
-                {
-                    <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
-                }
-                <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
+        <div class="stack">
+            <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
+                <div class="row">
+                    @if (ProjectsModel.CanManageKeys(connect))
+                    {
+                        <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
+                    }
+                    <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
+                </div>
+            </QuickConnectPanel>
+            <section class="card stack" id="projects-mcp-connect">
+                <SectionHeader Title="MCP client configuration" Kicker="AI editors" Subtitle="@($"Connect AI coding agents directly to project {connect.Name}.")" />
+                <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@connect.Id" />
+            </section>
+        </div>
+    }
+
+    <section class="card stack" id="projects-directory">
+        <div class="row-between">
+            <div>
+                <h3 class="card-title">All projects</h3>
+                <p class="card-sub">Switch active context, rename owned workspaces, or jump directly to databases.</p>
             </div>
-        </QuickConnectPanel>
-    }
-    @if (Model.Filterable)
-    {
-        <TableFilter Signal="@ProjectsFilter" TableId="projects-table" Placeholder="Filter projects by name or id…" Label="Filter projects" />
-    }
-    <DataTable TItem="ProjectInfo" Items="@Model.Projects" Id="projects-table" Caption="Projects" EmptyTitle="No projects yet" EmptyMessage="Create your first project to unlock databases, files and API keys.">
-        <Header>
-            <th>Name</th>
-            <th>Project id</th>
-            <th>Your role</th>
-            <th>Created</th>
-            <th>Status</th>
-            <th class="sr-only">Actions</th>
-        </Header>
-        <Row Context="project">
-            <tr data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
-                <td>
-                    @if (project.IsPlatform)
-                    {
-                        <span class="row">
-                            <strong>@project.Name</strong>
-                            <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform project" />
-                        </span>
-                    }
-                    else if (ProjectsModel.IsOwner(project))
-                    {
-                        <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
-                            <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
-                            <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-indicator="@ProjectsRoutes.Busy("rename", project.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
-                                <input type="hidden" name="target" value="@project.Id" />
-                                <input class="input" name="name" value="@project.Name" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="@($"New name for {project.Name}")" />
-                                <SubmitButton Busy="@ProjectsRoutes.Busy("rename", project.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
-                            </form>
-                        </details>
-                    }
-                    else
-                    {
-                        <strong>@project.Name</strong>
-                    }
-                </td>
-                <td class="mono" data-label="Project id">@project.Id</td>
-                <td data-label="Your role"><Badge Tone="@DashboardTones.Muted" Text="@ProjectsModel.RoleOf(project)" Title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")" /></td>
-                <td data-label="Created">@DashboardFormat.Date(project.CreatedAt)</td>
-                <td data-label="Status">
-                    @if (Model.IsActive(project))
-                    {
-                        <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
-                    }
-                    else
-                    {
-                        <Badge Tone="@DashboardTones.Muted" Text="Idle" />
-                    }
-                </td>
-                <td>
-                    <div class="row">
-                        @if (!Model.IsActive(project))
-                        {
-                            <a class="btn btn-secondary btn-sm" href="@ProjectsRoutes.PageUrl(project.Id)" data-on:click="@DashboardNav.Page">Switch</a>
-                        }
-                        <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">Databases</a>
-                        @if (!project.IsPlatform && ProjectsModel.IsOwner(project))
-                        {
-                            <button type="button" class="btn btn-danger btn-sm" aria-haspopup="dialog" aria-label="@($"Delete project {project.Name}")" data-on:click="@OpenDelete">Delete</button>
-                            <ProjectDeleteDialog Project="@project" ActionUrl="@Model.ActionUrl("delete")" />
-                        }
-                    </div>
-                </td>
-            </tr>
-        </Row>
-    </DataTable>
+            @if (Model.Filterable)
+            {
+                <TableFilter Signal="@ProjectsFilter" TableId="projects-table" Placeholder="Filter projects by name or id…" Label="Filter projects" />
+            }
+        </div>
+        <DataTable TItem="ProjectInfo" Items="@Model.Projects" Id="projects-table" Caption="Projects" EmptyTitle="No projects yet" EmptyMessage="Create your first project to unlock databases, files and API keys.">
+            <Header>
+                <th>Project</th>
+                <th>Project ID</th>
+                <th>Role &amp; status</th>
+                <th><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="project">
+                <tr data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
+                    <td>
+                        <div class="ts-media">
+                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
+                            <div class="stack-sm">
+                                @if (project.IsPlatform)
+                                {
+                                    <span class="row">
+                                        <strong>@project.Name</strong>
+                                        <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform project" />
+                                    </span>
+                                }
+                                else if (ProjectsModel.IsOwner(project))
+                                {
+                                    <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
+                                        <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
+                                        <form action="@Model.ActionUrl("rename")" method="post" class="inline-form" data-indicator="@ProjectsRoutes.Busy("rename", project.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
+                                            <input type="hidden" name="target" value="@project.Id" />
+                                            <input class="input" name="name" value="@project.Name" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="@($"New name for {project.Name}")" />
+                                            <SubmitButton Busy="@ProjectsRoutes.Busy("rename", project.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
+                                        </form>
+                                    </details>
+                                }
+                                else
+                                {
+                                    <strong>@project.Name</strong>
+                                }
+                                <span class="muted ts-nowrap">Created @DashboardFormat.Date(project.CreatedAt)</span>
+                            </div>
+                        </div>
+                    </td>
+                    <td data-label="Project ID"><CopyPill Value="@project.Id" Label="project id" /></td>
+                    <td data-label="Role &amp; status">
+                        <div class="row">
+                            <Badge Tone="@DashboardTones.Muted" Text="@ProjectsModel.RoleOf(project)" Title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")" />
+                            @if (Model.IsActive(project))
+                            {
+                                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
+                            }
+                            else
+                            {
+                                <Badge Tone="@DashboardTones.Muted" Text="Idle" />
+                            }
+                        </div>
+                    </td>
+                    <td class="ts-nowrap">
+                        <div class="ts-row-actions">
+                            @if (!Model.IsActive(project))
+                            {
+                                <a class="btn btn-secondary btn-sm" href="@ProjectsRoutes.PageUrl(project.Id)" data-on:click="@DashboardNav.Page">Switch</a>
+                            }
+                            <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">Databases</a>
+                            @if (!project.IsPlatform && ProjectsModel.IsOwner(project))
+                            {
+                                <button type="button" class="btn btn-danger btn-sm" aria-haspopup="dialog" aria-label="@($"Delete project {project.Name}")" data-on:click="@OpenDelete">Delete</button>
+                                <ProjectDeleteDialog Project="@project" ActionUrl="@Model.ActionUrl("delete")" />
+                            }
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
 </div>
 
 @code {

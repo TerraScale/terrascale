@@ -51,7 +51,7 @@ public sealed record AnalyticsTabModel(
             [
                 new ChartSeries("Hot DB", [hot], DashboardTones.Accent),
                 new ChartSeries("Cold S3", [cold], DashboardTones.Info),
-                new ChartSeries("Blob", [blob], DashboardTones.Warn),
+                new ChartSeries("Object blobs", [blob], "violet"),
             ];
         }
     }

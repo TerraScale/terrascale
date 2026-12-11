@@ -1,14 +1,72 @@
+@inject DashboardAssets StaticAssets
+@inject DashboardOptions Options
+<section class="ts-page-banner" id="database-frame-header" data-database="@Detail.Name">
+    <div class="stack-sm">
+        <nav class="ts-breadcrumb" aria-label="Breadcrumb">
+            <span>Databases</span>
+            <span aria-hidden="true">/</span>
+            <span class="ts-breadcrumb-current" aria-current="page">@Detail.Name</span>
+        </nav>
+        <div class="row">
+            <span class="ts-icon-tile ts-icon-tile-lg" aria-hidden="true">@UiIcons.Svg("Database", 20)</span>
+            <div class="stack-sm">
+                <div class="row">
+                    <h2 class="card-title mono">@Detail.Name</h2>
+                    @if (Detail.Storage is { } st)
+                    {
+                        <Badge Tone="@StorageText.TierTone(st.Tier)" Dot="true" Text="@StorageText.Tier(st.Tier)" />
+                    }
+                    @if (IsPlatform)
+                    {
+                        <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
+                    }
+                </div>
+                <div class="row">
+                    @if (SelectedDbInfo is { } info)
+                    {
+                        <CopyPill Value="@info.Id" Label="database id" />
+                    }
+                    @if (ActiveRegions.Count > 0)
+                    {
+                        <div class="ts-db-regions">
+                            @foreach (var code in ActiveRegions)
+                            {
+                                var meta = RegionCatalog.Resolve(code);
+                                <span class="ts-region-chip" title="@($"{meta.Code} · {meta.Name}")">
+                                    @if (meta.FlagPath is { Length: > 0 } flag)
+                                    {
+                                        <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
+                                    }
+                                    @meta.Code
+                                </span>
+                            }
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="row">
+        <a class="btn btn-secondary btn-sm" href="#database-connect">@UiIcons.Svg("Zap", 14) Connect</a>
+        <a class="btn btn-secondary btn-sm" href="#database-backups">@UiIcons.Svg("Archive", 14) Backups (@Detail.Backups.Count)</a>
+        <a class="btn btn-primary btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name ?? string.Empty)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Open Explorer</a>
+    </div>
+</section>
+
+<nav class="ts-tabs" aria-label="Database sections">
+    <a class="ts-tab active" href="#database-storage" aria-current="location">Overview &amp; Storage</a>
+    <a class="ts-tab" href="#database-collections">Collections <span class="ts-tab-count">@Detail.Collections.Count</span></a>
+    <a class="ts-tab" href="#database-connect">Connect</a>
+    <a class="ts-tab" href="#database-backups">Backups <span class="ts-tab-count">@Detail.Backups.Count</span></a>
+</nav>
+
 <section class="card stack" id="database-storage" data-database="@Detail.Name">
     <div class="card-header row-between">
         <div>
             <h3 class="card-title">
                 Tiered S3 storage · <span class="mono">@Detail.Name</span>
-                @if (IsPlatform)
-                {
-                    <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
-                }
             </h3>
-            <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate on the next data request or when you hydrate them.</p>
+            <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate automatically on the next data request or manual hydrate.</p>
         </div>
         <div class="row">
             @if (DatabasesModel.CanHydrate(Detail.Storage))
@@ -38,40 +96,47 @@
             <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"restore epoch {storage.RestoreEpoch}")" />
         </div>
         <div class="grid-4">
-            <StatCard Label="Local bytes" Value="@DashboardFormat.Bytes(storage.LocalBytes)" Subtitle="On this node" Tone="@DashboardTones.Ok" />
-            <StatCard Label="Raw snapshot" Value="@DashboardFormat.Bytes(storage.RawBytes)" Subtitle="Uncompressed" Tone="@DashboardTones.Muted" />
-            <StatCard Label="Zstd compressed" Value="@DashboardFormat.Bytes(storage.CompressedBytes)" Subtitle="@($"Ratio {StorageText.Ratio(storage.RawBytes, storage.CompressedBytes)}")" Tone="@DashboardTones.Info" />
-            <StatCard Label="Last sequence" Value="@DashboardFormat.Count(storage.LastSeq)" Subtitle="@(storage.LastEvictedAt is { } evicted ? $"Evicted {DashboardFormat.Date(evicted)}" : "Never evicted")" Tone="@DashboardTones.Accent" />
+            <StatCard Label="Local bytes" Value="@DashboardFormat.Bytes(storage.LocalBytes)" Subtitle="On this node" Hue="1" Tone="@DashboardTones.Ok" />
+            <StatCard Label="Raw snapshot" Value="@DashboardFormat.Bytes(storage.RawBytes)" Subtitle="Uncompressed" Hue="2" Tone="@DashboardTones.Muted" />
+            <StatCard Label="Zstd compressed" Value="@DashboardFormat.Bytes(storage.CompressedBytes)" Subtitle="@($"Ratio {StorageText.Ratio(storage.RawBytes, storage.CompressedBytes)}")" Hue="3" Tone="@DashboardTones.Info" />
+            <StatCard Label="Last sequence" Value="@DashboardFormat.Count(storage.LastSeq)" Subtitle="@(storage.LastEvictedAt is { } evicted ? $"Evicted {DashboardFormat.Date(evicted)}" : "Never evicted")" Hue="5" Tone="@DashboardTones.Accent" />
         </div>
         @if (storage.S3Key is { Length: > 0 } s3Key)
         {
-            <div class="muted truncate" title="@s3Key"><span class="field-label">Object key</span> <span class="mono">@s3Key</span></div>
+            <div class="row">
+                <span class="field-label">Object key</span>
+                <CopyPill Value="@s3Key" Label="S3 object key" />
+            </div>
         }
+    }
+    @if (ActiveRegions.Count > 0)
+    {
+        <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowPings="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
     }
 </section>
 
 <section class="card stack" id="database-collections">
     <div class="card-header">
         <div>
-            <h3 class="card-title">Collections</h3>
+            <h3 class="card-title">Collections &amp; schema</h3>
             <p class="card-sub">Schema-full collections validate every field, hybrid collections validate declared fields and keep extras, schemaless collections accept any JSON.</p>
         </div>
     </div>
     <ErrorBanner Error="@Detail.CollectionsError" />
     @if (Detail.Cold)
     {
-        <EmptyState Title="Cold · hydrate to browse" Message="@($"{Detail.Name} is evicted to S3. The console does not read it while it is cold, so viewing this page keeps it there. Use Hydrate now above to browse its collections.")" Icon="❄" Id="database-cold" />
+        <EmptyState Title="Cold · hydrate to browse" Message="@($"{Detail.Name} is evicted to S3. The console does not read it while it is cold, so viewing this page keeps it there. Use Hydrate now above to browse its collections.")" Icon="Database" Id="database-cold" />
     }
     else if (Detail.Browsable && Detail.Collections.Count == 0)
     {
-        <EmptyState Title="No collections yet" Message="Create a schema-full, hybrid or schemaless collection below." Icon="▤" />
+        <EmptyState Title="No collections yet" Message="Create a schema-full, hybrid or schemaless collection below." Icon="Layers" />
     }
     @if (Detail.Collections.Count > 0)
     {
         <div class="table-wrap">
             <table class="table" id="database-collections-table">
                 <caption class="sr-only">Collections in @Detail.Name</caption>
-                <thead><tr><th>Collection</th><th class="sr-only">Actions</th></tr></thead>
+                <thead><tr><th>Collection</th><th>Mode</th><th>Structure</th><th><span class="sr-only">Actions</span></th></tr></thead>
                 <tbody>
                     @foreach (var listed in Detail.Collections)
                     {
@@ -79,15 +144,16 @@
                         <tr class="@(active ? "selectable active" : "selectable")" aria-selected="@(active ? "true" : "false")" data-collection-row="@listed.Name">
                             <td>
                                 <div class="row">
+                                    @UiIcons.Svg("Table", 15)
                                     <a class="row-link mono" href="@Model.SelectUrl(Detail.Name, listed.Name)" aria-current="@(active ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name, listed.Name))">@listed.Name</a>
-                                    <Badge Tone="@StorageText.ModeTone(listed.Mode)" Text="@StorageText.ModeLabel(listed.Mode)" />
                                     @if (Model.IsProtectedCollection(Detail.Name, listed.Name))
                                     {
                                         <Badge Tone="@DashboardTones.Accent" Text="Core" Title="Protected core system collection schema" />
                                     }
                                 </div>
-                                <div class="muted">@listed.Fields.Count fields · @listed.Relations.Count relations · @listed.Indexes.Count indexes</div>
                             </td>
+                            <td><Badge Tone="@StorageText.ModeTone(listed.Mode)" Text="@StorageText.ModeLabel(listed.Mode)" /></td>
+                            <td class="muted mono">@listed.Fields.Count fields · @listed.Relations.Count relations · @listed.Indexes.Count indexes</td>
                             <td><a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, listed.Name)" data-on:click="@DashboardNav.Page">Explore</a></td>
                         </tr>
                     }
@@ -98,7 +164,7 @@
     @if (Detail.Selected is { } collection)
     {
         var protectedCollection = Model.IsProtectedCollection(Detail.Name, collection.Name);
-        <article class="card stack-sm" data-collection="@collection.Name" id="database-collection-detail">
+        <article class="card ts-card-nested stack-sm" data-collection="@collection.Name" id="database-collection-detail">
             <div class="row-between">
                 <div class="row">
                     <strong class="mono">@collection.Name</strong>
@@ -109,7 +175,7 @@
                     }
                 </div>
                 <div class="row">
-                    <a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">Explore</a>
+                    <a class="btn btn-secondary btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 13) Explore documents</a>
                     @if (!protectedCollection)
                     {
                         <form action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, collection.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("collections/drop"), $"Collection '{collection.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
@@ -124,7 +190,8 @@
             {
                 <div class="table-wrap">
                     <table class="table">
-                        <thead><tr><th>Field</th><th>Type</th><th>Constraints</th><th class="sr-only">Actions</th></tr></thead>
+                        <caption class="sr-only">Fields in @collection.Name</caption>
+                        <thead><tr><th>Field</th><th>Type</th><th>Constraints</th><th><span class="sr-only">Actions</span></th></tr></thead>
                         <tbody>
                             @foreach (var field in collection.Fields)
                             {
@@ -194,6 +261,12 @@
     <SchemaBuilderPanel Model="@Model" Detail="@Detail" />
 }
 
+<section class="stack" id="database-connect">
+    <QuickConnectPanel ProjectId="@Model.ProjectId" Id="database-quick-connect">
+        <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Model.ProjectId" />
+    </QuickConnectPanel>
+</section>
+
 @code {
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
@@ -202,4 +275,17 @@
     public DatabaseDetail Detail { get; set; } = default!;
 
     private bool IsPlatform => Model.IsPlatform(Detail.Name);
+
+    private DatabaseInfo? SelectedDbInfo =>
+        Model.Databases.FirstOrDefault(d => string.Equals(d.Name, Detail.Name, StringComparison.Ordinal));
+
+    private IReadOnlyList<string> ActiveRegions => SelectedDbInfo?.Regions is { Count: > 0 } regions ? regions : [];
+
+    private IReadOnlyList<RegionMap.RegionMapItem> RegionItems =>
+        RegionCatalog.DefaultRegions.Select(r => new RegionMap.RegionMapItem(
+            r.Code,
+            ActiveRegions.Any(a => string.Equals(a, r.Code, StringComparison.OrdinalIgnoreCase)),
+            ActiveRegions.Any(a => string.Equals(a, r.Code, StringComparison.OrdinalIgnoreCase)) ? "Placed" : "Available",
+            ActiveRegions.Any(a => string.Equals(a, r.Code, StringComparison.OrdinalIgnoreCase)) ? "Active" : null,
+            DashboardTones.Ok)).ToList();
 }

@@ -540,7 +540,8 @@ textarea {
   cursor: pointer;
 }
 
-.checkbox-row input[type="checkbox"] {
+.checkbox-row input[type="checkbox"],
+.checkbox-row input[type="radio"] {
   width: 16px;
   height: 16px;
   margin: 0;
@@ -555,6 +556,7 @@ textarea {
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
 }
 
@@ -575,6 +577,12 @@ textarea {
   flex: 1 1 180px;
 }
 
+.inline-form > .input,
+.inline-form > .select {
+  flex: 1 1 160px;
+  width: auto;
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -592,6 +600,11 @@ textarea {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.card-header > :first-child {
+  flex: 1 1 220px;
+  min-width: 0;
 }
 
 .card-title {
@@ -639,6 +652,9 @@ textarea {
 .stat-sub {
   color: var(--muted);
   font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .badge {

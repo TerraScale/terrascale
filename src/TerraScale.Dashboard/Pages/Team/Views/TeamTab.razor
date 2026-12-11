@@ -1,9 +1,41 @@
 <div class="stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole">
+    <section class="ts-page-banner" id="team-header">
+        <div class="row">
+            <span class="ts-org-mark" data-tone="@RegionCatalog.ToneFor(Model.ProjectId)" aria-hidden="true">@UiIcons.Svg("Users", 20)</span>
+            <div class="stack-sm">
+                <div class="row">
+                    <h2 class="card-title">Team &amp; Audit</h2>
+                    <Badge Tone="@TeamRoutes.RoleTone(Model.CallerRole)" Text="@(Model.CallerRole.Length > 0 ? Model.CallerRole : "Member")" />
+                </div>
+                <div class="row">
+                    <CopyPill Value="@Model.ProjectId" Label="project id" />
+                    <span class="muted">@TeamSummary</span>
+                </div>
+            </div>
+        </div>
+        <div class="row">
+            @if (Model.CanManage)
+            {
+                <a class="btn btn-primary btn-sm" href="#team-invites">@UiIcons.Svg("UserPlus", 14) Invite teammate</a>
+            }
+            <a class="btn btn-ghost btn-sm" href="#team-audit">@UiIcons.Svg("Activity", 14) Audit log</a>
+        </div>
+    </section>
+
+    <nav class="ts-tabs" aria-label="Team sections">
+        <a class="ts-tab active" href="#team-members" aria-current="location">Members <span class="ts-tab-count">@Model.Members.Count</span></a>
+        @if (Model.CanManage)
+        {
+            <a class="ts-tab" href="#team-invites">Invitations <span class="ts-tab-count">@Model.Invites.Count</span></a>
+        }
+        <a class="ts-tab" href="#team-audit">Audit log <span class="ts-tab-count">@Model.Audit.Count</span></a>
+    </nav>
+
     <div class="grid-4">
-        <StatCard Label="Members" Value="@DashboardFormat.Count(Model.Members.Count)" Subtitle="Owner included" Tone="@DashboardTones.Accent" />
-        <StatCard Label="Admins" Value="@DashboardFormat.Count(Model.AdminCount)" Subtitle="Manage keys and members" Tone="@DashboardTones.Info" />
-        <StatCard Label="Pending invites" Value="@DashboardFormat.Count(Model.Invites.Count)" Subtitle="@(Model.CanManage ? "Expire after 7 days" : "Visible to admins")" Tone="@DashboardTones.Muted" />
-        <StatCard Label="Your role" Value="@(Model.CallerRole.Length > 0 ? Model.CallerRole : "—")" Subtitle="@Model.LiveLabel" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" />
+        <StatCard Id="team-stat-members" Label="Members" Value="@DashboardFormat.Count(Model.Members.Count)" Subtitle="Owner included" Hue="1" Icon="Users" Tone="@DashboardTones.Accent" />
+        <StatCard Id="team-stat-admins" Label="Admins" Value="@DashboardFormat.Count(Model.AdminCount)" Subtitle="Manage keys and members" Hue="2" Icon="ShieldCheck" Tone="@DashboardTones.Info" />
+        <StatCard Id="team-stat-invites" Label="Pending invites" Value="@DashboardFormat.Count(Model.Invites.Count)" Subtitle="@(Model.CanManage ? "Expire after 7 days" : "Visible to admins")" Hue="4" Icon="Mail" Tone="@DashboardTones.Muted" />
+        <StatCard Id="team-stat-role" Label="Your role" Value="@(Model.CallerRole.Length > 0 ? Model.CallerRole : "—")" Subtitle="@Model.LiveLabel" Hue="5" Icon="UserRound" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" />
     </div>
 
     <section class="card stack" id="team-members">
@@ -18,34 +50,43 @@
             }
         </dl>
         <ErrorBanner Error="@Model.MembersError" />
+        @if (Model.Members.Count > 1)
+        {
+            <TableFilter Signal="@MembersFilter" TableId="team-members-table" Placeholder="Filter members by name, email, role or user id…" Label="Filter members" />
+        }
         <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project.">
             <Header>
                 <th>Member</th>
+                <th>User ID</th>
                 <th>Role</th>
                 <th>Joined</th>
                 <th>Invited by</th>
-                <th class="sr-only">Actions</th>
+                <th><span class="sr-only">Actions</span></th>
             </Header>
             <Row Context="member">
-                <tr data-user-id="@member.UserId" data-role="@member.Role">
+                <tr data-user-id="@member.UserId" data-role="@member.Role" data-filter-text="@DashboardFilter.Text(member.Name, member.Email, member.Role, member.UserId)" data-show="@MembersFilterShow">
                     <td>
-                        <div class="stack-sm">
-                            <strong>@(member.Name.Length > 0 ? member.Name : member.Email)</strong>
-                            <span class="muted mono">@member.Email</span>
+                        <div class="ts-media">
+                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(member.UserId)" aria-hidden="true">@RegionCatalog.InitialOf(member.Name.Length > 0 ? member.Name : member.Email)</span>
+                            <div class="stack-sm">
+                                <strong>@(member.Name.Length > 0 ? member.Name : member.Email)</strong>
+                                <span class="muted mono">@member.Email</span>
+                            </div>
                         </div>
                     </td>
+                    <td><CopyPill Value="@member.UserId" Label="user id" /></td>
                     <td>
                         @if (Model.CanEdit(member))
                         {
-                            <form class="row" method="post" action="@Model.UpdateRoleUrl" data-indicator="@Model.Busy("role", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateRoleUrl)">
+                            <form class="ts-role-form" method="post" action="@Model.UpdateRoleUrl" data-indicator="@Model.Busy("role", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateRoleUrl)">
                                 <input type="hidden" name="userId" value="@member.UserId" />
-                                <select class="select" name="role" aria-label="@($"Role for {member.Email}")">
+                                <select class="select input-sm" name="role" aria-label="@($"Role for {member.Email}")">
                                     @foreach (var role in Model.AssignableRoles)
                                     {
                                         <option value="@role" selected="@(role == member.Role)" title="@TeamRoutes.RoleDescription(role)">@role</option>
                                     }
                                 </select>
-                                <SubmitButton Busy="@Model.Busy("role", member.UserId)" Class="btn btn-ghost btn-sm">Save</SubmitButton>
+                                <SubmitButton Busy="@Model.Busy("role", member.UserId)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
                             </form>
                         }
                         else
@@ -53,16 +94,18 @@
                             <Badge Tone="@TeamRoutes.RoleTone(member.Role)" Text="@member.Role" />
                         }
                     </td>
-                    <td class="muted">@DashboardFormat.Date(member.JoinedAt)</td>
-                    <td class="muted">@(member.InvitedBy ?? "—")</td>
-                    <td>
+                    <td class="muted ts-nowrap">@DashboardFormat.Date(member.JoinedAt)</td>
+                    <td class="muted mono">@(string.IsNullOrWhiteSpace(member.InvitedBy) ? "—" : member.InvitedBy)</td>
+                    <td class="ts-nowrap">
                         @if (Model.CanRemove(member))
                         {
-                            <form class="row" method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)">
-                                <input type="hidden" name="userId" value="@member.UserId" />
-                                <input type="hidden" name="email" value="@member.Email" />
-                                <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
-                            </form>
+                            <div class="ts-row-actions">
+                                <form method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)">
+                                    <input type="hidden" name="userId" value="@member.UserId" />
+                                    <input type="hidden" name="email" value="@member.Email" />
+                                    <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@($"Remove {member.Email}")">@(Model.IsSelf(member) ? "Leave" : "Remove")</SubmitButton>
+                                </form>
+                            </div>
                         }
                     </td>
                 </tr>
@@ -91,29 +134,33 @@
                         <span class="field-hint">What each role can do is listed under Members.</span>
                     </div>
                 </div>
-                <div><SubmitButton Busy="@Model.Busy("invite")">Create invite</SubmitButton></div>
+                <div><SubmitButton Busy="@Model.Busy("invite")">@UiIcons.Svg("UserPlus", 14) Create invite</SubmitButton></div>
             </form>
             <DataTable TItem="ProjectInviteInfo" Items="@Model.Invites" Id="team-invites-table" Caption="Pending invites" EmptyTitle="No pending invites" EmptyMessage="Invites you create appear here until they are accepted, revoked or expire.">
                 <Header>
                     <th>Email</th>
                     <th>Role</th>
+                    <th>Status</th>
                     <th>Invited by</th>
                     <th>Expires</th>
-                    <th class="sr-only">Actions</th>
+                    <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="invite">
                     <tr data-invite-id="@invite.Id">
                         <td><span class="mono">@invite.Email</span></td>
                         <td><Badge Tone="@TeamRoutes.RoleTone(invite.Role)" Text="@invite.Role" /></td>
-                        <td class="muted">@invite.InvitedBy</td>
-                        <td class="muted">@DashboardFormat.Date(invite.ExpiresAt)</td>
-                        <td>
+                        <td><Badge Tone="@DashboardTones.Warn" Dot="true" Text="Pending" /></td>
+                        <td class="muted mono">@(string.IsNullOrWhiteSpace(invite.InvitedBy) ? "—" : invite.InvitedBy)</td>
+                        <td class="muted ts-nowrap">@DashboardFormat.Date(invite.ExpiresAt)</td>
+                        <td class="ts-nowrap">
                             @if (Model.CanRevoke(invite))
                             {
-                                <form method="post" action="@Model.RevokeInviteUrl" data-indicator="@Model.Busy("revoke", invite.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeInviteUrl, $"The invite link for {invite.Email} stops working immediately.", "Revoke this invite?", "Revoke invite")">
-                                    <input type="hidden" name="inviteId" value="@invite.Id" />
-                                    <SubmitButton Busy="@Model.Busy("revoke", invite.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke invite for {invite.Email}")">Revoke</SubmitButton>
-                                </form>
+                                <div class="ts-row-actions">
+                                    <form method="post" action="@Model.RevokeInviteUrl" data-indicator="@Model.Busy("revoke", invite.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeInviteUrl, $"The invite link for {invite.Email} stops working immediately.", "Revoke this invite?", "Revoke invite")">
+                                        <input type="hidden" name="inviteId" value="@invite.Id" />
+                                        <SubmitButton Busy="@Model.Busy("revoke", invite.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke invite for {invite.Email}")">Revoke</SubmitButton>
+                                    </form>
+                                </div>
                             }
                         </td>
                     </tr>
@@ -130,10 +177,10 @@
     {
         <section class="card stack" id="team-audit">
             <SectionHeader Title="Audit log" Kicker="Activity" Subtitle="@($"Security-relevant changes to this project, newest first, {TeamRoutes.AuditPageSize} per page.")" />
-            <form class="row" method="get" action="@TeamRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
+            <form class="inline-form" method="get" action="@TeamRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
                 <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
-                <label class="field-label" for="team-audit-action">Action</label>
-                <select id="team-audit-action" class="select" name="@TeamRoutes.ActionQuery">
+                <label class="field-label" for="team-audit-action" style="align-self: center;">Action</label>
+                <select id="team-audit-action" class="select input-sm ts-inline-select" name="@TeamRoutes.ActionQuery">
                     <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
                     @foreach (var action in TeamRoutes.AuditActionOptions)
                     {
@@ -141,6 +188,10 @@
                     }
                 </select>
                 <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+                @if (Model.ActionFilter.Length > 0)
+                {
+                    <a class="btn btn-ghost btn-sm" href="@Model.AuditPageUrl(null)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(null))">Clear</a>
+                }
             </form>
             <ErrorBanner Error="@(Model.AuditLinkExpired ? null : Model.AuditError)" />
             <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="@(Model.AuditLinkExpired ? "This page link is no longer valid" : "No audit entries")" EmptyMessage="@(Model.AuditLinkExpired ? "The entries this page started from are gone. Open the newest page instead." : "Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.")">
@@ -159,21 +210,24 @@
                 </Header>
                 <Row Context="entry">
                     <tr data-audit-id="@entry.Id" data-action="@entry.Action">
-                        <td class="muted">@DashboardFormat.Date(entry.CreatedAt)</td>
-                        <td><Badge Tone="@DashboardTones.Info" Mono="true" Text="@entry.Action" /></td>
+                        <td class="muted ts-nowrap">@DashboardFormat.Date(entry.CreatedAt)</td>
+                        <td><Badge Tone="@AuditTone(entry.Action)" Mono="true" Text="@entry.Action" /></td>
                         <td>
-                            <div class="stack-sm">
-                                <span>@entry.ActorLabel</span>
-                                <span class="muted mono">@entry.ActorType</span>
+                            <div class="ts-media">
+                                <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(entry.ActorId)" aria-hidden="true">@RegionCatalog.InitialOf(entry.ActorLabel)</span>
+                                <div class="stack-sm">
+                                    <span>@entry.ActorLabel</span>
+                                    <span class="muted mono">@entry.ActorType</span>
+                                </div>
                             </div>
                         </td>
                         <td>
                             <div class="stack-sm">
-                                <span class="mono truncate">@entry.TargetId</span>
+                                <CopyPill Value="@entry.TargetId" Label="target id" />
                                 <span class="muted mono">@entry.TargetType</span>
                             </div>
                         </td>
-                        <td class="muted mono">@TeamRoutes.MetadataText(entry)@(entry.IpAddress is { Length: > 0 } ip ? $" · ip={ip}" : string.Empty)</td>
+                        <td class="muted mono ts-break">@AuditDetails(entry)</td>
                     </tr>
                 </Row>
             </DataTable>
@@ -198,8 +252,63 @@
 </div>
 
 @code {
+    private const string MembersFilter = "_membersFilter";
+
+    private static readonly string MembersFilterShow = DashboardFilter.Show(MembersFilter);
+
     private static readonly string FilterSubmit = DashboardNav.InTabForm(TeamRoutes.FilterFragmentRoute);
 
     [Parameter, EditorRequired]
     public TeamTabModel Model { get; set; } = default!;
+
+    private string TeamSummary
+    {
+        get
+        {
+            var members = $"{DashboardFormat.Count(Model.Members.Count)} {(Model.Members.Count == 1 ? "member" : "members")}";
+            if (!Model.CanManage)
+            {
+                return members;
+            }
+
+            var invites = $"{DashboardFormat.Count(Model.Invites.Count)} {(Model.Invites.Count == 1 ? "pending invite" : "pending invites")}";
+            return $"{members} · {invites}";
+        }
+    }
+
+    private static string AuditDetails(AuditLogEntry entry)
+    {
+        var meta = TeamRoutes.MetadataText(entry);
+        var ip = string.IsNullOrWhiteSpace(entry.IpAddress) ? string.Empty : $"ip={entry.IpAddress}";
+        if (meta.Length > 0 && ip.Length > 0)
+        {
+            return $"{meta} · {ip}";
+        }
+
+        if (meta.Length > 0)
+        {
+            return meta;
+        }
+
+        return ip.Length > 0 ? ip : "—";
+    }
+
+    private static string AuditTone(string action)
+    {
+        if (action.Contains("delete", StringComparison.OrdinalIgnoreCase)
+            || action.Contains("revoke", StringComparison.OrdinalIgnoreCase)
+            || action.Contains("remove", StringComparison.OrdinalIgnoreCase))
+        {
+            return DashboardTones.Danger;
+        }
+
+        if (action.Contains("create", StringComparison.OrdinalIgnoreCase)
+            || action.Contains("accept", StringComparison.OrdinalIgnoreCase)
+            || action.Contains("invite", StringComparison.OrdinalIgnoreCase))
+        {
+            return DashboardTones.Ok;
+        }
+
+        return DashboardTones.Info;
+    }
 }

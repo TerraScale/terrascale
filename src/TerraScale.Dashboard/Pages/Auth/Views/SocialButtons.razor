@@ -1,22 +1,22 @@
 @if (Options.GoogleEnabled || Options.GitHubEnabled)
 {
-    <div class="social-grid">
+    <div class="auth-providers" role="group" aria-label="Continue with a provider">
         @if (Options.GoogleEnabled)
         {
-            <a class="btn btn-secondary btn-social" href="@DashboardUrls.SocialStart("google", Next)">
+            <a class="btn btn-secondary" href="@DashboardUrls.SocialStart("google", Next)" aria-label="Continue with Google">
                 <SocialProviderIcon Provider="google" />
-                <span>Continue with Google</span>
+                <span>Google</span>
             </a>
         }
         @if (Options.GitHubEnabled)
         {
-            <a class="btn btn-secondary btn-social" href="@DashboardUrls.SocialStart("github", Next)">
+            <a class="btn btn-secondary" href="@DashboardUrls.SocialStart("github", Next)" aria-label="Continue with GitHub">
                 <SocialProviderIcon Provider="github" />
-                <span>Continue with GitHub</span>
+                <span>GitHub</span>
             </a>
         }
     </div>
-    <div class="auth-divider">or</div>
+    <div class="auth-divider">or continue with email</div>
 }
 
 @code {

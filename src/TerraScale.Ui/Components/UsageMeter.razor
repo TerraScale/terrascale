@@ -1,0 +1,55 @@
+<article class="ts-usage-meter @(Wide ? "ts-usage-meter-wide" : string.Empty)">
+    <div class="ts-usage-meter-head">
+        <span class="ts-usage-meter-label">@Label</span>
+        @if (Ratio is { } pctRatio)
+        {
+            <span class="ts-usage-meter-pct @ToneClass(pctRatio)">@PercentLabel(pctRatio)</span>
+        }
+    </div>
+    <div class="ts-usage-meter-values">
+        <strong class="ts-usage-meter-val" title="@ExactTitle">@Value</strong>
+        @if (Limit is { Length: > 0 } limit)
+        {
+            <span class="ts-usage-meter-limit">of @limit</span>
+        }
+    </div>
+    @if (Ratio is { } barRatio)
+    {
+        <div class="ts-sharebar" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@ClampedPercent(barRatio)">
+            <div class="ts-sharebar-fill @ToneClass(barRatio)" style="@($"width: {ClampedPercent(barRatio)}%")"></div>
+        </div>
+    }
+    @if (Meta is { Length: > 0 })
+    {
+        <span class="ts-usage-meter-meta">@Meta</span>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Value { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Limit { get; set; }
+
+    [Parameter]
+    public double? Ratio { get; set; }
+
+    [Parameter]
+    public string? Meta { get; set; }
+
+    [Parameter]
+    public string? ExactTitle { get; set; }
+
+    [Parameter]
+    public bool Wide { get; set; }
+
+    private static string ClampedPercent(double ratio) => Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string PercentLabel(double ratio) => $"{Math.Max(0d, ratio * 100d).ToString("0.#", CultureInfo.InvariantCulture)}%";
+
+    private static string ToneClass(double ratio) => ratio >= 1d ? "danger" : ratio >= 0.8d ? "warn" : "ok";
+}

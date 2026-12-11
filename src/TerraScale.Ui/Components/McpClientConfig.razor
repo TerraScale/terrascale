@@ -1,0 +1,34 @@
+<div class="ts-snippet">
+    <div class="ts-snippet-head">
+        <span class="ts-snippet-label">mcp.json</span>
+        <button type="button" class="btn btn-secondary btn-sm" data-copy-value="@ConfigJson">
+            @UiIcons.Svg("Copy", 14)
+            <span data-copy-label>Copy</span>
+        </button>
+    </div>
+    <pre class="ts-snippet-body"><code>@ConfigJson</code></pre>
+</div>
+
+@code {
+    [Parameter]
+    public string EndpointUrl { get; set; } = "https://terrascale.tech";
+
+    [Parameter]
+    public string? ProjectId { get; set; }
+
+    [Parameter]
+    public string? ApiKey { get; set; }
+
+    private string ConfigJson
+    {
+        get
+        {
+            var baseUri = EndpointUrl.TrimEnd('/');
+            var token = ApiKey is { Length: > 0 } ? ApiKey : "<your-api-key>";
+            var projectLine = ProjectId is { Length: > 0 }
+                ? $",\n        \"X-TerraScale-Project\": \"{ProjectId}\""
+                : string.Empty;
+            return "{\n  \"mcpServers\": {\n    \"terrascale\": {\n      \"type\": \"http\",\n      \"url\": \"" + baseUri + "/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer " + token + "\"" + projectLine + "\n      }\n    }\n  }\n}";
+        }
+    }
+}

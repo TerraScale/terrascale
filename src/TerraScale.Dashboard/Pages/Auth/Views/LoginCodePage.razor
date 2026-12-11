@@ -12,7 +12,7 @@
             <input type="hidden" name="email" value="@Model.Email" />
             <label class="field">
                 <span class="field-label">6-digit code</span>
-                <input class="input code-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s\-]{6,10}" maxlength="10" placeholder="000 000" required autofocus />
+                <input class="input auth-code-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s\-]{6,10}" maxlength="10" placeholder="000 000" required autofocus />
                 <span class="field-hint">Sent to @Model.Email · expires in 30 minutes</span>
             </label>
             <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Continue'">Continue</button>

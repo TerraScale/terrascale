@@ -1,0 +1,27 @@
+@inject DashboardAssets StaticAssets
+<footer class="auth-foot">
+    <a class="auth-foot-brand" href="/">
+        <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="19" height="22" />
+        TerraScale
+    </a>
+    <nav class="auth-foot-links" aria-label="Resources and policies">
+        <a href="@DashboardUrls.Docs">Docs</a>
+        <a href="@DashboardUrls.Privacy">Privacy</a>
+        <a href="@DashboardUrls.Terms">Terms</a>
+        <a href="@DashboardUrls.Security">Security</a>
+    </nav>
+    <div class="auth-theme-picker" role="radiogroup" aria-label="Theme" hidden>
+        <label title="System theme">
+            <input type="radio" name="theme" value="system" aria-label="System theme" />
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M12 17v4m-4 0h8" /></svg>
+        </label>
+        <label title="Light theme">
+            <input type="radio" name="theme" value="light" aria-label="Light theme" />
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" /></svg>
+        </label>
+        <label title="Dark theme">
+            <input type="radio" name="theme" value="dark" aria-label="Dark theme" />
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z" /></svg>
+        </label>
+    </div>
+</footer>

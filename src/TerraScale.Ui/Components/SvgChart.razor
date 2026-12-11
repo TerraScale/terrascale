@@ -1,6 +1,12 @@
 <figure class="chart" id="@Id">
     <figcaption class="chart-head">
-        <span class="chart-title">@Title</span>
+        <div class="chart-head-title">
+            <span class="chart-title">@Title</span>
+            @if (Summary is { Length: > 0 })
+            {
+                <span class="chart-summary mono">@Summary</span>
+            }
+        </div>
         <ul class="chart-legend">
             @foreach (var series in Series)
             {
@@ -25,10 +31,15 @@
                 <svg class="chart-svg" viewBox="@ViewBox" preserveAspectRatio="none" style="@HeightStyle" role="img" aria-label="@AriaLabel">
                     @foreach (var line in GridLines)
                     {
-                        <line class="chart-grid" x1="0" x2="@Width" y1="@line" y2="@line" vector-effect="non-scaling-stroke"></line>
+                        <line class="chart-grid" x1="0" x2="@Width" y1="@line" y2="@line" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"></line>
                     }
+                    <line class="chart-baseline" x1="0" x2="@Width" y1="@N(Height)" y2="@N(Height)" vector-effect="non-scaling-stroke"></line>
                     @foreach (var shape in Shapes)
                     {
+                        @if (shape.AreaPoints is { Length: > 0 } area)
+                        {
+                            <polygon class="chart-area chart-tone-@shape.Tone" points="@area"></polygon>
+                        }
                         @if (shape.Points is { } points)
                         {
                             <polyline class="chart-line chart-tone-@shape.Tone" points="@points" fill="none" vector-effect="non-scaling-stroke"><title>@shape.Tooltip</title></polyline>
@@ -66,7 +77,13 @@
     public string Title { get; set; } = string.Empty;
 
     [Parameter]
-    public int Height { get; set; } = 180;
+    public string? Summary { get; set; }
+
+    [Parameter]
+    public bool FillArea { get; set; }
+
+    [Parameter]
+    public int Height { get; set; } = 190;
 
     [Parameter]
     public string? Id { get; set; }
@@ -77,7 +94,7 @@
     [Parameter]
     public Func<double, string>? FormatValue { get; set; }
 
-    private sealed record Shape(string Tone, string Tooltip, double X, double Y, double W, double H, string? Points);
+    private sealed record Shape(string Tone, string Tooltip, double X, double Y, double W, double H, string? Points, string? AreaPoints = null);
 
     private double Max { get; set; } = 1d;
 
@@ -159,18 +176,28 @@
     {
         var shapes = new List<Shape>();
         var step = Labels.Count > 1 ? Width / (Labels.Count - 1) : 0d;
+        var index = 0;
         foreach (var series in Series)
         {
-            var points = string.Join(' ', Enumerable.Range(0, Labels.Count)
-                .Select(i => $"{N(Labels.Count > 1 ? i * step : Width / 2d)},{N(Height - Scale(Value(series, i)))}"));
+            var coords = Enumerable.Range(0, Labels.Count)
+                .Select(i => (X: Labels.Count > 1 ? i * step : Width / 2d, Y: Height - Scale(Value(series, i))))
+                .ToList();
+            var points = string.Join(' ', coords.Select(static c => $"{N(c.X)},{N(c.Y)}"));
+            string? area = null;
+            if ((FillArea || index == 0) && coords.Count >= 2)
+            {
+                area = $"{N(coords[0].X)},{N(Height)} {points} {N(coords[^1].X)},{N(Height)}";
+            }
+
             var latest = Labels.Count > 0 ? Format(Value(series, Labels.Count - 1)) : string.Empty;
-            shapes.Add(new Shape(series.Tone, $"{series.Name}: {latest}", 0d, 0d, 0d, 0d, points));
+            shapes.Add(new Shape(series.Tone, $"{series.Name}: {latest}", 0d, 0d, 0d, 0d, points, area));
+            index++;
         }
 
         return shapes;
     }
 
-    private double Scale(double value) => Math.Clamp(value / Max, 0d, 1d) * (Height - 4d);
+    private double Scale(double value) => Math.Clamp(value / Max, 0d, 1d) * (Height - 6d);
 
     private string Tooltip(ChartSeries series, int index) => $"{Labels[index]} · {series.Name}: {Format(Value(series, index))}";
 

@@ -10,26 +10,39 @@
     }
     else
     {
-        <ul class="stack-sm" id="account-social-list">
+        <ul class="ts-account-list" id="account-social-list">
             @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
             {
                 var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
                 var label = ConnectedAccountsPanelModel.Label(provider);
-                <li class="row" data-provider="@provider">
-                    <SocialProviderIcon Provider="@provider" Size="16" />
-                    <strong>@label</strong>
+                <li class="ts-account-list-item" data-provider="@provider">
+                    <div class="stack-xs">
+                        <div class="row">
+                            <SocialProviderIcon Provider="@provider" Size="16" />
+                            <strong>@label</strong>
+                            @if (linked is not null)
+                            {
+                                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Linked" />
+                            }
+                            else
+                            {
+                                <Badge Tone="@DashboardTones.Muted" Text="Not linked" />
+                            }
+                        </div>
+                        @if (linked is not null)
+                        {
+                            <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
+                        }
+                    </div>
                     @if (linked is not null)
                     {
-                        <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Linked" />
-                        <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
                         <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"You will no longer be able to sign in with {label}. Your password and other linked providers keep working.", $"Unlink {label}?", "Unlink")">
                             <input type="hidden" name="provider" value="@provider" />
-                            <SubmitButton Busy="@Model.UnlinkBusy(provider)" Class="btn btn-ghost btn-sm">Unlink</SubmitButton>
+                            <SubmitButton Busy="@Model.UnlinkBusy(provider)" Class="btn btn-secondary btn-sm">Unlink</SubmitButton>
                         </form>
                     }
                     else
                     {
-                        <Badge Tone="@DashboardTones.Muted" Text="Not linked" />
                         <a class="btn btn-secondary btn-sm" href="@ConnectedAccountsPanelModel.LinkUrl(provider)">Link @label</a>
                     }
                 </li>

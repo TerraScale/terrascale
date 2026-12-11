@@ -8,7 +8,7 @@
         <ExplorerStateFields State="@Model.State" />
         <label class="field">
             <span class="field-label">Max documents</span>
-            <input class="input" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" data-bind="@ExportLimitSignal" />
+            <input class="input input-sm" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" data-bind="@ExportLimitSignal" />
         </label>
         <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="ndjson" disabled="@Model.State.IsSearch" data-export-format="ndjson">Export NDJSON</button>
         <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="json" disabled="@Model.State.IsSearch" data-export-format="json">Export JSON</button>
@@ -22,7 +22,7 @@
         <div class="alert alert-warn" role="status" data-export-cut-note data-show="@($"{Matches} > {ExportCap}")" style="@(CutAtRender ? null : "display: none")" data-text="@CutText">@CutMessage(Model.Page?.Total ?? 0, CollectionExportOptions.DefaultLimit)</div>
     }
     <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
-        <summary class="btn btn-ghost btn-sm">Import JSON / NDJSON</summary>
+        <summary class="btn btn-secondary btn-sm">@UiIcons.Svg("Upload", 13) Import JSON / NDJSON</summary>
         <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@ExplorerRoutes.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@ImportSubmit">
             <ExplorerStateFields State="@Model.State" />
             <label class="field">

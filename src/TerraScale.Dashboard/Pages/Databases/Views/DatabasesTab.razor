@@ -1,11 +1,12 @@
+@inject DashboardAssets StaticAssets
 <div class="stack-lg" data-tab="databases" id="databases-tab">
-    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, hot/cold S3 tiering and scheduled snapshot backups — all through the TerraScale SDK." Id="databases-header" />
+    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, multi-region placement, hot/cold S3 tiering and scheduled snapshot backups." Id="databases-header" />
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
     <div class="grid-4">
-        <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Tone="@DashboardTones.Accent" Id="databases-count" />
-        <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@SelectedSubtitle" Tone="@DashboardTones.Info" Id="databases-selected" />
-        <StatCard Label="Storage tier" Value="@Model.TierLabel" Subtitle="@Model.CompressionLabel" Tone="@Model.TierTone" Id="databases-tier" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Tone="@DashboardTones.Muted" Id="databases-live" />
+        <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="databases-count" />
+        <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@SelectedSubtitle" Hue="2" Icon="Layers" Tone="@DashboardTones.Info" Id="databases-selected" />
+        <StatCard Label="Storage tier" Value="@Model.TierLabel" Subtitle="@Model.CompressionLabel" Hue="3" Icon="HardDrive" Tone="@Model.TierTone" Id="databases-tier" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="databases-live" />
     </div>
     <div class="split-layout">
         <div class="split-sidebar stack">
@@ -25,19 +26,40 @@
             <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Caption="Databases" EmptyTitle="No databases yet" EmptyMessage="Create a database or seed the starter demo from Projects.">
                 <Header>
                     <th>Database</th>
-                    <th class="sr-only">Actions</th>
+                    <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="database">
                     <tr data-database="@database.Name" class="@(Model.IsSelected(database) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(database) ? "true" : "false")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
                         <td>
-                            <a class="row-link" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))"><strong class="mono">@database.Name</strong></a>
-                            @if (database.IsPlatform)
-                            {
-                                <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
-                            }
-                            <div class="muted">@DashboardFormat.Date(database.CreatedAt)</div>
+                            <div class="stack-sm">
+                                <div class="ts-media">
+                                    @UiIcons.Svg("Database", 15)
+                                    <a class="row-link truncate" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))"><strong class="mono">@database.Name</strong></a>
+                                    @if (database.IsPlatform)
+                                    {
+                                        <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
+                                    }
+                                </div>
+                                <span class="muted ts-nowrap">@DashboardFormat.Date(database.CreatedAt)</span>
+                                @if (database.Regions is { Count: > 0 } regions)
+                                {
+                                    <div class="ts-db-regions">
+                                        @foreach (var code in regions)
+                                        {
+                                            var meta = RegionCatalog.Resolve(code);
+                                            <span class="ts-region-chip" title="@($"{meta.Code} · {meta.Name}")">
+                                                @if (meta.FlagPath is { Length: > 0 } flag)
+                                                {
+                                                    <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
+                                                }
+                                                @meta.Code
+                                            </span>
+                                        }
+                                    </div>
+                                }
+                            </div>
                         </td>
-                        <td>
+                        <td class="ts-nowrap">
                             @if (!database.IsPlatform)
                             {
                                 <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Database '{database.Name}' and every collection, document and backup in it will be permanently deleted.", "Delete this database?", "Delete database")">
@@ -58,7 +80,7 @@
             }
             else
             {
-                <EmptyState Title="Pick a database" Message="Select a database to manage its collections, storage tier and backups." Icon="⛁" />
+                <EmptyState Title="Pick a database" Message="Select a database to manage its collections, region placement, storage tier and backups." Icon="Database" />
             }
         </div>
     </div>

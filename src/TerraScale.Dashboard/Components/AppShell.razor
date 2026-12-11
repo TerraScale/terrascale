@@ -3,6 +3,7 @@
     <HeadContent>
         <link rel="stylesheet" href="@StaticAssets["console.css"]" />
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
+        <script src="@StaticAssets["assets/console-ux.js"]" defer></script>
     </HeadContent>
     <ChildContent>
     <a class="skip-link" href="#@DashboardTabs.MainId">Skip to content</a>
@@ -20,7 +21,17 @@
             </div>
             <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="@($"${DashboardTabs.NavSignal}")">
                 <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
-                    <label class="field-label" for="ts-project">Project</label>
+                    <div class="sidebar-project-head">
+                        @if (ActiveProject is { } activeProj)
+                        {
+                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(activeProj.Id)" aria-hidden="true">@RegionCatalog.InitialOf(activeProj.Name)</span>
+                        }
+                        else
+                        {
+                            <span class="ts-context-tile" data-tone="blue" aria-hidden="true">T</span>
+                        }
+                        <label class="field-label" for="ts-project">Project</label>
+                    </div>
                     @if (Projects.Count == 0)
                     {
                         <span class="muted sidebar-empty">No projects yet</span>
@@ -45,6 +56,10 @@
                             <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)" data-class:active="@DashboardNav.IsTab(item.Key)" data-attr:aria-current="@($"{DashboardNav.IsTab(item.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
                                 <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                                 <span class="nav-label">@item.Label</span>
+                                @if (item.Key == "projects" && Projects.Count > 0)
+                                {
+                                    <span class="ts-nav-count">@Projects.Count</span>
+                                }
                             </a>
                         }
                     }
@@ -64,22 +79,79 @@
                         <span class="nav-label">OpenAPI document</span>
                         <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
                     </a>
+                    <a class="nav-item" href="@DashboardUrls.Support">
+                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("HelpCircle", 16)</span>
+                        <span class="nav-label">Contact support</span>
+                    </a>
                 </nav>
                 <div class="sidebar-footer">
-                    <div class="user-chip">
-                        <span class="avatar" aria-hidden="true">@User.Initials</span>
+                    <a class="user-chip user-chip-link" href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-tab="account" data-on:click="@DashboardNav.Page">
+                        <span class="avatar" data-tone="@RegionCatalog.ToneFor(User.Id)" aria-hidden="true">@User.Initials</span>
                         <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
-                    </div>
+                        <span class="user-chip-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
+                    </a>
                     <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
-                    <form method="post" action="@DashboardUrls.Logout">
-                        <button type="submit" class="btn btn-ghost btn-sm btn-block">Sign out</button>
-                    </form>
-                    <span class="badge badge-muted mono">@Options.Region · @Options.Node</span>
+                    <div class="sidebar-footer-row">
+                        <form method="post" action="@DashboardUrls.Logout" class="sidebar-logout-form">
+                            <button type="submit" class="btn btn-ghost btn-sm btn-block">@UiIcons.Svg("LogOut", 14) Sign out</button>
+                        </form>
+                        <span class="badge badge-muted mono" title="Console node">@Options.Region · @Options.Node</span>
+                    </div>
                 </div>
             </div>
         </aside>
         <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@StreamUrl" />
     </div>
+    <dialog id="ts-search-dialog" class="ts-search-dialog" aria-label="Command palette">
+        <div class="ts-search-dialog-inner">
+            <div class="ts-search-input-wrap">
+                <span class="ts-search-input-icon" aria-hidden="true">@UiIcons.Svg("Search", 16)</span>
+                <input id="ts-search-input" type="search" class="ts-search-input" placeholder="Jump to page, action, or developer resource…" autocomplete="off" spellcheck="false" />
+                <kbd class="ts-kbd">ESC</kbd>
+            </div>
+            <nav id="ts-search-results" class="ts-search-results" aria-label="Search results">
+                @foreach (var item in DashboardTabs.All)
+                {
+                    <a class="ts-search-item" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page" data-search-item data-search-text="@($"{item.Label} {item.Description} {item.Section} {item.Key}")">
+                        <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
+                        <span class="ts-search-item-label">@item.Label</span>
+                        <span class="ts-search-item-scope">@item.Section</span>
+                    </a>
+                }
+                <a class="ts-search-item" href="@DashboardTabs.PageUrl("databases", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("databases")" data-on:click="@DashboardNav.Page" data-search-item data-search-text="new database create database schema collection">
+                    <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("Plus", 16)</span>
+                    <span class="ts-search-item-label">Create database</span>
+                    <span class="ts-search-item-scope">Action · Databases</span>
+                </a>
+                <a class="ts-search-item" href="@DashboardTabs.PageUrl("keys", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("keys")" data-on:click="@DashboardNav.Page" data-search-item data-search-text="new api key token oauth client secret">
+                    <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("Plus", 16)</span>
+                    <span class="ts-search-item-label">Create API key</span>
+                    <span class="ts-search-item-scope">Action · Security</span>
+                </a>
+                <a class="ts-search-item" href="@DashboardTabs.PageUrl("files", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("files")" data-on:click="@DashboardNav.Page" data-search-item data-search-text="new bucket upload file object storage">
+                    <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("Plus", 16)</span>
+                    <span class="ts-search-item-label">Create storage bucket</span>
+                    <span class="ts-search-item-scope">Action · Files</span>
+                </a>
+                <a class="ts-search-item" href="@DashboardTabs.PageUrl("webhooks", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("webhooks")" data-on:click="@DashboardNav.Page" data-search-item data-search-text="new webhook endpoint deliveries event">
+                    <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("Plus", 16)</span>
+                    <span class="ts-search-item-label">Add webhook endpoint</span>
+                    <span class="ts-search-item-scope">Action · Platform</span>
+                </a>
+                <a class="ts-search-item" href="@DashboardUrls.Docs" target="_blank" rel="noopener" data-search-item data-search-text="documentation docs sdk guide">
+                    <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("BookOpen", 16)</span>
+                    <span class="ts-search-item-label">Documentation</span>
+                    <span class="ts-search-item-scope">Developers</span>
+                </a>
+                <a class="ts-search-item" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener" data-search-item data-search-text="api reference scalar rest openapi">
+                    <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("Terminal", 16)</span>
+                    <span class="ts-search-item-label">API Reference</span>
+                    <span class="ts-search-item-scope">Developers</span>
+                </a>
+            </nav>
+            <p id="ts-search-empty" class="ts-search-empty muted" hidden>No matching pages or actions.</p>
+        </div>
+    </dialog>
     <Toast />
     <ConfirmModal />
     <div id="@DashboardTabs.ModalId"></div>
@@ -115,6 +187,8 @@
 
     [Parameter]
     public AccountSummary? Summary { get; set; }
+
+    private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 
     private string Signals
     {

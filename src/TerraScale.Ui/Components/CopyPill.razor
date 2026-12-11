@@ -1,0 +1,20 @@
+<span class="ts-copy-pill">
+    <code class="ts-copy-pill-code" title="@Value">@DisplayText</code>
+    <button type="button" class="ts-copy-pill-btn" data-copy-value="@Value" title="@($"Copy {Label}")" aria-label="@($"Copy {Label}")">
+        @UiIcons.Svg("Copy", 12)
+        <span data-copy-label class="ts-copy-pill-label">Copy</span>
+    </button>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Value { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Display { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "value";
+
+    private string DisplayText => Display is { Length: > 0 } ? Display : Value;
+}

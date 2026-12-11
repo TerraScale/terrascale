@@ -1,16 +1,37 @@
 <main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-attr:inert="@InertExpression">
     <header class="workspace-header" id="ts-header">
         <div class="workspace-heading">
+            @if (Tab.ProjectScoped && ActiveProject is { } activeCtx)
+            {
+                <span class="ts-topbar-context">
+                    <span class="ts-context-dot" data-tone="@RegionCatalog.ToneFor(activeCtx.Id)" aria-hidden="true"></span>
+                    <span class="ts-topbar-project truncate">@activeCtx.Name</span>
+                    <span class="ts-topbar-sep" aria-hidden="true">/</span>
+                </span>
+            }
             <h1 class="workspace-title">@Tab.Label</h1>
             <p class="workspace-sub">@Tab.Description</p>
         </div>
+        <button id="ts-search-toggle" type="button" class="ts-search-trigger" aria-label="Search console" aria-keyshortcuts="Meta+K Control+K">
+            @UiIcons.Svg("Search", 14)
+            <span class="ts-search-trigger-label">Search…</span>
+            <kbd class="ts-kbd">⌘K</kbd>
+        </button>
         <div class="row workspace-actions">
-            @if (ActiveProject is { } active)
-            {
-                <span class="badge badge-accent mono workspace-project" title="Active project">@active.Name · @active.Id</span>
-            }
-            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener" title="Open the Scalar API reference in a new tab">API Reference @UiIcons.Svg("ArrowUpRight", 14)</a>
-            <a class="btn btn-ghost btn-sm quick-link" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener" title="Download the OpenAPI document">OpenAPI @UiIcons.Svg("ArrowUpRight", 14)</a>
+            <details class="ts-quick-create">
+                <summary class="btn btn-secondary btn-sm ts-quick-create-btn" aria-label="Quick create">
+                    @UiIcons.Svg("Plus", 14)
+                    <span class="ts-quick-create-label">New</span>
+                </summary>
+                <div class="ts-quick-create-menu" role="menu">
+                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("databases", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("databases")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("Database", 15) New database</a>
+                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("files", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("files")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("FolderOpen", 15) New bucket</a>
+                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("keys", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("keys")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("KeyRound", 15) New API key</a>
+                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("webhooks", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("webhooks")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("RadioTower", 15) New webhook</a>
+                    <hr class="ts-menu-sep" />
+                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("projects", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("projects")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("FolderKanban", 15) New project</a>
+                </div>
+            </details>
             @if (NeedsProject)
             {
                 <span class="live-pill" role="status">

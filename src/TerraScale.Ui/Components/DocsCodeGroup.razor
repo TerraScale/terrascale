@@ -4,7 +4,7 @@
         {
             var index = i;
             var tab = Tabs[i];
-            <button type="button" class="@(index == 0 ? "tab active" : "tab")" role="tab" data-class:active="@($"${SignalName} === {index}")" data-on:click="@($"${SignalName} = {index}")">@tab.Label</button>
+            <button type="button" class="@(index == 0 ? "tab active" : "tab")" role="tab" aria-selected="@(index == 0 ? "true" : "false")" data-attr:aria-selected="@($"${SignalName} === {index} ? 'true' : 'false'")" data-class:active="@($"${SignalName} === {index}")" data-on:click="@($"${SignalName} = {index}")">@tab.Label</button>
         }
     </div>
     @for (var i = 0; i < Tabs.Count; i++)

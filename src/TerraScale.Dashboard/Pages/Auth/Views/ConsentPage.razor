@@ -14,13 +14,16 @@
     <ul class="consent-scopes">
         @foreach (var scope in Model.View.Scopes)
         {
-            <li class="consent-scope-item"><div><strong>@scope</strong><span>@ConsentPageModel.DescribeScope(scope)</span></div></li>
+            <li class="consent-scope-item">
+                <span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 16)</span>
+                <div><strong>@scope</strong><span>@ConsentPageModel.DescribeScope(scope)</span></div>
+            </li>
         }
     </ul>
     <form class="stack-sm" method="post" action="/oauth/consent">
         <input type="hidden" name="request" value="@Model.View.RequestToken" />
         <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
-        <button type="submit" class="btn btn-primary btn-block" name="decision" value="approve">Authorize application</button>
+        <button type="submit" class="btn btn-primary btn-block" name="decision" value="approve">@UiIcons.Svg("Check", 15) Authorize application</button>
         <button type="submit" class="btn btn-ghost btn-block" name="decision" value="deny">Deny access</button>
     </form>
     <p class="auth-footer"><a href="@DashboardUrls.Privacy">Privacy</a> · <a href="@DashboardUrls.Terms">Terms</a></p>

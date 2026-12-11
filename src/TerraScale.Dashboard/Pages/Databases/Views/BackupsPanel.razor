@@ -44,7 +44,7 @@ else
                     <th>Ratio</th>
                     <th>Epoch</th>
                     <th>Created</th>
-                    <th class="sr-only">Actions</th>
+                    <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="backup">
                     <tr data-backup-id="@backup.Id">
@@ -59,9 +59,9 @@ else
                         </td>
                         <td>@StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)</td>
                         <td class="mono">seq @backup.LastSeq · hlc @backup.MaxHlc</td>
-                        <td>@DashboardFormat.Date(backup.CreatedAt)</td>
+                        <td class="ts-nowrap muted">@DashboardFormat.Date(backup.CreatedAt)</td>
                         <td>
-                            <div class="row">
+                            <div class="ts-row-actions">
                                 <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
                                 @if (!IsPlatform)
                                 {
