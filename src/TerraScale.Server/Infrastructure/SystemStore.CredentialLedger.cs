@@ -37,12 +37,13 @@ public sealed partial class SystemStore
         string? currentToken,
         CancellationToken cancellationToken)
     {
-        var keep = await KeptSessionIdAsync(currentToken is { Length: > 0 } token ? crypto.HashToken(token) : null, cancellationToken);
+        var keep = await KeptSessionIdAsync(userId, currentToken, cancellationToken);
         if (keep is SystemStorageError keepFailure)
         {
             return keepFailure;
         }
 
+        var keepSessionId = keep is string keptId ? keptId : null;
         var committed = await engine.ExecuteTransactionAsync(
             SystemDb,
             new TransactionRequest(
@@ -52,12 +53,12 @@ public sealed partial class SystemStore
                     UsersCol,
                     userId,
                     BuildJson(new Dictionary<string, object?>(LegacyLockoutCleared()) { ["password_hash"] = newHash })),
-                authLedger.CutUserCredentials(userId, keep is string keptId ? keptId : null, authLedger.CredentialFingerprint(oldHash)),
+                authLedger.CutUserCredentials(userId, keepSessionId, authLedger.CredentialFingerprint(oldHash)),
             ]),
             cancellationToken);
         return committed switch
         {
-            TransactionResponse => await RevokeOtherSessionsAfterPasswordChangeAsync(userId, currentToken, cancellationToken),
+            TransactionResponse => await RevokeOtherSessionsAfterPasswordChangeAsync(userId, keepSessionId, cancellationToken),
             DocumentNotFound => new UserNotFound(userId),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),

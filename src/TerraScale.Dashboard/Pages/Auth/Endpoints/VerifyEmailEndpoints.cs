@@ -33,7 +33,7 @@ public sealed class VerifyEmailSubmitEndpoint(DashboardSdkFactory sdk) : Endpoin
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var token = form["token"].Trim();
-        var outcome = await AuthViewModel.VerifyEmailAsync(sdk.Anonymous(HttpContext), token, cancellationToken);
+        var outcome = await AuthViewModel.VerifyEmailAsync(sdk.ForSession(HttpContext), token, cancellationToken);
         return outcome switch
         {
             EmailVerifiedDone => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(Token: null, Done: true)),

@@ -91,6 +91,12 @@ public sealed class OAuthAuthorizeEndpoint(RequestAuth auth, AuthStore authStore
             return new AuthorizeRequestInvalid("invalid_request", "code_challenge_method must be 'S256'.");
         }
 
+        var query = HttpContext.Request.Query;
+        if (query["scope"].Count > 1 || query["state"].Count > 1 || query["nonce"].Count > 1)
+        {
+            return new AuthorizeRequestInvalid("invalid_request", "scope, state and nonce may each appear only once.");
+        }
+
         var allowed = OAuthScopes.Parse(client.Scopes);
         var requested = AuthHttp.QueryValue(HttpContext, "scope") is { } scope ? OAuthScopes.Parse(scope) : allowed;
         if (requested.Length == 0 || !OAuthScopes.AreSupported(requested) || !OAuthScopes.IsSubset(requested, allowed))

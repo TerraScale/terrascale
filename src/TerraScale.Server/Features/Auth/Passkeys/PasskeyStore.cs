@@ -5,6 +5,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth.Passkeys;
@@ -15,7 +16,7 @@ public sealed class PasskeyStore(
     AuthStore authStore,
     AuthLedger ledger,
     ServerConfig config,
-    TimeProvider timeProvider) : IServerInitializer
+    TimeProvider timeProvider) : IServerInitializer, IDisposable
 {
     public static readonly TimeSpan ChallengeLifetime = TimeSpan.FromMinutes(5);
     public const int MaxNameLength = 80;
@@ -28,7 +29,10 @@ public sealed class PasskeyStore(
     private const string EngineTimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffffffZ";
     private const int ChallengeTimeoutMs = 300_000;
 
+    private readonly KeyedGatePool _registrations = new();
     private readonly HashSet<string> _challengesInFlight = new(StringComparer.Ordinal);
+
+    public void Dispose() => _registrations.Dispose();
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
@@ -103,12 +107,22 @@ public sealed class PasskeyStore(
             PasskeysCol,
             new QueryRequest(Where: Eq("user_id", user.Id), Limit: MaxPasskeysPerUser),
             cancellationToken);
-        if (existing is SystemStorageError listFailure)
+        return existing switch
         {
-            return listFailure;
-        }
+            IReadOnlyList<StoredDocument> docs when docs.Count >= MaxPasskeysPerUser => RegistrationLimitReached(),
+            IReadOnlyList<StoredDocument> docs => await IssueRegisterOptionsAsync(user, docs, cancellationToken),
+            SystemStorageError failure => failure,
+        };
+    }
 
-        var docs = existing is IReadOnlyList<StoredDocument> items ? items : [];
+    private static SystemConflict RegistrationLimitReached() =>
+        new($"You can register at most {MaxPasskeysPerUser} passkeys per account. Remove a passkey before adding another.");
+
+    private async ValueTask<PasskeyRegisterOptionsOutcome> IssueRegisterOptionsAsync(
+        UserInfo user,
+        IReadOnlyList<StoredDocument> docs,
+        CancellationToken cancellationToken)
+    {
         var exclude = docs.Select(ToDescriptor).ToArray();
         var issued = await InsertChallengeAsync("register", user.Id, cancellationToken);
         return issued switch
@@ -131,6 +145,7 @@ public sealed class PasskeyStore(
         PasskeyRegisterVerifyRequest request,
         CancellationToken cancellationToken)
     {
+        await using var registration = await _registrations.AcquireAsync(userId, cancellationToken);
         var existing = await QueryManyAsync(PasskeysCol, new QueryRequest(Where: Eq("user_id", userId), Limit: MaxPasskeysPerUser), cancellationToken);
         if (existing is SystemStorageError countFailure)
         {
@@ -139,7 +154,7 @@ public sealed class PasskeyStore(
 
         if (existing is IReadOnlyList<StoredDocument> existingDocs && existingDocs.Count >= MaxPasskeysPerUser)
         {
-            return new SystemConflict($"You can register at most {MaxPasskeysPerUser} passkeys per account.");
+            return RegistrationLimitReached();
         }
 
         var challenge = await LoadChallengeAsync(request.ChallengeId, "register", userId, cancellationToken);

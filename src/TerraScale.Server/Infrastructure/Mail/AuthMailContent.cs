@@ -16,8 +16,11 @@ public sealed class AuthMailContent(ServerConfig config, IMailRenderer renderer)
     public ValueTask<OutgoingMail> SignInCodeAsync(string to, string name, string code, CancellationToken cancellationToken) =>
         renderer.RenderAsync(new SignInCodeMail(to, name, code), cancellationToken);
 
-    public ValueTask<OutgoingMail> MagicLinkAsync(string to, string name, string token, CancellationToken cancellationToken) =>
-        renderer.RenderAsync(new MagicLinkMail(to, name, Link(MagicLinkPath, token)), cancellationToken);
+    public ValueTask<OutgoingMail> MagicLinkAsync(string to, string name, string token, Guid? flow, CancellationToken cancellationToken)
+    {
+        var url = Link(MagicLinkPath, token);
+        return renderer.RenderAsync(new MagicLinkMail(to, name, flow is { } id ? $"{url}&flow={id:N}" : url), cancellationToken);
+    }
 
     public ValueTask<OutgoingMail> EmailChangeCodeAsync(string to, string name, string newEmail, string code, CancellationToken cancellationToken) =>
         renderer.RenderAsync(new EmailChangeCodeMail(to, name, newEmail, code), cancellationToken);

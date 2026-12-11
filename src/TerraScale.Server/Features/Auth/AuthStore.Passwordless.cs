@@ -227,6 +227,10 @@ public sealed partial class AuthStore
                 Payload(writer => writer.WriteBoolean("email_verified", true))),
             ledger.Redeem(redemption),
         ];
+        if (wasUnverified)
+        {
+            operations.Add(ledger.CutUserCredentials(userId, null, null));
+        }
 
         var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
         var info = ToUserInfo(userDoc) with { EmailVerified = true };

@@ -102,7 +102,9 @@
       window.location.assign(verify.redirect || next);
     } catch (err) {
       if (err && err.name === 'NotAllowedError') {
-        setStatus(statusEl, 'Passkey prompt was dismissed or timed out.', true);
+        setStatus(statusEl, email
+          ? 'Passkey prompt was dismissed or timed out.'
+          : 'Sign-in was cancelled or no passkey was found. Some security keys need your email. Enter it above and try again.', true);
       } else {
         setStatus(statusEl, 'Passkey sign-in could not be completed.', true);
       }
@@ -178,6 +180,8 @@
     } catch (err) {
       if (err && err.name === 'NotAllowedError') {
         setStatus(statusEl, 'Passkey prompt was dismissed or timed out.', true);
+      } else if (err && err.name === 'InvalidStateError') {
+        setStatus(statusEl, 'This authenticator already has a passkey for your account. Try a different device or security key.', true);
       } else {
         setStatus(statusEl, 'Passkey registration could not be completed.', true);
       }

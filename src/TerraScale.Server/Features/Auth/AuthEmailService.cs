@@ -70,7 +70,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         };
     }
 
-    public async ValueTask<AuthEmailOutcome> SendMagicLinkAsync(UserInfo user, CancellationToken cancellationToken)
+    public async ValueTask<AuthEmailOutcome> SendMagicLinkAsync(UserInfo user, Guid? flow, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
         if (!IsEnabled)
@@ -82,7 +82,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         return issued switch
         {
             IssuedMailToken token => await EnqueueAsync(
-                await content.MagicLinkAsync(user.Email, user.Name, token.Token, cancellationToken),
+                await content.MagicLinkAsync(user.Email, user.Name, token.Token, flow, cancellationToken),
                 token.ExpiresAt,
                 cancellationToken),
             SystemStorageError s => s,
@@ -123,7 +123,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         OutgoingMail mail,
         DateTimeOffset expiresAt,
         CancellationToken cancellationToken) =>
-        await outbox.EnqueueAsync(mail, cancellationToken) switch
+        await outbox.EnqueueAsync(mail with { ExpiresAt = expiresAt }, cancellationToken) switch
         {
             MailEnqueued => new AuthEmailQueued(expiresAt),
             MailQueueUnavailable unavailable => new AuthEmailUnavailable(unavailable.Reason),

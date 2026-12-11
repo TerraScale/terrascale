@@ -17,6 +17,17 @@ public sealed class AccountTakeoverRecovery(
     public async ValueTask<AccountRecoveryOutcome> RevokeSessionsAsync(string userId, string? keepToken, CancellationToken cancellationToken)
     {
         var sessions = await systemStore.RevokeAllSessionsAsync(userId, keepToken, cancellationToken);
+        return await CompleteRevocationAsync(userId, sessions, cancellationToken);
+    }
+
+    public async ValueTask<AccountRecoveryOutcome> AfterCutoffAsync(string userId, string? keepSessionId, CancellationToken cancellationToken)
+    {
+        var sessions = await systemStore.DeleteRevokedSessionsAsync(userId, keepSessionId, cancellationToken);
+        return await CompleteRevocationAsync(userId, sessions, cancellationToken);
+    }
+
+    private async ValueTask<AccountRecoveryOutcome> CompleteRevocationAsync(string userId, SessionsRevokeAllOutcome sessions, CancellationToken cancellationToken)
+    {
         if (sessions is SystemStorageError sessionFailure)
         {
             return sessionFailure;
@@ -37,9 +48,9 @@ public sealed class AccountTakeoverRecovery(
         return new AccountRecovered(sessions is int revoked ? revoked : 0);
     }
 
-    public async ValueTask<AccountRecoveryOutcome> RecoverAsync(HttpContext context, string userId, string? keepToken, CancellationToken cancellationToken)
+    public async ValueTask<AccountRecoveryOutcome> RecoverAsync(HttpContext context, string userId, string? keepSessionId, CancellationToken cancellationToken)
     {
-        var sessions = await RevokeSessionsAsync(userId, keepToken, cancellationToken);
+        var sessions = await AfterCutoffAsync(userId, keepSessionId, cancellationToken);
         if (sessions is SystemStorageError sessionFailure)
         {
             return sessionFailure;

@@ -13,11 +13,12 @@ public sealed partial class OAuthUserInfoEndpoint(
 
     public override void Configure()
     {
-        Get("/oauth/userinfo");
+        Verbs(HttpMethods.Get, HttpMethods.Post);
+        Route("/oauth/userinfo");
         AuthenticateInHandler();
         Tags("OAuth");
         Summary("Get OIDC user info");
-        Description("Returns OpenID Connect claims for the user behind an OAuth access token.");
+        Description("Returns OpenID Connect claims for a bearer access token. GET also accepts a user session.");
         Produces<OidcUserInfoResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -25,6 +26,7 @@ public sealed partial class OAuthUserInfoEndpoint(
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
+        AuthHttp.NoStore(HttpContext);
         if (AuthHttp.BearerToken(HttpContext) is { } bearer && IsJwt(bearer))
         {
             var validated = await keys.ValidateAccessTokenAsync(bearer, cancellationToken);
@@ -36,6 +38,11 @@ public sealed partial class OAuthUserInfoEndpoint(
                 InvalidOidcToken invalid => BearerError(StatusCodes.Status401Unauthorized, "invalid_token", invalid.Reason),
                 SystemStorageError s => StorageError(s),
             };
+        }
+
+        if (HttpMethods.IsPost(HttpContext.Request.Method))
+        {
+            return BearerError(StatusCodes.Status401Unauthorized, "invalid_token", "An OIDC bearer access token is required.");
         }
 
         var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);

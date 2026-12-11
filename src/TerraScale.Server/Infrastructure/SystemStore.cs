@@ -243,14 +243,24 @@ public sealed partial class SystemStore(
         };
     }
 
-    public async ValueTask<bool> RevokeSessionAsync(string token, CancellationToken cancellationToken)
+    public async ValueTask<SessionRevokeOutcome> RevokeSessionAsync(string token, CancellationToken cancellationToken)
     {
         var revoked = await RevokeSessionByHashAsync(crypto.HashToken(token), cancellationToken);
         var legacyRevoked = await RevokeSessionByHashAsync(crypto.LegacyHashToken(token), cancellationToken);
-        return revoked || legacyRevoked;
+        return revoked switch
+        {
+            SystemStorageError failure => failure,
+            SystemNotFound => legacyRevoked,
+            bool => legacyRevoked switch
+            {
+                SystemStorageError failure => failure,
+                SystemNotFound => true,
+                bool => true,
+            },
+        };
     }
 
-    private async ValueTask<bool> RevokeSessionByHashAsync(string tokenHash, CancellationToken cancellationToken)
+    private async ValueTask<SessionRevokeOutcome> RevokeSessionByHashAsync(string tokenHash, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
             SystemDb,
@@ -259,11 +269,11 @@ public sealed partial class SystemStore(
             cancellationToken);
         return found switch
         {
-            QueryResponse resp when resp.Items.Count == 1 => await DenyAndDeleteSessionAsync(resp.Items[0], cancellationToken) is bool,
-            QueryResponse => false,
-            CollectionNotFound => false,
-            EngineValidationFailure => false,
-            StorageFailure => false,
+            QueryResponse resp when resp.Items.Count == 1 => await DenyAndDeleteSessionAsync(resp.Items[0], cancellationToken),
+            QueryResponse => new SystemNotFound("Session not found."),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
