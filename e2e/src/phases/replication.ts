@@ -9,7 +9,7 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { follow, Mirror } from "../live-wire.ts";
 import type { Step } from "../runner.ts";
-import { reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
@@ -94,6 +94,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
+    TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
   };
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
@@ -159,6 +160,58 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await write(h2, { id: "o_fra", from: "fra" });
     const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
+  });
+
+  await step("only authenticated peers can manage platform OAuth clients and see each new secret once", async () => {
+    const internal = new HttpClient(str(n1.internalUrl, "gru-1 internal"));
+    const projectId = "00000000000000000000000001";
+    const clients = "/internal/projects/platform/oauth/clients";
+    const canonical = `/internal/projects/${projectId}/oauth/clients`;
+    const other = `/internal${dbBase.slice(0, dbBase.lastIndexOf("/databases/"))}/oauth/clients`;
+    const headers = { ...peerAuth, "X-TerraScale-Operator": "deploy-01" };
+    const request = { name: "peer-app", redirectUris: ["https://app.example.com/callback"], isPublic: false };
+    expectStatus(await h1.get(clients, { headers }), 404, "public port hides OAuth clients");
+    expectStatus(await internal.get(clients), 401, "list needs peer secret before project lookup");
+    expectStatus(await internal.get(clients, { headers }), 404, "missing platform owner");
+    const registered = expectJson(await h1.post("/auth/register", {
+      email: PLATFORM_OWNER_EMAIL, name: "Platform Owner", password: "platform-owner-password-1234",
+    }), 201, "register platform owner");
+    const ownerToken = str(registered["token"], "platform owner token");
+    expectStatus(await internal.post(clients, request, { token: ownerToken }), 401, "owner session cannot replace peer secret");
+    const creation = await internal.post(clients, request, { headers });
+    equal(creation.headers.get("cache-control"), "no-store", "creation cache control");
+    const created = expectJson(creation, 201, "create confidential client");
+    const client = obj(created["client"], "created client");
+    const clientId = str(client["clientId"], "client ID");
+    const secret = str(created["clientSecret"], "initial secret");
+    equal([client["projectId"], client["isPublic"]], [projectId, false], "platform alias resolves to canonical ID");
+    const list = await internal.get(canonical, { headers });
+    equal(list.headers.get("cache-control"), "no-store", "list cache control");
+    ok(!list.text.includes(secret) && !list.text.includes("clientSecret"), "list omits secret and hash");
+    equal(expectJson(list, 200, "list by canonical ID"), { items: [client] }, "listed client");
+    const resource = `${clients}/${clientId}`;
+    expectStatus(await internal.send("POST", `${resource}/rotate-secret`), 401, "rotation needs peer secret");
+    expectStatus(await internal.delete(resource), 401, "deletion needs peer secret");
+    expectStatus(await internal.delete(`${other}/${clientId}`, { headers }), 404, "another project cannot delete the client");
+    const rotation = await internal.send("POST", `${resource}/rotate-secret`, { headers: peerAuth });
+    equal(rotation.headers.get("cache-control"), "no-store", "rotation cache control");
+    const rotated = expectJson(rotation, 200, "rotate confidential secret");
+    equal(rotated["client"], client, "rotation preserves client");
+    const newSecret = str(rotated["clientSecret"], "rotated secret");
+    ok(newSecret !== secret, "rotation issues a different secret");
+    const deletion = await internal.delete(resource, { headers: { ...peerAuth, "X-TerraScale-Operator": "x".repeat(300) } });
+    equal(deletion.headers.get("cache-control"), "no-store", "delete cache control");
+    equal(expectJson(deletion, 200, "delete client"), { deleted: true, clientId, projectId }, "deletion response");
+    equal(expectJson(await internal.get(clients, { headers }), 200, "list after deletion")["items"], [], "deleted client gone");
+    const audit = await h1.get(`/projects/${projectId}/audit`, { token: ownerToken });
+    ok(!audit.text.includes(secret) && !audit.text.includes(newSecret), "audit excludes secrets");
+    const events = arr(expectJson(audit, 200, "operator audit")["items"], "audit entries")
+      .map((entry) => obj(entry, "audit entry")).filter((entry) => entry["targetId"] === clientId);
+    equal(events.map((event) => [event["action"], event["actorType"], event["actorLabel"]]), [
+      ["oauth_client.deleted", "system", "orchestrator"],
+      ["oauth_client.secret_rotated", "system", "orchestrator"],
+      ["oauth_client.created", "system", "deploy-01"],
+    ], "bounded operator attribution");
   });
 
   await step("analytics answers the same numbers on gru-1 and fra-1 with every node covered", async () => {

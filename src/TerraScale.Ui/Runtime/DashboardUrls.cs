@@ -20,6 +20,7 @@ public static class DashboardUrls
     public const string Terms = "/terms";
     public const string Privacy = "/privacy";
     public const string Security = "/security";
+    public const string Status = "https://status.terrascale.tech";
     public const string RegionHealth = "/regions";
     public const string Support = "mailto:support@terrascale.tech";
 

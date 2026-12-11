@@ -183,6 +183,7 @@ public static class ServicesExtension
             services.AddSingleton(AuthHardeningConfig.FromEnvironment());
             services.AddSingleton<RequestAuth>();
             services.AddServerInitializer<AuthStore>();
+            services.AddSingleton<InternalOAuthHelper>();
             services.AddServerInitializer<MfaStore>();
             services.AddServerInitializer<TerraScale.Server.Features.Auth.Passkeys.PasskeyStore>();
             services.AddSingleton<AccountExportBuilder>();

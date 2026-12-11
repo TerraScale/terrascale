@@ -54,6 +54,33 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             AuthenticatedApiKey key => (AuditActors.ApiKey, key.KeyId, key.Prefix is { Length: > 0 } prefix ? $"{prefix}…" : key.Name),
             UnauthorizedCaller => (AuditActors.System, AuditActors.System, AuditActors.System),
         };
+        await InsertAsync(context, projectId, action, targetType, targetId, metadata, actorType, actorId, actorLabel);
+    }
+
+    internal async ValueTask<IResult> RecordedOperatorAsync(
+        HttpContext context,
+        IResult result,
+        string projectId,
+        string action,
+        string targetType,
+        string targetId,
+        string actor)
+    {
+        await InsertAsync(context, projectId, action, targetType, targetId, Details(("operator", actor)), AuditActors.System, AuditActors.System, actor);
+        return result;
+    }
+
+    private async ValueTask InsertAsync(
+        HttpContext context,
+        string projectId,
+        string action,
+        string targetType,
+        string targetId,
+        IReadOnlyDictionary<string, string>? metadata,
+        string actorType,
+        string actorId,
+        string actorLabel)
+    {
         var values = new Dictionary<string, object?>
         {
             ["project_id"] = projectId,
