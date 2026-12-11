@@ -146,9 +146,19 @@ public static class PlatformGuards
             return null;
         }
 
+        if (request.Operations is null)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "Transaction must contain at least one operation.");
+        }
+
         for (var i = 0; i < request.Operations.Count; i++)
         {
             var op = request.Operations[i];
+            if (op is null)
+            {
+                return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"Operation {i} must declare a valid op and collection.");
+            }
+
             IResult? blocked = CheckLedgerWrite(db, op.Collection);
             if (blocked is not null)
             {
