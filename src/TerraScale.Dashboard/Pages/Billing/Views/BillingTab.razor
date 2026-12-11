@@ -85,7 +85,7 @@
     </section>
 
     <section class="card stack" id="billing-account-usage">
-        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Kicker="@Period" Subtitle="@AccountSubtitle" />
+        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Kicker="@Period" Subtitle="Storage and project counts are account-wide. Monthly request limits apply separately to each project." />
         <ErrorBanner Error="@Model.AccountError" />
         @if (Model.Account is { } account)
         {
@@ -99,9 +99,9 @@
                 </div>
             }
             <div class="ts-usage-meters">
-                <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@BillingRoutes.Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@(Ratio(account.StorageBytes, account.Limits.MaxStorageBytes) ?? 0d)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
-                <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@BillingRoutes.Limit(account.Limits.MaxProjects, Count)" Ratio="@(Ratio(account.ProjectsCount, account.Limits.MaxProjects) ?? 0d)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
-                <UsageMeter Label="Requests this month" Value="@Compact(account.MonthlyRequests)" Limit="@AccountRequestLimitText(account)" Ratio="@(Ratio(account.MonthlyRequests, AccountRequestLimit(account)) ?? 0d)" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
+                <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
+                <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
+                <UsageMeter Label="Requests this month" Value="@AccountRequestTotal(account)" Limit="@null" Ratio="@null" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
                 <UsageMeter Label="Total resources" Value="@($"{Count(account.DatabasesCount)} DBs · {Count(account.BucketsCount)} buckets")" Limit="@null" Ratio="@null" Meta="@($"{Count(account.ApiKeysCount)} keys · {Count(account.ObjectsCount)} stored objects")" />
             </div>
             @if (Model.ProjectId is not { Length: > 0 })
@@ -126,10 +126,10 @@
                     </div>
                 }
                 <div class="ts-usage-meters">
-                    <UsageMeter Wide="true" Label="Project requests this month" Value="@Compact(usage.MonthlyRequests)" Limit="@BillingRoutes.Limit(usage.Limits.MaxMonthlyRequests, Compact)" Ratio="@(Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) ?? 0d)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
-                    <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@BillingRoutes.Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@(Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject) ?? 0d)" />
-                    <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@BillingRoutes.Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@(Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject) ?? 0d)" />
-                    <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@BillingRoutes.Limit(usage.Limits.MaxStorageBytes, Bytes)" Ratio="@(Ratio(usage.StorageBytes, usage.Limits.MaxStorageBytes) ?? 0d)" Meta="@ProjectStorageDetail(project)" />
+                    <UsageMeter Wide="true" Label="Project requests this month" Value="@Compact(usage.MonthlyRequests)" Limit="@Limit(usage.Limits.MaxMonthlyRequests, Compact)" Ratio="@Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
+                    <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" />
+                    <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" />
+                    <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@null" Ratio="@null" Meta="@ProjectStorageDetail(project)" />
                 </div>
                 <div class="@(usage.Limits.MaxMembersPerProject is not null ? "grid-3" : "grid-2")">
                     <StatCard Label="Objects" Value="@DashboardFormat.Count(usage.ObjectsCount)" Subtitle="Files across all buckets" Icon="FolderOpen" Tone="@DashboardTones.Info" Id="billing-usage-objects" />
@@ -146,7 +146,7 @@
     <section class="stack" id="billing-plans">
         <SectionHeader Title="Available plans" Kicker="Pricing" Subtitle="@(Model.HasLiveSubscription ? "You have a Stripe subscription. Change or cancel it in the Stripe billing portal." : "Upgrade through Stripe Checkout. Plan changes and cancellations happen in the Stripe billing portal.")">
             <Actions>
-                <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Docs" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
+                <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/auth-and-billing#billing")" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
@@ -167,15 +167,15 @@
                         <strong>@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</strong>
                     </div>
                     <ul class="ts-plan-features">
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxProjects, Count) projects</li>
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxProjects, Count) projects</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
                         @if (plan.Limits.MaxMembersPerProject is { } seats)
                         {
                             <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(seats, Count) team members per project</li>
                         }
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month per project</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month per project</li>
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>Multi-region replication, live queries &amp; webhooks</li>
                     </ul>
                     @switch (card.Action)
@@ -230,9 +230,6 @@
 
     private string Period => Model.Account?.Period ?? Model.Project?.Usage.Period ?? "This month";
 
-    private string AccountSubtitle =>
-        $"Every project you own counts toward these limits together. They are the {Model.EffectiveName} plan limits the server enforces now.";
-
     private string SuspendedTitle => Model.PaymentPending
         ? $"Your {Model.SubscribedName} payment is not finished: {Model.EffectiveName} limits apply"
         : $"Payment failed: your account is on {Model.EffectiveName} limits";
@@ -283,51 +280,44 @@
     private string SharedMessage(ProjectUsage usage) =>
         $"This project belongs to another account, so it runs on the owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits, not on yours. Storage and the project count are limited across all of the owner's projects together, and only the owner can see that total. Changing your own plan does not change this project's limits.";
 
-    private static long AccountRequestLimit(AccountUsage account) =>
-        account.Limits.MaxMonthlyRequests < 0
-            ? account.Limits.MaxMonthlyRequests
-            : account.Limits.MaxMonthlyRequests * Math.Max(1, account.ProjectsCount);
-
-    private static string AccountRequestLimitText(AccountUsage account)
-    {
-        if (account.Limits.MaxMonthlyRequests < 0)
-        {
-            return "Unlimited";
-        }
-
-        var projects = Math.Max(1, account.ProjectsCount);
-        return $"{Compact(account.Limits.MaxMonthlyRequests * projects)} across {Count(projects)} {(projects == 1 ? "project" : "projects")}";
-    }
+    private static string AccountRequestTotal(AccountUsage account) =>
+        $"{Compact(account.MonthlyRequests)} total across {Count(account.ProjectsCount)} {(account.ProjectsCount == 1 ? "project" : "projects")}";
 
     private static string AccountRequestMeta(AccountUsage account) =>
-        account.Limits.MaxMonthlyRequests < 0
+        account.Limits.MaxMonthlyRequests <= 0
             ? "Unlimited per project"
-            : $"{Compact(account.Limits.MaxMonthlyRequests)} / project";
+            : $"Enforced per project · {Compact(account.Limits.MaxMonthlyRequests)} / project";
 
     private string ProjectStorageDetail(BillingProjectUsage project)
     {
         var usage = project.Usage;
-        var hasBreakdown = usage.ObjectBytes + usage.DatabaseBytes + usage.BackupBytes > 0 || usage.StorageBytes == 0;
-        var split = hasBreakdown ? Split(usage.ObjectBytes, usage.DatabaseBytes, usage.BackupBytes) : string.Empty;
-        if (project.Owned && Model.Account is { } account)
+        var parts = new List<string>(3);
+        if (project.Owned && Model.Account is { StorageBytes: > 0 } account)
         {
-            var share = $"{PercentText(usage.StorageBytes, account.StorageBytes)} of account";
-            return split.Length > 0 ? $"{share} · {split}" : share;
+            parts.Add($"{PercentText(usage.StorageBytes, account.StorageBytes)} of current account usage");
         }
 
-        return split;
+        parts.Add(usage.Limits.MaxStorageBytes > 0
+            ? $"Account storage cap {Bytes(usage.Limits.MaxStorageBytes)}"
+            : "Unlimited account storage");
+        if (usage.ObjectBytes + usage.DatabaseBytes + usage.BackupBytes > 0 || usage.StorageBytes == 0)
+        {
+            parts.Add(Split(usage.ObjectBytes, usage.DatabaseBytes, usage.BackupBytes));
+        }
+
+        return string.Join(" · ", parts);
     }
 
     private static string Split(long objects, long databases, long backups) =>
         $"Files {Bytes(objects)} · Databases {Bytes(databases)} · Backups {Bytes(backups)}";
 
     private static string PercentOf(long used, long limit) =>
-        limit < 0 ? "No limit" : $"{PercentText(used, limit)} of limit";
+        limit <= 0 ? "No limit" : $"{PercentText(used, limit)} of limit";
 
     private static string PercentText(long used, long total) =>
         total > 0 ? DashboardFormat.Percent((double)used / total) : "0%";
 
-    private static bool Over(long used, long limit) => limit >= 0 && used > limit;
+    private static bool Over(long used, long limit) => limit > 0 && used > limit;
 
     private static string Count(long value) => DashboardFormat.Count(value);
 
@@ -335,7 +325,9 @@
 
     private static string Compact(long value) => DashboardFormat.Compact(value);
 
-    private static string Of(long used, long limit) => $"{DashboardFormat.Count(used)} / {BillingRoutes.Limit(limit, Count)}";
+    private static string Of(long used, long limit) => $"{DashboardFormat.Count(used)} / {Limit(limit, Count)}";
 
-    private static double? Ratio(long used, long limit) => limit > 0 ? (double)used / limit : null;
+    private static string Limit(long limit, Func<long, string> format) => limit > 0 ? format(limit) : "Unlimited";
+
+    private static double? Ratio(long used, long? limit) => limit is > 0 ? (double)used / limit.Value : null;
 }

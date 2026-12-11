@@ -22,7 +22,7 @@
         </div>
         @if (Model.Deliveries.Count > 0)
         {
-            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by status, event, HTTP code or error…" Label="Filter deliveries on this page" />
+            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by ID, status, event, HTTP code or error…" Label="Filter deliveries on this page" />
         }
         <DataTable TItem="WebhookDeliveryInfo" Items="@Model.Deliveries" Id="webhook-deliveries-table" Caption="Webhook deliveries" EmptyTitle="@(Model.LinkExpired ? "This page link is no longer valid" : "No deliveries yet")" EmptyMessage="@(Model.LinkExpired ? "The deliveries this page started from are gone. Open the newest page instead." : "Send a test ping or trigger a subscribed event.")">
             <EmptyActions>
@@ -43,8 +43,13 @@
                 @{
                     var nextAttempt = WebhooksRoutes.NextAttemptText(delivery);
                 }
-                <tr data-delivery-id="@delivery.Id" data-status="@delivery.Status" data-filter-text="@DashboardFilter.Text(delivery.Status, delivery.EventType, delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture), delivery.LastError)" data-show="@DeliveriesFilterShow">
-                    <td class="ts-nowrap"><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@delivery.EventType" /></td>
+                <tr data-delivery-id="@delivery.Id" data-status="@delivery.Status" data-filter-text="@DashboardFilter.Text(delivery.Id, delivery.Status, delivery.EventType, delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture), delivery.LastError)" data-show="@DeliveriesFilterShow">
+                    <td class="ts-nowrap">
+                        <div class="stack-xs">
+                            <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@delivery.EventType" />
+                            <span class="mono muted" title="@delivery.Id">@(delivery.Id.Length > 14 ? $"{delivery.Id[..6]}…{delivery.Id[^6..]}" : delivery.Id)</span>
+                        </div>
+                    </td>
                     <td class="ts-nowrap" data-status-code="@delivery.LastStatusCode">
                         <span class="row">
                             <Badge Tone="@WebhooksRoutes.StatusTone(delivery.Status)" Text="@delivery.Status" Dot="true" />

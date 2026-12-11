@@ -26,7 +26,7 @@
     }
     @if (Ratio is { } ratio)
     {
-        <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@Percent(ratio)">
+        <div class="progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@Math.Round(Math.Clamp(ratio * 100d, 0d, 100d))">
             <div class="progress-bar @ProgressTone(ratio)" style="@($"width: {Percent(ratio)}%")"></div>
         </div>
     }

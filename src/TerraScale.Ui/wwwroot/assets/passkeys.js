@@ -1,4 +1,16 @@
 (function () {
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    var style = document.createElement('style');
+    style.textContent = '[data-passkey-login], [data-passkey-register] { display: none !important; }'
+      + '.auth-alt-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }';
+    document.head.appendChild(style);
+    return;
+  }
+
+  document.querySelectorAll('[data-passkey-login]').forEach(function (button) {
+    button.hidden = false;
+  });
+
   function b64uToBytes(value) {
     var base64 = value.replace(/-/g, '+').replace(/_/g, '/');
     while (base64.length % 4 !== 0) {
@@ -30,11 +42,7 @@
 
   async function runLogin(btn) {
     var statusEl = document.getElementById('passkey-login-status');
-    if (!window.PublicKeyCredential || !navigator.credentials) {
-      setStatus(statusEl, 'Passkeys are not supported by this browser.', true);
-      return;
-    }
-    var emailInput = document.querySelector('input[name="email"]');
+    var emailInput = document.getElementById('login-email');
     var email = emailInput ? emailInput.value.trim() : '';
     var next = btn.getAttribute('data-next') || '/app';
     btn.disabled = true;
@@ -107,10 +115,6 @@
   async function runRegister(form) {
     var statusEl = document.getElementById('account-passkey-status');
     var btn = form.querySelector('button[type="submit"]');
-    if (!window.PublicKeyCredential || !navigator.credentials) {
-      setStatus(statusEl, 'Passkeys are not supported by this browser.', true);
-      return;
-    }
     var nameInput = form.querySelector('input[name="name"]');
     var label = nameInput ? nameInput.value.trim() : '';
     if (btn) {

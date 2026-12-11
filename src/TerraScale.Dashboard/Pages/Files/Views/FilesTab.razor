@@ -9,8 +9,8 @@
     </div>
     <div class="split-layout">
         <div class="split-sidebar stack">
-            <section class="card stack" id="files-create-bucket">
-                <h3 class="card-title">Create bucket</h3>
+            <section class="card stack" id="files-create">
+                <h3 class="card-title" id="files-create-bucket">Create bucket</h3>
                 <form action="@Model.ActionUrl("buckets/create")" method="post" class="inline-form" id="files-create-bucket-form" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
                     <input class="input" name="name" placeholder="avatars" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Bucket name" />
                     <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>

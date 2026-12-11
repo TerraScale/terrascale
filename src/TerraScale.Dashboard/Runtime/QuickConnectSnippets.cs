@@ -4,12 +4,24 @@ public static class QuickConnectSnippets
 {
     public const string KeyPlaceholder = "YOUR_API_KEY";
 
-    public static IReadOnlyList<DocsCodeTab> Tabs(Uri publicUri, string projectId, string? apiKey)
+    public static IReadOnlyList<DocsCodeTab> For(
+        Uri publicUri,
+        string projectId,
+        string? apiKey = null,
+        string? databaseName = null,
+        string? collectionName = null)
     {
         ArgumentNullException.ThrowIfNull(publicUri);
         ArgumentNullException.ThrowIfNull(projectId);
         var url = publicUri.GetLeftPart(UriPartial.Authority);
         var key = apiKey is { Length: > 0 } secret ? secret : KeyPlaceholder;
+        if (!string.IsNullOrWhiteSpace(databaseName) || !string.IsNullOrWhiteSpace(collectionName))
+        {
+            var database = string.IsNullOrWhiteSpace(databaseName) ? "main" : databaseName;
+            var collection = string.IsNullOrWhiteSpace(collectionName) ? "posts" : collectionName;
+            return QueryTabs(url, projectId, key, database, collection);
+        }
+
         return
         [
             new DocsCodeTab(".NET", "csharp", Dotnet(url, key)),
@@ -19,6 +31,75 @@ public static class QuickConnectSnippets
             new DocsCodeTab("curl", "bash", Curl($"{url}/projects/{projectId}", key)),
         ];
     }
+
+    private static IReadOnlyList<DocsCodeTab> QueryTabs(string url, string projectId, string key, string database, string collection) =>
+    [
+        new DocsCodeTab(".NET", "csharp", $$"""
+            using TerraScale.Sdk;
+
+            using var client = new TerraScaleClient(new Uri("{{url}}"), "{{key}}");
+            var collection = client.Database("{{database}}").Collection("{{collection}}");
+            Console.WriteLine(await collection.Query().Limit(10).RunAsync() switch
+            {
+                QueryResponse page => string.Join(", ", page.Items.Select(item => item.Id)),
+                ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            });
+            """),
+        new DocsCodeTab("TypeScript", "typescript", $$"""
+            import { createClient } from '@terrascale/sdk'
+
+            const ts = createClient({ url: '{{url}}', apiKey: '{{key}}' })
+            const collection = ts.db('{{database}}').collection('{{collection}}')
+            const result = await collection.query().limit(10).run()
+            console.log(result.ok ? result.data.items.map(item => item.id) : result.error.message)
+            """),
+        new DocsCodeTab("Go", "go", $$"""
+            package main
+
+            import (
+                "context"
+                "fmt"
+                "log"
+
+                terrascale "github.com/TerraScale/terrascale/sdk/go"
+            )
+
+            func main() {
+                client, err := terrascale.NewClient(terrascale.ClientOptions{URL: "{{url}}", APIKey: "{{key}}"})
+                if err != nil {
+                    log.Fatal(err)
+                }
+                collection := client.DB("{{database}}").Collection("{{collection}}")
+                page, err := collection.Query().Limit(10).Run(context.Background())
+                if err != nil {
+                    log.Fatal(err)
+                }
+                for _, item := range page.Items {
+                    fmt.Println(item.ID)
+                }
+            }
+            """),
+        new DocsCodeTab("Rust", "rust", $$"""
+            use serde_json::Value;
+            use terrascale_sdk::{ClientOptions, SdkResult, TerraScaleClient};
+
+            #[tokio::main]
+            async fn main() -> SdkResult<()> {
+                let client = TerraScaleClient::new(ClientOptions::new("{{url}}").api_key("{{key}}"))?;
+                let collection = client.db("{{database}}").collection::<Value>("{{collection}}");
+                let page = collection.query().limit(10).run(None).await?;
+                for item in page.items {
+                    println!("{}", item.id);
+                }
+                Ok(())
+            }
+            """),
+        new DocsCodeTab("curl", "bash", $$"""
+            curl -s -G "{{url}}/projects/{{projectId}}/databases/{{database}}/collections/{{collection}}/documents" \
+              -H "Authorization: Bearer {{key}}" \
+              --data-urlencode 'limit=10'
+            """),
+    ];
 
     private static string Dotnet(string url, string key) =>
         $$"""

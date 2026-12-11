@@ -23,13 +23,14 @@ public sealed record AnalyticsTabModel(
     public IReadOnlyList<string> SeriesLabels =>
         Analytics is { } analytics ? [.. analytics.Series.Select(bucket => AnalyticsRoutes.BucketLabel(bucket.BucketStart, Range))] : [];
 
-    public IReadOnlyList<ChartSeries> TrafficSeries =>
+    public IReadOnlyList<ChartSeries> RequestSeries =>
         Analytics is { } analytics
-            ?
-            [
-                new ChartSeries("Requests", [.. analytics.Series.Select(static bucket => (double)bucket.Requests)], DashboardTones.Accent),
-                new ChartSeries("Errors", [.. analytics.Series.Select(static bucket => (double)bucket.Errors)], DashboardTones.Danger),
-            ]
+            ? [new ChartSeries("Requests", [.. analytics.Series.Select(static bucket => (double)bucket.Requests)], DashboardTones.Accent)]
+            : [];
+
+    public IReadOnlyList<ChartSeries> ErrorSeries =>
+        Analytics is { } analytics
+            ? [new ChartSeries("Errors", [.. analytics.Series.Select(static bucket => (double)bucket.Errors)], DashboardTones.Danger)]
             : [];
 
     public IReadOnlyList<ChartSeries> LatencySeries =>
@@ -37,43 +38,26 @@ public sealed record AnalyticsTabModel(
             ?
             [
                 new ChartSeries("p50", [.. analytics.Series.Select(static bucket => bucket.P50Ms)], DashboardTones.Ok),
-                new ChartSeries("p95", [.. analytics.Series.Select(static bucket => bucket.P95Ms)], DashboardTones.Warn),
-                new ChartSeries("p99", [.. analytics.Series.Select(static bucket => bucket.P99Ms)], DashboardTones.Danger),
+                new ChartSeries("p95", [.. analytics.Series.Select(static bucket => bucket.P95Ms)], DashboardTones.Accent),
+                new ChartSeries("p99", [.. analytics.Series.Select(static bucket => bucket.P99Ms)], "violet"),
             ]
             : [];
 
-    public IReadOnlyList<ChartSeries> StorageSeries
-    {
-        get
-        {
-            var (hot, cold, blob) = Storage;
-            return
-            [
-                new ChartSeries("Hot DB", [hot], DashboardTones.Accent),
-                new ChartSeries("Cold S3", [cold], DashboardTones.Info),
-                new ChartSeries("Object blobs", [blob], "violet"),
-            ];
-        }
-    }
+    public AnalyticsStorage Storage => Analytics?.Storage ?? (Summary is { } summary
+        ? new AnalyticsStorage(summary.HotDbBytes, summary.ColdDbBytes, summary.BlobBytes, summary.HotDbBytes + summary.ColdDbBytes + summary.BlobBytes)
+        : new AnalyticsStorage(0, 0, 0, 0));
 
-    public (double Hot, double Cold, double Blob) Storage =>
-        Summary is { } summary ? (summary.HotDbBytes, summary.ColdDbBytes, summary.BlobBytes)
-        : Analytics is { } analytics ? (analytics.Storage.HotDbBytes, analytics.Storage.ColdDbBytes, analytics.Storage.BlobBytes)
-        : (0d, 0d, 0d);
+    public long Requests => Analytics?.Totals.Requests ?? Summary?.Requests ?? 0L;
 
-    public long TotalStorageBytes => Analytics?.Storage.TotalBytes ?? (long)(Storage.Hot + Storage.Cold + Storage.Blob);
+    public long Errors => Analytics is { } analytics ? analytics.Totals.Status4xx + analytics.Totals.Status5xx : Summary?.Errors ?? 0L;
 
-    public long Requests => Summary?.Requests ?? Analytics?.Totals.Requests ?? 0L;
+    public double ErrorRate => Analytics?.Totals.ErrorRate ?? Summary?.ErrorRate ?? 0d;
 
-    public long Errors => Summary?.Errors ?? ((Analytics?.Totals.Status4xx ?? 0L) + (Analytics?.Totals.Status5xx ?? 0L));
+    public double P50 => Analytics?.Totals.LatencyMs.P50 ?? Summary?.P50Ms ?? 0d;
 
-    public double ErrorRate => Summary?.ErrorRate ?? Analytics?.Totals.ErrorRate ?? 0d;
+    public double P95 => Analytics?.Totals.LatencyMs.P95 ?? Summary?.P95Ms ?? 0d;
 
-    public double P50 => Summary?.P50Ms ?? Analytics?.Totals.LatencyMs.P50 ?? 0d;
-
-    public double P95 => Summary?.P95Ms ?? Analytics?.Totals.LatencyMs.P95 ?? 0d;
-
-    public double P99 => Summary?.P99Ms ?? Analytics?.Totals.LatencyMs.P99 ?? 0d;
+    public double P99 => Analytics?.Totals.LatencyMs.P99 ?? Summary?.P99Ms ?? 0d;
 
     public AnalyticsCoverage? Coverage => Analytics?.Coverage ?? Summary?.Coverage;
 

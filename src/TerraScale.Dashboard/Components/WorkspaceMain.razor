@@ -24,12 +24,14 @@
                     <span class="ts-quick-create-label">New</span>
                 </summary>
                 <div class="ts-quick-create-menu" role="menu">
-                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("databases", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("databases")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("Database", 15) New database</a>
-                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("files", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("files")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("FolderOpen", 15) New bucket</a>
-                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("keys", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("keys")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("KeyRound", 15) New API key</a>
-                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("webhooks", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("webhooks")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("RadioTower", 15) New webhook</a>
-                    <hr class="ts-menu-sep" />
-                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("projects", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("projects")" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg("FolderKanban", 15) New project</a>
+                    @foreach (var action in CreateActions)
+                    {
+                        @if (action.Tab == "projects")
+                        {
+                            <hr class="ts-menu-sep" />
+                        }
+                        <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg(action.Icon, 15) @action.Label</a>
+                    }
                 </div>
             </details>
             <select class="select input-sm theme-picker" aria-label="Theme" title="Color theme">
@@ -94,6 +96,22 @@
 </main>
 
 @code {
+    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords)
+    {
+        public string Url(string? projectId) => DashboardTabs.PageUrl(Tab, projectId) + Anchor;
+
+        public string NavHref => $"{DashboardNav.NavHref(Tab)} + '{Anchor}'";
+    }
+
+    internal static IReadOnlyList<CreateAction> CreateActions { get; } =
+    [
+        new("databases", "#databases-create", "Database", "New database", "create database schema collection"),
+        new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
+        new("keys", "#keys-api", "KeyRound", "New API key", "create api key token oauth client secret"),
+        new("webhooks", "#webhooks-create", "RadioTower", "New webhook", "add webhook endpoint deliveries event"),
+        new("projects", "#projects-create", "FolderKanban", "New project", "create project"),
+    ];
+
     public static readonly string InertExpression = $"${DashboardConfirm.OpenSignal} || ${DashboardTabs.DialogSignal}";
 
     [Parameter, EditorRequired]

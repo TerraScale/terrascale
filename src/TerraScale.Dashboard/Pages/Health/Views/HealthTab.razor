@@ -1,4 +1,5 @@
 @inject DashboardAssets StaticAssets
+@inject TimeProvider Clock
 <div class="stack-lg" data-tab="health" data-node="@Model.Node">
     <ErrorBanner Error="@Model.HealthError" />
 
@@ -7,13 +8,13 @@
         <StatCard Label="Region" Value="@RegionCatalog.Resolve(Model.Region).Name" Subtitle="@($"{Model.Region} · {(Model.Discovery?.PublicUrl ?? Model.Options.PublicUri.AbsoluteUri)}")" Hue="5" Icon="Globe" Tone="@DashboardTones.Info" Id="health-region" />
         <StatCard Label="Liveness" Value="@(Model.Health?.Status ?? "unreachable")" Subtitle="GET /health" Hue="2" Icon="Activity" Tone="@HealthRoutes.StatusTone(Model.Health)" Id="health-liveness" />
         <StatCard Label="Readiness" Value="@(Model.Readiness?.Status ?? "not ready")" Subtitle="@(Model.ReadinessError?.Message ?? "GET /ready")" Hue="3" Icon="ShieldCheck" Tone="@HealthRoutes.StatusTone(Model.Readiness)" Id="health-readiness" />
-        <StatCard Label="Healthy regions" Value="@($"{Model.HealthyRegions} / {Model.Regions.Count}")" Subtitle="Peers with a successful replication sync" Hue="4" Icon="Layers" Tone="@(Model.HealthyRegions == Model.Regions.Count ? DashboardTones.Ok : DashboardTones.Warn)" Id="health-regions" />
-        <StatCard Label="Last refresh" Value="@Model.LiveLabel" Title="@Model.LiveLabel" Subtitle="@($"Polled every {HealthRoutes.Interval.TotalSeconds:0}s while this tab is open")" Hue="1" Icon="Clock" Tone="@DashboardTones.Muted" Id="health-refresh" />
+        <StatCard Label="Healthy regions" Value="@($"{Model.HealthyRegions} / {Model.Regions.Count}")" Subtitle="Peers with a successful replication sync" Hue="4" Icon="Layers" Tone="@(Model.Regions.Count == 0 ? DashboardTones.Muted : Model.HealthyRegions == Model.Regions.Count ? DashboardTones.Ok : DashboardTones.Warn)" Id="health-regions" />
+        <StatCard Label="Last refresh" Value="@DashboardFormat.Time(Clock.GetUtcNow())" Title="@($"Polled every {HealthRoutes.Interval.TotalSeconds:0}s while this tab is open")" Subtitle="@Model.LiveLabel" Hue="1" Icon="Clock" Tone="@DashboardTones.Muted" Id="health-refresh" />
     </div>
 
     <section class="card stack" id="health-region-map">
         <SectionHeader Title="Global region topology" Kicker="Live browser latency" Subtitle="All regions are equal peers. Round-trip latency is measured directly from your browser." />
-        <RegionMap Regions="@MapRegions" ShowPings="true" AriaLabel="Cluster region topology" />
+        <RegionMap Regions="@MapRegions" UseDefaultRegions="false" ShowPings="true" AriaLabel="Cluster region topology" />
     </section>
 
     <section class="card stack" id="health-peers">
@@ -138,13 +139,11 @@
     public HealthTabModel Model { get; set; } = default!;
 
     private IReadOnlyList<RegionMap.RegionMapItem> MapRegions =>
-        Model.Regions.Count > 0
-            ? Model.Regions.Select(peer => new RegionMap.RegionMapItem(
-                peer.Region,
-                peer.IsHealthy,
-                Model.IsThisNode(peer) ? $"{peer.Name} · this node" : peer.Name,
-                peer.IsHealthy ? "In sync" : peer.Status,
-                HealthRoutes.PeerTone(peer.Status),
-                $"{peer.Url.TrimEnd('/')}/health")).ToList()
-            : [];
+        Model.Regions.Select(peer => new RegionMap.RegionMapItem(
+            peer.Region,
+            peer.IsHealthy,
+            Model.IsThisNode(peer) ? $"{peer.Name} · this node" : peer.Name,
+            peer.IsHealthy ? "In sync" : peer.Status,
+            HealthRoutes.PeerTone(peer.Status),
+            $"{peer.Url.TrimEnd('/')}/health")).ToList();
 }

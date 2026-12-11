@@ -38,7 +38,8 @@
                                     </label>
                                 }
                             </div>
-                            <span class="field-hint">Regions control live replicas. Hosted backups and cold storage use São Paulo. <a href="/docs/operations#hosted-storage">Storage details</a></span>
+                            <span class="field-hint">Select at least one region — your database replicates across all selected regions.</span>
+                            <span class="field-hint">Hosted backups and cold storage use São Paulo. <a href="/docs/operations#hosted-storage">Storage details</a></span>
                         </fieldset>
                     }
                 </form>
@@ -87,7 +88,7 @@
                         <td class="ts-nowrap">
                             @if (!database.IsPlatform)
                             {
-                                <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Database '{database.Name}' and every collection, document and backup in it will be permanently deleted.", "Delete this database?", "Delete database")">
+                                <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Deleting '{database.Name}' permanently removes all its collections, documents and backups across every region. Applications will lose access immediately. This cannot be undone.", "Delete this database?", "Delete database")">
                                     <input type="hidden" name="db" value="@database.Name" />
                                     <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
                                 </form>
@@ -101,7 +102,6 @@
             @if (Model.Detail is { } detail)
             {
                 <DatabaseDetailPanel Model="@Model" Detail="@detail" />
-                <BackupsPanel Model="@Model" Detail="@detail" />
             }
             else
             {

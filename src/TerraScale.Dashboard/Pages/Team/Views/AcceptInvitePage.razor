@@ -7,19 +7,21 @@
     {
         <div class="consent-meta">
             <span>Signed in as <strong class="text-secondary">@Model.User.DisplayName</strong> · @Model.User.Email</span>
-            <span>The invite only works for the email address it was sent to.</span>
+            <span>Signed in with the wrong email? Sign out and sign in with the invited address.</span>
         </div>
         <form class="stack-sm" method="post" action="@TeamRoutes.AcceptInviteRoute">
             <input type="hidden" name="@TeamRoutes.TokenField" value="@Model.Token" />
             <button type="submit" class="btn btn-primary btn-block">Accept invite</button>
         </form>
+        <a class="btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Decline / Back to projects</a>
         <form method="post" action="@DashboardUrls.Logout">
-            <button type="submit" class="btn btn-ghost btn-block">Use a different account</button>
+            <button type="submit" class="btn btn-ghost btn-block">Sign out</button>
+            <span class="field-hint">After signing in, reopen your invite link.</span>
         </form>
     }
     else
     {
-        <a class="btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Back to console</a>
+        <a class="btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Back to projects</a>
     }
 </AuthLayout>
 

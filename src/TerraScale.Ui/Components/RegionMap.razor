@@ -1,8 +1,13 @@
 @inject DashboardAssets StaticAssets
 <div class="@MapClass" data-bleed="@(Bleed ? "true" : null)" aria-label="@AriaLabel" role="group">
-    @if (Placed.Count > 0)
+    @if (Items.Count == 0)
     {
-        <div class="ts-region-stage" style="--land: url('@StaticAssets["assets/world-map.svg"]')">
+        <p class="muted">No regions reported yet.</p>
+    }
+    else if (Placed.Count > 0)
+    {
+        <div class="ts-region-stage">
+            <img class="ts-region-art" src="@StaticAssets["assets/world-map.svg"]" alt="" width="1190" height="600" />
             <div class="ts-region-echo" aria-hidden="true">
                 <div class="ts-region-waves"><span></span><span></span></div>
             </div>
@@ -98,6 +103,9 @@
     public IReadOnlyList<RegionMapItem> Regions { get; set; } = [];
 
     [Parameter]
+    public bool UseDefaultRegions { get; set; } = true;
+
+    [Parameter]
     public bool Bleed { get; set; }
 
     [Parameter]
@@ -124,7 +132,7 @@
 
     protected override void OnParametersSet()
     {
-        var source = Regions.Count > 0
+        var source = Regions.Count > 0 || !UseDefaultRegions
             ? Regions
             : RegionCatalog.DefaultRegions.Select(static r => new RegionMapItem(r.Code, true, r.Country)).ToList();
 

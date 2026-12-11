@@ -13,7 +13,7 @@
             <span class="field-label">Email</span>
             <span class="auth-input-icon">
                 @UiIcons.Svg("Mail", 17)
-                <input class="input" type="email" name="email" value="@Model.Email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(!Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
+                <input id="login-email" class="input" type="email" name="email" value="@Model.Email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(!Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
             </span>
         </label>
         <div class="field">
@@ -37,15 +37,15 @@
     </form>
     <div class="auth-divider">Sign in without a password</div>
     <div class="auth-alt-actions">
-        <a id="login-with-code" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)">
+        <a id="login-with-code" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)" data-on:click="@CarryEmail">
             @UiIcons.Svg("Mail", 16)
             <span>Email code</span>
         </a>
-        <a id="login-with-magic" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)">
+        <a id="login-with-magic" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)" data-on:click="@CarryEmail">
             @UiIcons.Svg("Link", 16)
             <span>Email link</span>
         </a>
-        <button type="button" id="login-with-passkey" class="btn btn-secondary btn-block" data-passkey-login data-next="@Model.Next">
+        <button type="button" id="login-with-passkey" class="btn btn-secondary btn-block" data-passkey-login data-next="@Model.Next" hidden>
             @UiIcons.Svg("KeyRound", 16)
             <span>Passkey</span>
         </button>
@@ -55,6 +55,10 @@
 </AuthLayout>
 
 @code {
+    internal const string CarryEmail =
+        "const url = new URL(el.href); const email = document.getElementById('login-email').value.trim(); "
+        + "if (email) { url.searchParams.set('email', email); } else { url.searchParams.delete('email'); } el.href = url.href";
+
     [Parameter, EditorRequired]
     public LoginPageModel Model { get; set; } = default!;
 }

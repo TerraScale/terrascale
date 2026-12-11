@@ -1,0 +1,94 @@
+@using System.Text.Json
+
+@if (Header)
+{
+    <tr>
+        <th>ID</th>
+        @foreach (var column in Columns)
+        {
+            <th class="mono">@column</th>
+        }
+        <th>Updated</th>
+        <th><span class="sr-only">Actions</span></th>
+    </tr>
+}
+else if (Items.Count == 0)
+{
+    <tr>
+        <td colspan="@(Columns.Count + 3)">
+            <EmptyState Title="No documents match" Message="Adjust your query filters or insert a new document above." Icon="Table" />
+        </td>
+    </tr>
+}
+else
+{
+    foreach (var doc in Items)
+    {
+        var rawJson = ExplorerSamples.Editable(doc, State.Include);
+        <tr id="@ExplorerRoutes.GridRowId(doc.Id)" data-grid-row-id="@doc.Id" data-doc-id="@doc.Id">
+            <td class="ts-nowrap"><CopyPill Value="@doc.Id" Display="@ShortId(doc.Id)" Label="document id" /></td>
+            @foreach (var column in Columns)
+            {
+                if (!doc.Data.TryGetValue(column, out var value) || value.ValueKind == JsonValueKind.Undefined)
+                {
+                    <td><span class="muted">—</span></td>
+                }
+                else if (value.ValueKind == JsonValueKind.Null)
+                {
+                    <td><span class="mono muted">null</span></td>
+                }
+                else
+                {
+                    <td class="@CellClass(value)">@FormatCell(value)</td>
+                }
+            }
+            <td class="muted ts-nowrap">@DashboardFormat.Date(doc.UpdatedAt)</td>
+            <td class="ts-nowrap">
+                <button type="button" class="btn btn-ghost btn-sm" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">Edit</button>
+                <button type="button" class="btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson"><span data-copy-label>Copy JSON</span></button>
+            </td>
+        </tr>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Columns { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public ExplorerState State { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyList<StoredDocument> Items { get; set; } = [];
+
+    [Parameter]
+    public bool Header { get; set; }
+
+    private const string Edit =
+        "const id = el.closest('tr').dataset.gridRowId; $_explorerView = 'cards'; "
+        + "requestAnimationFrame(() => { const list = document.getElementById('explorer-documents'); if (!list) return; "
+        + "const open = () => { const card = document.getElementById('doc-' + id); if (card?.parentElement !== list) return false; "
+        + "const editor = card.querySelector('details'); editor.open = true; editor.querySelector('summary')?.focus({preventScroll: true}); "
+        + "editor.scrollIntoView({block: 'center'}); return true; }; "
+        + "if (!open()) { const observer = new MutationObserver(() => { if (!list.getClientRects().length || open()) observer.disconnect(); }); "
+        + "observer.observe(list, {childList: true}); setTimeout(() => observer.disconnect(), 3000); } })";
+
+    private static string ShortId(string id) => id.Length > 14 ? $"{id[..14]}…" : id;
+
+    private static string CellClass(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Number => "ts-grid-cell-num",
+        JsonValueKind.True or JsonValueKind.False => "mono",
+        _ => "truncate",
+    };
+
+    private static string FormatCell(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => Truncate(element.GetString() ?? string.Empty),
+        JsonValueKind.Array => $"[{element.GetArrayLength()} items]",
+        JsonValueKind.Object => "{object}",
+        _ => element.GetRawText(),
+    };
+
+    private static string Truncate(string value) => value.Length > 42 ? $"{value[..42]}…" : value;
+}

@@ -33,142 +33,11 @@
 
     <div class="grid-3">
         <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="@($"{DashboardFormat.Count(Model.OwnedCount)} owned by you, {DashboardFormat.Count(Model.Projects.Count - Model.OwnedCount)} shared")" Hue="1" Icon="FolderKanban" Tone="@DashboardTones.Accent" Id="projects-total" />
-        <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active?.Id ?? "Create a project to begin")" Hue="2" Icon="Layers" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
+        <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active is { } current ? $"{ProjectsModel.RoleOf(current)} · Created {current.CreatedAt.UtcDateTime:yyyy-MM-dd}" : "Create a project to begin")" Hue="2" Icon="Layers" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
         <StatCard Label="Last refresh" Value="@(Model.LastEvent?.Kind ?? "Up to date")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Info" Id="projects-live" />
     </div>
 
-    <div class="ts-overview-split">
-        <section class="card stack" id="projects-getting-started">
-            <div class="card-header">
-                <div>
-                    <h3 class="card-title">Getting started</h3>
-                    <p class="card-sub">Everything needed to take a project from zero to live multi-region queries.</p>
-                </div>
-            </div>
-            <ol class="ts-checklist">
-                <li class="ts-checklist-item @(Model.Projects.Count > 0 ? "done" : string.Empty)">
-                    <div class="ts-checklist-left">
-                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg(Model.Projects.Count > 0 ? "Check" : "FolderKanban", 13)</span>
-                        <div class="stack-sm">
-                            <strong>Create a workspace project</strong>
-                            <span class="muted">Isolates databases, buckets, API keys, webhooks and audit history.</span>
-                        </div>
-                    </div>
-                    <Badge Tone="@(Model.Projects.Count > 0 ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(Model.Projects.Count > 0 ? "Done" : "Step 1")" />
-                </li>
-                <li class="ts-checklist-item">
-                    <div class="ts-checklist-left">
-                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("Database", 13)</span>
-                        <div class="stack-sm">
-                            <strong>Provision a database or seed the starter demo</strong>
-                            <span class="muted">Mix schema-full, hybrid and schemaless collections with foreign-key relations.</span>
-                        </div>
-                    </div>
-                    @if (Model.Active is { } dbProj)
-                    {
-                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("databases", dbProj.Id)" data-on:click="@DashboardNav.Page">Open Databases</a>
-                    }
-                </li>
-                <li class="ts-checklist-item">
-                    <div class="ts-checklist-left">
-                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("KeyRound", 13)</span>
-                        <div class="stack-sm">
-                            <strong>Issue a scoped API key</strong>
-                            <span class="muted">Authenticate .NET, TypeScript, Go, Rust SDKs or MCP clients.</span>
-                        </div>
-                    </div>
-                    @if (Model.Active is { } keyProj)
-                    {
-                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", keyProj.Id)" data-on:click="@DashboardNav.Page">API keys</a>
-                    }
-                </li>
-                <li class="ts-checklist-item">
-                    <div class="ts-checklist-left">
-                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("RadioTower", 13)</span>
-                        <div class="stack-sm">
-                            <strong>Explore live queries &amp; webhooks</strong>
-                            <span class="muted">Inspect documents live or stream signed change events to your backend.</span>
-                        </div>
-                    </div>
-                    @if (Model.Active is { } expProj)
-                    {
-                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", expProj.Id)" data-on:click="@DashboardNav.Page">Explorer</a>
-                    }
-                </li>
-            </ol>
-        </section>
-
-        <section class="card stack" id="projects-regions-card">
-            <div class="card-header">
-                <div>
-                    <h3 class="card-title">Global regions</h3>
-                    <p class="card-sub">Multi-region SQLite replication footprint.</p>
-                </div>
-                <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("health", Model.ActiveProjectId)" data-on:click="@DashboardNav.Page">Health @UiIcons.Svg("ArrowRight", 13)</a>
-            </div>
-            <RegionMap Bleed="true" Compact="true" ShowPings="false" AriaLabel="Global deployment regions" />
-        </section>
-    </div>
-
-    <div class="grid-2">
-        <section class="card stack" id="projects-create">
-            <div class="card-header">
-                <div>
-                    <h3 class="card-title">Create project</h3>
-                    <p class="card-sub">Lowercase letters, digits and underscores; TerraScale assigns the project id.</p>
-                </div>
-            </div>
-            <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="projects-create-form" data-indicator="@Model.CreateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
-                <input class="input" name="name" placeholder="acme_production" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Project name" />
-                <SubmitButton Busy="@Model.CreateBusy">Create project</SubmitButton>
-            </form>
-        </section>
-        <section class="card stack" id="projects-seed">
-            <div class="card-header">
-                <div>
-                    <h3 class="card-title">Seed Relational + Schemaless Demo</h3>
-                    <p class="card-sub">Creates database <span class="mono">starter</span> with schema-full <span class="mono">customers</span>, hybrid <span class="mono">orders</span> (Ref customer_id → customers, cascade) and schemaless <span class="mono">events</span>.</p>
-                </div>
-            </div>
-            @if (Model.Active is { } active && ProjectsModel.CanSeed(active))
-            {
-                <form action="@Model.ActionUrl("seed-starter")" method="post" class="inline-form" data-indicator="@Model.SeedBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("seed-starter"))">
-                    <input type="hidden" name="target" value="@active.Id" />
-                    <SubmitButton Busy="@Model.SeedBusy">Seed Relational + Schemaless Demo</SubmitButton>
-                    <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@active.Name" />
-                </form>
-            }
-            else if (Model.Active is { } readOnly)
-            {
-                <span class="muted">Your role on <span class="mono">@readOnly.Name</span> is @ProjectsModel.RoleOf(readOnly). Seeding creates a database, which needs the member role or higher.</span>
-            }
-            else
-            {
-                <span class="muted">Create a project first.</span>
-            }
-        </section>
-    </div>
-
-    @if (Model.Active is { } connect)
-    {
-        <div class="stack">
-            <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
-                <div class="row">
-                    @if (ProjectsModel.CanManageKeys(connect))
-                    {
-                        <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
-                    }
-                    <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
-                </div>
-            </QuickConnectPanel>
-            <section class="card stack" id="projects-mcp-connect">
-                <SectionHeader Title="MCP client configuration" Kicker="AI editors" Subtitle="@($"Connect AI coding agents directly to project {connect.Name}.")" />
-                <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@connect.Id" />
-            </section>
-        </div>
-    }
-
-    <section class="card stack" id="projects-directory">
+    <section class="card stack" id="projects-directory" style="max-height: clamp(20rem, 42vh, 32rem)">
         <div class="row-between">
             <div>
                 <h3 class="card-title">All projects</h3>
@@ -250,6 +119,134 @@
             </Row>
         </DataTable>
     </section>
+
+    <div class="grid-2">
+        <section class="card stack" id="projects-create">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Create project</h3>
+                    <p class="card-sub">Lowercase letters, digits and underscores. TerraScale assigns the project ID.</p>
+                </div>
+            </div>
+            <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="projects-create-form" data-indicator="@Model.CreateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+                <input class="input" name="name" placeholder="acme_production" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Project name" />
+                <SubmitButton Busy="@Model.CreateBusy">Create project</SubmitButton>
+            </form>
+        </section>
+        <section class="card stack" id="projects-seed">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Seed Relational + Schemaless Demo</h3>
+                    <p class="card-sub">Creates database <span class="mono">starter</span> with schema-full <span class="mono">customers</span>, hybrid <span class="mono">orders</span> (Ref customer_id → customers, cascade) and schemaless <span class="mono">events</span>.</p>
+                </div>
+            </div>
+            @if (Model.Active is { } active && ProjectsModel.CanSeed(active))
+            {
+                <form action="@Model.ActionUrl("seed-starter")" method="post" class="inline-form" data-indicator="@Model.SeedBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("seed-starter"))">
+                    <input type="hidden" name="target" value="@active.Id" />
+                    <SubmitButton Busy="@Model.SeedBusy">Seed Relational + Schemaless Demo</SubmitButton>
+                    <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@active.Name" />
+                </form>
+            }
+            else if (Model.Active is { } readOnly)
+            {
+                <span class="muted">Your role on <span class="mono">@readOnly.Name</span> is @ProjectsModel.RoleOf(readOnly). Seeding creates a database, which needs the member role or higher.</span>
+            }
+            else
+            {
+                <span class="muted">Create a project first.</span>
+            }
+        </section>
+    </div>
+
+    <div class="@(Model.Projects.Count > 0 ? "stack" : "ts-overview-split")">
+        <details class="card" id="projects-getting-started" open="@(Model.Projects.Count == 0)" data-preserve-attr="@(Model.Projects.Count > 0 ? "open" : null)">
+            <summary class="card-title" style="cursor: pointer">Getting started · Onboarding checklist</summary>
+            <p class="card-sub">Everything needed to take a project from zero to live multi-region queries.</p>
+            <ol class="ts-checklist">
+                <li class="ts-checklist-item @(Model.Projects.Count > 0 ? "done" : string.Empty)">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg(Model.Projects.Count > 0 ? "Check" : "FolderKanban", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Create a workspace project</strong>
+                            <span class="muted">Isolates databases, buckets, API keys, webhooks and audit history.</span>
+                        </div>
+                    </div>
+                    <Badge Tone="@(Model.Projects.Count > 0 ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(Model.Projects.Count > 0 ? "Done" : "Step 1")" />
+                </li>
+                <li class="ts-checklist-item">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("Database", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Provision a database or seed the starter demo</strong>
+                            <span class="muted">Mix schema-full, hybrid and schemaless collections with foreign-key relations.</span>
+                        </div>
+                    </div>
+                    @if (Model.Active is { } dbProj)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("databases", dbProj.Id)" data-on:click="@DashboardNav.Page">Open Databases</a>
+                    }
+                </li>
+                <li class="ts-checklist-item">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("KeyRound", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Issue a scoped API key</strong>
+                            <span class="muted">Authenticate .NET, TypeScript, Go, Rust SDKs or MCP clients.</span>
+                        </div>
+                    </div>
+                    @if (Model.Active is { } keyProj)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", keyProj.Id)" data-on:click="@DashboardNav.Page">API keys</a>
+                    }
+                </li>
+                <li class="ts-checklist-item">
+                    <div class="ts-checklist-left">
+                        <span class="ts-checklist-dot" aria-hidden="true">@UiIcons.Svg("RadioTower", 13)</span>
+                        <div class="stack-sm">
+                            <strong>Explore live queries &amp; webhooks</strong>
+                            <span class="muted">Inspect documents live or stream signed change events to your backend.</span>
+                        </div>
+                    </div>
+                    @if (Model.Active is { } expProj)
+                    {
+                        <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", expProj.Id)" data-on:click="@DashboardNav.Page">Explorer</a>
+                    }
+                </li>
+            </ol>
+        </details>
+
+        <section class="card stack" id="projects-regions-card">
+            <div class="card-header">
+                <div>
+                    <h3 class="card-title">Global regions</h3>
+                    <p class="card-sub">Available TerraScale deployment regions</p>
+                </div>
+                <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("health", Model.ActiveProjectId)" data-on:click="@DashboardNav.Page">Health @UiIcons.Svg("ArrowRight", 13)</a>
+            </div>
+            <RegionMap UseDefaultRegions="true" Bleed="true" Compact="true" ShowPings="false" AriaLabel="Global deployment regions" />
+        </section>
+    </div>
+
+    @if (Model.Active is { } connect)
+    {
+        <section class="stack" aria-labelledby="projects-connect">
+            <h2 class="section-header-title" id="projects-connect">Connect</h2>
+            <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
+                <div class="row">
+                    @if (ProjectsModel.CanManageKeys(connect))
+                    {
+                        <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
+                    }
+                    <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
+                </div>
+            </QuickConnectPanel>
+            <section class="card stack" id="projects-mcp-connect">
+                <SectionHeader Title="MCP client configuration" Kicker="AI editors" Subtitle="@($"Connect AI coding agents directly to project {connect.Name}.")" />
+                <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@connect.Id" />
+            </section>
+        </section>
+    }
 </div>
 
 @code {

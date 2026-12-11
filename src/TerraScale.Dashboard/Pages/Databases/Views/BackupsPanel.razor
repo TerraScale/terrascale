@@ -36,42 +36,61 @@ else
         <ErrorBanner Error="@Detail.BackupsError" />
         @if (!IsPlatform || Detail.Backups.Count > 0)
         {
+            <style>
+                #backups-table .table { font-size: 13px; }
+                #backups-table th, #backups-table td { padding-inline: 8px; }
+                #backups-table .ts-row-actions { flex-wrap: wrap; gap: 4px; }
+                #backups-table .btn-sm { padding-inline: 8px; }
+            </style>
             <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
                 <Header>
-                    <th>Backup</th>
-                    <th>Status</th>
-                    <th>Size</th>
-                    <th>Ratio</th>
-                    <th>Epoch</th>
-                    <th>Created</th>
-                    <th><span class="sr-only">Actions</span></th>
+                    <th scope="col">Backup</th>
+                    <th scope="col" style="white-space: normal">Source &amp; size</th>
+                    <th scope="col">Checksum</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" style="text-align: right">Actions</th>
                 </Header>
                 <Row Context="backup">
                     <tr data-backup-id="@backup.Id">
+                        <td style="overflow-wrap: anywhere">
+                            <div class="stack-xs">
+                                @if (backup.Label is { Length: > 0 } label)
+                                {
+                                    <strong>@label</strong>
+                                }
+                                <span class="mono" style="font-size: 12px" title="@backup.Id">@backup.Id</span>
+                                <time class="muted" datetime="@backup.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(backup.CreatedAt)</time>
+                            </div>
+                        </td>
                         <td>
-                            <strong>@(backup.Label is { Length: > 0 } label ? label : "Unlabelled")</strong>
-                            <div class="muted mono" title="@backup.Id">@StorageText.ShortId(backup.Id) · @backup.StorageBackend</div>
+                            <div class="stack-xs">
+                                <span style="overflow-wrap: anywhere">@backup.CreatedByNode · @backup.StorageBackend</span>
+                                <span class="muted" title="@($"{DashboardFormat.Bytes(backup.RawBytes)} raw · {StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)} compression")">@DashboardFormat.Bytes(backup.CompressedBytes)</span>
+                            </div>
+                        </td>
+                        <td>
+                            @if (backup.CompressedSha256 is { Length: > 0 } checksum)
+                            {
+                                <CopyPill Value="@checksum" Display="@(checksum[..Math.Min(8, checksum.Length)])" Label="compressed SHA-256 checksum" />
+                            }
+                            else
+                            {
+                                <span class="muted">—</span>
+                            }
                         </td>
                         <td><Badge Tone="@(backup.Status == BackupStatuses.Completed ? DashboardTones.Ok : DashboardTones.Danger)" Dot="true" Text="@backup.Status" /></td>
-                        <td>
-                            <span>@DashboardFormat.Bytes(backup.CompressedBytes)</span>
-                            <div class="muted">@DashboardFormat.Bytes(backup.RawBytes) raw</div>
-                        </td>
-                        <td>@StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)</td>
-                        <td class="mono">seq @backup.LastSeq · hlc @backup.MaxHlc</td>
-                        <td class="ts-nowrap muted">@DashboardFormat.Date(backup.CreatedAt)</td>
                         <td>
                             <div class="ts-row-actions">
                                 <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
                                 @if (!IsPlatform)
                                 {
-                                    <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"'{Detail.Name}' will be restored from this snapshot. Every write made after it was taken is replaced.", "Restore from backup?", "Restore backup")">
+                                    <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"Restoring backup {backup.Id} created {backup.CreatedAt.UtcDateTime:yyyy-MM-dd HH:mm:ss.FFFFFFF} UTC will overwrite all current data in '{Detail.Name}'. All changes made after this snapshot will be lost.", "Restore from backup?", "Restore backup")">
                                         <input type="hidden" name="db" value="@Detail.Name" />
                                         <input type="hidden" name="backupId" value="@backup.Id" />
                                         <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
                                     </form>
                                 }
-                                <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), "This snapshot is removed from storage permanently and can no longer be restored.", "Delete this backup?", "Delete backup")">
+                                <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"Backup {backup.Id} of '{Detail.Name}' will be permanently deleted and can no longer be restored.", "Delete this backup?", "Delete backup")">
                                     <input type="hidden" name="db" value="@Detail.Name" />
                                     <input type="hidden" name="backupId" value="@backup.Id" />
                                     <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>

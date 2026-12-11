@@ -38,21 +38,42 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         }
 
         var target = await ExplorerLive.OpenTargetAsync(scope.Client, projectId, state, cancellationToken);
+        var definition = target.Definition;
+        if (definition is null && state.FilterField.Length == 0)
+        {
+            definition = await target.Database.GetCollectionAsync(state.Collection, cancellationToken) switch
+            {
+                CollectionDefinition found => found,
+                ApiFailure => null,
+            };
+        }
+
         var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>
         {
             var list = new DatastarLiveList<LiveRows, LiveRowView>(writer, view, timeProvider);
+            var grid = new LiveGrid(writer, state, definition);
             DatastarLiveListOutcome outcome;
             await using (var session = ExplorerLive.OpenSession(target.Database))
             {
-                using var query = ExplorerLive.OpenQuery(session, state, target.Definition);
-                outcome = await list.RunAsync(query, ct);
+                using var query = ExplorerLive.OpenQuery(session, state, definition);
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var cards = list.RunAsync(query, lifetime.Token).AsTask();
+                var table = grid.RunAsync(query, lifetime.Token);
+                var finished = await Task.WhenAny(cards, table);
+                if (finished == cards || !finished.IsCompletedSuccessfully)
+                {
+                    await lifetime.CancelAsync();
+                }
+
+                await Task.WhenAll(cards, table);
+                outcome = await cards;
             }
 
             await (outcome switch
             {
                 DatastarLiveListCompleted => ValueTask.CompletedTask,
-                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, list, target.Database.Collection(state.Collection), state, target.Definition, rejected.Error, ct),
+                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, list, grid, target.Database.Collection(state.Collection), state, definition, rejected.Error, ct),
             });
         });
     }
@@ -61,6 +82,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         DatastarWriter writer,
         DashboardTabScope scope,
         DatastarLiveList<LiveRows, LiveRowView> list,
+        LiveGrid grid,
         CollectionClient collection,
         ExplorerState state,
         CollectionDefinition? definition,
@@ -79,9 +101,15 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             async (target, trigger, ct) =>
             {
                 var result = await ExplorerViewModel.RunQueryAsync(collection, state, definition, ct);
-                await (result.Page is { } page
-                    ? list.ShowAsync(page.Items, page.Total, trigger is null ? "Live · change feed" : $"Live · {trigger.Kind}", ct)
-                    : StatusAsync(target, null, $"Refresh failed · {result.Error?.Message}", ct));
+                if (result.Page is { } page)
+                {
+                    await grid.ShowAsync(page.Items, ct);
+                    await list.ShowAsync(page.Items, page.Total, trigger is null ? "Live · change feed" : $"Live · {trigger.Kind}", ct);
+                }
+                else
+                {
+                    await StatusAsync(target, null, $"Refresh failed · {result.Error?.Message}", ct);
+                }
             },
             live => ExplorerRoutes.Touches(live, state),
             true,
@@ -115,5 +143,112 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         }
 
         return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), cancellationToken: cancellationToken);
+    }
+
+    private sealed class LiveGrid(DatastarWriter writer, ExplorerState state, CollectionDefinition? definition)
+    {
+        private const string BodySelector = "#" + ExplorerRoutes.GridBodyId;
+        private IReadOnlyList<string>? columns;
+        private IReadOnlyList<StoredDocument> shown = [];
+
+        public async Task RunAsync(LiveQuery query, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await foreach (var change in query.ChangesAsync(cancellationToken))
+                {
+                    await (change switch
+                    {
+                        LiveReset reset => ShowAsync(reset.Result.Items, cancellationToken),
+                        LiveDelta => ShowAsync(query.Current.Items, cancellationToken),
+                        LiveFailed => ValueTask.CompletedTask,
+                    });
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+            }
+        }
+
+        public async ValueTask ShowAsync(IReadOnlyList<StoredDocument> items, CancellationToken cancellationToken)
+        {
+            if (ReferenceEquals(items, shown) && columns is not null)
+            {
+                return;
+            }
+
+            var next = ExplorerRoutes.GridColumns(definition, items);
+            var headerChanged = columns is null || !columns.SequenceEqual(next, StringComparer.Ordinal);
+            if (headerChanged)
+            {
+                columns = next;
+                await PatchAsync([], "#explorer-grid-table thead", DatastarPatchMode.Inner, header: true, cancellationToken);
+            }
+
+            if (headerChanged || shown.Count == 0 || items.Count == 0)
+            {
+                await PatchAsync(items, BodySelector, DatastarPatchMode.Inner, header: false, cancellationToken);
+            }
+            else
+            {
+                await PatchRowsAsync(items, cancellationToken);
+            }
+
+            shown = items;
+        }
+
+        private async ValueTask PatchRowsAsync(IReadOnlyList<StoredDocument> items, CancellationToken cancellationToken)
+        {
+            var previous = shown.ToDictionary(static row => row.Id, StringComparer.Ordinal);
+            var wanted = items.Select(static row => row.Id).ToHashSet(StringComparer.Ordinal);
+            var retained = shown.Select(static row => row.Id).Where(wanted.Contains);
+            var reordered = !retained.SequenceEqual(items.Select(static row => row.Id).Where(previous.ContainsKey), StringComparer.Ordinal);
+            if (reordered)
+            {
+                await PatchAsync(items, BodySelector, DatastarPatchMode.Inner, header: false, cancellationToken);
+                return;
+            }
+
+            foreach (var id in previous.Keys)
+            {
+                if (!wanted.Contains(id))
+                {
+                    await writer.RemoveElementsAsync($"#{ExplorerRoutes.GridRowId(id)}", cancellationToken);
+                }
+            }
+
+            string? after = null;
+            foreach (var row in items)
+            {
+                var selector = $"#{ExplorerRoutes.GridRowId(row.Id)}";
+                if (!previous.TryGetValue(row.Id, out var before))
+                {
+                    var mode = after is null ? DatastarPatchMode.Prepend : DatastarPatchMode.After;
+                    await PatchAsync([row], after ?? BodySelector, mode, header: false, cancellationToken);
+                }
+                else if (!ReferenceEquals(row, before))
+                {
+                    await PatchAsync([row], selector, DatastarPatchMode.Replace, header: false, cancellationToken);
+                }
+
+                after = selector;
+            }
+        }
+
+        private ValueTask PatchAsync(
+            IReadOnlyList<StoredDocument> items,
+            string selector,
+            DatastarPatchMode mode,
+            bool header,
+            CancellationToken cancellationToken) =>
+            writer.PatchComponentAsync<LiveGridRowView>(
+                DashboardResponses.Parameters(
+                    (nameof(LiveGridRowView.State), state),
+                    (nameof(LiveGridRowView.Columns), columns),
+                    (nameof(LiveGridRowView.Items), items),
+                    (nameof(LiveGridRowView.Header), header)),
+                selector,
+                mode,
+                cancellationToken);
     }
 }

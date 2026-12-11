@@ -1,5 +1,8 @@
 <AuthLayout PageTitle="Authorize application · TerraScale" Heading="@($"Authorize {Model.View.ClientName}")" Subtitle="This application is requesting access to your TerraScale account.">
-    <div class="consent-meta">
+    <style>
+        .auth-title { overflow-wrap: anywhere; min-width: 0; }
+    </style>
+    <div class="consent-meta" style="overflow-wrap: anywhere; min-width: 0;">
         <span>Signed in as <strong class="text-secondary">@Model.User.DisplayName</strong> · @Model.User.Email</span>
         <span>Application <strong>@Model.View.ClientName</strong> <span class="mono">@Model.View.ClientId</span></span>
         <span>Redirects to @if (Model.RedirectHost is { } host)
@@ -16,7 +19,7 @@
         {
             <li class="consent-scope-item">
                 <span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 16)</span>
-                <div><strong>@scope</strong><span>@ConsentPageModel.DescribeScope(scope)</span></div>
+                <div style="overflow-wrap: anywhere; min-width: 0;"><strong>@scope</strong><span>@ConsentPageModel.DescribeScope(scope)</span></div>
             </li>
         }
     </ul>

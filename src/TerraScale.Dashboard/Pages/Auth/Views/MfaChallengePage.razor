@@ -1,12 +1,13 @@
 <AuthLayout PageTitle="Two-factor sign-in · TerraScale" Heading="Two-factor authentication" Subtitle="Enter the 6-digit code from your authenticator app, or one of your recovery codes.">
-    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginMfa, Model.Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginMfa, Model.Next)" data-signals="{_busy: false, _recovery: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Model.Error" />
         <input type="hidden" name="next" value="@Model.Next" />
         <label class="field">
-            <span class="field-label">Authentication code</span>
-            <input class="input mono auth-code-input" type="text" name="code" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" pattern="[0-9]{6}|[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}" placeholder="······" required autofocus />
+            <span class="field-label" data-text="$_recovery ? 'Recovery code' : 'Authentication code'">Authentication code</span>
+            <input id="mfa-code" class="input mono auth-code-input" type="text" name="code" inputmode="numeric" data-attr:inputmode="$_recovery ? 'text' : 'numeric'" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="16" pattern="[0-9]{6}|[A-Za-z0-9]{4}-?[A-Za-z0-9]{4}" placeholder="000000" data-attr:placeholder="$_recovery ? 'ABCD-EFGH' : '000000'" required autofocus />
         </label>
         <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Verify and sign in'">Verify and sign in</button>
+        <button type="button" class="btn btn-ghost btn-block" aria-controls="mfa-code" data-on:click="$_recovery = !$_recovery; queueMicrotask(() => { const code = el.form.elements.code; code.focus(); code.select(); })" data-text="$_recovery ? 'Use an authenticator code' : 'Use a recovery code'">Use a recovery code</button>
     </form>
     <p class="auth-footer">Lost your device and recovery codes? <a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Start over</a></p>
 </AuthLayout>

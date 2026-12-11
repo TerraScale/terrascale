@@ -27,8 +27,8 @@
                     <span>@Format(tick)</span>
                 }
             </div>
-            <div class="chart-plot">
-                <svg class="chart-svg" viewBox="@ViewBox" preserveAspectRatio="none" style="@HeightStyle" role="img" aria-label="@AriaLabel">
+            <div class="chart-plot" data-on:focusin="@(LinePoints.Count > 0 ? ShowPoint : null)" data-on:focusout="@(LinePoints.Count > 0 ? HidePoint : null)">
+                <svg class="chart-svg" viewBox="@ViewBox" preserveAspectRatio="none" style="@HeightStyle" role="@(LinePoints.Count > 0 ? "group" : "img")" aria-label="@AriaLabel">
                     @foreach (var line in GridLines)
                     {
                         <line class="chart-grid" x1="0" x2="@Width" y1="@line" y2="@line" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"></line>
@@ -42,14 +42,31 @@
                         }
                         @if (shape.Points is { } points)
                         {
-                            <polyline class="chart-line chart-tone-@shape.Tone" points="@points" fill="none" vector-effect="non-scaling-stroke"><title>@shape.Tooltip</title></polyline>
+                            <polyline class="chart-line chart-tone-@shape.Tone" points="@points" fill="none" vector-effect="non-scaling-stroke" pointer-events="none"></polyline>
                         }
                         else
                         {
                             <rect class="chart-bar chart-tone-@shape.Tone" x="@N(shape.X)" y="@N(shape.Y)" width="@N(shape.W)" height="@N(shape.H)" rx="2"><title>@shape.Tooltip</title></rect>
                         }
                     }
+                    @if (LinePoints.Count > 0)
+                    {
+                        <style>
+                            .chart-point:is(:hover, :focus) { fill: currentColor; stroke: currentColor; }
+                            .chart-point-value:empty, .chart-point-value:not(:empty) + .chart-x { display: none; }
+                        </style>
+                        @foreach (var point in LinePoints)
+                        {
+                            <circle class="chart-point chart-tone-@point.Tone" cx="@point.X" cy="@point.Y" r="5" fill="@(point.Single ? "currentColor" : "transparent")" tabindex="0" role="img" aria-label="@point.Tooltip">
+                                <title>@point.Tooltip</title>
+                            </circle>
+                        }
+                    }
                 </svg>
+                @if (LinePoints.Count > 0)
+                {
+                    <span class="chart-point-value mono" aria-hidden="true"></span>
+                }
                 <div class="chart-x" style="@ColumnsStyle" aria-hidden="true">
                     @for (var i = 0; i < Labels.Count; i++)
                     {
@@ -63,6 +80,8 @@
 
 @code {
     private const double Width = 1000d;
+    private const string ShowPoint = "el.querySelector('.chart-point-value').textContent = evt.target.getAttribute('aria-label')";
+    private const string HidePoint = "el.querySelector('.chart-point-value').textContent = ''";
 
     [Parameter]
     public ChartKind Kind { get; set; } = new BarChart();
@@ -96,6 +115,10 @@
 
     private sealed record Shape(string Tone, string Tooltip, double X, double Y, double W, double H, string? Points, string? AreaPoints = null);
 
+    private sealed record LinePoint(string Tone, string X, string Y, string Tooltip, bool Single);
+
+    private List<LinePoint> LinePoints { get; } = [];
+
     private double Max { get; set; } = 1d;
 
     private IReadOnlyList<double> Ticks { get; set; } = [];
@@ -117,8 +140,10 @@
     protected override void OnParametersSet()
     {
         Max = NiceMax(RawMax());
-        Ticks = [Max, Max * 0.75d, Max * 0.5d, Max * 0.25d, 0d];
-        GridLines = [.. new[] { 0d, 0.25d, 0.5d, 0.75d }.Select(fraction => N(Height * fraction))];
+        var intervals = FormatValue is null && Max is 1d or 2d ? (int)Max : 4;
+        Ticks = [.. Enumerable.Range(0, intervals + 1).Select(i => Max * (intervals - i) / intervals)];
+        GridLines = [.. Enumerable.Range(0, intervals).Select(i => N((double)Height * i / intervals))];
+        LinePoints.Clear();
         Shapes = Kind switch
         {
             BarChart => GroupedBars(),
@@ -144,7 +169,7 @@
             for (var s = 0; s < Series.Count; s++)
             {
                 var value = Value(Series[s], i);
-                var height = Scale(value);
+                var height = value > 0d ? Math.Max(1d, Scale(value)) : 0d;
                 var x = (i * slot) + (slot * 0.14d) + (s * barWidth);
                 shapes.Add(new Shape(Series[s].Tone, Tooltip(Series[s], i), x, Height - height, Math.Max(1d, barWidth - 2d), height, null));
             }
@@ -176,22 +201,28 @@
     {
         var shapes = new List<Shape>();
         var step = Labels.Count > 1 ? Width / (Labels.Count - 1) : 0d;
-        var index = 0;
         foreach (var series in Series)
         {
-            var coords = Enumerable.Range(0, Labels.Count)
-                .Select(i => (X: Labels.Count > 1 ? i * step : Width / 2d, Y: Height - Scale(Value(series, i))))
-                .ToList();
-            var points = string.Join(' ', coords.Select(static c => $"{N(c.X)},{N(c.Y)}"));
-            string? area = null;
-            if ((FillArea || index == 0) && coords.Count >= 2)
+            var count = Math.Min(Labels.Count, series.Values.Count);
+            var coords = new string[count];
+            for (var i = 0; i < count; i++)
             {
-                area = $"{N(coords[0].X)},{N(Height)} {points} {N(coords[^1].X)},{N(Height)}";
+                var x = N(Labels.Count > 1 ? i * step : Width / 2d);
+                var y = N(Height - Scale(Value(series, i)));
+                coords[i] = $"{x},{y}";
+                LinePoints.Add(new LinePoint(series.Tone, x, y, Tooltip(series, i), count == 1));
             }
 
-            var latest = Labels.Count > 0 ? Format(Value(series, Labels.Count - 1)) : string.Empty;
-            shapes.Add(new Shape(series.Tone, $"{series.Name}: {latest}", 0d, 0d, 0d, 0d, points, area));
-            index++;
+            if (count < 2)
+            {
+                continue;
+            }
+
+            var points = string.Join(' ', coords);
+            var area = FillArea || shapes.Count == 0
+                ? $"0,{N(Height)} {points} {N((count - 1) * step)},{N(Height)}"
+                : null;
+            shapes.Add(new Shape(series.Tone, string.Empty, 0d, 0d, 0d, 0d, points, area));
         }
 
         return shapes;
@@ -199,7 +230,12 @@
 
     private double Scale(double value) => Math.Clamp(value / Max, 0d, 1d) * (Height - 6d);
 
-    private string Tooltip(ChartSeries series, int index) => $"{Labels[index]} · {series.Name}: {Format(Value(series, index))}";
+    private string Tooltip(ChartSeries series, int index)
+    {
+        var value = Value(series, index);
+        var formatted = FormatValue is { } format ? format(value) : DashboardFormat.Count((long)Math.Round(value));
+        return $"{series.Name} · {Labels[index]}: {formatted}";
+    }
 
     private string Format(double value) =>
         FormatValue is { } format ? format(value) : DashboardFormat.Compact((long)Math.Round(value));

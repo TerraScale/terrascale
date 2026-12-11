@@ -3,9 +3,11 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Account.ViewModels;
 
+public sealed record AccountPageModel(AccountTabModel Tab, DashboardError? SessionsError);
+
 public sealed class AccountViewModel(TimeProvider timeProvider)
 {
-    public async ValueTask<AccountTabModel> LoadAsync(
+    public async ValueTask<AccountPageModel> LoadAsync(
         DashboardTabScope scope,
         DashboardError? actionError,
         AccountStepUpRefused? stepUpRefused,
@@ -18,7 +20,7 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         var socialTask = scope.Client.Auth.ListSocialIdentitiesAsync(cancellationToken);
         var stepUpTask = scope.Client.Auth.GetStepUpRequirementsAsync(cancellationToken);
         await Task.WhenAll(listedTask, mfaTask, passkeysTask, socialTask, stepUpTask);
-        var (sessions, error) = UnwrapSessions(await listedTask, actionError);
+        var (sessions, sessionsError) = UnwrapSessions(await listedTask);
         var mfa = await mfaTask switch
         {
             MfaStatus status => status,
@@ -35,7 +37,7 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             ApiFailure => null,
         };
         var stepUp = await stepUpTask;
-        return new AccountTabModel(
+        var tab = new AccountTabModel(
             scope.User,
             scope.ProjectId,
             sessions,
@@ -46,8 +48,9 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             AccountStepUpViewModel.Model(AccountRoutes.EmailChangeSection, stepUp, social, scope.ProjectId, stepUpRefused),
             AccountStepUpViewModel.Model(AccountRoutes.DeleteSection, stepUp, social, scope.ProjectId, stepUpRefused),
             AccountStepUpViewModel.Model(AccountRoutes.ExportSection, stepUp, social, scope.ProjectId, stepUpRefused),
-            error,
+            actionError,
             timeProvider.GetUtcNow());
+        return new AccountPageModel(tab, sessionsError);
     }
 
     public static async ValueTask<AccountCommandOutcome> UpdateProfileAsync(
@@ -177,13 +180,13 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(rawCode);
-        var code = rawCode.Trim();
-        if (code.Length == 0)
+        var confirmationCode = rawCode.Trim();
+        if (confirmationCode.Length != 6 || !confirmationCode.All(char.IsAsciiDigit))
         {
             return new AccountValidationFailed("Enter the 6-digit code sent to your new email address.");
         }
 
-        return await sdk.Auth.ConfirmEmailChangeAsync(code, cancellationToken) switch
+        return await sdk.Auth.ConfirmEmailChangeAsync(confirmationCode, cancellationToken) switch
         {
             EmailChangedResponse => new AccountRedirected(AccountRoutes.PageUrl(projectId)),
             ApiFailure failure => new AccountApiFailed(failure, RefreshTab: false),
@@ -251,12 +254,15 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             revoked == 1 ? "1 other session was signed out." : $"{revoked} other sessions were signed out.");
     }
 
-    private static (IReadOnlyList<AccountSession> Items, DashboardError? Error) UnwrapSessions(
-        ListSessionsOutcome outcome,
-        DashboardError? actionError) => outcome switch
+    private static (IReadOnlyList<AccountSession> Items, DashboardError? Error) UnwrapSessions(ListSessionsOutcome outcome) => outcome switch
     {
-        IReadOnlyList<AccountSession> items => ([.. items.OrderByDescending(static session => session.Current).ThenByDescending(static session => session.CreatedAt)], actionError),
-        ApiFailure failure => ([], actionError ?? DashboardErrorMapper.Map(failure)),
+        IReadOnlyList<AccountSession> items => ([.. items.OrderByDescending(static session => session.Current).ThenByDescending(static session => session.CreatedAt)], null),
+        ApiFailure failure => ([], DashboardErrorMapper.Map(failure) with
+        {
+            Title = "Sessions unavailable",
+            Message = "Active sessions could not be loaded. Reload to try again.",
+            Tone = DashboardTones.Warn,
+        }),
     };
 
     private static ApiFailure? FailureOf(RevokeSessionOutcome outcome) => outcome switch

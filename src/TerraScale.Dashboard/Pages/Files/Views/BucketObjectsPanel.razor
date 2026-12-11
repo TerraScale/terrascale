@@ -4,7 +4,7 @@
             <span class="ts-icon-tile ts-icon-tile-lg" aria-hidden="true">@UiIcons.Svg("FolderOpen", 20)</span>
             <div class="stack-sm">
                 <h3 class="card-title mono">@Detail.Name</h3>
-                <p class="card-sub">Downloads are served as sandboxed attachments with nosniff headers using your console session.</p>
+                <p class="card-sub">Downloads are sandboxed attachments with nosniff protection.</p>
             </div>
         </div>
         <CopyPill Value="@Detail.Name" Label="bucket name" />
@@ -32,7 +32,7 @@
         <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" class="inline-form" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
             <input type="hidden" name="projectId" value="@Model.ProjectId" />
             <input type="hidden" name="bucket" value="@Detail.Name" />
-            <input class="input input-sm mono" name="prefix" value="@Detail.Prefix" maxlength="@FilesRoutes.MaxPrefixLength" placeholder="Prefix (e.g. reports/)" aria-label="Filter by key prefix" />
+            <input class="input input-sm mono" name="prefix" value="@Detail.Prefix" maxlength="@FilesRoutes.MaxPrefixLength" placeholder="Prefix query (server)" aria-label="Prefix query (server)" />
             <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
             @if (Detail.Prefix.Length > 0)
             {
@@ -41,7 +41,7 @@
         </form>
         @if (Detail.Objects.Count > 0)
         {
-            <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Search this page…" Label="Filter objects on this page" />
+            <TableFilter Signal="@FilterSignal" TableId="objects-table" Placeholder="Filter loaded rows (client)" Label="Filter loaded rows (client)" />
         }
     </div>
 
@@ -49,38 +49,37 @@
 
     <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Objects" EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage">
         <Header>
-            <th>Key</th>
+            <th>Object</th>
             <th>Size</th>
-            <th>SHA-256</th>
             <th>Updated</th>
             <th><span class="sr-only">Actions</span></th>
         </Header>
-        <Row Context="item">
+        <Row Context="obj">
             @{
-                var kind = FileKind(item.ContentType, item.Key);
+                var kind = FileKind(obj.ContentType, obj.Key);
             }
-            <tr data-object-key="@item.Key" data-filter-text="@DashboardFilter.Text(item.Key, item.ContentType)" data-show="@FilterShow">
+            <tr data-object-key="@obj.Key" data-filter-text="@DashboardFilter.Text(obj.Key, obj.ContentType)" data-show="@FilterShow">
                 <td class="ts-key-col">
                     <div class="ts-media">
                         <span class="ts-icon-tile" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 15)</span>
                         <div class="stack-sm">
-                            <span class="mono ts-break">@item.Key</span>
-                            <span class="muted mono">@item.ContentType</span>
+                            <span class="mono ts-break">@obj.Key</span>
+                            <span class="muted mono ts-break">@obj.ContentType</span>
+                            <CopyPill Value="@obj.Sha256" Display="@(obj.Sha256.Length > 8 ? obj.Sha256[..8] : obj.Sha256)" Label="SHA-256 checksum" />
                         </div>
                     </div>
                 </td>
-                <td class="mono ts-nowrap">@DashboardFormat.Bytes(item.SizeBytes)</td>
-                <td class="ts-nowrap"><CopyPill Value="@item.Sha256" Display="@(item.Sha256.Length > 8 ? item.Sha256[..8] : item.Sha256)" Label="SHA-256 checksum" /></td>
-                <td class="muted ts-nowrap">@DashboardFormat.Date(item.UpdatedAt)</td>
+                <td class="mono ts-nowrap" title="@($"{obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(obj.SizeBytes)</td>
+                <td class="muted ts-nowrap" title="@DashboardFormat.Date(obj.UpdatedAt)">@obj.UpdatedAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)</td>
                 <td>
                     <div class="ts-row-actions">
-                        <a class="btn btn-secondary btn-sm" href="@Model.DownloadUrl(Detail.Name, item.Key)" download title="@($"Download {item.Key}")" aria-label="@($"Download {item.Key}")">@UiIcons.Svg("Download", 14)</a>
-                        <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, item.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{item.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
+                        <a class="btn btn-secondary btn-sm" style="width: 32px; padding: 0" href="@Model.DownloadUrl(Detail.Name, obj.Key)" download title="@($"Download {obj.Key}")" aria-label="@($"Download {obj.Key}")">@UiIcons.Svg("Download", 14)</a>
+                        <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, obj.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
                             <input type="hidden" name="bucket" value="@Detail.Name" />
                             <input type="hidden" name="prefix" value="@Detail.Prefix" />
                             <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-                            <input type="hidden" name="key" value="@item.Key" />
-                            <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, item.Key)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete {item.Key}")">Delete</SubmitButton>
+                            <input type="hidden" name="key" value="@obj.Key" />
+                            <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, obj.Key)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete {obj.Key}")">Delete</SubmitButton>
                         </form>
                     </div>
                 </td>

@@ -338,7 +338,10 @@
 }
 
 .workspace-title {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.015em;
@@ -450,7 +453,7 @@
 }
 
 .workspace-body [id] {
-  scroll-margin-top: 64px;
+  scroll-margin-top: 100px;
 }
 
 .split-layout {
@@ -653,11 +656,15 @@
   .workspace-header {
     flex-wrap: wrap;
     gap: 8px 12px;
-    padding: 10px 16px;
+    padding: 6px 16px;
+  }
+
+  .workspace-heading {
+    flex-basis: 0;
   }
 
   .workspace-header .workspace-actions {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     flex-wrap: wrap;
     justify-content: flex-start;
     max-width: 100%;
@@ -763,7 +770,9 @@
 
 .ts-topbar-context {
   display: inline-flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -968,6 +977,10 @@
 }
 
 .ts-tabs {
+  position: sticky;
+  top: 48px;
+  z-index: 8;
+  background: var(--bg);
   display: flex;
   align-items: center;
   gap: 20px;
@@ -1375,6 +1388,11 @@
   transition: border-color var(--transition), background-color var(--transition);
 }
 
+.ts-files-drop [data-drop-meta] {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .ts-files-drop:focus-within {
   border-color: var(--ts-accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
@@ -1574,6 +1592,10 @@
   flex: none;
 }
 
+[data-theme="light"] :is(.user-chip .avatar, .ts-context-tile, .ts-org-mark, .ts-profile-avatar)[data-tone] {
+  background: color-mix(in srgb, var(--tone) 5%, white);
+}
+
 .ts-profile-settings {
   display: flex;
   flex-direction: column;
@@ -1652,6 +1674,16 @@
   background: var(--accent-soft);
 }
 
+@media (max-width: 1160px) {
+  .workspace-sub {
+    display: none;
+  }
+
+  .ts-topbar-context {
+    max-width: 160px;
+  }
+}
+
 @media (max-width: 1080px) {
   .ts-overview-split,
   .ts-billing-hero,
@@ -1676,6 +1708,43 @@
   }
 }
 
+@media (max-width: 1020px) {
+  .ts-quick-create-menu {
+    left: 0;
+    right: auto;
+    min-width: min(210px, 100vw - 24px);
+    max-width: calc(100vw - 24px);
+  }
+}
+
+@media (max-width: 700px) {
+  .workspace-header .workspace-actions {
+    flex-basis: 100%;
+  }
+
+  .ts-tabs {
+    top: 85px;
+  }
+
+  .workspace-body [id] {
+    scroll-margin-top: 136px;
+  }
+}
+
+@media (max-width: 480px) {
+  .workspace-header .workspace-actions {
+    gap: 6px;
+  }
+
+  .ts-quick-create-btn,
+  .workspace-actions .live-pill {
+    padding-inline: 6px;
+  }
+
+  .ts-topbar-context {
+    max-width: 35%;
+  }
+}
 
 .ts-media {
   display: flex;

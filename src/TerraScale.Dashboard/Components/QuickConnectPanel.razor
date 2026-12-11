@@ -4,9 +4,13 @@
     <div class="row">
         <Badge Tone="@DashboardTones.Info" Mono="true" Text="@BaseUrl" />
         <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@ProjectId" />
+        @if (!string.IsNullOrWhiteSpace(DatabaseName))
+        {
+            <Badge Tone="@DashboardTones.Ok" Mono="true" Text="@DatabaseName" Title="Database" />
+        }
         <Badge Tone="@(HasKey ? DashboardTones.Warn : DashboardTones.Muted)" Mono="true" Text="@(HasKey ? "API key prefilled" : QuickConnectSnippets.KeyPlaceholder)" />
     </div>
-    <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.Tabs(Options.PublicUri, ProjectId, ApiKey)" />
+    <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.For(Options.PublicUri, ProjectId, ApiKey, DatabaseName, CollectionName)" />
     @ChildContent
 </section>
 
@@ -18,6 +22,12 @@
     public string? ApiKey { get; set; }
 
     [Parameter]
+    public string? DatabaseName { get; set; }
+
+    [Parameter]
+    public string? CollectionName { get; set; }
+
+    [Parameter]
     public string Id { get; set; } = "quick-connect";
 
     [Parameter]
@@ -27,7 +37,21 @@
 
     private string BaseUrl => Options.PublicUri.GetLeftPart(UriPartial.Authority);
 
-    private string Subtitle => HasKey
-        ? "Copy-ready snippets with the key you just created: they create database main and collection posts if missing, insert a post and query it back. Creating them needs the admin scope. The key is shown only now, so store it in a secret manager."
-        : $"Copy-ready .NET, TypeScript, Go, Rust and curl snippets that create database main and collection posts if missing, insert a post and query it back. Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has the admin scope; read and write are enough once the collection exists.";
+    private string Subtitle
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(DatabaseName) && string.IsNullOrWhiteSpace(CollectionName))
+            {
+                return HasKey
+                    ? "These snippets use your new key to create database main and collection posts if missing, insert a post and query it back. Creation requires admin scope. Store the key in a secret manager now."
+                    : $"Create database main and collection posts if missing, insert a post and query it back. Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has admin scope for creation or read and write access for an existing collection.";
+            }
+
+            var target = string.IsNullOrWhiteSpace(CollectionName)
+                ? "Replace posts with an existing collection name to read up to 10 documents."
+                : $"Read up to 10 documents from {CollectionName}.";
+            return HasKey ? target : $"{target} Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has read access.";
+        }
+    }
 }

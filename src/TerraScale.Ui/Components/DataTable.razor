@@ -6,7 +6,7 @@
 }
 else
 {
-    <div class="table-wrap" id="@Id">
+    <div class="table-wrap" id="@Id" tabindex="0" role="region" aria-label="@(string.IsNullOrWhiteSpace(Caption) ? "Data table" : Caption)">
         <table class="table">
             @if (Caption is { Length: > 0 })
             {

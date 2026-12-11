@@ -1,4 +1,4 @@
-@using System.Text.Json
+@using TerraScale.Dashboard.Pages.Databases.Models
 <div class="stack-lg" data-tab="explorer" id="explorer-tab" data-signals="{_explorerView: 'grid'}">
     <SectionHeader Title="Document Explorer" Kicker="Data Studio" Subtitle="Browse collections in a split-pane studio, inspect documents in table grid or live cards, filter by nested paths and watch realtime changes stream in." Id="explorer-header" />
     <ErrorBanner Error="@Model.Error" Id="explorer-error" />
@@ -6,7 +6,7 @@
     <div class="grid-4">
         <StatCard Label="Database" Value="@(Model.State.Database.Length > 0 ? Model.State.Database : "None")" Subtitle="@($"{Model.Databases.Count} in project")" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="explorer-db" />
         <StatCard Label="Collection" Value="@(Model.Definition?.Name ?? "None")" Subtitle="@(Model.Definition is { } shown ? StorageText.ModeLabel(shown.Mode) : Model.Cold ? "Cold · hydrate to browse" : "Create one in Databases")" Hue="2" Icon="Table" Tone="@(Model.Definition is { } toned ? StorageText.ModeTone(toned.Mode) : DashboardTones.Muted)" Id="explorer-col" />
-        <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" ValueExpression="@(Model.IsLive ? TotalExpression : null)" Subtitle="@PageSummary" Hue="3" Icon="Search" Tone="@DashboardTones.Info" Id="explorer-total" />
+        <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" ValueExpression="@(Model.IsLive ? TotalExpression : null)" Subtitle="@(Model.IsLive ? "Live query results" : PageSummary)" Hue="3" Icon="Search" Tone="@DashboardTones.Info" Id="explorer-total" />
         <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
     </div>
 
@@ -42,7 +42,7 @@
 
             <div class="ts-studio-section-head">
                 <span>Collections (@Model.Collections.Count)</span>
-                <a class="muted" href="@DashboardTabs.PageUrl("databases", Model.ProjectId)" title="Manage collections" aria-label="Manage collections" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 14)</a>
+                <a class="muted" href="@(DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database) + "#databases-schema")" title="Create collection" aria-label="Create collection" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 14)</a>
             </div>
             @if (Model.Collections.Count == 0)
             {
@@ -84,16 +84,16 @@
                         <Badge Tone="@StorageText.ModeTone(definition.Mode)" Text="@StorageText.ModeLabel(definition.Mode)" />
                         <span class="muted">@definition.Fields.Count fields · @definition.Indexes.Count indexes</span>
                     </div>
-                    <div class="ts-segmented" role="tablist" aria-label="Result view">
-                        <button type="button" role="tab" class="ts-segment active" aria-selected="true" aria-controls="explorer-grid-view" data-class:active="$_explorerView === 'grid'" data-attr:aria-selected="$_explorerView === 'grid' ? 'true' : 'false'" data-on:click="$_explorerView = 'grid'">@UiIcons.Svg("Table", 13) Table grid</button>
-                        <button type="button" role="tab" class="ts-segment" aria-selected="false" aria-controls="explorer-cards-view" data-class:active="$_explorerView === 'cards'" data-attr:aria-selected="$_explorerView === 'cards' ? 'true' : 'false'" data-on:click="$_explorerView = 'cards'">@UiIcons.Svg("Code", 13) Live cards</button>
-                        <button type="button" role="tab" class="ts-segment" aria-selected="false" aria-controls="explorer-schema-view" data-class:active="$_explorerView === 'schema'" data-attr:aria-selected="$_explorerView === 'schema' ? 'true' : 'false'" data-on:click="$_explorerView = 'schema'">@UiIcons.Svg("Layers", 13) Schema</button>
+                    <div class="ts-segmented" role="tablist" aria-label="Result view" data-on:keydown="@SwitchTab">
+                        <button type="button" role="tab" class="ts-segment active" aria-selected="true" id="explorer-grid-tab" aria-controls="explorer-grid-view" tabindex="0" data-attr:tabindex="$_explorerView === 'grid' ? '0' : '-1'" data-class:active="$_explorerView === 'grid'" data-attr:aria-selected="$_explorerView === 'grid' ? 'true' : 'false'" data-on:click="$_explorerView = 'grid'">@UiIcons.Svg("Table", 13) Table grid</button>
+                        <button type="button" role="tab" class="ts-segment" aria-selected="false" id="explorer-cards-tab" aria-controls="explorer-cards-view" tabindex="-1" data-attr:tabindex="$_explorerView === 'cards' ? '0' : '-1'" data-class:active="$_explorerView === 'cards'" data-attr:aria-selected="$_explorerView === 'cards' ? 'true' : 'false'" data-on:click="$_explorerView = 'cards'">@UiIcons.Svg("Code", 13) Live cards</button>
+                        <button type="button" role="tab" class="ts-segment" aria-selected="false" id="explorer-schema-tab" aria-controls="explorer-schema-view" tabindex="-1" data-attr:tabindex="$_explorerView === 'schema' ? '0' : '-1'" data-class:active="$_explorerView === 'schema'" data-attr:aria-selected="$_explorerView === 'schema' ? 'true' : 'false'" data-on:click="$_explorerView = 'schema'">@UiIcons.Svg("Layers", 13) Schema</button>
                     </div>
                 </div>
 
                 <div class="ts-studio-body">
                     <div class="grid-2">
-                        <form class="card stack-sm explorer-filter-bar" id="explorer-query" method="get" action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)" data-signals="@FilterOpSignals" data-indicator="@QueryBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("query"))">
+                        <form class="card stack-sm explorer-filter-bar" id="explorer-query" method="get" data-on:keydown="@RunQuery" aria-keyshortcuts="Control+Enter Meta+Enter" action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)" data-signals="@FilterOpSignals" data-indicator="@QueryBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("query"))">
                             <strong>Query via SDK</strong>
                             <input type="hidden" name="projectId" value="@Model.ProjectId" />
                             <input type="hidden" name="db" value="@Model.State.Database" />
@@ -122,32 +122,32 @@
                                     </datalist>
                                 </label>
                                 <label class="field"><span class="field-label">Limit</span><input class="input" name="limit" type="number" min="1" max="@ExplorerState.MaxLimit" value="@Model.State.Limit" /></label>
-                                <div class="ts-filter-triple">
-                                    <label class="field">
-                                        <span class="field-label">Filter field</span>
-                                        <input class="input mono" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" list="explorer-fields" title="@FieldPaths.Rule" />
-                                        <datalist id="explorer-fields">
-                                            @foreach (var name in ExplorerRoutes.System)
-                                            {
-                                                <option value="@name">system</option>
-                                            }
-                                            @foreach (var field in definition.Fields)
-                                            {
-                                                <option value="@field.Name">@field.Type</option>
-                                            }
-                                        </datalist>
-                                    </label>
-                                    <label class="field">
-                                        <span class="field-label">Operator</span>
-                                        <select class="select" name="op" data-bind="@ExplorerRoutes.FilterOpSignal">
-                                            @foreach (var (value, label) in ExplorerState.FilterOps)
-                                            {
-                                                <option value="@value" selected="@(value == Model.State.FilterOp)">@label</option>
-                                            }
-                                        </select>
-                                    </label>
-                                    <label class="field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" /></label>
-                                </div>
+                            </div>
+                            <label class="field">
+                                <span class="field-label">Filter field</span>
+                                <input class="input mono" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" list="explorer-fields" title="@FieldPaths.Rule" />
+                                <datalist id="explorer-fields">
+                                    @foreach (var name in ExplorerRoutes.System)
+                                    {
+                                        <option value="@name">system</option>
+                                    }
+                                    @foreach (var field in definition.Fields)
+                                    {
+                                        <option value="@field.Name">@field.Type</option>
+                                    }
+                                </datalist>
+                            </label>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span class="field-label">Operator</span>
+                                    <select class="select" name="op" data-bind="@ExplorerRoutes.FilterOpSignal">
+                                        @foreach (var (value, label) in ExplorerState.FilterOps)
+                                        {
+                                            <option value="@value" selected="@(value == Model.State.FilterOp)">@label</option>
+                                        }
+                                    </select>
+                                </label>
+                                <label class="field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)"><span class="field-label">Value</span><input class="input" name="value" value="@Model.State.FilterValue" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" /></label>
                             </div>
                             <div class="row">
                                 <SubmitButton Busy="@QueryBusy" Class="btn btn-primary btn-sm">@UiIcons.Svg("Play", 13) Run query</SubmitButton>
@@ -181,57 +181,33 @@
                         <p class="muted" id="explorer-live-query">Later pages refresh at most every @DashboardLiveFeed.MinRenderInterval.TotalSeconds.ToString(CultureInfo.InvariantCulture) seconds while documents change.</p>
                     }
 
-                    <div data-show="$_explorerView === 'grid'" id="explorer-grid-view" role="tabpanel">
-                        @if (Model.Page is { Items.Count: > 0 } gridPage)
-                        {
-                            var columns = GridColumns(definition, gridPage.Items);
-                            <div class="table-wrap">
-                                <table class="table" id="explorer-grid-table">
-                                    <caption class="sr-only">Documents in @definition.Name</caption>
-                                    <thead>
-                                        <tr>
-                                            <th>id</th>
-                                            @foreach (var col in columns)
-                                            {
-                                                <th class="mono">@col</th>
-                                            }
-                                            <th>Updated</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        @foreach (var doc in gridPage.Items)
-                                        {
-                                            <tr data-doc-id="@doc.Id">
-                                                <td class="ts-nowrap"><CopyPill Value="@doc.Id" Display="@ShortId(doc.Id)" Label="document id" /></td>
-                                                @foreach (var col in columns)
-                                                {
-                                                    if (doc.Data.TryGetValue(col, out var elem))
-                                                    {
-                                                        <td class="@CellClass(elem)">@FormatCell(elem)</td>
-                                                    }
-                                                    else
-                                                    {
-                                                        <td class="ts-grid-cell-null">null</td>
-                                                    }
-                                                }
-                                                <td class="muted ts-nowrap">@DashboardFormat.Date(doc.UpdatedAt)</td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
+                    <div data-show="$_explorerView === 'grid'" id="explorer-grid-view" role="tabpanel" aria-labelledby="explorer-grid-tab">
+                        @{
+                            var gridItems = Model.Page?.Items ?? [];
+                            var columns = ExplorerRoutes.GridColumns(definition, gridItems);
                         }
-                        else
+                        @if (definition.Fields.Count > ExplorerRoutes.MaxGridColumns)
                         {
-                            <EmptyState Title="No documents match" Message="Adjust your query filters or insert a new document above." Icon="Table" />
+                            <p class="field-hint">Showing the first @ExplorerRoutes.MaxGridColumns of @definition.Fields.Count declared fields. Open Live cards for the full documents.</p>
                         }
+                        <div class="table-wrap">
+                            <table class="table" id="explorer-grid-table">
+                                <caption class="sr-only">Documents in @definition.Name</caption>
+                                <thead>
+                                    <LiveGridRowView Columns="@columns" State="@Model.State" Header="true" />
+                                </thead>
+                                <tbody id="@ExplorerRoutes.GridBodyId">
+                                    <LiveGridRowView Columns="@columns" State="@Model.State" Items="@gridItems" />
+                                </tbody>
+                            </table>
+                        </div>
                     </div>
 
-                    <div data-show="$_explorerView === 'cards'" id="explorer-cards-view" role="tabpanel" style="display: none">
+                    <div data-show="$_explorerView === 'cards'" id="explorer-cards-view" role="tabpanel" aria-labelledby="explorer-cards-tab" style="display: none">
                         <DocumentList Items="@Model.Page?.Items" ProjectId="@Model.ProjectId" State="@Model.State" />
                     </div>
 
-                    <div data-show="$_explorerView === 'schema'" id="explorer-schema-view" role="tabpanel" style="display: none">
+                    <div data-show="$_explorerView === 'schema'" id="explorer-schema-view" role="tabpanel" aria-labelledby="explorer-schema-tab" style="display: none">
                         @if (definition.Fields.Count == 0)
                         {
                             <EmptyState Title="Schemaless collection" Message="This collection accepts any JSON fields. Declare fields in Databases & Schema to enforce types." Icon="Layers" />
@@ -257,6 +233,20 @@
                         }
                     </div>
 
+                    <div class="ts-studio-footer" id="explorer-pager">
+                        <span><span data-text="@(Model.IsLive ? LiveSummary : null)">@PageSummary</span> · <span class="mono">@definition.Name</span></span>
+                        <div class="row">
+                            @if (Model.State.Offset > 0)
+                            {
+                                <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset - Model.State.Limit))">Previous</a>
+                            }
+                            @if (Model.IsLive || HasNext)
+                            {
+                                <a class="btn btn-ghost btn-sm" data-show="@(Model.IsLive ? LiveNext : null)" style="@(HasNext ? null : "display: none")" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset + Model.State.Limit))">Next</a>
+                            }
+                        </div>
+                    </div>
+
                     <ExplorerTransferPanel Model="@Model" />
 
                     <div class="row-between" id="explorer-feed-toggle">
@@ -267,20 +257,6 @@
                     {
                         <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
                     }
-                </div>
-
-                <div class="ts-studio-footer" id="explorer-pager">
-                    <span>@PageSummary · <span class="mono">@definition.Name</span></span>
-                    <div class="row">
-                        @if (Model.State.Offset > 0)
-                        {
-                            <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset - Model.State.Limit))">Previous</a>
-                        }
-                        @if (Model.Page is { } page && Model.State.Offset + page.Items.Count < page.Total)
-                        {
-                            <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset + Model.State.Limit))">Next</a>
-                        }
-                    </div>
                 </div>
             }
             else if (Model.Cold)
@@ -313,6 +289,21 @@
     private string PageSummary => Model.Page is { } page
         ? $"Showing {page.Offset + (page.Items.Count > 0 ? 1 : 0)}–{page.Offset + page.Items.Count} of {DashboardFormat.Count(page.Total)}"
         : "No results yet";
+
+    private bool HasNext => Model.Page is { } page && Model.State.Offset + page.Items.Count < page.Total;
+
+    private string LiveNext => $"${ExplorerRoutes.LiveTotalSignal} > {Model.State.Limit.ToString(CultureInfo.InvariantCulture)}";
+
+    private string LiveSummary =>
+        $"'Showing ' + (${ExplorerRoutes.LiveTotalSignal} > 0 ? 1 : 0) + '–' + Math.min(${ExplorerRoutes.LiveTotalSignal}, {Model.State.Limit.ToString(CultureInfo.InvariantCulture)}) + ' of ' + {TotalExpression}";
+
+    private const string SwitchTab =
+        "if (evt.key === 'ArrowLeft' || evt.key === 'ArrowRight') { evt.preventDefault(); "
+        + "const tabs = [...el.querySelectorAll('[role=tab]')]; const direction = evt.key === 'ArrowRight' ? 1 : -1; "
+        + "const next = tabs[(tabs.indexOf(evt.target) + direction + tabs.length) % tabs.length]; next.focus(); next.click(); }";
+
+    private const string RunQuery =
+        "if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey) && !evt.isComposing) { evt.preventDefault(); if (!evt.repeat) el.requestSubmit(); }";
 
     private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
 
@@ -356,54 +347,4 @@
         CollectionMode.Schemaless => "json",
         _ => "json",
     };
-
-    private static string ShortId(string id) => id.Length > 14 ? $"{id[..14]}…" : id;
-
-    private static IReadOnlyList<string> GridColumns(CollectionDefinition definition, IReadOnlyList<StoredDocument> items)
-    {
-        var list = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var field in definition.Fields)
-        {
-            if (seen.Add(field.Name) && list.Count < 4)
-            {
-                list.Add(field.Name);
-            }
-        }
-
-        foreach (var doc in items)
-        {
-            foreach (var key in doc.Data.Keys)
-            {
-                if (seen.Add(key) && list.Count < 4)
-                {
-                    list.Add(key);
-                }
-            }
-        }
-
-        return list;
-    }
-
-    private static string CellClass(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.Number => "ts-grid-cell-num",
-        JsonValueKind.Null or JsonValueKind.Undefined => "ts-grid-cell-null",
-        JsonValueKind.True or JsonValueKind.False => "mono",
-        _ => "truncate",
-    };
-
-    private static string FormatCell(JsonElement element) => element.ValueKind switch
-    {
-        JsonValueKind.String => Truncate(element.GetString() ?? string.Empty),
-        JsonValueKind.Number => element.GetRawText(),
-        JsonValueKind.True => "true",
-        JsonValueKind.False => "false",
-        JsonValueKind.Null or JsonValueKind.Undefined => "null",
-        JsonValueKind.Array => $"[{element.GetArrayLength()} items]",
-        JsonValueKind.Object => "{object}",
-        _ => element.GetRawText(),
-    };
-
-    private static string Truncate(string value) => value.Length > 42 ? $"{value[..42]}…" : value;
 }

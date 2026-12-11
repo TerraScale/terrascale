@@ -1,4 +1,4 @@
-<div class="modal-backdrop" id="team-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-on:keydown__window="@DashboardResponses.EscapeCloses">
+<div class="modal-backdrop" id="team-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-init="@OpenExpression" data-on:keydown__window="@KeyExpression">
     <form class="modal" method="post" action="@Preview.RemoveUrl" data-on:submit__prevent="@SubmitExpression">
         <input type="hidden" name="userId" value="@Preview.UserId" />
         <div class="modal-header">
@@ -34,7 +34,7 @@
             }
         </div>
         <div class="modal-footer">
-            <button type="button" class="btn btn-ghost btn-sm" data-on:click="el.closest('.modal-backdrop').remove()" autofocus>Cancel</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="team-remove-cancel" data-on:click="@DashboardDialog.Dismiss">Cancel</button>
             <button type="submit" class="btn btn-danger btn-sm">@(Preview.Self ? "Leave project" : "Remove member")</button>
         </div>
     </form>
@@ -46,7 +46,12 @@
 
     private string Who => Preview.Email.Length > 0 ? Preview.Email : "this member";
 
-    private string SubmitExpression => $"{ConsoleActions.Submit(Preview.RemoveUrl)}; el.closest('.modal-backdrop').remove()";
+    private static readonly string OpenExpression = DashboardDialog.Open("#team-remove-cancel");
+
+    private static readonly string KeyExpression =
+        $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#team-remove-cancel').click()); {DashboardDialog.TrapFocus}";
+
+    private string SubmitExpression => $"{ConsoleActions.Submit(Preview.RemoveUrl)}; {DashboardDialog.Dismiss}";
 
     private static string Label(MemberCredentialEntry entry) => entry.Name.Length > 0 ? entry.Name : "(no name)";
 }

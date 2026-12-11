@@ -16,6 +16,8 @@ public static class ExplorerRoutes
     public const string FeedQuery = "feed";
     public const string ExportSearchNote = "Export streams the filter and sort above; it cannot apply full-text search. Clear the search to export, or narrow the filter instead.";
     public const string DocumentsId = "explorer-documents";
+    public const string GridBodyId = "explorer-grid-body";
+    public const int MaxGridColumns = 8;
     public const string LiveTotalSignal = "_explorerLiveTotal";
     public const string LiveStatusSignal = "_explorerLiveStatus";
     public const string LiveActiveSignal = "_explorerLiveActive";
@@ -34,6 +36,18 @@ public static class ExplorerRoutes
     public static IReadOnlyList<string> System => SystemFields;
 
     public static string RowId(string documentId) => $"doc-{documentId}";
+
+    public static string GridRowId(string documentId) => $"grid-row-{documentId}";
+
+    public static IReadOnlyList<string> GridColumns(CollectionDefinition? definition, IReadOnlyList<StoredDocument> items)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        return (definition?.Fields ?? []).Select(static field => field.Name)
+            .Concat(items.SelectMany(static doc => doc.Data.Keys))
+            .Distinct(StringComparer.Ordinal)
+            .Take(MaxGridColumns)
+            .ToArray();
+    }
 
     public static string RowSelector(string documentId) => $"#{RowId(documentId)}";
 

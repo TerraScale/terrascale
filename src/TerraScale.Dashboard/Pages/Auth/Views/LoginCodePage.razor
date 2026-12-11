@@ -1,7 +1,8 @@
 <AuthLayout PageTitle="Sign in with email code · TerraScale" Heading="@(Model.ShowCodeForm ? "Check your email" : "Email a sign-in code")" Subtitle="@(Model.ShowCodeForm ? "Enter the 6-digit code we sent to your inbox." : "We will email a 6-digit single-use sign-in code.")">
     @if (Model.ShowCodeForm)
     {
-        @if (Model.Sent is { Length: > 0 } sent && Model.Error is null)
+        var waitSeconds = ResendWaitSeconds();
+        if (Model.Sent is { Length: > 0 } sent && Model.Error is null)
         {
             <ErrorBanner Id="login-code-sent" Tone="@DashboardTones.Ok" Title="Code sent" Message="@sent" />
         }
@@ -9,7 +10,7 @@
             <ErrorBanner Error="@Model.Error" />
             <input type="hidden" name="step" value="verify" />
             <input type="hidden" name="next" value="@Model.Next" />
-            <input type="hidden" name="email" value="@Model.Email" />
+            <input id="login-email" type="hidden" name="email" value="@Model.Email" />
             <label class="field">
                 <span class="field-label">6-digit code</span>
                 <input class="input auth-code-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9\s\-]{6,10}" maxlength="10" placeholder="000 000" required autofocus />
@@ -18,11 +19,30 @@
             <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Continue'">Continue</button>
         </form>
         <form method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)" class="stack-sm">
-            <input type="hidden" name="step" value="request" />
+            <input type="hidden" name="step" value="resend" />
             <input type="hidden" name="next" value="@Model.Next" />
             <input type="hidden" name="email" value="@Model.Email" />
-            <button type="submit" class="btn btn-secondary btn-block">Resend code</button>
+            <button id="resend-code" type="submit" class="btn btn-secondary btn-block" data-wait="@waitSeconds">@(waitSeconds > 0 ? $"Resend in {waitSeconds}s" : "Resend code")</button>
         </form>
+        <script>
+            (function () {
+                const button = document.getElementById('resend-code');
+                const wait = Number(button.dataset.wait);
+                const key = 'ts_login_code_resend_at';
+                let deadline = Date.now() + wait * 1000;
+                try {
+                    if (wait > 0) sessionStorage.setItem(key, String(deadline));
+                    else deadline = Number(sessionStorage.getItem(key)) || 0;
+                } catch {}
+                function update() {
+                    const remaining = Math.ceil((deadline - Date.now()) / 1000);
+                    button.disabled = remaining > 0;
+                    button.textContent = button.disabled ? 'Resend in ' + remaining + 's' : 'Resend code';
+                    if (button.disabled) setTimeout(update, 1000);
+                }
+                update();
+            })();
+        </script>
     }
     else
     {
@@ -32,15 +52,35 @@
             <input type="hidden" name="next" value="@Model.Next" />
             <label class="field">
                 <span class="field-label">Email</span>
-                <input class="input" type="email" name="email" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus />
+                <input id="login-email" class="input" type="email" name="email" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus />
             </label>
             <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Sending code…' : 'Send sign-in code'">Send sign-in code</button>
         </form>
     }
-    <p class="auth-footer"><a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Back to sign in</a> · <a href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)">Use a magic link instead</a></p>
+    <p class="auth-footer"><a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Back to sign in</a> · <a href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)" data-on:click="@LoginPage.CarryEmail">Use a magic link instead</a></p>
 </AuthLayout>
 
 @code {
     [Parameter, EditorRequired]
     public LoginCodePageModel Model { get; set; } = default!;
+
+    private int ResendWaitSeconds()
+    {
+        const int cooldown = 60;
+        if (Model.Error is not { } error)
+        {
+            return Model.Sent is null ? 0 : cooldown;
+        }
+
+        const string prefix = "Try again in ";
+        var index = error.Message.LastIndexOf(prefix, StringComparison.Ordinal);
+        if (index >= 0 && error.Message.EndsWith("s.", StringComparison.Ordinal)
+            && int.TryParse(error.Message.AsSpan()[(index + prefix.Length)..^2], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+            && seconds > 0)
+        {
+            return seconds;
+        }
+
+        return error.StatusCode == StatusCodes.Status429TooManyRequests ? cooldown : 0;
+    }
 }

@@ -56,11 +56,12 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
             };
         }
 
+        var resend = string.Equals(step, "resend", StringComparison.Ordinal) && email.Length > 0;
         var requested = await AuthViewModel.RequestLoginCodeAsync(sdk.Anonymous(HttpContext), email, cancellationToken);
         return requested switch
         {
             PasswordlessRequestSent sent => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, sent.Message, ShowCodeForm: true)),
-            AuthFailed failed => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, ShowCodeForm: false, Error: failed.Error)),
+            AuthFailed failed => AuthRenderer.LoginCode(new LoginCodePageModel(next, email, ShowCodeForm: resend, Error: failed.Error)),
         };
     }
 
