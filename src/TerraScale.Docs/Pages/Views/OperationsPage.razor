@@ -1,6 +1,7 @@
 <h1>Operations</h1>
 <DocsHeadingAnchor Level="2" Id="hosted-storage" Text="Where hosted data is stored" />
 <p>On terrascale.tech, the regions you select control where live database replicas run. TerraScale stores cold database snapshots, tiered files and database backups in São Paulo, Brazil, including for databases whose live replicas run only in Frankfurt or San Jose. Selecting a single region does not guarantee that all copies stay there.</p>
+<p>Bringing your own encryption key (BYOK) or storage (BYOS) requires an <DocsLink Href="/docs/auth-and-billing#enterprise-options">Enterprise agreement</DocsLink>. Confirm which data and regions the agreement covers before choosing a deployment.</p>
 <p>A project snapshot covers one database. Export files separately and keep an independent copy of critical data. The hosted limit is 64 GiB per snapshot, measured against both the uncompressed database and the compressed backup.</p>
 <p>Storage tiering, backups and analytics are part of every project. All routes below accept the owner's session or a project API key. Reads need the <code>read</code> scope; evict, hydrate and every backup route need <code>admin</code>.</p>
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />

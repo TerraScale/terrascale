@@ -187,6 +187,7 @@
                         @if (plan.Slug == "enterprise")
                         {
                             <li>@DashboardFormat.UsageRates(plan)</li>
+                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span><a href="/docs/auth-and-billing#enterprise-options">Enterprise only · BYOK, BYOS and certification documents by agreement</a></li>
                         }
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
@@ -239,6 +240,7 @@
             <div class="stack-sm">
                 <strong class="card-title">Enterprise service agreement</strong>
                 <span class="muted">Dedicated regions, custom limits, SLA commitments and invoice billing. Usage is billed separately from the monthly fee.</span>
+                <span class="muted">Ask sales to confirm which customer-managed encryption keys, storage providers and compliance reports your agreement covers.</span>
             </div>
             <a class="btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
         </article>

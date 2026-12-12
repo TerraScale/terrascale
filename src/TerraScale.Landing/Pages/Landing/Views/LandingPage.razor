@@ -517,6 +517,7 @@
                                 {
                                     <li>@DashboardFormat.UsageRates(plan)</li>
                                     <li>Dedicated regions, SLA and invoice billing</li>
+                                    <li><a href="/docs/auth-and-billing#enterprise-options">Enterprise only · BYOK, BYOS and certification documents by agreement</a></li>
                                 }
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
@@ -544,6 +545,10 @@
                         <p><a href="@DashboardUrls.Docs" class="ts-link">Browse full documentation →</a></p>
                     </div>
                     <div class="ts-faq ts-span-6 ts-start-7">
+                        <div class="ts-faq__item">
+                            <h3>Which plan supports BYOK, BYOS and certification requests?</h3>
+                            <p>Only Enterprise customers can arrange to bring their own encryption keys (BYOK) or storage (BYOS) and request certification documents and compliance reports. <a href="@DashboardUrls.Support">Contact sales</a> to confirm coverage for your deployment.</p>
+                        </div>
                         <div class="ts-faq__item">
                             <h3>Can I mix schemaless and schema-full collections in the same database?</h3>
                             <p>Yes. Each collection picks Schemaless, Schema, or Hybrid mode independently. Hybrid enforces typed columns and foreign keys while keeping extra fields in JSON.</p>
