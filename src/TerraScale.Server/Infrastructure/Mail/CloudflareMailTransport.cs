@@ -106,26 +106,33 @@ public sealed partial class CloudflareMailTransport(
     {
         var statusCode = (int)response.StatusCode;
         var envelope = ParseEnvelope(await ReadBodyAsync(response, requestToken, callerToken));
+        if (envelope is { } parsed)
+        {
+            if (parsed.Codes.Contains(CodeRecipientSuppressed)
+                || parsed.SuppressedRecipients.Contains(recipient, StringComparer.OrdinalIgnoreCase))
+            {
+                LogMessageRejected(logger, statusCode);
+                return new MailRejected($"Cloudflare Email API suppressed recipient ({statusCode}).");
+            }
+
+            if (parsed.PermanentBounces.Contains(recipient, StringComparer.OrdinalIgnoreCase))
+            {
+                LogMessageRejected(logger, statusCode);
+                return new MailRejected($"Cloudflare Email API reported a permanent bounce ({statusCode}).");
+            }
+        }
+
         if (statusCode is >= 200 and < 300 && envelope is not { Success: false })
         {
-            return ClassifyAccepted(statusCode, envelope, recipient);
+            if (envelope is not { Success: true })
+            {
+                return new MailAcceptanceUnconfirmed($"Cloudflare Email API acceptance unconfirmed ({statusCode}). Retry withheld to avoid duplicate delivery.");
+            }
+
+            return new MailSent(recipient, Name);
         }
 
         return ClassifyError(statusCode, envelope, ParseRetryAfter(response));
-    }
-
-    private MailSendOutcome ClassifyAccepted(int statusCode, CloudflareEnvelope? envelope, string recipient)
-    {
-        var undeliverable = envelope is { } accepted
-            && (accepted.PermanentBounces.Contains(recipient, StringComparer.OrdinalIgnoreCase)
-                || accepted.SuppressedRecipients.Contains(recipient, StringComparer.OrdinalIgnoreCase));
-        if (undeliverable)
-        {
-            LogMessageRejected(logger, statusCode);
-            return new MailRejected("Cloudflare Email API permanently bounced or suppressed recipient.", ProviderSide: false);
-        }
-
-        return new MailSent(recipient, Name);
     }
 
     private const int HttpStatusTooEarly = 425;
@@ -148,12 +155,6 @@ public sealed partial class CloudflareMailTransport(
         {
             LogTransientStatus(logger, statusCode);
             return new MailTransientFailure($"Cloudflare Email API transient failure ({statusCode}){suffix}", retryAfter);
-        }
-
-        if (codes.Contains(CodeRecipientSuppressed))
-        {
-            LogMessageRejected(logger, statusCode);
-            return new MailRejected($"Cloudflare Email API suppressed recipient ({statusCode}){suffix}", ProviderSide: false);
         }
 
         var providerStatus = statusCode is (int)HttpStatusCode.Unauthorized

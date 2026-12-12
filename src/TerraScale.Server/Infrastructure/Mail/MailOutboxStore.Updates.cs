@@ -9,16 +9,14 @@ public sealed partial class MailOutboxStore
 {
     private static readonly string[] ClosedStatuses = [MailOutboxStatus.Sent, MailOutboxStatus.Failed];
 
-    public ValueTask<MailOutboxRecordOutcome> MarkSentAsync(
-        string id,
-        string fromStatus,
+    public ValueTask<MailOutboxLeaseOutcome> MarkSentAsync(
+        MailOutboxRecord leased,
         int attemptCount,
         string provider,
         DateTimeOffset sentAt,
         CancellationToken cancellationToken) =>
         UpdateStatusAsync(
-            id,
-            fromStatus,
+            leased,
             new Dictionary<string, object?>
             {
                 ["status"] = MailOutboxStatus.Sent,
@@ -36,16 +34,14 @@ public sealed partial class MailOutboxStore
             },
             cancellationToken);
 
-    public ValueTask<MailOutboxRecordOutcome> MarkRetryAsync(
-        string id,
-        string fromStatus,
+    public ValueTask<MailOutboxLeaseOutcome> MarkRetryAsync(
+        MailOutboxRecord leased,
         int attemptCount,
         DateTimeOffset nextAttemptAt,
         string error,
         CancellationToken cancellationToken) =>
         UpdateStatusAsync(
-            id,
-            fromStatus,
+            leased,
             new Dictionary<string, object?>
             {
                 ["status"] = MailOutboxStatus.Retrying,
@@ -57,15 +53,13 @@ public sealed partial class MailOutboxStore
             },
             cancellationToken);
 
-    public ValueTask<MailOutboxRecordOutcome> MarkFailedAsync(
-        string id,
-        string fromStatus,
+    public ValueTask<MailOutboxLeaseOutcome> MarkFailedAsync(
+        MailOutboxRecord leased,
         int attemptCount,
         string error,
         CancellationToken cancellationToken) =>
         UpdateStatusAsync(
-            id,
-            fromStatus,
+            leased,
             new Dictionary<string, object?>
             {
                 ["status"] = MailOutboxStatus.Failed,
@@ -128,34 +122,51 @@ public sealed partial class MailOutboxStore
         };
     }
 
-    private async ValueTask<MailOutboxRecordOutcome> UpdateStatusAsync(
-        string id,
-        string fromStatus,
+    private async ValueTask<MailOutboxLeaseOutcome> UpdateStatusAsync(
+        MailOutboxRecord leased,
         Dictionary<string, object?> values,
         CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidDocumentId(id))
+        ArgumentNullException.ThrowIfNull(leased);
+        if (!Identifiers.IsValidDocumentId(leased.Id))
         {
-            return new MailOutboxNotFound(id ?? string.Empty);
+            return new MailOutboxNotFound(leased.Id ?? string.Empty);
         }
 
-        var updated = await engine.UpdateDocumentAsync(
-            SystemStore.SystemDb,
-            CollectionName,
-            id,
-            SystemDocuments.BuildJson(values),
-            partial: true,
-            cancellationToken: cancellationToken);
-        return updated switch
+        var patch = SystemDocuments.BuildJson(values);
+        var version = FormatTimestamp(leased.UpdatedAt);
+        for (var retry = 0; ; retry++)
         {
-            StoredDocument document => OnUpdated(fromStatus, document),
-            DocumentNotFound => new MailOutboxNotFound(id),
-            CollectionNotFound => new MailOutboxNotFound(id),
-            EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
-            UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
-            ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
-            StorageFailure s => new MailOutboxStorageFailure(s.Detail),
-        };
+            var updated = await engine.UpdateDocumentConditionalAsync(
+                SystemStore.SystemDb,
+                CollectionName,
+                leased.Id,
+                patch,
+                partial: true,
+                expectedUpdatedAt: version,
+                cancellationToken: cancellationToken);
+            if (updated is StorageFailure && retry < 3 && leased.LeaseUntil is { } until)
+            {
+                var delay = TimeSpan.FromMilliseconds(100 << retry);
+                if (timeProvider.GetUtcNow() + delay < until)
+                {
+                    await Task.Delay(delay, timeProvider, cancellationToken);
+                    continue;
+                }
+            }
+
+            return updated switch
+            {
+                StoredDocument document => OnUpdated(leased.Status, document),
+                PreconditionFailed => new MailOutboxLeaseConflict(leased.Id),
+                DocumentNotFound => new MailOutboxNotFound(leased.Id),
+                CollectionNotFound => new MailOutboxNotFound(leased.Id),
+                EngineValidationFailure v => new MailOutboxStorageFailure(v.Message),
+                UniqueConstraintFailure u => new MailOutboxStorageFailure(u.Detail),
+                ForeignKeyFailure fk => new MailOutboxStorageFailure(fk.Detail),
+                StorageFailure s => new MailOutboxStorageFailure(s.Detail),
+            };
+        }
     }
 
     private MailOutboxRecord OnUpdated(string fromStatus, StoredDocument document)

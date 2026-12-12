@@ -163,7 +163,8 @@ public sealed partial class WebhookDispatcher
             }
 
             _picks++;
-            var (readyLaunch, readyRemaining, readyNeedsScan) = DrainReady(due.Hook, now);
+            var readyLimit = due.NeedsStoreScan ? slots - 1 : slots;
+            var (readyLaunch, readyRemaining, readyNeedsScan) = DrainReady(due.Hook, now, readyLimit);
             for (var i = 0; i < readyLaunch.Count; i++)
             {
                 var readyDelivery = readyLaunch[i];
@@ -235,7 +236,7 @@ public sealed partial class WebhookDispatcher
         }
     }
 
-    private (List<WebhookDueDelivery> Launch, bool Remaining, bool NeedsScan) DrainReady(WebhookHookRef hook, DateTimeOffset now)
+    private (List<WebhookDueDelivery> Launch, bool Remaining, bool NeedsScan) DrainReady(WebhookHookRef hook, DateTimeOffset now, int limit)
     {
         List<WebhookDueDelivery>? launch = null;
         var remaining = false;
@@ -271,9 +272,7 @@ public sealed partial class WebhookDispatcher
                     continue;
                 }
 
-                if (_inFlight.Contains(candidate.Id)
-                    || _endedAtSeq.ContainsKey(candidate.Id)
-                    || (candidate.Record is { } rec && rec.CreatedAt <= _endedMaxEvictedCreatedAt))
+                if (_inFlight.Contains(candidate.Id) || _endedAtSeq.ContainsKey(candidate.Id))
                 {
                     queue.Dequeue();
                     _readyIds.Remove(candidate.Id);
@@ -281,7 +280,7 @@ public sealed partial class WebhookDispatcher
                     continue;
                 }
 
-                if (!TryBeginFlightLocked(candidate, now))
+                if ((launch?.Count ?? 0) >= limit || !TryBeginFlightLocked(candidate, now))
                 {
                     remaining = true;
                     break;
@@ -290,6 +289,11 @@ public sealed partial class WebhookDispatcher
                 queue.Dequeue();
                 _readyIds.Remove(candidate.Id);
                 _readyCount--;
+                if (candidate.Record is { } record && record.CreatedAt <= _endedMaxEvictedCreatedAt)
+                {
+                    candidate = candidate with { Record = null };
+                }
+
                 (launch ??= []).Add(candidate);
             }
 

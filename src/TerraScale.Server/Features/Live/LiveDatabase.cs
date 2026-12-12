@@ -488,6 +488,12 @@ public sealed partial class LiveDatabase : IDisposable
         dependencies.Add(query.Spec.Collection);
         replicatedDependencies.Add(query.Spec.Collection);
         replicatedDependencies.UnionWith(dependencies);
+        if (query.Latest is { Outcome: LiveQuerySnapshot }
+            && (!dependencies.IsSubsetOf(query.Dependencies) || !replicatedDependencies.IsSubsetOf(query.ReplicatedDependencies)))
+        {
+            MarkDirty(query);
+        }
+
         query.Dependencies = dependencies;
         query.ReplicatedDependencies = replicatedDependencies;
         query.DependenciesResolved = true;

@@ -141,11 +141,6 @@ public sealed partial class WebhookStore
             {
                 return new WebhookStorageFailure(failure);
             }
-
-            if (open.Count >= take)
-            {
-                break;
-            }
         }
 
         if (open.Count <= 1)

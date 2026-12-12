@@ -223,6 +223,8 @@ public sealed class RealtimeSubscription : IDisposable
 
     public bool Overflowed => Volatile.Read(ref _overflowed) == 1;
 
+    internal bool IsClosed => Volatile.Read(ref _closed) != 0;
+
     public bool IsDisposed => Volatile.Read(ref _disposed) == 1;
 
     public void Dispose()
@@ -236,7 +238,7 @@ public sealed class RealtimeSubscription : IDisposable
 
     internal void Publish(RealtimeChangePayload payload)
     {
-        if (Volatile.Read(ref _closed) != 0 || Volatile.Read(ref _overflowed) != 0)
+        if (IsClosed || Overflowed)
         {
             return;
         }

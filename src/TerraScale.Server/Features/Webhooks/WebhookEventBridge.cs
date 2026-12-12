@@ -28,7 +28,7 @@ public sealed partial class WebhookEventBridge(
     private readonly CancellationTokenSource _outboxStop = new();
     private readonly Channel<PlatformEvent> _queue = Channel.CreateBounded<PlatformEvent>(new BoundedChannelOptions(QueueCapacity)
     {
-        FullMode = BoundedChannelFullMode.DropWrite,
+        FullMode = BoundedChannelFullMode.Wait,
         SingleReader = true,
         SingleWriter = false,
     });
