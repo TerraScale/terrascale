@@ -23,33 +23,7 @@
                 </button>
             </div>
             <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="@($"${DashboardTabs.NavSignal}")">
-                <form class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
-                    <div class="sidebar-project-head">
-                        @if (ActiveProject is { } activeProj)
-                        {
-                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(activeProj.Id)" aria-hidden="true">@RegionCatalog.InitialOf(activeProj.Name)</span>
-                        }
-                        else
-                        {
-                            <span class="ts-context-tile" data-tone="blue" aria-hidden="true">T</span>
-                        }
-                        <label class="field-label" for="ts-project">Project</label>
-                    </div>
-                    @if (Projects.Count == 0)
-                    {
-                        <span class="muted sidebar-empty">No projects yet</span>
-                    }
-                    else
-                    {
-                        <select id="ts-project" name="projectId" class="select" data-bind="@DashboardTabs.ProjectSignal" data-on:change="@DashboardNav.ProjectChange">
-                            @foreach (var project in Projects)
-                            {
-                                <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
-                            }
-                        </select>
-                        <noscript><button type="submit" class="btn btn-secondary btn-sm">Switch</button></noscript>
-                    }
-                </form>
+                <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
                 <nav class="sidebar-nav" aria-label="Console">
                     @foreach (var section in Sections)
                     {
@@ -59,9 +33,9 @@
                             <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)" data-class:active="@DashboardNav.IsTab(item.Key)" data-attr:aria-current="@($"{DashboardNav.IsTab(item.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
                                 <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                                 <span class="nav-label">@item.Label</span>
-                                @if (item.Key == "projects" && Projects.Count > 0)
+                                @if (item.Key == "projects")
                                 {
-                                    <span class="ts-nav-count">@Projects.Count</span>
+                                    <span class="ts-nav-count" data-text="@($"${DashboardTabs.ProjectCountSignal}")" data-attr:hidden="@($"!${DashboardTabs.ProjectCountSignal}")" hidden="@(Projects.Count == 0)">@Projects.Count</span>
                                 }
                             </a>
                         }
@@ -88,7 +62,7 @@
                     </a>
                 </nav>
                 <div class="sidebar-footer">
-                    <a class="user-chip user-chip-link" href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-tab="account" data-on:click="@DashboardNav.Page">
+                    <a class="user-chip user-chip-link" href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("account")" data-tab="account" data-on:click="@DashboardNav.Page">
                         <span class="avatar" data-tone="@RegionCatalog.ToneFor(User.Id)" aria-hidden="true">@User.Initials</span>
                         <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
                         <span class="user-chip-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
@@ -121,7 +95,7 @@
                 }
                 @foreach (var action in WorkspaceMain.CreateActions)
                 {
-                    <a class="ts-search-item" id="@($"ts-cmd-item-{commandIndex++}")" role="option" tabindex="-1" aria-selected="false" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page" data-search-item data-search-text="@($"{action.Label} {action.Keywords}")">
+                    <a class="ts-search-item" id="@($"ts-cmd-item-{commandIndex++}")" role="option" tabindex="-1" aria-selected="false" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page" data-search-item data-create-action data-search-text="@($"{action.Label} {action.Keywords}")">
                         <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg("Plus", 16)</span>
                         <span class="ts-search-item-label">@action.Label</span>
                         <span class="ts-search-item-scope">Action</span>
@@ -177,8 +151,6 @@
     [Parameter]
     public AccountSummary? Summary { get; set; }
 
-    private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
-
     private string Signals
     {
         get
@@ -192,6 +164,7 @@
                 [DashboardTabs.FailedSignal] = false,
                 [DashboardTabs.DialogSignal] = false,
                 [DashboardTabs.ProjectSignal] = ActiveProjectId ?? string.Empty,
+                [DashboardTabs.ProjectCountSignal] = Projects.Count,
                 [DashboardTabs.TabSignal] = Tab.Key,
             };
             return DashboardResponses.Signals(signals);

@@ -30,6 +30,8 @@ public sealed record InviteProjectMemberRequest(string Email, string Role);
 
 public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, string Token, string AcceptUrl)
 {
+    public bool EmailQueued { get; init; }
+
     private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
         builder,
         (nameof(Invite), Invite),

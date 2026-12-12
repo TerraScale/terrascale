@@ -1,4 +1,4 @@
-<main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-attr:inert="@InertExpression">
+<main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression">
     <header class="workspace-header" id="ts-header">
         <div class="workspace-heading">
             @if (Tab.ProjectScoped && ActiveProject is { } activeCtx)
@@ -24,9 +24,10 @@
                     <span class="ts-quick-create-label">New</span>
                 </summary>
                 <div class="ts-quick-create-menu" role="menu">
-                    @foreach (var action in CreateActions)
+                    @{ var activeProject = ActiveProject; }
+                    @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject)))
                     {
-                        @if (action.Tab == "projects")
+                        @if (action.Tab == "projects" && activeProject?.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member)
                         {
                             <hr class="ts-menu-sep" />
                         }
@@ -62,12 +63,12 @@
             }
         </div>
     </header>
-    <div class="workspace-body">
+    <div class="workspace-body" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
         <div id="ts-alerts" class="workspace-alerts">
             <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
             <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
         </div>
-        <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)" PreserveContent="true">
+        <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
             @if (NeedsProject)
             {
                 <NoProjectState />
@@ -98,6 +99,10 @@
 @code {
     internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords)
     {
+        public bool AvailableTo(ProjectInfo? project) =>
+            Tab == "projects" || project?.Role is ProjectRoles.Owner or ProjectRoles.Admin
+            || (project?.Role == ProjectRoles.Member && Tab is "databases" or "files");
+
         public string Url(string? projectId) => DashboardTabs.PageUrl(Tab, projectId) + Anchor;
 
         public string NavHref => $"{DashboardNav.NavHref(Tab)} + '{Anchor}'";
@@ -107,7 +112,7 @@
     [
         new("databases", "#databases-create", "Database", "New database", "create database schema collection"),
         new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
-        new("keys", "#keys-api", "KeyRound", "New API key", "create api key token oauth client secret"),
+        new("keys", "#keys-api-form", "KeyRound", "New API key", "create api key token oauth client secret"),
         new("webhooks", "#webhooks-create", "RadioTower", "New webhook", "add webhook endpoint deliveries event"),
         new("projects", "#projects-create", "FolderKanban", "New project", "create project"),
     ];

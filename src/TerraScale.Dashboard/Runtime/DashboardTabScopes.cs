@@ -1,10 +1,33 @@
+using Microsoft.AspNetCore.Components;
 using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Runtime;
 
 public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Client, DashboardTab Tab, string? ProjectId)
 {
+    public ProjectInfo? InitialProject { get; init; }
+
     public string RequireProjectId => ProjectId ?? string.Empty;
+
+    private string TabSelector =>
+        $"{DashboardTabs.MainSelector}[data-tab='{Tab.Key}'][data-project='{Uri.EscapeDataString(RequireProjectId)}'] {DashboardTabs.TargetSelector}";
+
+    public ValueTask PatchTabAsync<TComponent>(
+        DatastarWriter writer,
+        IReadOnlyDictionary<string, object?> parameters,
+        CancellationToken cancellationToken)
+        where TComponent : IComponent
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        return writer.PatchComponentAsync<TComponent>(parameters, TabSelector, DatastarPatchMode.Inner, cancellationToken);
+    }
+
+    public ValueTask ResetFormAsync(DatastarWriter writer, string formId, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        var selector = DashboardJson.JsString($"{TabSelector} #{formId}");
+        return writer.ExecuteScriptAsync($"document.querySelector({selector})?.reset();", autoRemove: true, cancellationToken);
+    }
 }
 
 public readonly record struct DashboardUnknownTab(string Key);
@@ -92,7 +115,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         var found = await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken);
         return found switch
         {
-            ProjectInfo => await onScope(scope),
+            ProjectInfo project => await onScope(scope with { InitialProject = project }),
             ApiFailure when !scope.Tab.ProjectScoped && DashboardUrls.Query(context, ProjectQuery).Length == 0 => await onScope(scope with { ProjectId = null }),
             ApiFailure => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
         };

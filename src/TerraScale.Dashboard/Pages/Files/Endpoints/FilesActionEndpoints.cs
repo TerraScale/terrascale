@@ -34,7 +34,7 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
         return outcome switch
         {
             FilesRedirected redirected => DatastarResults.Redirect(redirected.Url),
-            FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetFormId),
+            FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetUpload ? FilesRoutes.UploadFormId(projectId, bucket) : null),
             FilesValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             FilesApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
             FilesOverwriteNeeded overwrite => DatastarResults.Stream(async (writer, ct) =>
@@ -43,7 +43,7 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
                     DashboardResponses.Parameters(
                         (nameof(FilesReplacePrompt.Bucket), overwrite.Bucket),
                         (nameof(FilesReplacePrompt.Key), overwrite.Key)),
-                    $"#{FilesRoutes.ReplaceSlotId}",
+                    $"#{FilesRoutes.UploadFormId(projectId, overwrite.Bucket)} #{FilesRoutes.ReplaceSlotId}",
                     DatastarPatchMode.Replace,
                     ct);
                 await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, $"{overwrite.Key} already exists in {overwrite.Bucket}. Nothing was uploaded.", "Object exists", ct);
@@ -106,7 +106,7 @@ public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdk
             : null;
         return await ViewModel.UploadObjectAsync(
             files,
-            new UploadObjectInput(bucket, form.Raw("key"), form[FilesRoutes.PrefixField], form.Raw(FilesRoutes.ReplaceField), upload),
+            new UploadObjectInput(bucket, form.Raw("key"), form.Raw(FilesRoutes.PrefixField), form.Raw(FilesRoutes.ReplaceField), upload),
             cancellationToken);
     }
 }
@@ -121,5 +121,5 @@ public sealed class ObjectDeleteEndpoint(DashboardTabScopes scopes, FilesViewMod
         string bucket,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        FilesViewModel.DeleteObjectAsync(files, new DeleteObjectInput(bucket, form["key"]), cancellationToken);
+        FilesViewModel.DeleteObjectAsync(files, new DeleteObjectInput(bucket, form.Raw("key")), cancellationToken);
 }

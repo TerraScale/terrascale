@@ -40,7 +40,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Events required", "Subscribe to at least one event.");
         }
 
-        var request = new CreateWebhookRequest(input.Url, input.Events, input.Description.Length > 0 ? input.Description : null, true);
+        var request = new CreateWebhookRequest(input.Url, input.Events, input.Description.Length > 0 ? input.Description : null, input.Enabled);
         return await sdk.Webhooks(projectId).CreateAsync(request, cancellationToken) switch
         {
             CreatedWebhookResponse created => new ConsoleRevealed(
@@ -59,7 +59,9 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                 },
                 WebhooksRoutes.CreateFormId,
                 DashboardTones.Ok,
-                $"Webhook {created.Id} is live. Send a test ping to check it.",
+                created.Enabled
+                    ? $"Webhook {created.Id} is live. Send a test ping to check it."
+                    : $"Webhook {created.Id} is disabled. Configure the signing secret, send a test ping, then enable the endpoint.",
                 "Webhook created"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
@@ -91,7 +93,11 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         var request = new UpdateWebhookRequest(Url: input.Url, Events: input.Events, Description: input.Description);
         return await sdk.Webhooks(projectId).UpdateAsync(input.WebhookId, request, cancellationToken) switch
         {
-            WebhookInfo updated => new ConsoleApplied(null, DashboardTones.Ok, $"{updated.Url} now receives {updated.Events.Count} event types.", "Webhook updated"),
+            WebhookInfo updated => new ConsoleApplied(
+                null,
+                DashboardTones.Ok,
+                updated.Enabled ? $"{updated.Url} now receives {updated.Events.Count} event types." : $"{updated.Url} remains disabled. Send a test ping before enabling it.",
+                "Webhook updated"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
@@ -148,6 +154,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         string projectId,
         string webhookId,
         string deliveryId,
+        string destination,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
@@ -156,16 +163,31 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Webhook required", "Choose the delivery to send again.");
         }
 
-        return await sdk.Webhooks(projectId).RedeliverAsync(webhookId, deliveryId, cancellationToken) switch
+        var client = sdk.Webhooks(projectId);
+        return await client.GetAsync(webhookId, cancellationToken) switch
         {
-            WebhookDeliveryInfo delivery => new ConsoleApplied(
-                null,
-                WebhooksRoutes.StatusTone(delivery.Status),
-                WebhooksRoutes.DescribeDelivery(delivery),
-                $"Redelivery {delivery.Status}"),
+            WebhookInfo { Enabled: false } => new ConsoleInvalid("Webhook disabled", "Enable the endpoint before redelivering events."),
+            WebhookInfo endpoint when !string.Equals(endpoint.Url, destination, StringComparison.Ordinal) =>
+                new ConsoleInvalid("Destination changed", "Refresh the delivery log and confirm the new URL before redelivering."),
+            WebhookInfo => await QueueRedeliveryAsync(client, webhookId, deliveryId, cancellationToken),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
+
+    private static async ValueTask<ConsoleCommandOutcome> QueueRedeliveryAsync(
+        WebhooksClient client,
+        string webhookId,
+        string deliveryId,
+        CancellationToken cancellationToken) =>
+        await client.RedeliverAsync(webhookId, deliveryId, cancellationToken) switch
+        {
+            WebhookDeliveryInfo delivery => new ConsoleApplied(
+                null,
+                DashboardTones.Info,
+                $"Find delivery {delivery.Id} in the newest deliveries. The original entry stays unchanged.",
+                "Redelivery queued"),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
 
     public static async ValueTask<ConsoleCommandOutcome> RotateSecretAsync(
         TerraScaleClient sdk,

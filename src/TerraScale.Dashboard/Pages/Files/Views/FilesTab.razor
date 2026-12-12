@@ -1,5 +1,5 @@
 <div class="stack-lg" data-tab="files" id="files-tab">
-    <SectionHeader Title="Files & storage" Kicker="Workspace" Subtitle="Buckets and objects in TerraScale object storage with drag-and-drop uploads, prefix filtering and S3-backed durability." Id="files-header" />
+    <SectionHeader Title="Files & storage" Kicker="Workspace" Subtitle="@(Model.CanWrite ? "Manage buckets, upload files and filter objects by prefix." : "Browse buckets, filter objects by prefix and download files.")" Id="files-header" />
     <ErrorBanner Error="@Model.Error" Id="files-error" />
     <div class="grid-4">
         <StatCard Label="Buckets" Value="@DashboardFormat.Count(Model.Buckets.Count)" Subtitle="In this project" Hue="1" Icon="FolderOpen" Tone="@DashboardTones.Accent" Id="files-buckets" />
@@ -10,20 +10,33 @@
     <div class="split-layout">
         <div class="split-sidebar stack">
             <section class="card stack" id="files-create">
-                <h3 class="card-title" id="files-create-bucket">Create bucket</h3>
-                <form action="@Model.ActionUrl("buckets/create")" method="post" class="inline-form" id="files-create-bucket-form" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
-                    <input class="input" name="name" placeholder="avatars" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Bucket name" />
-                    <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
-                </form>
-                <span class="field-hint">Lowercase letters, digits and underscores.</span>
+                @if (Model.CanWrite)
+                {
+                    <h3 class="card-title" id="files-create-bucket">Create bucket</h3>
+                    <form action="@Model.ActionUrl("buckets/create")" method="post" class="inline-form" id="files-create-bucket-form" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
+                        <input class="input" name="name" placeholder="avatars" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Bucket name" />
+                        <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
+                    </form>
+                    <span class="field-hint">Lowercase letters, digits and underscores.</span>
+                }
+                else if (Model.Role == ProjectRoles.Viewer)
+                {
+                    <h3 class="card-title">Read-only access</h3>
+                    <p class="card-sub">You need the member role or higher to change buckets or files.</p>
+                }
+                else
+                {
+                    <h3 class="card-title">Project role unavailable</h3>
+                    <p class="card-sub">Reload the page to check whether you can change buckets or files.</p>
+                }
             </section>
-            <DataTable TItem="BucketInfo" Items="@Model.Buckets" Id="buckets-table" Caption="Buckets" EmptyTitle="No buckets yet" EmptyMessage="Create a bucket to start uploading files.">
+            <DataTable TItem="BucketInfo" Items="@Model.Buckets" Id="buckets-table" Caption="Buckets" EmptyTitle="No buckets yet" EmptyMessage="@(Model.CanWrite ? "Create a bucket to start uploading files." : "There are no buckets to browse in this project.")">
                 <Header>
                     <th>Bucket</th>
                     <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="bucket">
-                    <tr data-bucket="@bucket.Name" class="@(Model.IsSelected(bucket) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(bucket) ? "true" : "false")">
+                    <tr id="@($"files-bucket-{Model.ProjectId}-{bucket.Name}")" data-bucket="@bucket.Name" class="@(Model.IsSelected(bucket) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(bucket) ? "true" : "false")">
                         <td>
                             <div class="stack-sm">
                                 <div class="ts-media">
@@ -34,10 +47,13 @@
                             </div>
                         </td>
                         <td class="ts-nowrap">
-                            <form action="@Model.ActionUrl("buckets/delete")" method="post" data-indicator="@Model.Busy("delete", bucket.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{bucket.Name}' and every object inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
-                                <input type="hidden" name="bucket" value="@bucket.Name" />
-                                <SubmitButton Busy="@Model.Busy("delete", bucket.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete bucket {bucket.Name}")">Delete</SubmitButton>
-                            </form>
+                            @if (Model.CanWrite)
+                            {
+                                <form action="@Model.ActionUrl("buckets/delete")" method="post" data-indicator="@Model.Busy("delete", bucket.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{bucket.Name}' and every object inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
+                                    <input type="hidden" name="bucket" value="@bucket.Name" />
+                                    <SubmitButton Busy="@Model.Busy("delete", bucket.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete bucket {bucket.Name}")">Delete</SubmitButton>
+                                </form>
+                            }
                         </td>
                     </tr>
                 </Row>
@@ -50,7 +66,7 @@
             }
             else
             {
-                <EmptyState Title="Pick a bucket" Message="Select or create a bucket to upload and manage objects." Icon="FolderOpen" />
+                <EmptyState Title="Pick a bucket" Message="@(Model.CanWrite ? "Select or create a bucket to upload and manage objects." : "Select a bucket to browse and download files.")" Icon="FolderOpen" />
             }
         </div>
     </div>

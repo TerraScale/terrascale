@@ -22,7 +22,7 @@ internal static class KeysRenderer
         }
 
         var model = await viewModel.LoadAsync(scope.Client, projectId, trigger, cancellationToken);
-        await DashboardResponses.PatchTabAsync<KeysTab>(writer, DashboardResponses.Parameters((nameof(KeysTab.Model), model)), cancellationToken);
+        await scope.PatchTabAsync<KeysTab>(writer, DashboardResponses.Parameters((nameof(KeysTab.Model), model)), cancellationToken);
     }
 }
 

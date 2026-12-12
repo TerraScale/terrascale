@@ -68,7 +68,7 @@ public abstract class ConsoleCommandEndpoint(DashboardTabScopes scopes) : Worksp
 
             if (resetFormId is { Length: > 0 })
             {
-                await DashboardResponses.ResetFormAsync(writer, resetFormId, cancellationToken);
+                await scope.ResetFormAsync(writer, resetFormId, cancellationToken);
             }
 
             await DashboardResponses.PatchToastAsync(writer, tone, message, title, cancellationToken);

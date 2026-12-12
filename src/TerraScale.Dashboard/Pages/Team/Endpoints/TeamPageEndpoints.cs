@@ -23,7 +23,7 @@ internal static class TeamRenderer
         }
 
         var model = await viewModel.LoadAsync(scope.Client, projectId, scope.User.Id, TeamRoutes.ActionOf(view), TeamRoutes.CursorOf(view), trigger, cancellationToken);
-        await DashboardResponses.PatchTabAsync<TeamTab>(writer, DashboardResponses.Parameters((nameof(TeamTab.Model), model)), cancellationToken);
+        await scope.PatchTabAsync<TeamTab>(writer, DashboardResponses.Parameters((nameof(TeamTab.Model), model)), cancellationToken);
     }
 }
 

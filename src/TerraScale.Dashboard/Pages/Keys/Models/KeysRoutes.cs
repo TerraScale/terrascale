@@ -8,6 +8,7 @@ public static class KeysRoutes
     public const string Key = "keys";
     public const string ApiKeyFormId = "keys-api-form";
     public const string OAuthFormId = "keys-oauth-form";
+    public const int MaxApiKeyNameLength = 80;
     public const int MaxNameLength = 100;
 
     public const string ScopeRequiredMessage = "Choose at least one scope. Pick read, write and admin together for full access.";
@@ -39,7 +40,7 @@ public static class KeysRoutes
         ("365", "1 year"),
     ];
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "api_keys", "oauth_clients", "projects" };
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "api_keys", "oauth_clients", "projects" };
 
     public static bool Relevant(DashboardLiveEvent live)
     {

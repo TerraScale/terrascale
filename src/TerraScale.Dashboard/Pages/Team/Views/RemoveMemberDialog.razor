@@ -1,4 +1,4 @@
-<div class="modal-backdrop" id="team-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-init="@OpenExpression" data-on:keydown__window="@KeyExpression">
+<div class="modal-backdrop" id="team-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-init="@OpenExpression" data-effect="@GuardContext" data-on:keydown__window="@KeyExpression">
     <form class="modal" method="post" action="@Preview.RemoveUrl" data-on:submit__prevent="@SubmitExpression">
         <input type="hidden" name="userId" value="@Preview.UserId" />
         <div class="modal-header">
@@ -7,6 +7,7 @@
         </div>
         <div class="modal-body stack-sm" id="team-remove-message">
             <span>@(Preview.Self ? "You lose" : $"{Who} loses") access to this project immediately. Databases, documents and files stay.</span>
+            <span>Project ID <span class="mono ts-break">@Preview.ProjectId</span></span>
             @if (Preview.Revoked.Count > 0)
             {
                 <span>@(Preview.Self ? "Revoked because you created or last changed them:" : "Revoked because they created or last changed them:")</span>
@@ -47,6 +48,10 @@
     private string Who => Preview.Email.Length > 0 ? Preview.Email : "this member";
 
     private static readonly string OpenExpression = DashboardDialog.Open("#team-remove-cancel");
+
+    private string GuardContext =>
+        $"(${DashboardTabs.LoadingSignal} || ${DashboardTabs.TabSignal} !== '{TeamRoutes.Key}' || ${DashboardTabs.ProjectSignal} !== {DashboardJson.JsString(Preview.ProjectId)}) "
+        + $"&& (window.__tsDialogReturn = null, ${DashboardTabs.DialogSignal} = false, el.remove())";
 
     private static readonly string KeyExpression =
         $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#team-remove-cancel').click()); {DashboardDialog.TrapFocus}";

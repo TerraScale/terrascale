@@ -12,8 +12,8 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
-        var keysTask = sdk.Projects.ListApiKeysAsync(projectId, cancellationToken);
-        var clientsTask = sdk.OAuthClients.ListOAuthClientsAsync(projectId, cancellationToken);
+        var keysTask = PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken);
+        var clientsTask = PagedListing.OAuthClientsAsync(sdk, projectId, cancellationToken);
         await Task.WhenAll(keysTask, clientsTask);
         var (keys, keysError) = KeysOf(await keysTask);
         var (clients, clientsError) = ClientsOf(await clientsTask);
@@ -28,9 +28,9 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
-        if (input.Name.Length is 0 or > KeysRoutes.MaxNameLength)
+        if (input.Name.Length is 0 or > KeysRoutes.MaxApiKeyNameLength || input.Name.Any(char.IsControl))
         {
-            return new ConsoleInvalid("Name required", $"Give the API key a name of 1 to {KeysRoutes.MaxNameLength} characters.");
+            return new ConsoleInvalid("Invalid key name", $"Use 1 to {KeysRoutes.MaxApiKeyNameLength} printable characters for the API key name.");
         }
 
         if (input.Scopes.FirstOrDefault(static value => !KeysRoutes.ApiKeyScopeOptions.Contains(value, StringComparer.Ordinal)) is { } unknown)
@@ -87,6 +87,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
                 DashboardTones.Ok,
                 $"The old secret for '{rotated.Key.Name}' no longer works.",
                 "Key rotated"),
+            ApiFailure expired when expired.Code == "key_expired" => new ConsoleInvalid("API key expired", expired.Message),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
@@ -271,13 +272,13 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             secret,
             [new SecretDetail("Client ID", client.ClientId), new SecretDetail("Redirect URIs", string.Join(", ", client.RedirectUris))]);
 
-    private static (IReadOnlyList<ApiKeyInfo> Items, DashboardError? Error) KeysOf(ListApiKeysOutcome outcome) => outcome switch
+    private static (IReadOnlyList<ApiKeyInfo> Items, DashboardError? Error) KeysOf(PagedListingOutcome<ApiKeyInfo> outcome) => outcome switch
     {
         IReadOnlyList<ApiKeyInfo> items => ([.. items.OrderByDescending(static key => key.CreatedAt)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
     };
 
-    private static (IReadOnlyList<OAuthClientInfo> Items, DashboardError? Error) ClientsOf(ListOAuthClientsOutcome outcome) => outcome switch
+    private static (IReadOnlyList<OAuthClientInfo> Items, DashboardError? Error) ClientsOf(PagedListingOutcome<OAuthClientInfo> outcome) => outcome switch
     {
         IReadOnlyList<OAuthClientInfo> items => ([.. items.OrderByDescending(static client => client.CreatedAt)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),

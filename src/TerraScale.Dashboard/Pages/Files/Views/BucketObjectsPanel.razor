@@ -10,23 +10,26 @@
         <CopyPill Value="@Detail.Name" Label="bucket name" />
     </div>
 
-    <form action="@Model.ActionUrl("objects/upload")" method="post" class="stack" id="@FilesRoutes.UploadFormId" enctype="multipart/form-data" data-indicator="@Model.Busy("upload", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
-        <input type="hidden" name="bucket" value="@Detail.Name" />
-        <input type="hidden" name="prefix" value="@Detail.Prefix" />
-        <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-        <label class="ts-files-drop">
-            <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
-            <strong>Drop a file here or click to browse</strong>
-            <span class="muted" data-drop-meta>@UploadHint</span>
-            <input type="file" name="file" required aria-label="Choose file to upload" />
-        </label>
-        <div class="inline-form">
-            <input class="input mono" name="key" placeholder="@KeyPlaceholder" maxlength="@FilesRoutes.MaxKeyLength" aria-label="Object key (optional)" />
-            <SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">@UiIcons.Svg("Upload", 14) Upload file</SubmitButton>
-        </div>
-        <span class="field-hint">Existing objects are never replaced without asking.</span>
-        <div id="@FilesRoutes.ReplaceSlotId" hidden></div>
-    </form>
+    @if (Model.CanWrite)
+    {
+        <form action="@Model.ActionUrl("objects/upload")" method="post" class="stack" id="@FilesRoutes.UploadFormId(Model.ProjectId, Detail.Name)" enctype="multipart/form-data" data-indicator="@Model.Busy("upload", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
+            <input type="hidden" name="bucket" value="@Detail.Name" />
+            <input type="hidden" name="prefix" value="@Detail.Prefix" />
+            <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
+            <label class="ts-files-drop">
+                <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
+                <strong>Drop a file here or click to browse</strong>
+                <span class="muted" data-drop-meta>@UploadHint</span>
+                <input type="file" name="file" required aria-label="Choose file to upload" />
+            </label>
+            <div class="inline-form">
+                <input class="input mono" name="key" placeholder="@KeyPlaceholder" maxlength="@FilesRoutes.MaxKeyLength" aria-label="Object key (optional)" />
+                <SubmitButton Busy="@Model.Busy("upload", Detail.Name)" Class="btn btn-primary btn-sm">@UiIcons.Svg("Upload", 14) Upload file</SubmitButton>
+            </div>
+            <span class="field-hint">Existing objects are never replaced without asking.</span>
+            <div id="@FilesRoutes.ReplaceSlotId" hidden></div>
+        </form>
+    }
 
     <div class="row-between">
         <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" class="inline-form" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
@@ -58,12 +61,12 @@
             @{
                 var kind = FileKind(obj.ContentType, obj.Key);
             }
-            <tr data-object-key="@obj.Key" data-filter-text="@DashboardFilter.Text(obj.Key, obj.ContentType)" data-show="@FilterShow">
+            <tr id="@Model.Busy("object", Detail.Name, obj.Key)" data-object-key="@obj.Key" data-filter-text="@DashboardFilter.Text(obj.Key, obj.ContentType)" data-show="@FilterShow">
                 <td class="ts-key-col">
                     <div class="ts-media">
                         <span class="ts-icon-tile" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 15)</span>
                         <div class="stack-sm">
-                            <span class="mono ts-break">@obj.Key</span>
+                            <span class="mono ts-break ts-object-key">@obj.Key</span>
                             <span class="muted mono ts-break">@obj.ContentType</span>
                             <CopyPill Value="@obj.Sha256" Display="@(obj.Sha256.Length > 8 ? obj.Sha256[..8] : obj.Sha256)" Label="SHA-256 checksum" />
                         </div>
@@ -74,13 +77,16 @@
                 <td>
                     <div class="ts-row-actions">
                         <a class="btn btn-secondary btn-sm" style="width: 32px; padding: 0" href="@Model.DownloadUrl(Detail.Name, obj.Key)" download title="@($"Download {obj.Key}")" aria-label="@($"Download {obj.Key}")">@UiIcons.Svg("Download", 14)</a>
-                        <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, obj.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
-                            <input type="hidden" name="bucket" value="@Detail.Name" />
-                            <input type="hidden" name="prefix" value="@Detail.Prefix" />
-                            <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-                            <input type="hidden" name="key" value="@obj.Key" />
-                            <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, obj.Key)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete {obj.Key}")">Delete</SubmitButton>
-                        </form>
+                        @if (Model.CanWrite)
+                        {
+                            <form action="@Model.ActionUrl("objects/delete")" method="post" data-indicator="@Model.Busy("delete-object", Detail.Name, obj.Key)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
+                                <input type="hidden" name="bucket" value="@Detail.Name" />
+                                <input type="hidden" name="prefix" value="@Detail.Prefix" />
+                                <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
+                                <input type="hidden" name="key" value="@obj.Key" />
+                                <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, obj.Key)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete {obj.Key}")">Delete</SubmitButton>
+                            </form>
+                        }
                     </div>
                 </td>
             </tr>
@@ -114,8 +120,10 @@
     private string EmptyTitle => Detail.Prefix.Length > 0 ? "No objects match this prefix" : "This bucket is empty";
 
     private string EmptyMessage => Detail.Prefix.Length > 0
-        ? $"No files start with '{Detail.Prefix}'. Clear the prefix filter or upload a file here."
-        : "Drop a file into the upload zone above to store it in TerraScale object storage.";
+        ? $"No files start with '{Detail.Prefix}'. Clear the prefix filter to see other files."
+        : Model.CanWrite
+            ? "Drop a file into the upload zone above to store it in TerraScale object storage."
+            : "There are no files to download in this bucket.";
 
     private string KeyPlaceholder => Detail.Prefix.Length > 0 ? $"{Detail.Prefix.TrimEnd('/')}/summary.pdf" : "Optional object key (e.g. reports/2026/summary.pdf)";
 

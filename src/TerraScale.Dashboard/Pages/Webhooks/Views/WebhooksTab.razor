@@ -56,7 +56,7 @@
                     @{
                         var menuId = $"webhook-actions-{webhook.Id}";
                     }
-                    <tr data-webhook-id="@webhook.Id" class="@(Model.IsSelected(webhook) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(webhook) ? "true" : "false")" data-filter-text="@(DashboardFilter.Text([webhook.Url, webhook.Description, .. webhook.Events]))" data-show="@WebhooksFilterShow">
+                    <tr id="@($"webhook-{Model.ProjectId}-{webhook.Id}")" data-webhook-id="@webhook.Id" class="@(Model.IsSelected(webhook) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(webhook) ? "true" : "false")" data-filter-text="@(DashboardFilter.Text([webhook.Url, webhook.Description, .. webhook.Events]))" data-show="@WebhooksFilterShow">
                         <td class="ts-url-col">
                             <div class="stack-sm">
                                 <span class="mono ts-break">@webhook.Url</span>
@@ -167,6 +167,8 @@
                         }
                     </div>
                 </fieldset>
+                <label class="checkbox-row"><input type="checkbox" name="startDisabled" value="true" /> Start disabled so I can configure the signing secret and send a test ping first.</label>
+                <span class="muted">Events that occur while the endpoint is disabled are skipped.</span>
                 <div class="row">
                     <SubmitButton Busy="@Model.Busy("create")">@UiIcons.Svg("Plus", 14) Create webhook</SubmitButton>
                 </div>

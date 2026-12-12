@@ -6,7 +6,7 @@ public sealed record DeleteObjectInput(string Bucket, string Key);
 
 public readonly record struct FilesRedirected(string Url);
 
-public readonly record struct FilesMutated(string Title, string Message, string? ResetFormId);
+public readonly record struct FilesMutated(string Title, string Message, bool ResetUpload = false);
 
 public readonly record struct FilesValidationFailed(string Message);
 

@@ -30,7 +30,7 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
         {
             DashboardUser user => await NavigateAsync(user, tab, target, cancellationToken),
             DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(target.Path, anonymous.SessionEnded),
-            DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable),
+            DashboardUnavailable => DatastarResults.Redirect(target.Path),
         };
     }
 
@@ -41,6 +41,11 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             target.ProjectId,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
+        if (target.ProjectId.Length > 0 && state.ActiveProject is null)
+        {
+            return DatastarResults.Redirect(target.Path);
+        }
+
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var navigation = viewModel.BuildNavigation(tab, target, state);
         var main = DashboardResponses.Parameters(
@@ -54,11 +59,14 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
         {
             await writer.PatchSignalsAsync(DashboardResponses.Signals(navigation.Signals), cancellationToken: ct);
             await writer.PatchComponentAsync<WorkspaceMain>(main, DashboardTabs.MainSelector, DatastarPatchMode.Outer, ct);
-            if (navigation.NeedsProject)
-            {
-                await DashboardResponses.PatchTabAsync<NoProjectState>(writer, null, ct);
-            }
-
+            await writer.PatchComponentAsync<ProjectPicker>(
+                DashboardResponses.Parameters(
+                    (nameof(ProjectPicker.Tab), navigation.Tab),
+                    (nameof(ProjectPicker.Projects), navigation.State.Projects),
+                    (nameof(ProjectPicker.ActiveProjectId), navigation.State.ActiveProject?.Id)),
+                $"#{ProjectPicker.Id}",
+                DatastarPatchMode.Outer,
+                ct);
             await writer.ExecuteScriptAsync($"document.title = {navigation.PageTitle};", autoRemove: true, ct);
         });
     }

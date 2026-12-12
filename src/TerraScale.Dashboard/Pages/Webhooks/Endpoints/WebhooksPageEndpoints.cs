@@ -23,7 +23,7 @@ internal static class WebhooksRenderer
         }
 
         var model = await viewModel.LoadAsync(scope.Client, projectId, WebhooksRoutes.SelectedOf(view), WebhooksRoutes.BeforeOf(view), trigger, cancellationToken);
-        await DashboardResponses.PatchTabAsync<WebhooksTab>(writer, DashboardResponses.Parameters((nameof(WebhooksTab.Model), model)), cancellationToken);
+        await scope.PatchTabAsync<WebhooksTab>(writer, DashboardResponses.Parameters((nameof(WebhooksTab.Model), model)), cancellationToken);
     }
 }
 

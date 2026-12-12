@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http.Headers;
+using System.Text;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Files.Models;
@@ -12,17 +13,18 @@ public static class FilesRoutes
     public const string CursorField = "cursor";
     public const int ObjectPageSize = 200;
     public const int MaxCursorLength = 1024;
-    public const string UploadFormId = "files-upload";
     public const string ReplaceSlotId = "files-upload-replace";
     public const string ReplaceField = "replace";
     public const int MaxPrefixLength = 512;
     public const int MaxKeyLength = 512;
     public const string DefaultContentType = "application/octet-stream";
 
+    public static string UploadFormId(string projectId, string bucket) => $"files-upload-{Uri.EscapeDataString(projectId)}-{bucket}";
+
     public static string PrefixOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return PrefixOf(view[PrefixField]);
+        return PrefixOf(view.Raw(PrefixField));
     }
 
     public static string PrefixOf(string prefix)
@@ -57,7 +59,7 @@ public static class FilesRoutes
     {
         ArgumentNullException.ThrowIfNull(live);
         return live.Kind is DashboardLiveKinds.FileUploaded or DashboardLiveKinds.FileDeleted or DashboardLiveKinds.ProjectDeleted
-            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "buckets");
+            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "buckets" or "project_members");
     }
 
     public static string SelectUrl(string projectId, string bucket) =>
@@ -74,14 +76,13 @@ public static class FilesRoutes
         ArgumentNullException.ThrowIfNull(requested);
         ArgumentNullException.ThrowIfNull(fileName);
         ArgumentNullException.ThrowIfNull(prefix);
-        if (requested.Trim() is { Length: > 0 } explicitKey)
+        if (requested.Length > 0)
         {
-            return IsSafeKey(explicitKey) ? explicitKey : null;
+            return IsSafeKey(requested) ? requested : null;
         }
 
-        var name = fileName.Trim();
-        var slash = name.LastIndexOfAny(['/', '\\']);
-        name = slash >= 0 ? name[(slash + 1)..].Trim() : name;
+        var slash = fileName.LastIndexOfAny(['/', '\\']);
+        var name = fileName[(slash + 1)..];
         var candidate = prefix.Length == 0 || name.Length == 0 ? name : prefix.EndsWith('/') ? prefix + name : $"{prefix}/{name}";
         return IsSafeKey(candidate) ? candidate : null;
     }
@@ -91,12 +92,10 @@ public static class FilesRoutes
             ? media
             : DefaultContentType;
 
-    private static bool IsSafeKey(string key) =>
+    internal static bool IsSafeKey(string key) =>
         key.Length is > 0 and <= MaxKeyLength
+        && Encoding.UTF8.GetByteCount(key) <= MaxKeyLength
         && !key.Any(char.IsControl)
         && !key.Contains('\\', StringComparison.Ordinal)
-        && !key.StartsWith('/')
-        && !key.EndsWith('/')
-        && !key.Contains("//", StringComparison.Ordinal)
-        && key.Split('/').All(static segment => segment is not ("." or ".."));
+        && key.Split('/').All(static segment => !string.IsNullOrWhiteSpace(segment) && segment is not ("." or ".."));
 }

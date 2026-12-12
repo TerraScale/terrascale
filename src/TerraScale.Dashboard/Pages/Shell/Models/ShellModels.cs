@@ -17,7 +17,6 @@ public sealed record ShellNavigationModel(
     DashboardTab Tab,
     ShellState State,
     string? StreamUrl,
-    bool NeedsProject,
     IReadOnlyDictionary<string, object?> Signals,
     string PageTitle);
 

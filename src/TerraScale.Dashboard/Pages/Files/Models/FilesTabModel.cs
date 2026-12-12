@@ -39,8 +39,11 @@ public sealed record FilesTabModel(
     BucketDetailModel? Detail,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
-    DashboardLiveEvent? LastEvent)
+    DashboardLiveEvent? LastEvent,
+    string? Role = null)
 {
+    public bool CanWrite => Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member;
+
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(FilesRoutes.Key, action, ProjectId);
 
     public string SelectUrl(string bucket) => FilesRoutes.SelectUrl(ProjectId, bucket);

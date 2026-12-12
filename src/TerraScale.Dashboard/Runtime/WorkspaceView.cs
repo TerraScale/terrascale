@@ -21,11 +21,14 @@ public sealed class WorkspaceView
                 return fromForm;
             }
 
-            return query.TryGetValue(key, out var fromQuery) && fromQuery.Count > 0 && fromQuery[0] is { Length: > 0 } queried
-                ? queried.Trim()
-                : string.Empty;
+            return QueryValue(key).Trim();
         }
     }
+
+    public string Raw(string key) => form.Raw(key) is { Length: > 0 } posted ? posted : QueryValue(key);
+
+    private string QueryValue(string key) =>
+        query.TryGetValue(key, out var values) && values.Count > 0 && values[0] is { } value ? value : string.Empty;
 
     public int Number(string key, int fallback, int min, int max) =>
         int.TryParse(this[key], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var value)
