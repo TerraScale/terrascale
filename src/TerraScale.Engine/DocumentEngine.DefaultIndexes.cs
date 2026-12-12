@@ -311,18 +311,51 @@ public sealed partial class DocumentEngine
         };
     }
 
+    public long DefaultIndexMaxRows { get; init; }
+
+    private static async ValueTask<SqliteWriteOutcome> WriteDefaultIndexesAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        List<DefaultIndex> indexes,
+        bool rebuild,
+        CancellationToken cancellationToken)
+    {
+        if (indexes.Count == 0)
+        {
+            return 0;
+        }
+
+        var result = await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.EnsureStatTableSql, [], cancellationToken).ConfigureAwait(false);
+        foreach (var index in indexes)
+        {
+            if (result is int && rebuild)
+            {
+                result = await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(index.Name), [], cancellationToken).ConfigureAwait(false);
+            }
+
+            if (result is int)
+            {
+                result = await SqliteAdapter.ExecuteAsync(conn, tx, index.Sql, [], cancellationToken).ConfigureAwait(false);
+            }
+
+            if (result is not int)
+            {
+                return result;
+            }
+
+            result = await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.WriteStatSql,
+                [("@tbl", index.TableName), ("@idx", index.Name), ("@stat", index.Stat)], cancellationToken).ConfigureAwait(false);
+        }
+
+        return result is int
+            ? await SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.ReloadStatsSql, [], cancellationToken).ConfigureAwait(false)
+            : result;
+    }
+
     private static async ValueTask<SqliteWriteOutcome> ApplyDefaultIndexCreateAsync(SqliteConnection conn, DefaultIndex index, CancellationToken cancellationToken)
     {
         await using var tx = conn.BeginTransaction();
-        var written = await RunWriteStepsAsync(
-            [
-                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.EnsureStatTableSql, [], cancellationToken),
-                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.DropSql(index.Name), [], cancellationToken),
-                () => SqliteAdapter.ExecuteAsync(conn, tx, index.Sql, [], cancellationToken),
-                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.WriteStatSql, [("@tbl", index.TableName), ("@idx", index.Name), ("@stat", index.Stat)], cancellationToken),
-                () => SqliteAdapter.ExecuteAsync(conn, tx, DefaultIndexes.ReloadStatsSql, [], cancellationToken),
-            ],
-            0).ConfigureAwait(false);
+        var written = await WriteDefaultIndexesAsync(conn, tx, [index], rebuild: true, cancellationToken).ConfigureAwait(false);
         return written switch
         {
             int => await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false),

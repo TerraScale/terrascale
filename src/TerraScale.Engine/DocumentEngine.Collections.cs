@@ -229,6 +229,11 @@ public sealed partial class DocumentEngine
 
         var createHlc = Clock.Next();
         var ddl = await ApplyCreateCollectionDdlAsync(conn, tx, schema, now, createHlc, nodeId, cancellationToken).ConfigureAwait(false);
+        if (ddl is int && DefaultIndexMaxRows > 0 && !string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        {
+            ddl = FromWrite(await WriteDefaultIndexesAsync(conn, tx, DefaultIndexes.For(schema), rebuild: false, cancellationToken).ConfigureAwait(false));
+        }
+
         if (MapCreateCollectionError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

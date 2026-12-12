@@ -105,7 +105,11 @@ public static class ServicesExtension
             services.AddSingleton(security);
             services.AddSingleton(TimeProvider.System);
             services.AddHttpClient();
-            services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node));
+            var defaultIndexMaxRows = DefaultIndexWorker.ReadMaxRows();
+            services.AddSingleton(sp => new DocumentEngine(config.DataDirectory, sp.GetRequiredService<TimeProvider>(), config.Node)
+            {
+                DefaultIndexMaxRows = defaultIndexMaxRows,
+            });
             services.AddHostedService(sp => new TerraScaleStartupService(
                 productionConfig,
                 sp.GetRequiredService<MailConfig>(),
@@ -122,7 +126,7 @@ public static class ServicesExtension
             services.AddHostedService(sp => new DefaultIndexWorker(
                 sp.GetRequiredService<DocumentEngine>(),
                 DefaultIndexWorker.ReadStartDelay(),
-                DefaultIndexWorker.ReadMaxRows(),
+                defaultIndexMaxRows,
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<DefaultIndexWorker>>()));
             services.AddSingleton<CryptoService>();
