@@ -60,7 +60,8 @@ public sealed partial class FileCatalogStore
                 long genHlc = 0;
                 var genOrigin = string.Empty;
                 CachedBucketState? cachedBucket = null;
-                if (_bucketKeyById.TryGetValue(input.BucketId, out var cachedBucketKey)
+                if (!input.Conditions.HasConditions
+                    && _bucketKeyById.TryGetValue(input.BucketId, out var cachedBucketKey)
                     && _bucketsByName.TryGetValue(cachedBucketKey, out var hitBucket))
                 {
                     cachedBucket = hitBucket;
@@ -101,8 +102,9 @@ public sealed partial class FileCatalogStore
                 string? existingStorageKey = null;
                 long existingCreatedAtMs = nowMs;
                 long existingSizeBytes = 0;
-                if (_bucketsByName.TryGetValue((resolvedProjectId, resolvedBucketName), out var bucketState)
-                    && bucketState.ObjectsComplete)
+                string? existingSha256 = null;
+                DateTimeOffset existingUpdatedAt = default;
+                if (cachedBucket is { ObjectsComplete: true })
                 {
                     if (_objectsByBucketId.TryGetValue((input.BucketId, input.Key), out var cachedExisting))
                     {
@@ -119,7 +121,7 @@ public sealed partial class FileCatalogStore
                     existingCmd.Transaction = tx;
                     existingCmd.CommandText =
                         """
-                        SELECT o.id, o.blob_id, bl.storage_key, o.created_at_ms, o.size_bytes
+                        SELECT o.id, o.blob_id, bl.storage_key, o.created_at_ms, o.size_bytes, o.sha256, o.updated_at_ms
                         FROM objects o
                         JOIN blobs bl ON bl.blob_id = o.blob_id
                         WHERE o.bucket_id = @bucketId AND o.object_key = @key
@@ -135,13 +137,19 @@ public sealed partial class FileCatalogStore
                         existingStorageKey = reader.GetString(2);
                         existingCreatedAtMs = reader.GetInt64(3);
                         existingSizeBytes = reader.GetInt64(4);
+                        if (input.Conditions.HasConditions)
+                        {
+                            existingSha256 = Convert.ToHexStringLower((byte[])reader.GetValue(5));
+                            existingUpdatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(6));
+                        }
                     }
                 }
 
-                if (existingId is not null && input.CreateOnly)
+                if (input.Conditions.HasConditions
+                    && ObjectHttp.FailsWritePrecondition(input.Conditions, existingSha256, existingUpdatedAt))
                 {
                     await tx.RollbackAsync(ct);
-                    return new FileCatalogPreconditionFailed($"Object '{input.Key}' already exists.");
+                    return new FileCatalogPreconditionFailed($"Precondition failed for object '{input.Key}'.");
                 }
 
                 var objectId = existingId ?? Ulid.NewUlid(now).ToString();
@@ -452,6 +460,7 @@ public sealed partial class FileCatalogStore
     public async ValueTask<CatalogObjectDeleteOutcome> DeleteObjectAsync(
         string bucketId,
         string key,
+        ObjectWriteConditions conditions,
         CancellationToken cancellationToken)
     {
         var nowMs = _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
@@ -465,12 +474,13 @@ public sealed partial class FileCatalogStore
                 long sizeBytes = 0;
                 string? projectId = null;
                 string? bucketName = null;
+                var preconditionFailed = false;
                 await using (var findCmd = conn.CreateCommand())
                 {
                     findCmd.Transaction = tx;
                     findCmd.CommandText =
                         $"""
-                        SELECT o.blob_id, bl.storage_key, o.size_bytes, b.project_id, o.id, b.name
+                        SELECT o.blob_id, bl.storage_key, o.size_bytes, b.project_id, o.id, b.name, o.sha256, o.updated_at_ms
                         FROM objects o
                         JOIN blobs bl ON bl.blob_id = o.blob_id
                         JOIN buckets b ON b.id = o.bucket_id
@@ -488,7 +498,19 @@ public sealed partial class FileCatalogStore
                         projectId = reader.GetString(3);
                         objectId = reader.GetString(4);
                         bucketName = reader.GetString(5);
+                        if (conditions.HasConditions)
+                        {
+                            var sha256 = Convert.ToHexStringLower((byte[])reader.GetValue(6));
+                            var updatedAt = DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(7));
+                            preconditionFailed = ObjectHttp.FailsWritePrecondition(conditions, sha256, updatedAt);
+                        }
                     }
+                }
+
+                if (preconditionFailed)
+                {
+                    await tx.RollbackAsync(ct);
+                    return new FileCatalogPreconditionFailed($"Precondition failed for object '{key}'.");
                 }
 
                 if (blobId is null || storageKey is null || projectId is null || bucketName is null)
@@ -520,6 +542,7 @@ public sealed partial class FileCatalogStore
         var retired = outcome switch
         {
             DeletedObjectResult => objectId,
+            FileCatalogPreconditionFailed => null,
             FileCatalogNotFound => null,
             FileCatalogStorageError => null,
         };

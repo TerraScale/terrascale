@@ -21,7 +21,7 @@ public sealed class PutObjectEndpoint(
 
     private readonly record struct QuotaWindow(string Resource, string PlanSlug, long Limit, long Used);
 
-    private readonly record struct UploadTarget(ProjectInfo Project, FileBucketRecord Bucket, string Key, bool CreateOnly);
+    private readonly record struct UploadTarget(ProjectInfo Project, FileBucketRecord Bucket, string Key, ObjectWriteConditions Conditions);
 
     public override void Configure()
     {
@@ -86,7 +86,7 @@ public sealed class PutObjectEndpoint(
         return lookup switch
         {
             CatalogUploadTarget found => await CheckPriorAndQuotaAsync(
-                new UploadTarget(project, found.Bucket, key, ObjectHttp.IsCreateOnly(HttpContext.Request)),
+                new UploadTarget(project, found.Bucket, key, ObjectHttp.WriteConditions(HttpContext.Request)),
                 found.ExistingObject,
                 cancellationToken),
             FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
@@ -96,19 +96,12 @@ public sealed class PutObjectEndpoint(
 
     private ValueTask<IResult> CheckPriorAndQuotaAsync(UploadTarget target, ObjectInfo? existing, CancellationToken cancellationToken)
     {
-        if (ObjectHttp.FailsWritePrecondition(HttpContext.Request, existing))
+        if (ObjectHttp.FailsWritePrecondition(target.Conditions, existing?.Sha256, existing?.UpdatedAt ?? default))
         {
-            return ValueTask.FromResult(RequestAuth.ErrorResult(
-                StatusCodes.Status412PreconditionFailed,
-                "precondition_failed",
-                $"Precondition failed for object '{target.Key}'."));
+            return ValueTask.FromResult(PreconditionFailed(target.Key));
         }
 
-        return existing is not null
-            ? target.CreateOnly
-                ? ValueTask.FromResult(PreconditionFailed(target.Key))
-                : ReserveAsync(target, existing.SizeBytes, cancellationToken)
-            : ReserveAsync(target, 0L, cancellationToken);
+        return ReserveAsync(target, existing?.SizeBytes ?? 0L, cancellationToken);
     }
 
     private async ValueTask<IResult> ReserveAsync(UploadTarget target, long priorBytes, CancellationToken cancellationToken)
@@ -153,7 +146,7 @@ public sealed class PutObjectEndpoint(
                 contentType,
                 HttpContext.Request.ContentLength,
                 security.MaxObjectBytes,
-                target.CreateOnly,
+                target.Conditions,
                 cancellationToken);
             return uploaded switch
             {
@@ -208,7 +201,7 @@ public sealed class PutObjectEndpoint(
                 contentType,
                 HttpContext.Request.ContentLength,
                 cap,
-                target.CreateOnly,
+                target.Conditions,
                 cancellationToken);
             return uploaded switch
             {
@@ -261,7 +254,7 @@ public sealed class PutObjectEndpoint(
         RequestAuth.ErrorResult(
             StatusCodes.Status412PreconditionFailed,
             "precondition_failed",
-            $"Object '{key}' already exists and If-None-Match: * was requested.");
+            $"Precondition failed for object '{key}'.");
 
     private static IResult TooLarge(long maxBytes) =>
         RequestAuth.ErrorResult(

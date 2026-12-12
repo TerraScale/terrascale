@@ -205,9 +205,9 @@ internal sealed partial class S3MultipartTransfer
                 try
                 {
                     read = await ReadFileRangeAsync(handle, buffer, offset, target, cancellationToken).ConfigureAwait(false);
-                    if (read == 0)
+                    if (read != target)
                     {
-                        break;
+                        return new ProducedParts(partCount, offset, StorageError.Io("Source file ended before its original length."));
                     }
 
                     digest.Append(buffer.AsSpan(0, read));

@@ -112,7 +112,7 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
             cancellationToken);
         return res switch
         {
-            FileObjectListPage listed => Results.Json(listed.ToObjectListResponse(), ServerJson.Options),
+            FileObjectListPage listed => Results.Json(listed.ToObjectListResponse(includePrefixes: delimiter is not null), ServerJson.Options),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }
