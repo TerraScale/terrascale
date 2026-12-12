@@ -60,32 +60,15 @@ public sealed partial class AnalyticsCluster
         CancellationToken cancellationToken)
     {
         var hourly = window.Table == AnalyticsWindow.HourTable;
-        var accumulator = new RollupAccumulator(window);
+        var accumulator = new MetricsRollup(window);
         var nodes = new SortedDictionary<string, AnalyticsNodeCoverage>(StringComparer.Ordinal);
-        if (hourly)
-        {
-            var documents = new List<RollupDocument>();
-            if (await PublishedDocumentsAsync(projectId, window, published, documents, cancellationToken) is { } documentFailure)
-            {
-                return documentFailure;
-            }
-
-            foreach (var document in documents)
-            {
-                accumulator.AddDocument(document, database);
-                nodes.TryAdd(document.Node, new AnalyticsNodeCoverage(document.Node, document.Region));
-            }
-        }
-
         var listed = discovery.GetPeers();
         var started = timeProvider.GetTimestamp();
         var immediate = listed.Count > 0 && _fanOut.Wait(0, CancellationToken.None);
         var fanOut = immediate || (listed.Count > 0 && await _fanOut.WaitAsync(AnalyticsConfig.PeerTimeout, cancellationToken));
         var budget = immediate ? AnalyticsConfig.PeerTimeout : AnalyticsConfig.PeerTimeout - timeProvider.GetElapsedTime(started);
-        var shares = new List<Task<NodeShare>>(listed.Count + 1)
-        {
-            LocalShareAsync(projectId, Remaining(window, hourly, published, config.Node), database, cancellationToken),
-        };
+        var shares = new List<Task<NodeShare>>(listed.Count + 1);
+        AnalyticsStorageFailure? documentFailure;
         try
         {
             foreach (var peer in listed)
@@ -96,6 +79,10 @@ public sealed partial class AnalyticsCluster
                     : Task.FromResult(new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, remaining, $"{config.Node} stayed at its limit of {MaxConcurrentReads} concurrent cluster analytics reads for the whole {AnalyticsConfig.PeerTimeout.TotalSeconds:0} s read budget"))));
             }
 
+            shares.Add(LocalShareAsync(projectId, Remaining(window, hourly, published, config.Node), database, cancellationToken));
+            documentFailure = hourly
+                ? await ReadPublishedAsync(projectId, database, published, accumulator, nodes, cancellationToken)
+                : null;
             await Task.WhenAll(shares);
         }
         finally
@@ -106,6 +93,7 @@ public sealed partial class AnalyticsCluster
             }
         }
 
+        if (documentFailure is { } failure) { return failure; }
         var missing = new List<AnalyticsMissingNode>();
         foreach (var share in shares)
         {
@@ -134,7 +122,7 @@ public sealed partial class AnalyticsCluster
         }
 
         missing.Sort(static (a, b) => string.CompareOrdinal(a.Node, b.Node));
-        return new ClusterRollup(accumulator.Build(), new AnalyticsCoverage(missing.Count == 0, [.. nodes.Values], missing));
+        return new ClusterRollup(accumulator, new AnalyticsCoverage(missing.Count == 0, [.. nodes.Values], missing));
     }
 
     private static AnalyticsMissingNode? Removed(AnalyticsWindow window, bool hourly, NodeWatermark mark)
@@ -163,69 +151,74 @@ public sealed partial class AnalyticsCluster
         return marks;
     }
 
-    private async ValueTask<AnalyticsStorageFailure?> PublishedDocumentsAsync(
+    private async ValueTask<AnalyticsStorageFailure?> ReadPublishedAsync(
         string projectId,
-        AnalyticsWindow window,
+        string? database,
         IReadOnlyDictionary<string, NodeWatermark> published,
-        List<RollupDocument> accepted,
+        MetricsRollup accumulator,
+        SortedDictionary<string, AnalyticsNodeCoverage> nodes,
         CancellationToken cancellationToken)
     {
-        if (window.StepSeconds < AnalyticsStore.DayStep)
-        {
-            var hours = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, window.StartEpoch, long.MaxValue, null, cancellationToken);
-            return Accept(hours, published, static mark => (long.MinValue, mark.PublishedThrough), accepted);
-        }
-
-        var days = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.DayStep, window.StartEpoch, long.MaxValue, null, cancellationToken);
-        if (Accept(days, published, static mark => (long.MinValue, mark.DaysPublishedThrough), accepted) is { } dayFailure)
-        {
-            return dayFailure;
-        }
-
+        var window = accumulator.Window;
+        var daily = window.StepSeconds == AnalyticsStore.DayStep;
+        var lastDay = long.MinValue;
+        var firstHour = long.MaxValue;
+        var lastHour = long.MinValue;
         foreach (var mark in published.Values)
         {
-            var from = Math.Max(window.StartEpoch, mark.DaysPublishedThrough);
-            var hours = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, from, mark.PublishedThrough, mark.Node, cancellationToken);
-            if (Accept(hours, published, static mark => (mark.DaysPublishedThrough, mark.PublishedThrough), accepted) is { } hourFailure)
+            var from = daily ? Math.Max(window.StartEpoch, mark.DaysPublishedThrough) : window.StartEpoch;
+            lastDay = Math.Max(lastDay, mark.DaysPublishedThrough);
+            if (from < mark.PublishedThrough)
             {
-                return hourFailure;
+                firstHour = Math.Min(firstHour, from);
+                lastHour = Math.Max(lastHour, mark.PublishedThrough);
             }
         }
 
-        return null;
+        if (daily && window.StartEpoch < lastDay)
+        {
+            var days = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.DayStep, window.StartEpoch, lastDay, null, database, cancellationToken);
+            if (AddPublished(days, true, published, accumulator, nodes) is { } failure)
+            {
+                return failure;
+            }
+        }
+
+        if (firstHour >= lastHour) { return null; }
+        var hours = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, firstHour, lastHour, null, database, cancellationToken);
+        return AddPublished(hours, false, published, accumulator, nodes);
     }
 
-    private static AnalyticsStorageFailure? Accept(
+    private static AnalyticsStorageFailure? AddPublished(
         RollupDocumentsOutcome read,
+        bool days,
         IReadOnlyDictionary<string, NodeWatermark> published,
-        Func<NodeWatermark, (long From, long To)> range,
-        List<RollupDocument> accepted)
+        MetricsRollup accumulator,
+        SortedDictionary<string, AnalyticsNodeCoverage> nodes)
     {
         (IReadOnlyList<RollupDocument> Documents, AnalyticsStorageFailure? Failure) outcome = read switch
         {
             IReadOnlyList<RollupDocument> documents => (documents, null),
             AnalyticsStorageFailure failure => ([], failure),
         };
-        Keep(outcome.Documents, published, range, accepted);
-        return outcome.Failure;
-    }
-
-    private static void Keep(
-        IReadOnlyList<RollupDocument> documents,
-        IReadOnlyDictionary<string, NodeWatermark> published,
-        Func<NodeWatermark, (long From, long To)> range,
-        List<RollupDocument> accepted)
-    {
-        foreach (var document in documents)
+        foreach (var document in outcome.Documents)
         {
-            if (published.TryGetValue(document.Node, out var mark)
-                && range(mark) is var (from, to)
-                && document.BucketEpoch >= from
-                && document.BucketEpoch < to)
+            if (!published.TryGetValue(document.Node, out var mark)
+                || document.BucketEpoch >= (days ? mark.DaysPublishedThrough : mark.PublishedThrough)
+                || (!days && accumulator.Window.StepSeconds == AnalyticsStore.DayStep && document.BucketEpoch < mark.DaysPublishedThrough))
             {
-                accepted.Add(document);
+                continue;
             }
+
+            foreach (var cell in document.Cells)
+            {
+                accumulator.Add(document.BucketEpoch, cell.EndpointGroup, cell.Totals);
+            }
+
+            nodes.TryAdd(document.Node, new AnalyticsNodeCoverage(document.Node, document.Region));
         }
+
+        return outcome.Failure;
     }
 
     private static AnalyticsWindow Remaining(AnalyticsWindow window, bool hourly, IReadOnlyDictionary<string, NodeWatermark> published, string node) =>
@@ -270,22 +263,19 @@ public sealed partial class AnalyticsCluster
         return new AnalyticsPartialResponse(
             node,
             region,
-            [.. rollup.Series.OrderBy(static pair => pair.Key).Select(static pair => new AnalyticsPartialBucket(pair.Key, RollupValues.FromTotals(pair.Value)))],
-            [.. rollup.Endpoints.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => new AnalyticsPartialGroup(pair.Key, RollupValues.FromTotals(pair.Value)))]);
+            [.. rollup.Series.OrderBy(static pair => pair.Key).Select(static pair => new AnalyticsPartialBucket(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))],
+            [.. rollup.Endpoints.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => new AnalyticsPartialGroup(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))]);
     }
 
     private static MetricsRollup FromPartial(AnalyticsWindow window, AnalyticsPartialResponse partial)
     {
-        var series = new Dictionary<long, MetricTotals>();
-        var endpoints = new Dictionary<string, MetricTotals>(StringComparer.Ordinal);
-        var totals = new MetricTotals();
+        var rollup = new MetricsRollup(window);
         var first = window.Floor(window.StartEpoch);
         foreach (var bucket in partial.Series ?? [])
         {
             if (RollupValues.ToTotals(bucket.Values ?? []) is { } values && bucket.Bucket >= first)
             {
-                RollupAccumulator.Into(series, window.Floor(bucket.Bucket)).Add(values);
-                totals.Add(values);
+                rollup.AddBucket(bucket.Bucket, values);
             }
         }
 
@@ -293,57 +283,10 @@ public sealed partial class AnalyticsCluster
         {
             if (RollupValues.ToTotals(group.Values ?? []) is { } values && group.Group is { Length: > 0 } name)
             {
-                RollupAccumulator.Into(endpoints, name).Add(values);
+                rollup.AddEndpoint(name, values);
             }
         }
 
-        return new MetricsRollup(window, totals, series, endpoints);
-    }
-
-    private sealed class RollupAccumulator(AnalyticsWindow window)
-    {
-        private readonly Dictionary<long, MetricTotals> _series = [];
-        private readonly Dictionary<string, MetricTotals> _endpoints = new(StringComparer.Ordinal);
-        private readonly MetricTotals _totals = new();
-
-        public void AddDocument(RollupDocument document, string? database)
-        {
-            foreach (var cell in document.Cells)
-            {
-                if (database is null || string.Equals(cell.Database, database, StringComparison.Ordinal))
-                {
-                    AnalyticsStore.Accumulate(window, _series, _endpoints, _totals, document.BucketEpoch, cell.EndpointGroup, cell.Totals);
-                }
-            }
-        }
-
-        public void AddRollup(MetricsRollup rollup)
-        {
-            foreach (var (bucket, values) in rollup.Series)
-            {
-                Into(_series, window.Floor(bucket)).Add(values);
-            }
-
-            foreach (var (group, values) in rollup.Endpoints)
-            {
-                Into(_endpoints, group).Add(values);
-            }
-
-            _totals.Add(rollup.Totals);
-        }
-
-        public MetricsRollup Build() => new(window, _totals, _series, _endpoints);
-
-        public static MetricTotals Into<TKey>(Dictionary<TKey, MetricTotals> map, TKey key)
-            where TKey : notnull
-        {
-            if (!map.TryGetValue(key, out var found))
-            {
-                found = new MetricTotals();
-                map[key] = found;
-            }
-
-            return found;
-        }
+        return rollup;
     }
 }

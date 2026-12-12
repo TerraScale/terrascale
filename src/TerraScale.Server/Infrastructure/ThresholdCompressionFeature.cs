@@ -30,6 +30,8 @@ internal sealed class ThresholdCompressionFeature(
     private bool _isEventStream;
     private bool _finished;
 
+    internal ThresholdCompressionKind Kind => kind;
+
     public Stream Stream
     {
         get
@@ -388,7 +390,7 @@ internal sealed class ThresholdCompressionFeature(
         return pending;
     }
 
-    private static void AppendVaryAcceptEncoding(IHeaderDictionary headers)
+    internal static void AppendVaryAcceptEncoding(IHeaderDictionary headers)
     {
         var vary = headers.Vary;
         for (var i = 0; i < vary.Count; i++)

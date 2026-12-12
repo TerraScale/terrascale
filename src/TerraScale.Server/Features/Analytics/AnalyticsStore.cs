@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Server.Features.Billing;
 
 namespace TerraScale.Server.Features.Analytics;
@@ -10,9 +11,13 @@ public sealed partial class AnalyticsStore(
     StorageMeter storageMeter,
     TimeProvider timeProvider) : IAsyncDisposable
 {
-    private static readonly string HistogramColumns = BuildHistogramColumns(string.Empty);
-
-    private static readonly string HistogramParameters = BuildHistogramColumns("@");
+    private static readonly string[] SumColumns = [
+        "requests", "status_2xx", "status_4xx", "status_5xx", "bytes_in", "bytes_out", "latency_sum_us",
+        .. Enumerable.Range(0, MetricTotals.HistogramBuckets).Select(static i => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"hist_b{i}")),
+    ];
+    private static readonly string AggregateColumns = string.Join(", ", SumColumns.Select(static name => $"SUM({name})")) + ", MAX(max_latency_us)";
+    private static readonly string MinuteUpsert = UpsertSql(AnalyticsWindow.MinuteTable);
+    private static readonly string HourUpsert = UpsertSql(AnalyticsWindow.HourTable);
 
     public const int PruneBatchRows = 5_000;
 
@@ -190,15 +195,9 @@ public sealed partial class AnalyticsStore(
             async (conn, ct) =>
             {
                 await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct);
-                await using var minute = CreateUpsert(conn, tx, AnalyticsWindow.MinuteTable);
-                await using var hour = CreateUpsert(conn, tx, AnalyticsWindow.HourTable);
-                for (var i = 0; i < deltas.Count; i++)
+                if (deltas.Count > 0)
                 {
-                    var delta = deltas[i];
-                    Bind(minute, delta.Key, delta.Totals);
-                    await minute.ExecuteNonQueryAsync(ct);
-                    Bind(hour, delta.Key with { MinuteEpoch = AnalyticsWindow.Floor(delta.Key.MinuteEpoch, 3600) }, delta.Totals);
-                    await hour.ExecuteNonQueryAsync(ct);
+                    WriteBuckets(conn.Handle!, deltas, ct);
                 }
 
                 await MarkDirtyAsync(conn, tx, deltas, ct);
@@ -219,85 +218,69 @@ public sealed partial class AnalyticsStore(
         };
     }
 
-    private static SqliteCommand CreateUpsert(SqliteConnection conn, SqliteTransaction tx, string table)
+    private static string UpsertSql(string table) =>
+        $"""
+        INSERT INTO {table} (bucket_epoch, project_id, database_key, endpoint_group, region, {string.Join(", ", SumColumns)}, max_latency_us)
+        VALUES (?, ?, ?, ?, ?, {string.Join(", ", Enumerable.Repeat("?", SumColumns.Length))}, ?)
+        ON CONFLICT(bucket_epoch, project_id, database_key, endpoint_group, region) DO UPDATE SET
+            {string.Join(", ", SumColumns.Select(static name => $"{name} = {name} + excluded.{name}"))},
+            max_latency_us = MAX(max_latency_us, excluded.max_latency_us);
+        """;
+
+    private static sqlite3_stmt Prepare(sqlite3 db, string sql)
     {
-        var command = conn.CreateCommand();
-        command.Transaction = tx;
-        var updates = new StringBuilder();
-        foreach (var column in ValueColumns())
+        var rc = raw.sqlite3_prepare_v2(db, sql, out var statement);
+        if (rc != raw.SQLITE_OK)
         {
-            updates.Append(updates.Length == 0 ? string.Empty : ", ").Append(column).Append(" = ").Append(column).Append(" + excluded.").Append(column);
+            statement?.Dispose();
+            SqliteException.ThrowExceptionForRC(rc, db);
         }
 
-        command.CommandText =
-            $"""
-            INSERT INTO {table} (bucket_epoch, project_id, database_key, endpoint_group, region,
-                requests, status_2xx, status_4xx, status_5xx, bytes_in, bytes_out, latency_sum_us, {HistogramColumns}, max_latency_us)
-            VALUES (@bucket, @project, @database, @group, @region,
-                @requests, @status_2xx, @status_4xx, @status_5xx, @bytes_in, @bytes_out, @latency_sum_us, {HistogramParameters}, @max_latency_us)
-            ON CONFLICT(bucket_epoch, project_id, database_key, endpoint_group, region) DO UPDATE SET {updates},
-                max_latency_us = MAX(max_latency_us, excluded.max_latency_us);
-            """;
-        foreach (var name in (string[])["@bucket", "@project", "@database", "@group", "@region"])
-        {
-            command.Parameters.Add(new SqliteParameter(name, null));
-        }
-
-        foreach (var column in ValueColumns())
-        {
-            command.Parameters.Add(new SqliteParameter("@" + column, 0L));
-        }
-
-        command.Parameters.Add(new SqliteParameter("@max_latency_us", 0L));
-        return command;
+        return statement!;
     }
 
-    private static void Bind(SqliteCommand command, MetricBucketKey key, MetricTotals totals)
+    private static void WriteBuckets(sqlite3 db, IReadOnlyList<MetricDelta> deltas, CancellationToken cancellationToken)
     {
-        var p = command.Parameters;
-        p["@bucket"].Value = key.MinuteEpoch;
-        p["@project"].Value = key.ProjectId;
-        p["@database"].Value = key.Database;
-        p["@group"].Value = key.EndpointGroup;
-        p["@region"].Value = key.Region;
-        p["@requests"].Value = totals.Requests;
-        p["@status_2xx"].Value = totals.Status2xx;
-        p["@status_4xx"].Value = totals.Status4xx;
-        p["@status_5xx"].Value = totals.Status5xx;
-        p["@bytes_in"].Value = totals.BytesIn;
-        p["@bytes_out"].Value = totals.BytesOut;
-        p["@latency_sum_us"].Value = totals.LatencySumUs;
-        p["@max_latency_us"].Value = totals.MaxLatencyUs;
-        for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
+        using var minute = Prepare(db, MinuteUpsert);
+        using var hour = Prepare(db, HourUpsert);
+        for (var i = 0; i < deltas.Count; i++)
         {
-            p["@hist_b" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)].Value = totals.Histogram[i];
+            cancellationToken.ThrowIfCancellationRequested();
+            var delta = deltas[i];
+            Upsert(db, minute, delta.Key.MinuteEpoch, delta);
+            Upsert(db, hour, AnalyticsWindow.Floor(delta.Key.MinuteEpoch, HourStep), delta);
         }
     }
 
-    private static IEnumerable<string> ValueColumns()
+    private static void Upsert(sqlite3 db, sqlite3_stmt statement, long bucket, in MetricDelta delta)
     {
-        yield return "requests";
-        yield return "status_2xx";
-        yield return "status_4xx";
-        yield return "status_5xx";
-        yield return "bytes_in";
-        yield return "bytes_out";
-        yield return "latency_sum_us";
+        var totals = delta.Totals;
+        Check(raw.sqlite3_bind_int64(statement, 1, bucket), db);
+        Check(raw.sqlite3_bind_text(statement, 2, delta.Key.ProjectId), db);
+        Check(raw.sqlite3_bind_text(statement, 3, delta.Key.Database), db);
+        Check(raw.sqlite3_bind_text(statement, 4, delta.Key.EndpointGroup), db);
+        Check(raw.sqlite3_bind_text(statement, 5, delta.Key.Region), db);
+        Check(raw.sqlite3_bind_int64(statement, 6, totals.Requests), db);
+        Check(raw.sqlite3_bind_int64(statement, 7, totals.Status2xx), db);
+        Check(raw.sqlite3_bind_int64(statement, 8, totals.Status4xx), db);
+        Check(raw.sqlite3_bind_int64(statement, 9, totals.Status5xx), db);
+        Check(raw.sqlite3_bind_int64(statement, 10, totals.BytesIn), db);
+        Check(raw.sqlite3_bind_int64(statement, 11, totals.BytesOut), db);
+        Check(raw.sqlite3_bind_int64(statement, 12, totals.LatencySumUs), db);
         for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
         {
-            yield return "hist_b" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Check(raw.sqlite3_bind_int64(statement, 13 + i, totals.Histogram[i]), db);
         }
+
+        Check(raw.sqlite3_bind_int64(statement, 13 + MetricTotals.HistogramBuckets, totals.MaxLatencyUs), db);
+        var rc = raw.sqlite3_step(statement);
+        if (rc != raw.SQLITE_DONE) { SqliteException.ThrowExceptionForRC(rc, db); }
+        Check(raw.sqlite3_reset(statement), db);
     }
 
-    private static string BuildHistogramColumns(string prefix)
+    private static void Check(int rc, sqlite3 db)
     {
-        var builder = new StringBuilder();
-        for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
-        {
-            builder.Append(i == 0 ? string.Empty : ", ").Append(prefix).Append("hist_b").Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        }
-
-        return builder.ToString();
+        if (rc != raw.SQLITE_OK) { SqliteException.ThrowExceptionForRC(rc, db); }
     }
 
     private static AnalyticsFlushed Summarize(IReadOnlyList<MetricDelta> deltas, IReadOnlyList<BillableDelta> billable)

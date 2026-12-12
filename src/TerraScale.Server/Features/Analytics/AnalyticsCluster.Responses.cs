@@ -2,128 +2,6 @@ namespace TerraScale.Server.Features.Analytics;
 
 public sealed partial class AnalyticsCluster
 {
-    private async ValueTask<AnalyticsQueryOutcome> BuildAnalyticsAsync(
-        string projectId,
-        AnalyticsWindow window,
-        string? database,
-        CancellationToken cancellationToken)
-    {
-        var storage = await ReadStorageCachedAsync(projectId, cancellationToken);
-        return storage switch
-        {
-            AnalyticsStorageFailure failure => failure,
-            StorageBreakdown breakdown => await ReadAnalyticsWithStorageAsync(projectId, window, database, breakdown, cancellationToken),
-        };
-    }
-
-    private async ValueTask<AnalyticsQueryOutcome> ReadAnalyticsWithStorageAsync(
-        string projectId,
-        AnalyticsWindow window,
-        string? database,
-        StorageBreakdown breakdown,
-        CancellationToken cancellationToken)
-    {
-        var (shared, rollup) = await ReadSharedRollupAsync(projectId, window, database, cancellationToken);
-        return rollup switch
-        {
-            ClusterRollup found => shared.GetOrBuildAnalytics(projectId, database, found, breakdown),
-            AnalyticsStorageFailure failure => failure,
-        };
-    }
-
-    private ValueTask<AnalyticsJsonQueryOutcome> BuildAnalyticsJsonAsync(
-        string projectId,
-        AnalyticsWindow window,
-        string? database,
-        CancellationToken cancellationToken)
-    {
-        var storageTask = ReadStorageCachedAsync(projectId, cancellationToken);
-        if (!storageTask.IsCompletedSuccessfully)
-        {
-            return FinishBuildAnalyticsJsonAsync(storageTask, projectId, window, database, cancellationToken);
-        }
-
-        return storageTask.Result switch
-        {
-            AnalyticsStorageFailure failure => ValueTask.FromResult<AnalyticsJsonQueryOutcome>(failure),
-            StorageBreakdown breakdown => ReadAnalyticsJsonWithStorageAsync(projectId, window, database, breakdown, cancellationToken),
-        };
-    }
-
-    private async ValueTask<AnalyticsJsonQueryOutcome> FinishBuildAnalyticsJsonAsync(
-        ValueTask<StorageBreakdownOutcome> storageTask,
-        string projectId,
-        AnalyticsWindow window,
-        string? database,
-        CancellationToken cancellationToken)
-    {
-        var storage = await storageTask;
-        return storage switch
-        {
-            AnalyticsStorageFailure failure => failure,
-            StorageBreakdown breakdown => await ReadAnalyticsJsonWithStorageAsync(projectId, window, database, breakdown, cancellationToken),
-        };
-    }
-
-    private ValueTask<AnalyticsJsonQueryOutcome> ReadAnalyticsJsonWithStorageAsync(
-        string projectId,
-        AnalyticsWindow window,
-        string? database,
-        StorageBreakdown breakdown,
-        CancellationToken cancellationToken)
-    {
-        var rollupTask = ReadSharedRollupAsync(projectId, window, database, cancellationToken);
-        if (!rollupTask.IsCompletedSuccessfully)
-        {
-            return FinishReadAnalyticsJsonAsync(rollupTask, projectId, database, breakdown);
-        }
-
-        var (shared, rollup) = rollupTask.Result;
-        return ValueTask.FromResult<AnalyticsJsonQueryOutcome>(rollup switch
-        {
-            ClusterRollup found => shared.GetOrBuildAnalyticsJson(projectId, database, found, breakdown),
-            AnalyticsStorageFailure failure => failure,
-        });
-    }
-
-    private static async ValueTask<AnalyticsJsonQueryOutcome> FinishReadAnalyticsJsonAsync(
-        ValueTask<(SharedRead Shared, ClusterRollupOutcome Outcome)> rollupTask,
-        string projectId,
-        string? database,
-        StorageBreakdown breakdown)
-    {
-        var (shared, rollup) = await rollupTask;
-        return rollup switch
-        {
-            ClusterRollup found => shared.GetOrBuildAnalyticsJson(projectId, database, found, breakdown),
-            AnalyticsStorageFailure failure => failure,
-        };
-    }
-
-    private async ValueTask<MetricsSummaryOutcome> BuildSummaryAsync(string projectId, AnalyticsWindow window, CancellationToken cancellationToken)
-    {
-        var storage = await ReadStorageCachedAsync(projectId, cancellationToken);
-        return storage switch
-        {
-            AnalyticsStorageFailure failure => failure,
-            StorageBreakdown breakdown => await ReadSummaryWithStorageAsync(projectId, window, breakdown, cancellationToken),
-        };
-    }
-
-    private async ValueTask<MetricsSummaryOutcome> ReadSummaryWithStorageAsync(
-        string projectId,
-        AnalyticsWindow window,
-        StorageBreakdown breakdown,
-        CancellationToken cancellationToken)
-    {
-        var (shared, rollup) = await ReadSharedRollupAsync(projectId, window, database: null, cancellationToken);
-        return rollup switch
-        {
-            ClusterRollup found => shared.GetOrBuildSummary(projectId, found, breakdown),
-            AnalyticsStorageFailure failure => failure,
-        };
-    }
-
     private static ProjectAnalyticsResponse ToAnalytics(string projectId, string? database, ClusterRollup cluster, StorageBreakdown storage)
     {
         var rollup = cluster.Rollup;
@@ -135,15 +13,16 @@ public sealed partial class AnalyticsCluster
         {
             if (rollup.Series.TryGetValue(bucket, out var point))
             {
+                var (p50, p95, p99, _) = LatencyHistogram.Percentiles(point.Histogram);
                 series.Add(new AnalyticsSeriesPoint(
                     DateTimeOffset.FromUnixTimeSeconds(bucket),
                     point.Requests,
                     point.Errors,
                     point.BytesIn,
                     point.BytesOut,
-                    LatencyHistogram.Percentile(point.Histogram, 0.50),
-                    LatencyHistogram.Percentile(point.Histogram, 0.95),
-                    LatencyHistogram.Percentile(point.Histogram, 0.99)));
+                    p50,
+                    p95,
+                    p99));
             }
             else
             {

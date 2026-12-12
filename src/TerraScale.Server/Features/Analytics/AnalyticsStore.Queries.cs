@@ -1,113 +1,280 @@
+using System.Collections.Concurrent;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 
 namespace TerraScale.Server.Features.Analytics;
 
-public sealed record MetricsRollup(
-    AnalyticsWindow Window,
-    MetricTotals Totals,
-    IReadOnlyDictionary<long, MetricTotals> Series,
-    IReadOnlyDictionary<string, MetricTotals> Endpoints);
+public sealed class MetricsRollup(AnalyticsWindow window)
+{
+    private readonly Dictionary<long, MetricTotals> _series = [];
+    private readonly Dictionary<string, MetricTotals> _endpoints = new(StringComparer.Ordinal);
+
+    public AnalyticsWindow Window { get; } = window;
+
+    public MetricTotals Totals { get; } = new();
+
+    public IReadOnlyDictionary<long, MetricTotals> Series => _series;
+
+    public IReadOnlyDictionary<string, MetricTotals> Endpoints => _endpoints;
+
+    internal void Add(long epoch, string endpointGroup, MetricTotals values)
+    {
+        AddBucket(epoch, values);
+        AddEndpoint(endpointGroup, values);
+    }
+
+    internal void AddBucket(long epoch, MetricTotals values)
+    {
+        Into(_series, Window.Floor(epoch)).Add(values);
+        Totals.Add(values);
+    }
+
+    internal void AddEndpoint(string name, MetricTotals values) => Into(_endpoints, name).Add(values);
+
+    internal void AddRollup(MetricsRollup rollup)
+    {
+        foreach (var (bucket, values) in rollup._series)
+        {
+            AddBucket(bucket, values);
+        }
+
+        foreach (var (group, values) in rollup._endpoints)
+        {
+            AddEndpoint(group, values);
+        }
+    }
+
+    private static MetricTotals Into<TKey>(Dictionary<TKey, MetricTotals> map, TKey key)
+        where TKey : notnull
+    {
+        if (!map.TryGetValue(key, out var found))
+        {
+            map[key] = found = new MetricTotals();
+        }
+
+        return found;
+    }
+}
 
 public readonly union MetricsRollupOutcome(MetricsRollup, AnalyticsStorageFailure);
 
 public sealed partial class AnalyticsStore
 {
-    private static readonly string HistogramSums = string.Join(
-        ", ",
-        Enumerable.Range(0, MetricTotals.HistogramBuckets).Select(static i => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"SUM(hist_b{i})")));
+    public const int MaxReaders = 4;
 
-    private static MetricsRollup MergeLive(MetricsRollup rollup, IReadOnlyList<MetricDelta> live)
-    {
-        var series = new Dictionary<long, MetricTotals>(rollup.Series);
-        var endpoints = new Dictionary<string, MetricTotals>(rollup.Endpoints, StringComparer.Ordinal);
-        var totals = new MetricTotals();
-        totals.Add(rollup.Totals);
-        for (var i = 0; i < live.Count; i++)
-        {
-            Accumulate(rollup.Window, series, endpoints, totals, live[i].Key.MinuteEpoch, live[i].Key.EndpointGroup, live[i].Totals);
-        }
+    private readonly SemaphoreSlim _readerSlots = new(MaxReaders, MaxReaders);
+    private readonly ConcurrentBag<RollupReader> _readers = [];
+    private int _schemaReady;
 
-        return rollup with { Totals = totals, Series = series, Endpoints = endpoints };
-    }
-
-    internal static void Accumulate(
-        AnalyticsWindow window,
-        Dictionary<long, MetricTotals> series,
-        Dictionary<string, MetricTotals> endpoints,
-        MetricTotals totals,
-        long epoch,
-        string endpointGroup,
-        MetricTotals values)
-    {
-        var bucket = window.Floor(epoch);
-        if (!series.TryGetValue(bucket, out var point))
-        {
-            point = new MetricTotals();
-            series[bucket] = point;
-        }
-
-        if (!endpoints.TryGetValue(endpointGroup, out var group))
-        {
-            group = new MetricTotals();
-            endpoints[endpointGroup] = group;
-        }
-
-        point.Add(values);
-        group.Add(values);
-        totals.Add(values);
-    }
-
-    private static async Task<MetricsRollupOutcome> ReadRollupAsync(
-        SqliteConnection conn,
+    public async ValueTask<MetricsRollupOutcome> LocalRollupAsync(
         string projectId,
         AnalyticsWindow window,
         string? database,
         CancellationToken cancellationToken)
     {
-        await using var command = conn.CreateCommand();
-        var databaseFilter = database is null ? string.Empty : " AND database_key = @database";
-        command.CommandText =
-            $"""
-            SELECT bucket_epoch, endpoint_group, SUM(requests), SUM(status_2xx), SUM(status_4xx), SUM(status_5xx),
-                SUM(bytes_in), SUM(bytes_out), SUM(latency_sum_us), {HistogramSums}, MAX(max_latency_us)
-            FROM {window.Table}
-            WHERE project_id = @project AND bucket_epoch >= @from AND bucket_epoch < @to{databaseFilter}
-            GROUP BY bucket_epoch, endpoint_group;
-            """;
-        command.Parameters.AddWithValue("@project", projectId);
-        command.Parameters.AddWithValue("@from", window.StartEpoch);
-        command.Parameters.AddWithValue("@to", window.EndEpoch);
-        if (database is not null)
+        if (Volatile.Read(ref _schemaReady) == 0)
         {
-            command.Parameters.AddWithValue("@database", database);
+            await _gate.WaitAsync(cancellationToken);
+            try
+            {
+                var ready = await ExecuteAsync(static (_, _) => Task.FromResult(true), static _ => false, cancellationToken);
+                if (!ready)
+                {
+                    return new AnalyticsStorageFailure("Analytics store is unavailable.");
+                }
+
+                Volatile.Write(ref _schemaReady, 1);
+            }
+            finally
+            {
+                _gate.Release();
+            }
         }
 
-        var series = new Dictionary<long, MetricTotals>();
-        var endpoints = new Dictionary<string, MetricTotals>(StringComparer.Ordinal);
-        var totals = new MetricTotals();
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
+        await _readerSlots.WaitAsync(cancellationToken);
+        RollupReader? reader = null;
+        try
         {
-            var values = new MetricTotals
+            if (!_readers.TryTake(out reader))
             {
-                Requests = reader.GetInt64(2),
-                Status2xx = reader.GetInt64(3),
-                Status4xx = reader.GetInt64(4),
-                Status5xx = reader.GetInt64(5),
-                BytesIn = reader.GetInt64(6),
-                BytesOut = reader.GetInt64(7),
-                LatencySumUs = reader.GetInt64(8),
-            };
-            for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
-            {
-                values.Histogram[i] = reader.GetInt64(9 + i);
+                reader = new RollupReader(new SqliteConnectionStringBuilder
+                {
+                    DataSource = config.DatabasePath,
+                    Mode = SqliteOpenMode.ReadOnly,
+                    Pooling = false,
+                }.ToString());
+                await reader.Connection.OpenAsync(cancellationToken);
             }
 
-            values.MaxLatencyUs = reader.GetInt64(9 + MetricTotals.HistogramBuckets);
+            var result = await ReadConsistentRollupAsync(reader, projectId, window, database, cancellationToken);
+            _readers.Add(reader);
+            reader = null;
+            return result;
+        }
+        catch (SqliteException ex)
+        {
+            return new AnalyticsStorageFailure($"Analytics read error {ex.SqliteErrorCode}: {ex.Message}");
+        }
+        catch (IOException ex)
+        {
+            return new AnalyticsStorageFailure($"Analytics read I/O error: {ex.Message}");
+        }
+        finally
+        {
+            if (reader is not null)
+            {
+                await reader.DisposeAsync();
+            }
 
-            Accumulate(window, series, endpoints, totals, reader.GetInt64(0), reader.GetString(1), values);
+            _readerSlots.Release();
+        }
+    }
+
+    private async ValueTask<MetricsRollupOutcome> ReadConsistentRollupAsync(
+        RollupReader reader,
+        string projectId,
+        AnalyticsWindow window,
+        string? database,
+        CancellationToken cancellationToken)
+    {
+        var sequence = Volatile.Read(ref _flushSequence);
+        if ((sequence & 1) == 0)
+        {
+            var persisted = await ReadRollupAsync(reader, projectId, window, database, cancellationToken);
+            if (Volatile.Read(ref _flushSequence) == sequence)
+            {
+                return persisted;
+            }
         }
 
-        return new MetricsRollup(window, totals, series, endpoints);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            return await ReadRollupAsync(reader, projectId, window, database, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async ValueTask DisposeReadersAsync()
+    {
+        while (_readers.TryTake(out var reader))
+        {
+            await reader.DisposeAsync();
+        }
+
+        _readerSlots.Dispose();
+    }
+
+    private async ValueTask<MetricsRollup> ReadRollupAsync(
+        RollupReader source,
+        string projectId,
+        AnalyticsWindow window,
+        string? database,
+        CancellationToken cancellationToken)
+    {
+        var command = source.Query(projectId, window, database);
+        var rollup = new MetricsRollup(window);
+        MetricTotals? values = null;
+        await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                values ??= new MetricTotals();
+                ReadTotals(reader, 2, values);
+                rollup.Add(reader.GetInt64(0), reader.GetString(1), values);
+            }
+        }
+
+        foreach (var delta in aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch))
+        {
+            rollup.Add(delta.Key.MinuteEpoch, delta.Key.EndpointGroup, delta.Totals);
+        }
+
+        return rollup;
+    }
+
+    private static void ReadTotals(SqliteDataReader reader, int offset, MetricTotals values)
+    {
+        var statement = reader.Handle!;
+        values.Requests = raw.sqlite3_column_int64(statement, offset);
+        values.Status2xx = raw.sqlite3_column_int64(statement, offset + 1);
+        values.Status4xx = raw.sqlite3_column_int64(statement, offset + 2);
+        values.Status5xx = raw.sqlite3_column_int64(statement, offset + 3);
+        values.BytesIn = raw.sqlite3_column_int64(statement, offset + 4);
+        values.BytesOut = raw.sqlite3_column_int64(statement, offset + 5);
+        values.LatencySumUs = raw.sqlite3_column_int64(statement, offset + 6);
+        values.MaxLatencyUs = raw.sqlite3_column_int64(statement, offset + 7 + MetricTotals.HistogramBuckets);
+        for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
+        {
+            values.Histogram[i] = raw.sqlite3_column_int64(statement, offset + 7 + i);
+        }
+    }
+
+    private sealed class RollupReader(string connectionString) : IAsyncDisposable
+    {
+        private readonly Dictionary<(string Table, bool Daily, bool Filtered), SqliteCommand> _queries = [];
+
+        public SqliteConnection Connection { get; } = new(connectionString);
+
+        public SqliteCommand Query(string projectId, AnalyticsWindow window, string? database)
+        {
+            var key = (Table: window.Table, Daily: window.StepSeconds == DayStep, Filtered: database is not null);
+            if (!_queries.TryGetValue(key, out var command))
+            {
+                _queries[key] = command = CreateQuery(key);
+            }
+
+            command.Parameters[0].Value = projectId;
+            command.Parameters[1].Value = window.StartEpoch;
+            command.Parameters[2].Value = window.EndEpoch;
+            if (database is not null)
+            {
+                command.Parameters[3].Value = database;
+            }
+
+            return command;
+        }
+
+        private SqliteCommand CreateQuery((string Table, bool Daily, bool Filtered) key)
+        {
+            var command = Connection.CreateCommand();
+            var bucket = key.Daily ? "m.bucket_epoch - (m.bucket_epoch % 86400)" : "m.bucket_epoch";
+            var database = key.Filtered ? "AND m.database_key = @database" : string.Empty;
+            var aggregate = key.Daily || !key.Filtered;
+            var columns = aggregate ? AggregateColumns : string.Join(", ", SumColumns) + ", max_latency_us";
+            var group = aggregate ? "GROUP BY 1, 2" : string.Empty;
+            command.CommandText =
+                $"""
+                SELECT {bucket}, m.endpoint_group, {columns}
+                FROM (
+                    SELECT DISTINCT bucket_epoch FROM {key.Table}
+                    WHERE project_id = @project AND bucket_epoch >= @from AND bucket_epoch < @to
+                ) b
+                CROSS JOIN {key.Table} m ON m.bucket_epoch = b.bucket_epoch AND m.project_id = @project {database}
+                {group};
+                """;
+            command.Parameters.Add("@project", SqliteType.Text);
+            command.Parameters.Add("@from", SqliteType.Integer);
+            command.Parameters.Add("@to", SqliteType.Integer);
+            if (key.Filtered)
+            {
+                command.Parameters.Add("@database", SqliteType.Text);
+            }
+
+            return command;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (var command in _queries.Values)
+            {
+                await command.DisposeAsync();
+            }
+
+            await Connection.DisposeAsync();
+        }
     }
 }

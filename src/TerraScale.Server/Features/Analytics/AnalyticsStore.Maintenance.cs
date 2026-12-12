@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using Microsoft.Data.Sqlite;
 
@@ -6,12 +5,6 @@ namespace TerraScale.Server.Features.Analytics;
 
 public sealed partial class AnalyticsStore
 {
-    public const int MaxReaders = 4;
-
-    private readonly SemaphoreSlim _readerSlots = new(MaxReaders, MaxReaders);
-    private readonly ConcurrentBag<SqliteConnection> _readers = [];
-    private int _schemaReady;
-
     public static string BillingPeriod(long minuteEpoch) =>
         DateTimeOffset.FromUnixTimeSeconds(minuteEpoch).ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
@@ -233,78 +226,5 @@ public sealed partial class AnalyticsStore
             alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0;";
             await alter.ExecuteNonQueryAsync(cancellationToken);
         }
-    }
-
-    private async ValueTask<T> ReadAsync<T>(
-        Func<SqliteConnection, CancellationToken, Task<T>> operation,
-        Func<AnalyticsStorageFailure, T> fail,
-        CancellationToken cancellationToken)
-    {
-        if (Volatile.Read(ref _schemaReady) == 0)
-        {
-            await _gate.WaitAsync(cancellationToken);
-            try
-            {
-                var ready = await ExecuteAsync(static (_, _) => Task.FromResult(true), static _ => false, cancellationToken);
-                if (!ready)
-                {
-                    return fail(new AnalyticsStorageFailure("Analytics store is unavailable."));
-                }
-
-                Volatile.Write(ref _schemaReady, 1);
-            }
-            finally
-            {
-                _gate.Release();
-            }
-        }
-
-        await _readerSlots.WaitAsync(cancellationToken);
-        SqliteConnection? reader = null;
-        try
-        {
-            if (!_readers.TryTake(out reader))
-            {
-                reader = new SqliteConnection(new SqliteConnectionStringBuilder
-                {
-                    DataSource = config.DatabasePath,
-                    Mode = SqliteOpenMode.ReadOnly,
-                    Pooling = false,
-                }.ToString());
-                await reader.OpenAsync(cancellationToken);
-            }
-
-            var result = await operation(reader, cancellationToken);
-            _readers.Add(reader);
-            reader = null;
-            return result;
-        }
-        catch (SqliteException ex)
-        {
-            return fail(new AnalyticsStorageFailure($"Analytics read error {ex.SqliteErrorCode}: {ex.Message}"));
-        }
-        catch (IOException ex)
-        {
-            return fail(new AnalyticsStorageFailure($"Analytics read I/O error: {ex.Message}"));
-        }
-        finally
-        {
-            if (reader is not null)
-            {
-                await reader.DisposeAsync();
-            }
-
-            _readerSlots.Release();
-        }
-    }
-
-    private async ValueTask DisposeReadersAsync()
-    {
-        while (_readers.TryTake(out var reader))
-        {
-            await reader.DisposeAsync();
-        }
-
-        _readerSlots.Dispose();
     }
 }

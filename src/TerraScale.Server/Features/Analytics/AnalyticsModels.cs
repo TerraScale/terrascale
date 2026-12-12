@@ -65,10 +65,6 @@ public readonly record struct PendingBillingDelta(string ProjectId, string Perio
 
 public readonly union PendingBillingOutcome(IReadOnlyList<PendingBillingDelta>, AnalyticsStorageFailure);
 
-public readonly union AnalyticsQueryOutcome(ProjectAnalyticsResponse, AnalyticsInvalidRange, AnalyticsStorageFailure);
-
-public readonly union MetricsSummaryOutcome(MetricsSummaryResponse, AnalyticsInvalidRange, AnalyticsStorageFailure);
-
 public readonly union AnalyticsFlushOutcome(AnalyticsFlushed, AnalyticsStorageFailure);
 
 public readonly union StorageBreakdownOutcome(StorageBreakdown, AnalyticsStorageFailure);
@@ -205,59 +201,63 @@ public static class LatencyHistogram
     public static double Percentile(long[] histogram, double quantile)
     {
         ArgumentNullException.ThrowIfNull(histogram);
-        long total = 0;
-        for (var i = 0; i < histogram.Length; i++)
-        {
-            total += histogram[i];
-        }
+        var cursor = new HistogramCursor(histogram);
+        return cursor.At(quantile);
+    }
 
-        if (total == 0)
-        {
-            return 0;
-        }
-
-        var target = quantile * total;
-        long cumulative = 0;
-        for (var i = 0; i < histogram.Length; i++)
-        {
-            var count = histogram[i];
-            if (count == 0)
-            {
-                continue;
-            }
-
-            if (cumulative + count >= target)
-            {
-                var lower = i == 0 ? 0 : UpperBoundsMs[i - 1];
-                var upper = i < UpperBoundsMs.Length ? UpperBoundsMs[i] : UpperBoundsMs[^1];
-                var fraction = Math.Clamp((target - cumulative) / count, 0, 1);
-                return Round(lower + ((upper - lower) * fraction));
-            }
-
-            cumulative += count;
-        }
-
-        return UpperBoundsMs[^1];
+    internal static (double P50, double P95, double P99, long Timed) Percentiles(long[] histogram)
+    {
+        var cursor = new HistogramCursor(histogram);
+        return (cursor.At(0.50), cursor.At(0.95), cursor.At(0.99), cursor.Total);
     }
 
     public static LatencyStats Stats(MetricTotals totals)
     {
         ArgumentNullException.ThrowIfNull(totals);
-        var timed = 0L;
-        for (var i = 0; i < totals.Histogram.Length; i++)
-        {
-            timed += totals.Histogram[i];
-        }
-
+        var (p50, p95, p99, timed) = Percentiles(totals.Histogram);
         var avg = timed == 0 ? 0 : Round(totals.LatencySumUs / 1000.0 / timed);
-        return new LatencyStats(
-            Percentile(totals.Histogram, 0.50),
-            Percentile(totals.Histogram, 0.95),
-            Percentile(totals.Histogram, 0.99),
-            avg)
+        return new LatencyStats(p50, p95, p99, avg)
         {
             MaxMs = Round(totals.MaxLatencyUs / 1000.0),
         };
+    }
+
+    private struct HistogramCursor
+    {
+        private readonly long[] _counts;
+        private int _index;
+        private long _cumulative;
+
+        public HistogramCursor(long[] counts)
+        {
+            _counts = counts;
+            foreach (var count in counts) { Total += count; }
+        }
+
+        public long Total { get; }
+
+        public double At(double quantile)
+        {
+            if (Total == 0) { return 0; }
+
+            var target = quantile * Total;
+            while (_index < _counts.Length)
+            {
+                var count = _counts[_index];
+                if (count > 0 && _cumulative + count >= target)
+                {
+                    var lower = _index == 0 ? 0 : UpperBoundsMs[_index - 1];
+                    var upper = _index < UpperBoundsMs.Length ? UpperBoundsMs[_index] : UpperBoundsMs[^1];
+                    var fraction = Math.Clamp((target - _cumulative) / count, 0, 1);
+                    return Round(lower + ((upper - lower) * fraction));
+                }
+
+                _cumulative += count;
+                _index++;
+            }
+
+            return UpperBoundsMs[^1];
+        }
     }
 
     public static double Round(double value) => Math.Round(value, 3, MidpointRounding.AwayFromZero);

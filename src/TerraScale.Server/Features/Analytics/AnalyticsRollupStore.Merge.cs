@@ -39,15 +39,15 @@ public sealed partial class AnalyticsRollupStore
 
     private RollupWrite Write(ClosedRollup rollup, string id, CellMap before, CellMap fresh)
     {
-        var merged = Max(before, fresh);
-        return Same(merged, before)
+        MergePublished(fresh, before);
+        return Same(fresh, before)
             ? new RollupWrite(rollup, id, null)
-            : new RollupWrite(rollup, id, Payload(rollup.ProjectId, rollup.Step, rollup.BucketEpoch, merged));
+            : new RollupWrite(rollup, id, Payload(rollup.ProjectId, rollup.Step, rollup.BucketEpoch, fresh));
     }
 
     private async ValueTask<CellMapOutcome> DayCellsAsync(ClosedRollup day, CancellationToken cancellationToken)
     {
-        var hours = await ReadRollupsAsync(day.ProjectId, AnalyticsStore.HourStep, day.BucketEpoch, day.BucketEpoch + AnalyticsStore.DayStep, config.Node, cancellationToken);
+        var hours = await ReadRollupsAsync(day.ProjectId, AnalyticsStore.HourStep, day.BucketEpoch, day.BucketEpoch + AnalyticsStore.DayStep, config.Node, null, cancellationToken);
         return hours switch
         {
             IReadOnlyList<RollupDocument> published => SumDay(day, published),
@@ -66,7 +66,8 @@ public sealed partial class AnalyticsRollupStore
         foreach (var hour in day.Hours)
         {
             var local = Cells(hour.Cells);
-            byHour[hour.BucketEpoch] = byHour.TryGetValue(hour.BucketEpoch, out var known) ? Max(known, local) : local;
+            if (byHour.TryGetValue(hour.BucketEpoch, out var known)) { MergePublished(local, known); }
+            byHour[hour.BucketEpoch] = local;
         }
 
         var total = new CellMap();
@@ -96,7 +97,7 @@ public sealed partial class AnalyticsRollupStore
     {
         if (!map.TryGetValue(key, out var target))
         {
-            map[key] = (long[])values.Clone();
+            map[key] = values;
             return;
         }
 
@@ -106,19 +107,13 @@ public sealed partial class AnalyticsRollupStore
         }
     }
 
-    private static CellMap Max(CellMap left, CellMap right)
+    private static void MergePublished(CellMap local, CellMap published)
     {
-        var merged = new CellMap();
-        foreach (var (key, values) in left)
+        foreach (var (key, values) in published)
         {
-            merged[key] = (long[])values.Clone();
-        }
-
-        foreach (var (key, values) in right)
-        {
-            if (!merged.TryGetValue(key, out var target))
+            if (!local.TryGetValue(key, out var target))
             {
-                merged[key] = (long[])values.Clone();
+                local[key] = values;
                 continue;
             }
 
@@ -127,8 +122,6 @@ public sealed partial class AnalyticsRollupStore
                 target[i] = Math.Max(target[i], values[i]);
             }
         }
-
-        return merged;
     }
 
     private static bool Same(CellMap left, CellMap right) =>

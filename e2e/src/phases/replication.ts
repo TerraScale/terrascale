@@ -230,6 +230,14 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       equal(onFra, onGru, "fra-1 and gru-1 answer identical analytics");
     });
     equal(arr(onGru["nodes"], "coverage.nodes").map((node) => str(obj(node, "node")["node"], "node.node")), ["fra-1", "gru-1"], "both nodes contribute");
+    const totals = obj(onGru["totals"], "analytics totals");
+    for (const group of ["series", "endpoints"]) {
+      const rows = arr(onGru[group], group).map((entry) => obj(entry, group));
+      const sum = (field: string) => rows.reduce((value, row) => value + num(row[field], field), 0);
+      equal(sum("requests"), totals["requests"], `${group} accounts for all requests`);
+      equal(sum("errors"), num(totals["status4xx"], "4xx") + num(totals["status5xx"], "5xx"), `${group} accounts for all errors`);
+      equal(sum("bytesOut"), totals["bytesOut"], `${group} accounts for all response bytes`);
+    }
     const documents = arr(onGru["endpoints"], "endpoints").map((entry, i) => obj(entry, `endpoints[${i}]`)).find((entry) => entry["endpointGroup"] === "documents");
     equal(documents === undefined ? 0 : num(documents["requests"], "documents.requests"), 4, "document calls served by both nodes are all counted");
   });

@@ -216,7 +216,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
         };
     }
 
-    public async ValueTask<RollupDocumentsOutcome> ReadRollupsAsync(string projectId, long step, long fromEpoch, long toEpoch, string? node, CancellationToken cancellationToken)
+    public async ValueTask<RollupDocumentsOutcome> ReadRollupsAsync(string projectId, long step, long fromEpoch, long toEpoch, string? node, string? database, CancellationToken cancellationToken)
     {
         var documents = new List<RollupDocument>();
         if (fromEpoch >= toEpoch)
@@ -233,8 +233,12 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
                 new FilterNode(FilterOperator.Eq, "step", Json(step)),
                 new FilterNode(FilterOperator.Gte, "bucket", Json(fromEpoch)),
                 new FilterNode(FilterOperator.Lt, "bucket", Json(toEpoch)),
-                new FilterNode(FilterOperator.Gt, "id", Json(after)),
             ];
+            if (after.Length > 0)
+            {
+                filters.Add(new FilterNode(FilterOperator.Gt, "id", Json(after)));
+            }
+
             if (node is not null)
             {
                 filters.Add(new FilterNode(FilterOperator.Eq, "node_id", Json(node)));
@@ -263,7 +267,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
 
             foreach (var item in items)
             {
-                if (ToRollup(item) is { } rollup)
+                if (ToRollup(item, database) is { } rollup)
                 {
                     documents.Add(rollup);
                 }
@@ -316,7 +320,7 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
         return watermarks;
     }
 
-    private static RollupDocument? ToRollup(StoredDocument item)
+    private static RollupDocument? ToRollup(StoredDocument item, string? database = null)
     {
         if (Text(item.Data, "node_id") is not { } node
             || !item.Data.TryGetValue("cells", out var cells)
@@ -325,10 +329,10 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
             return null;
         }
 
-        var parsed = new List<RollupCell>(cells.GetArrayLength());
+        var parsed = new List<RollupCell>(database is null ? cells.GetArrayLength() : 0);
         foreach (var cell in cells.EnumerateArray())
         {
-            if (ToCell(cell) is { } decoded)
+            if (ToCell(cell, database) is { } decoded)
             {
                 parsed.Add(decoded);
             }
@@ -337,23 +341,35 @@ public sealed partial class AnalyticsRollupStore(DocumentEngine engine, Analytic
         return new RollupDocument(node, Text(item.Data, "region") ?? string.Empty, Number(item.Data, "bucket"), parsed);
     }
 
-    private static RollupCell? ToCell(JsonElement cell)
+    private static RollupCell? ToCell(JsonElement cell, string? filter)
     {
         if (cell.ValueKind != JsonValueKind.Array || cell.GetArrayLength() < 2 + RollupValues.Required)
         {
             return null;
         }
 
-        var database = cell[0].ValueKind == JsonValueKind.String ? cell[0].GetString() ?? string.Empty : string.Empty;
-        var group = cell[1].ValueKind == JsonValueKind.String ? cell[1].GetString() ?? EndpointGroups.Other : EndpointGroups.Other;
-        var values = new long[cell.GetArrayLength() - 2];
-        for (var i = 0; i < values.Length; i++)
+        var fields = cell.EnumerateArray();
+        fields.MoveNext();
+        var name = fields.Current;
+        if (filter is not null && (name.ValueKind != JsonValueKind.String || !name.ValueEquals(filter)))
         {
-            var element = cell[i + 2];
-            values[i] = element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var value) ? value : 0;
+            return null;
         }
 
-        return RollupValues.ToTotals(values) is { } totals ? new RollupCell(database, group, totals) : null;
+        var database = filter ?? (name.ValueKind == JsonValueKind.String ? name.GetString() : null) ?? string.Empty;
+        fields.MoveNext();
+        var group = fields.Current.ValueKind == JsonValueKind.String ? fields.Current.GetString() : null;
+        Span<long> values = stackalloc long[RollupValues.Length];
+        var count = 0;
+        while (count < values.Length && fields.MoveNext())
+        {
+            var element = fields.Current;
+            values[count++] = element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var value) ? value : 0;
+        }
+
+        return RollupValues.ToTotals(values[..count]) is { } totals
+            ? new RollupCell(database, group ?? EndpointGroups.Other, totals)
+            : null;
     }
 
     private JsonElement Payload(string projectId, long step, long bucket, CellMap cells) =>

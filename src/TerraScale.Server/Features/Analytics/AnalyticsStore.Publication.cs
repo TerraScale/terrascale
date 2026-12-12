@@ -62,10 +62,31 @@ public sealed partial class AnalyticsStore
                         }
                     }
 
+                    if (dirty.Count == 0) { return new PublishBacklog([]); }
+                    await using var command = CreateHoursQuery(conn);
+                    var days = new Dictionary<(string, long), IReadOnlyList<RollupHour>>();
+                    foreach (var (project, step, bucket, _) in dirty)
+                    {
+                        if (step == DayStep)
+                        {
+                            days[(project, bucket)] = await ReadHoursAsync(command, project, bucket, step, ct);
+                        }
+                    }
+
                     var rollups = new List<ClosedRollup>(dirty.Count);
                     foreach (var (project, step, bucket, version) in dirty)
                     {
-                        rollups.Add(new ClosedRollup(project, step, bucket, version, await ReadHoursAsync(conn, project, bucket, step, ct)));
+                        IReadOnlyList<RollupHour> hours;
+                        if (days.TryGetValue((project, AnalyticsWindow.Floor(bucket, DayStep)), out var day))
+                        {
+                            hours = step == DayStep ? day : [.. day.Where(hour => hour.BucketEpoch == bucket)];
+                        }
+                        else
+                        {
+                            hours = await ReadHoursAsync(command, project, bucket, step, ct);
+                        }
+
+                        rollups.Add(new ClosedRollup(project, step, bucket, version, hours));
                     }
 
                     return new PublishBacklog(rollups);
@@ -182,48 +203,6 @@ public sealed partial class AnalyticsStore
         }
     }
 
-    public async ValueTask<MetricsRollupOutcome> LocalRollupAsync(
-        string projectId,
-        AnalyticsWindow window,
-        string? database,
-        CancellationToken cancellationToken)
-    {
-        var sequence = Volatile.Read(ref _flushSequence);
-        if ((sequence & 1) == 0)
-        {
-            var persisted = await ReadAsync<MetricsRollupOutcome>(
-                async (conn, ct) => await ReadRollupAsync(conn, projectId, window, database, ct),
-                static failure => failure,
-                cancellationToken);
-            var live = aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch);
-            if (Volatile.Read(ref _flushSequence) == sequence)
-            {
-                return WithLive(persisted, live);
-            }
-        }
-
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            var persisted = await ExecuteAsync<MetricsRollupOutcome>(
-                async (conn, ct) => await ReadRollupAsync(conn, projectId, window, database, ct),
-                static failure => failure,
-                cancellationToken);
-            return WithLive(persisted, aggregator.SnapshotLiveDeltas(projectId, database, window.StartEpoch, window.EndEpoch));
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    private static MetricsRollupOutcome WithLive(MetricsRollupOutcome persisted, IReadOnlyList<MetricDelta> live) =>
-        persisted switch
-        {
-            MetricsRollup rollup => MergeLive(rollup, live),
-            AnalyticsStorageFailure failure => failure,
-        };
-
     private static async Task MarkDirtyAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<MetricDelta> deltas, CancellationToken cancellationToken)
     {
         var buckets = new HashSet<(string Project, long Step, long Bucket)>();
@@ -257,21 +236,28 @@ public sealed partial class AnalyticsStore
         }
     }
 
-    private static async Task<IReadOnlyList<RollupHour>> ReadHoursAsync(SqliteConnection conn, string projectId, long bucket, long step, CancellationToken cancellationToken)
+    private static SqliteCommand CreateHoursQuery(SqliteConnection conn)
     {
-        await using var command = conn.CreateCommand();
+        var command = conn.CreateCommand();
         command.CommandText =
             $"""
-            SELECT bucket_epoch, database_key, endpoint_group, SUM(requests), SUM(status_2xx), SUM(status_4xx), SUM(status_5xx),
-                SUM(bytes_in), SUM(bytes_out), SUM(latency_sum_us), MAX(max_latency_us), {HistogramSums}
+            SELECT bucket_epoch, database_key, endpoint_group, {AggregateColumns}
             FROM {AnalyticsWindow.HourTable}
             WHERE project_id = @project AND bucket_epoch >= @bucket AND bucket_epoch < @end
             GROUP BY bucket_epoch, database_key, endpoint_group
             ORDER BY bucket_epoch, database_key, endpoint_group;
             """;
-        command.Parameters.AddWithValue("@project", projectId);
-        command.Parameters.AddWithValue("@bucket", bucket);
-        command.Parameters.AddWithValue("@end", bucket + step);
+        command.Parameters.Add("@project", SqliteType.Text);
+        command.Parameters.Add("@bucket", SqliteType.Integer);
+        command.Parameters.Add("@end", SqliteType.Integer);
+        return command;
+    }
+
+    private static async Task<IReadOnlyList<RollupHour>> ReadHoursAsync(SqliteCommand command, string projectId, long bucket, long step, CancellationToken cancellationToken)
+    {
+        command.Parameters["@project"].Value = projectId;
+        command.Parameters["@bucket"].Value = bucket;
+        command.Parameters["@end"].Value = bucket + step;
         var hours = new List<RollupHour>();
         List<RollupCell>? cells = null;
         var current = long.MinValue;
@@ -286,13 +272,9 @@ public sealed partial class AnalyticsStore
                 hours.Add(new RollupHour(hour, cells));
             }
 
-            var values = new long[RollupValues.Length];
-            for (var i = 0; i < values.Length; i++)
-            {
-                values[i] = reader.GetInt64(3 + i);
-            }
-
-            if (RollupValues.ToTotals(values) is { IsEmpty: false } totals)
+            var totals = new MetricTotals();
+            ReadTotals(reader, 3, totals);
+            if (!totals.IsEmpty)
             {
                 cells.Add(new RollupCell(reader.GetString(1), reader.GetString(2), totals));
             }
@@ -330,10 +312,16 @@ public static class RollupValues
 
     public const int Length = Required + MetricTotals.HistogramBuckets;
 
-    public static long[] FromTotals(MetricTotals totals)
+    public static long[] FromTotals(MetricTotals totals, bool trim = false)
     {
         ArgumentNullException.ThrowIfNull(totals);
-        var values = new long[Length];
+        var count = MetricTotals.HistogramBuckets;
+        if (trim)
+        {
+            while (count > 0 && totals.Histogram[count - 1] == 0) { count--; }
+        }
+
+        var values = new long[Required + count];
         values[0] = totals.Requests;
         values[1] = totals.Status2xx;
         values[2] = totals.Status4xx;
@@ -342,14 +330,13 @@ public static class RollupValues
         values[5] = totals.BytesOut;
         values[6] = totals.LatencySumUs;
         values[7] = totals.MaxLatencyUs;
-        Array.Copy(totals.Histogram, 0, values, 8, MetricTotals.HistogramBuckets);
+        Array.Copy(totals.Histogram, 0, values, Required, count);
         return values;
     }
 
-    public static MetricTotals? ToTotals(IReadOnlyList<long> values)
+    public static MetricTotals? ToTotals(ReadOnlySpan<long> values)
     {
-        ArgumentNullException.ThrowIfNull(values);
-        if (values.Count < Required)
+        if (values.Length < Required)
         {
             return null;
         }
@@ -365,10 +352,7 @@ public static class RollupValues
             LatencySumUs = values[6],
             MaxLatencyUs = values[7],
         };
-        for (var i = 0; i < MetricTotals.HistogramBuckets && 8 + i < values.Count; i++)
-        {
-            totals.Histogram[i] = values[8 + i];
-        }
+        values[Required..Math.Min(Length, values.Length)].CopyTo(totals.Histogram);
 
         return totals;
     }
