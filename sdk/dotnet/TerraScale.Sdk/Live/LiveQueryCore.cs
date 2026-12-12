@@ -86,6 +86,8 @@ internal abstract class LiveQueryCore
 
     protected bool HealthyLocked => HasData && ActiveLocked;
 
+    protected bool IsClosedLocked => _closed;
+
     private bool ActiveLocked => !_queryError && !_closed && !_excluded && !_faulted && Status != LiveStatus.Error;
 
     private bool WaitingLocked => !HasData && ActiveLocked;
@@ -113,6 +115,7 @@ internal abstract class LiveQueryCore
             {
                 return LiveApplied.Empty;
             }
+            var integrityFailed = false;
             if (frame is not null)
             {
                 try
@@ -122,6 +125,7 @@ internal abstract class LiveQueryCore
                         LiveApplied applied => MarkApplied(applied, position),
                         LiveIntegrityFailed failed => failed,
                     };
+                    integrityFailed = result is LiveIntegrityFailed;
                 }
                 catch (Exception ex)
                 {
@@ -133,7 +137,7 @@ internal abstract class LiveQueryCore
             {
                 Position = position;
             }
-            if (!faulted && HealthyLocked && Position is { } reached && DropCoveredLocked(reached))
+            if (!faulted && !integrityFailed && HealthyLocked && Position is { } reached && DropCoveredLocked(reached))
             {
                 MarkDirtyLocked();
             }
@@ -367,10 +371,10 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
 
     protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
     {
-        var outcome = _store.Apply(frame);
+        var outcome = _store.Apply(frame, _digestTrusted, Name, out var digestMatched);
         return outcome switch
         {
-            LiveApplied applied => Verify(frame, applied),
+            LiveApplied applied => CommitApplied(frame, applied, digestMatched),
             LiveIntegrityFailed failed => failed,
         };
     }
@@ -422,19 +426,11 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
         }
     }
 
-    private LiveApplyOutcome Verify(LiveQueryFrame frame, LiveApplied applied)
+    private LiveApplyOutcome CommitApplied(LiveQueryFrame frame, LiveApplied applied, bool digestMatched)
     {
-        if (frame.Digest is { } digest)
+        if (frame.Reset && frame.Digest is not null)
         {
-            if (frame.Reset)
-            {
-                _digestTrusted = _store.Matches(digest);
-            }
-            else if (_digestTrusted && !_store.Matches(digest))
-            {
-                _store.Invalidate();
-                return new LiveIntegrityFailed($"The digest of live query '{Name}' did not match after applying a delta.");
-            }
+            _digestTrusted = digestMatched;
         }
         _patches = applied.Patches;
         return applied;

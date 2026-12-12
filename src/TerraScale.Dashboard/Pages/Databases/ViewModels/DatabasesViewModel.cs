@@ -5,9 +5,9 @@ namespace TerraScale.Dashboard.Pages.Databases.ViewModels;
 
 public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
 {
-    private DiscoveryCapabilities? capabilities;
+    private bool? backupsEnabled;
 
-    private IReadOnlyList<RegionPeer>? regions;
+    private IReadOnlyList<string>? regions;
 
     public async ValueTask<DatabasesModel> LoadAsync(
         TerraScaleClient sdk,
@@ -29,8 +29,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         }
 
         var listedTask = PagedListing.DatabasesAsync(sdk, projectId, cancellationToken);
-        var (known, knownRegions) = capabilities is not null && regions is not null
-            ? (capabilities, regions)
+        var (known, knownRegions) = backupsEnabled is not null && regions is not null
+            ? (backupsEnabled, regions)
             : await DiscoveryAsync(sdk, cancellationToken);
         return await listedTask switch
         {
@@ -47,14 +47,14 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         };
     }
 
-    private async ValueTask<(DiscoveryCapabilities? Capabilities, IReadOnlyList<RegionPeer> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
+    private async ValueTask<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
     {
         var result = await sdk.Discovery.GetDiscoveryAsync(cancellationToken) switch
         {
-            DiscoveryResponse discovery => (discovery.Capabilities, discovery.Regions),
-            ApiFailure => ((DiscoveryCapabilities?)null, (IReadOnlyList<RegionPeer>)[]),
+            DiscoveryResponse discovery => (discovery.Capabilities?.Backups.Enabled, discovery.Regions.Select(static peer => peer.Region).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
+            ApiFailure => ((bool?)null, (IReadOnlyList<string>)[]),
         };
-        capabilities = result.Item1;
+        backupsEnabled = result.Item1;
         regions = result.Item2;
         return result;
     }
@@ -124,8 +124,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         {
             EvictDatabaseResponse result => new DatabaseMutated(
                 database,
-                "Evicted to S3",
-                $"{result.DatabaseName} is now {result.Tier}: {DashboardFormat.Bytes(result.RawBytes)} raw → {DashboardFormat.Bytes(result.CompressedBytes)} zstd."),
+                "Moved to cold storage",
+                $"{result.DatabaseName} is now {result.Tier}: {DashboardFormat.Bytes(result.RawBytes)} raw → {DashboardFormat.Bytes(result.CompressedBytes)} compressed."),
             ApiFailure failure => new DatabaseApiFailed(database, failure),
         };
     }
@@ -147,10 +147,10 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         {
             HydrateDatabaseResponse result => new DatabaseMutated(
                 database,
-                result.Hydrated ? "Hydrated from S3" : "Already hot",
+                result.Hydrated ? "Returned to active storage" : "Already hot",
                 result.Hydrated
-                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored to local disk."
-                    : $"{result.DatabaseName} was already on local disk."),
+                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored."
+                    : $"{result.DatabaseName} was already active."),
             ApiFailure failure => new DatabaseApiFailed(database, failure),
         };
     }
@@ -173,7 +173,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             BackupInfo backup => new DatabaseMutated(
                 input.Database,
                 "Backup created",
-                $"Saved '{backup.DatabaseName}' at sequence {backup.LastSeq} in backup {backup.Id} ({DashboardFormat.Bytes(backup.CompressedBytes)}).",
+                $"{DashboardFormat.Bytes(backup.CompressedBytes)} snapshot ({backup.Id}).",
                 DatabasesRoutes.BackupFormId),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
@@ -197,7 +197,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             RestoreBackupResponse result => new DatabaseMutated(
                 input.Database,
                 "Backup restored",
-                $"Restored '{result.DatabaseName}' from backup {result.BackupId} at sequence {result.LastSeq} (epoch {result.RestoreEpoch})."),
+                $"{result.DatabaseName} was restored from the selected backup."),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
     }

@@ -11,7 +11,7 @@ public readonly union DatabaseTierProbe(DatabaseBrowsable, DatabaseCold, Databas
 public static class DatabaseTiers
 {
     public const string UnknownTierMessage =
-        "Collections stay hidden until the storage tier is known, so viewing a database never pulls it back from S3. Refresh to try again.";
+        "Collections stay hidden until the storage tier is known, so viewing a database never loads it from cold storage. Refresh to try again.";
 
     public static DashboardError Hidden(DashboardError cause)
     {

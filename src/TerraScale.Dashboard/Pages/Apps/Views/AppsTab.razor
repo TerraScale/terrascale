@@ -3,7 +3,7 @@
 <div class="stack-lg" data-tab="@AppsTabModel.Tab" data-project="@Model.ProjectId">
     @if (Model.Error is { Code: "hosting_disabled" })
     {
-        <EmptyState Icon="Globe" Title="App hosting is disabled" Message="Ask the server administrator to enable app hosting. You can still run apps locally with ts dev." />
+        <EmptyState Icon="Globe" Title="App hosting is unavailable" Message="You can still preview your app locally with ts dev." />
     }
     else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
     {

@@ -385,15 +385,26 @@ public sealed partial class LiveClient : IAsyncDisposable
     private void OnDebounceElapsed()
     {
         TaskCompletionSource wake;
+        CancellationTokenSource? stale = null;
         lock (_gate)
         {
             _settledGeneration = _generation;
-            if (_connection is { } stale && _connectionGeneration != _generation)
+            if (_connection is { } active && _connectionGeneration != _generation)
             {
-                stale.Cancel();
+                stale = active;
             }
             wake = _wake;
             _wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        if (stale is not null)
+        {
+            try
+            {
+                stale.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
         wake.TrySetResult();
     }

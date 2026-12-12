@@ -1,4 +1,3 @@
-using System.Collections.Frozen;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
@@ -20,7 +19,7 @@ public sealed record DatabaseDetail(
     public string? EvictHint => Storage switch
     {
         null => "Storage status is unavailable.",
-        { TieringEnabled: false } => "S3 tiering is disabled on this deployment.",
+        { TieringEnabled: false } => "Cold storage is unavailable.",
         { } storage when storage.Tier == StorageTiers.Cold => "Already in cold storage.",
         { } => null,
     };
@@ -33,10 +32,10 @@ public sealed record DatabasesModel(
     DashboardError? Error,
     DateTimeOffset RenderedAt,
     DashboardLiveEvent? LastEvent,
-    DiscoveryCapabilities? Capabilities,
-    IReadOnlyList<RegionPeer>? AvailableRegions = null)
+    bool? BackupsEnabled,
+    IReadOnlyList<string>? AvailableRegions = null)
 {
-    public IReadOnlyList<RegionPeer> Regions => AvailableRegions ?? [];
+    public IReadOnlyList<string> Regions => AvailableRegions ?? [];
     public static bool CanEvict(DatabaseStorageStatus? storage) =>
         storage is { TieringEnabled: true } && !string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 
@@ -44,66 +43,6 @@ public sealed record DatabasesModel(
         storage is not null && string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 
     public static bool BackupScheduleEnabled(DatabaseDetail detail) => detail is { BackupSchedule.Enabled: true };
-
-    private static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
-        StringComparer.Ordinal,
-        "users",
-        "sessions",
-        "projects",
-        "api_keys",
-        "api_key_ledger",
-        "auth_ledger",
-        "auth_features",
-        "databases",
-        "buckets",
-        "objects",
-        "project_members",
-        "project_invites",
-        "audit_logs",
-        "signing_keys",
-        "oauth_clients",
-        "oauth_codes",
-        "oauth_refresh_tokens",
-        "social_accounts",
-        "social_states",
-        "oauth_consumed_consents",
-        "email_verification_tokens",
-        "password_reset_tokens",
-        "login_codes",
-        "magic_link_tokens",
-        "email_change_tokens",
-        "passkeys",
-        "passkey_challenges",
-        "user_mfa",
-        "mfa_challenges",
-        "plans",
-        "subscriptions",
-        "billing_events",
-        "invoice_reviews",
-        "usage",
-        "usage_requests",
-        "backups",
-        "db_restore_epochs",
-        "pending_s3_purges",
-        "db_storage_residency",
-        "db_storage_state",
-        "webhooks",
-        "webhook_deliveries",
-        "mail_outbox");
-
-    public bool IsPlatform(string database) =>
-        Databases.Any(d => d.IsPlatform && string.Equals(d.Name, database, StringComparison.Ordinal));
-
-    public bool IsProtectedCollection(string database, string collection) =>
-        IsPlatform(database) && CoreSystemCollections.Contains(collection);
-
-    public IReadOnlyList<CollectionDefinition> MutableCollections(DatabaseDetail detail)
-    {
-        ArgumentNullException.ThrowIfNull(detail);
-        return !IsPlatform(detail.Name)
-            ? detail.Collections
-            : [.. detail.Collections.Where(c => !IsProtectedCollection(detail.Name, c.Name))];
-    }
 
     public bool IsSelected(DatabaseInfo database) =>
         string.Equals(database?.Name, Detail?.Name, StringComparison.Ordinal);
@@ -113,15 +52,15 @@ public sealed record DatabasesModel(
     public string TierTone => Detail?.Storage?.Tier == StorageTiers.Cold ? DashboardTones.Info : DashboardTones.Ok;
 
     public string CompressionLabel => Detail?.Storage is { RawBytes: > 0 } storage
-        ? $"{DashboardFormat.Bytes(storage.RawBytes)} raw → {DashboardFormat.Bytes(storage.CompressedBytes)} zstd"
+        ? $"{DashboardFormat.Bytes(storage.RawBytes)} raw → {DashboardFormat.Bytes(storage.CompressedBytes)} compressed"
         : "No snapshot yet";
 
     public string BackupScheduleText(DatabaseDetail detail)
     {
         ArgumentNullException.ThrowIfNull(detail);
-        if (Capabilities?.Backups is { Enabled: false })
+        if (BackupsEnabled is false)
         {
-            return "Automatic backups: unavailable · backups are disabled on this deployment";
+            return "Automatic backups are unavailable.";
         }
 
         return detail.BackupSchedule switch

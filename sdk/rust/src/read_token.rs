@@ -32,6 +32,7 @@ pub(crate) struct CachedReadToken {
 struct ReadTokenState {
     entries: HashMap<Arc<str>, CachedReadToken>,
     inferred_project: Option<Arc<str>>,
+    epoch: u64,
 }
 
 #[derive(Clone, Default)]
@@ -124,7 +125,11 @@ impl ReadTokenCache {
         Self::default()
     }
 
-    pub fn observe(&self, raw: &str, inferred: bool) -> bool {
+    pub fn epoch(&self) -> u64 {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).epoch
+    }
+
+    pub fn observe_for_epoch(&self, raw: &str, inferred: bool, expected_epoch: u64) -> bool {
         let Some((trimmed, claims, header)) = parse_read_token(raw) else {
             return false;
         };
@@ -133,6 +138,9 @@ impl ReadTokenCache {
             return false;
         }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.epoch != expected_epoch {
+            return false;
+        }
         if let Some(existing) = guard.entries.get(claims.p.as_str()) {
             if existing.exp > claims.exp && existing.exp.saturating_sub(now) > READ_TOKEN_MARGIN_SECONDS {
                 if inferred {
@@ -186,6 +194,7 @@ impl ReadTokenCache {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         guard.entries.clear();
         guard.inferred_project = None;
+        guard.epoch = guard.epoch.wrapping_add(1);
     }
 }
 

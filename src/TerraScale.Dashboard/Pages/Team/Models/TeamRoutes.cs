@@ -133,14 +133,6 @@ public static class TeamRoutes
         return view[AuditCursorQuery];
     }
 
-    public static string MetadataText(AuditLogEntry entry)
-    {
-        ArgumentNullException.ThrowIfNull(entry);
-        return entry.Metadata is { Count: > 0 } metadata
-            ? string.Join(" · ", metadata.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => $"{pair.Key}={pair.Value}"))
-            : string.Empty;
-    }
-
     public static string RemoveActionUrl(string projectId, WorkspaceView view) =>
         WorkspaceExpressions.WithQuery(
             DashboardTabs.ActionUrl(Key, RemoveAction, projectId),
@@ -154,7 +146,7 @@ public static class TeamRoutes
     public static string TokenOf(string raw) => raw.Length is > 0 and <= MaxTokenLength ? raw : string.Empty;
 
     public static DashboardError MissingTokenError() =>
-        new("Invite link incomplete", "This invite link is missing its token. Open the full link from your invite.", StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null);
+        new("Invite link incomplete", "This invite link is missing its token. Open the full link from your invite.", StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError);
 
     public static SecretReveal InviteReveal(CreatedProjectInviteResponse created)
     {
@@ -169,7 +161,6 @@ public static class TeamRoutes
             [
                 new SecretDetail("Email", created.Invite.Email),
                 new SecretDetail("Role", created.Invite.Role),
-                new SecretDetail("Invite token", created.Token),
                 new SecretDetail("Expires", DashboardFormat.Date(created.Invite.ExpiresAt)),
             ]);
     }

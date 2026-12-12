@@ -128,3 +128,138 @@ fn edge_errors_expose_code_region_and_failover() {
     let unknown = http_error(StatusCode::BAD_REQUEST, &HeaderMap::new(), br#"{"error":{"code":"unknown_region","message":"no"}}"#).classify(true);
     assert_eq!((unknown.code.as_str(), unknown.region(), unknown.failover(), unknown.is_retryable()), (UNKNOWN_REGION, None, None, false));
 }
+
+#[tokio::test]
+async fn pin_fallback_retries_idempotent_and_connect_failed_but_not_non_idempotent_500() {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use crate::error::SdkError;
+
+    let urls: Arc<Mutex<Vec<(Method, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let mode = Arc::new(AtomicUsize::new(0));
+    let urls_cb = urls.clone();
+    let mode_cb = mode.clone();
+    let handler = move |request: HttpRequest| -> HandlerFuture {
+        urls_cb.lock().unwrap().push((request.method.clone(), request.url.clone()));
+        let current_mode = mode_cb.load(Ordering::SeqCst);
+        Box::pin(async move {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-terrascale-regions", HeaderValue::from_static("gru"));
+            if request.url.starts_with("https://gru.terrascale.tech") {
+                match current_mode {
+                    1 => return Ok(HttpResponse::from_bytes(StatusCode::INTERNAL_SERVER_ERROR, HeaderMap::new(), r#"{"code":"server_error","message":"boom"}"#)),
+                    2 => return Err(SdkError::connection_failed("refused")),
+                    _ => {}
+                }
+            }
+            Ok(HttpResponse::from_bytes(StatusCode::OK, headers, DOC))
+        })
+    };
+    let mut region_urls = HashMap::new();
+    region_urls.insert(String::from("gru"), String::from("https://gru.terrascale.tech"));
+    let client = TerraScaleClient::new(
+        ClientOptions::new("https://terrascale.tech")
+            .region_urls(region_urls)
+            .max_attempts(1)
+            .handler(handler),
+    )
+    .unwrap();
+    let todos = client.db("main").collection::<Value>("todos");
+
+    todos.get("a", None).await.unwrap();
+    mode.store(1, Ordering::SeqCst);
+    let err = todos.insert(&serde_json::json!({}), None).await.unwrap_err();
+    assert_eq!(err.status, Some(500));
+    let seen = urls.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[1].0, Method::POST);
+    assert!(seen[1].1.starts_with("https://gru.terrascale.tech"));
+
+    todos.get("a", None).await.unwrap();
+    mode.store(2, Ordering::SeqCst);
+    todos.insert(&serde_json::json!({}), None).await.unwrap();
+    let seen = urls.lock().unwrap().clone();
+    assert_eq!(seen.len(), 5);
+    assert!(seen[3].1.starts_with("https://gru.terrascale.tech"));
+    assert!(seen[4].1.starts_with("https://terrascale.tech"));
+
+    mode.store(1, Ordering::SeqCst);
+    todos.get("a", None).await.unwrap();
+    let seen = urls.lock().unwrap().clone();
+    assert_eq!(seen.len(), 7);
+    assert!(seen[5].1.starts_with("https://gru.terrascale.tech"));
+    assert!(seen[6].1.starts_with("https://terrascale.tech"));
+}
+
+#[test]
+fn region_hint_cache_eviction_does_not_evict_fresh_entries() {
+    use std::collections::HashMap;
+    use crate::region_hint::RegionHintCache;
+
+    let mut urls = HashMap::new();
+    urls.insert(String::from("gru"), String::from("https://gru.example.com"));
+    let cache = RegionHintCache::new("https://example.com", &urls);
+    for _ in 0..2000 {
+        cache.observe("/hot", "gru");
+        cache.evict("/hot", "https://gru.example.com");
+    }
+    cache.observe("/hot", "gru");
+    for i in 0..1023 {
+        cache.observe(&format!("/db-{i}"), "gru");
+    }
+    assert_eq!(cache.get("/hot").as_deref(), Some("https://gru.example.com"));
+    cache.observe("/db-overflow", "gru");
+    assert_eq!(cache.get("/hot"), None);
+    cache.observe("/hot", "gru");
+    cache.observe("/db-overflow-2", "gru");
+    assert_eq!(cache.get("/hot").as_deref(), Some("https://gru.example.com"));
+}
+
+#[tokio::test]
+async fn in_flight_read_token_does_not_repopulate_cache_after_set_token() {
+    use tokio::sync::Notify;
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let auths: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(Vec::new()));
+    let payload = format!(r#"{{"p":"proj1","s":"read","exp":{}}}"#, now() + 3600);
+    let read_token = format!("v0.{}.sig", crate::live::wire::base64_url(payload.as_bytes()));
+
+    let started_cb = started.clone();
+    let release_cb = release.clone();
+    let auths_cb = auths.clone();
+    let read_token_cb = read_token.clone();
+    let handler = move |request: HttpRequest| -> HandlerFuture {
+        let auth = request.headers.get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let first = {
+            let mut guard = auths_cb.lock().unwrap();
+            guard.push(auth);
+            guard.len() == 1
+        };
+        let started_cb = started_cb.clone();
+        let release_cb = release_cb.clone();
+        let read_token_cb = read_token_cb.clone();
+        Box::pin(async move {
+            let mut headers = HeaderMap::new();
+            if first {
+                started_cb.notify_one();
+                release_cb.notified().await;
+                headers.insert("x-terrascale-read-token", HeaderValue::from_str(&read_token_cb).unwrap());
+            }
+            Ok(HttpResponse::from_bytes(StatusCode::OK, headers, DOC))
+        })
+    };
+    let client = TerraScaleClient::new(ClientOptions::new("http://edge.invalid").token("tok-1").handler(handler)).unwrap();
+    let todos = client.db("main").collection::<Value>("todos");
+    let inflight = tokio::spawn({
+        let todos = todos.clone();
+        async move { todos.get("a", None).await.unwrap() }
+    });
+    started.notified().await;
+    client.set_token(Some("tok-2")).unwrap();
+    release.notify_one();
+    inflight.await.unwrap();
+    todos.get("a", None).await.unwrap();
+    let seen = auths.lock().unwrap().clone();
+    assert_eq!(seen, vec![Some(String::from("Bearer tok-1")), Some(String::from("Bearer tok-2"))]);
+}

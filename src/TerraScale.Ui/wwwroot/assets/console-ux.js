@@ -283,63 +283,6 @@
     });
   }
 
-  function pingRegions() {
-    var chips = Array.prototype.slice.call(document.querySelectorAll('[data-region-ping]:not([data-ping-started])'));
-    if (!chips.length) return;
-    var groups = Object.create(null);
-    chips.forEach(function (chip) {
-      var url = chip.getAttribute('data-region-ping');
-      if (!url) return;
-      chip.setAttribute('data-ping-started', '1');
-      chip.removeAttribute('data-fastest');
-      if (!groups[url]) groups[url] = [];
-      groups[url].push(chip);
-    });
-
-    var urls = Object.keys(groups);
-    if (!urls.length) return;
-    var results = [];
-    var tasks = urls.map(async function (url) {
-      var sep = url.indexOf('?') >= 0 ? '&' : '?';
-      var target = url + sep + 'p=' + Date.now();
-      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      var timer = controller ? setTimeout(function () { controller.abort(); }, 3000) : null;
-      var t0 = performance.now();
-      var res;
-      try {
-        res = await fetch(target, { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: controller ? controller.signal : undefined });
-      } catch {
-        res = null;
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-      var state = 'unknown';
-      var message = 'Unavailable';
-      if (res && res.ok) {
-        var ms = Math.max(1, Math.round(performance.now() - t0));
-        state = ms < 100 ? 'good' : ms < 250 ? 'fair' : 'slow';
-        message = ms + ' ms';
-        results.push({ url: url, ms: ms });
-      }
-      groups[url].forEach(function (chip) {
-        chip.setAttribute('data-ping-state', state);
-        var text = chip.querySelector('[data-ping-text]');
-        if (text) text.textContent = message;
-      });
-    });
-
-    Promise.all(tasks).then(function () {
-      if (results.length < 2) return;
-      results.sort(function (a, b) { return a.ms - b.ms; });
-      var fastest = results[0];
-      groups[fastest.url].forEach(function (chip) {
-        chip.setAttribute('data-fastest', 'true');
-        var text = chip.querySelector('[data-ping-text]');
-        if (text) text.textContent = fastest.ms + ' ms · fastest';
-      });
-    });
-  }
-
   class ChartGroup extends HTMLElement {
     constructor() {
       super();
@@ -412,9 +355,7 @@
     initMenusAndTabs();
     initCopyButtons();
     initDropzones();
-    pingRegions();
     var observer = new MutationObserver(function () {
-      pingRegions();
       syncSection();
     });
     observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current'] });

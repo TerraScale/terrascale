@@ -114,3 +114,15 @@ fn long_lines_in_many_chunks_match_whole_input_with_a_split_crlf() {
     chunks.extend(tail.chunks(3));
     assert_eq!(feed(&chunks), whole);
 }
+
+#[test]
+fn overflow_stops_scanning_immediately_and_ignores_flush() {
+    let mut parser = SseParser::with_limit(8);
+    let mut events = Vec::new();
+    parser.push(b"data: ok\n\ndata: 123456789\nid: 99\nretry: 500\ntrailing", &mut events);
+    assert!(parser.overflowed());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data, "ok");
+    parser.flush(&mut events);
+    assert_eq!(events.len(), 1);
+}

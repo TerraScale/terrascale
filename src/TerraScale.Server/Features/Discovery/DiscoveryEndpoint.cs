@@ -10,7 +10,7 @@ public sealed class DiscoveryEndpoint(DiscoverySnapshotCache cache) : EndpointWi
         AllowAnonymous();
         Tags("Discovery");
         Summary("Get discovery document");
-        Description("Describes this node: region, public URL, peer regions, endpoint templates, enabled capabilities and configuration warnings for partially configured optional integrations. No authentication.");
+        Description("Lists public service endpoints, regions and supported features.");
         Produces<DiscoveryDocument>();
     }
 

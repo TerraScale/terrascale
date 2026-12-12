@@ -12,7 +12,7 @@ public static class BillingRoutes
     public const string AccountKey = "account";
     public const string ActiveStatus = "active";
     public const string AlertsSelector = "#ts-alerts";
-    public const string StripeMissing = "Stripe is not configured on this deployment.";
+    public const string StripeMissing = "Billing is currently unavailable.";
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal)
     {

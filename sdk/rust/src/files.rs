@@ -155,7 +155,10 @@ pub fn content_disposition_file_name(disposition: &str) -> Option<String> {
         let raw = disposition[index + 10..].split(';').next().unwrap_or("").trim();
         let raw = raw.strip_prefix("UTF-8''").or_else(|| raw.strip_prefix("utf-8''")).unwrap_or(raw);
         let raw = raw.trim_matches('"');
-        return Some(percent_decode(raw).unwrap_or_else(|| raw.to_owned()));
+        let decoded = percent_decode(raw).unwrap_or_else(|| raw.to_owned());
+        if !decoded.is_empty() {
+            return Some(decoded);
+        }
     }
     let index = lower.find("filename=")?;
     let raw = disposition[index + 9..].trim_start();

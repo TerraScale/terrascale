@@ -15,7 +15,7 @@ public static class LandingSnippets
         {
             DatabaseInfo database => $"created database {database.Name}",
             ApiFailure { StatusCode: 409 } => "database main already exists",
-            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            ApiFailure => "The request could not be completed.",
         });
 
         var db = client.Database("main");
@@ -40,7 +40,7 @@ public static class LandingSnippets
             Console.WriteLine(outcome switch
             {
                 CollectionDefinition collection => $"{collection.Name} ready ({collection.Mode})",
-                ApiFailure failure => $"{failure.Code}: {failure.Message}",
+                ApiFailure => "The request could not be completed.",
             });
         }
 
@@ -55,7 +55,7 @@ public static class LandingSnippets
         Console.WriteLine(page switch
         {
             QueryResponse result => $"{result.Total} open orders over $100",
-            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            ApiFailure => "The request could not be completed.",
         });
 
         await using var live = db.Live();

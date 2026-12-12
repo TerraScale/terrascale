@@ -80,7 +80,7 @@ public static class DocsCatalog
             "files",
             "Files",
             "Platform",
-            "Files store binary objects in project-scoped buckets on the same terrascale node as your databases. Every object is hashed with SHA-256 on upload, and keys are validated so they...",
+            "Upload and download files in project buckets, verify checksums and manage object versions.",
             typeof(FilesPage)),
         new(
             "webhooks",
@@ -96,9 +96,9 @@ public static class DocsCatalog
             typeof(OperationsPage)),
         new(
             "architecture",
-            "Architecture & Configuration",
             "Architecture",
-            "TerraScale v0 ships as one .NET 11 JIT application, terrascale. The same process serves the web console, the documentation, the REST API, auth and OAuth/OIDC, files, billing, re...",
+            "Architecture",
+            "Choose regions for your databases, read recent changes across regions and connect your application to the service.",
             typeof(ArchitecturePage)),
     ];
 

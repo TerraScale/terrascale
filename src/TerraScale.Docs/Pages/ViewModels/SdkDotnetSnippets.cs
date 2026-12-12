@@ -130,7 +130,7 @@ internal static partial class SdkDotnetSnippets
 
         Console.WriteLine(await db.GetDetailsAsync() switch
         {
-            DatabaseDetails details => $"{details.CollectionCount} collections, {details.Tier}, epoch {details.RestoreEpoch}",
+            DatabaseDetails details => $"{details.CollectionCount} collections, {details.Tier}",
             ApiFailure failure => failure.Code,
         });
         """;
@@ -577,7 +577,7 @@ internal static partial class SdkDotnetSnippets
 
         Console.WriteLine(await db.RestoreBackupAsync(backupId) switch
         {
-            RestoreBackupResponse restored => $"restore epoch {restored.RestoreEpoch} at seq {restored.LastSeq}",
+            RestoreBackupResponse restored => $"Restored {restored.DatabaseName}",
             ApiFailure failure => failure.Code,
         });
 
@@ -593,8 +593,8 @@ internal static partial class SdkDotnetSnippets
 
         Console.WriteLine(await db.EvictAsync() switch
         {
-            EvictDatabaseResponse evicted => $"{evicted.S3Key} {evicted.CompressedBytes} bytes",
-            ApiFailure { Code: ApiErrorCodes.TieringDisabled } => "tiering is disabled on this node",
+            EvictDatabaseResponse evicted => $"{evicted.CompressedBytes} bytes",
+            ApiFailure { Code: ApiErrorCodes.TieringDisabled } => "cold storage is unavailable",
             ApiFailure failure => failure.Code,
         });
         """;
@@ -748,7 +748,7 @@ internal static partial class SdkDotnetSnippets
 
         Console.WriteLine(await client.Discovery.GetDiscoveryAsync() switch
         {
-            DiscoveryResponse discovery => $"{discovery.Region}/{discovery.Node} -> {discovery.Endpoints.OpenApi}",
+            DiscoveryResponse discovery => $"{discovery.Region} -> {discovery.Endpoints.OpenApi}",
             ApiFailure failure => failure.Code,
         });
         """;

@@ -1,5 +1,6 @@
 using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Runtime;
+using TerraScale.Dashboard.Pages.Shell.ViewModels;
 
 namespace TerraScale.Dashboard.Pages.Projects.ViewModels;
 

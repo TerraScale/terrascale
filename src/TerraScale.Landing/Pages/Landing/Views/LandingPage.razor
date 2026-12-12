@@ -130,7 +130,7 @@
                                         <li class="ui-win__row"><span class="ui-avatar" data-tone="2">SJ</span><span class="ui-win__who">billing_ledger</span><span class="ui-win__sub">Bay Area · sjc</span><span class="ui-win__st">Hot</span><span class="ui-win__age">Schema</span></li>
                                         <li class="ui-win__row"><span class="ui-avatar" data-tone="3">FR</span><span class="ui-win__who">inventory_eu</span><span class="ui-win__sub">Frankfurt · fra</span><span class="ui-win__st">Hot</span><span class="ui-win__age">Hybrid</span></li>
                                         <li class="ui-win__row"><span class="ui-avatar" data-tone="4">GR</span><span class="ui-win__who">events_log</span><span class="ui-win__sub">São Paulo · gru</span><span class="ui-win__st is-done">Synced</span><span class="ui-win__age">JSON</span></li>
-                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="5">SJ</span><span class="ui-win__who">auth_sessions</span><span class="ui-win__sub">Bay Area · sjc</span><span class="ui-win__st is-done">Synced</span><span class="ui-win__age">Schema</span></li>
+                                        <li class="ui-win__row"><span class="ui-avatar" data-tone="5">SJ</span><span class="ui-win__who">customer_orders</span><span class="ui-win__sub">Bay Area · sjc</span><span class="ui-win__st is-done">Synced</span><span class="ui-win__age">Schema</span></li>
                                         <li class="ui-win__row"><span class="ui-avatar" data-tone="1">FR</span><span class="ui-win__who">catalog_de</span><span class="ui-win__sub">Frankfurt · fra</span><span class="ui-win__st is-done">Cold S3</span><span class="ui-win__age">Hybrid</span></li>
                                     </ul>
                                 </div>
@@ -282,8 +282,8 @@
 
                 <div class="ts-grid">
                     <article class="ts-card ts-card--row ts-span-6">
-                        <h3>Auth, files, backups &amp; cold S3 tiering built in</h3>
-                        <p>Ship user auth, OAuth/OIDC, scoped API keys, SHA-256 verified file buckets, and Zstd-compressed S3 snapshots from the exact same node.</p>
+                        <h3>Auth, files, backups &amp; cold storage built in</h3>
+                        <p>Ship user auth, OAuth/OIDC, scoped API keys, file buckets with integrity checks, and scheduled backups in one project.</p>
                         <div class="ts-panel ts-panel--flush ts-panel--mesh-3">
                             <div class="ts-stage ts-stage--fade-b">
                                 <div class="ts-stage-card">
@@ -296,7 +296,7 @@
                                             <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Collection modes</span><span class="ui-tg__sub">Schemaless, Schema &amp; Hybrid in one database</span></span></li>
                                             <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Auth, MFA &amp; OAuth 2.0</span><span class="ui-tg__sub">Email, social login, TOTP 2FA, scoped API keys</span></span></li>
                                             <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Object storage &amp; CDN</span><span class="ui-tg__sub">SHA-256 verified buckets with edge read tokens</span></span></li>
-                                            <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Cold S3 tiering &amp; backups</span><span class="ui-tg__sub">Zstd snapshots that rehydrate transparently on read</span></span></li>
+                                            <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Cold storage &amp; backups</span><span class="ui-tg__sub">Idle databases load automatically on demand</span></span></li>
                                         </ul>
                                     </div>
                                 </div>
@@ -330,8 +330,8 @@
                                             <li class="ui-note">
                                                 <span class="ui-note__ico" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4" /></svg></span>
                                                 <span class="ui-note__text">
-                                                    <span class="ui-note__title">replication · fra &amp; sjc<time>5s</time></span>
-                                                    <span class="ui-note__body">Causal bookmark converged across peers</span>
+                                                    <span class="ui-note__title">orders · updated<time>5s</time></span>
+                                                    <span class="ui-note__body">New orders are ready to view</span>
                                                 </span>
                                             </li>
                                         </ul>
@@ -351,8 +351,8 @@
                 </h2>
                 <dl class="ts-stats-strip">
                     <div>
-                        <dt class="t-small ts-muted">Live regions</dt>
-                        <dd class="t-stat">@Model.Health.Healthy / @Model.Health.Regions</dd>
+                        <dt class="t-small ts-muted">Service status</dt>
+                        <dd class="t-stat">@Model.Health.Label</dd>
                     </div>
                     <div>
                         <dt class="t-small ts-muted">Collection modes</dt>
@@ -372,7 +372,7 @@
                     <div class="ts-span-5 ts-split-col">
                         <div class="ts-stack-4">
                             <h2 id="regions-h">Active multi-region replication with read-your-writes.</h2>
-                            <p class="t-lead ts-muted">Write to the nearest node, carry your causal bookmark header, and read fresh data anywhere in the cluster.</p>
+                            <p class="t-lead ts-muted">Use the bookmark returned by a write to read your changes across regions.</p>
                         </div>
                         <ul class="ts-rows">
                             <li>
@@ -395,7 +395,7 @@
                     </div>
                     <div class="ts-span-6 ts-start-7">
                         <div class="ts-panel ts-panel--diagram">
-                            <div class="dg" role="img" aria-label="SDKs connecting through TerraScale to multi-region SQLite nodes">
+                            <div class="dg" role="img" aria-label="SDKs connecting through TerraScale to your selected regions">
                                 <div class="dg__canvas">
                                     <div class="dg__col dg__col--left">
                                         <div class="dg-pill">
@@ -543,11 +543,11 @@
                         </div>
                         <div class="ts-faq__item">
                             <h3>How does multi-region read-your-writes work?</h3>
-                            <p>Every write stamps a causal bookmark header. Pass it back on subsequent reads and any regional node waits briefly for that sequence before answering.</p>
+                            <p>Every write stamps a causal bookmark header. Pass it back on subsequent reads and the service waits briefly for your changes before answering.</p>
                         </div>
                         <div class="ts-faq__item">
                             <h3>What happens to idle databases?</h3>
-                            <p>Inactive SQLite files compress with Zstd to S3 cold storage and rehydrate automatically on the next request without changing your connection or URL.</p>
+                            <p>Inactive databases move to cold storage and rehydrate automatically on the next request without changing your connection or URL.</p>
                         </div>
                     </div>
                 </div>
@@ -597,7 +597,7 @@
                             <li><a href="@DashboardUrls.Docs">Documentation</a></li>
                             <li><a href="@DashboardUrls.ApiDocs">API reference</a></li>
                             <li><a href="/openapi/terrascale.json">OpenAPI 3.1</a></li>
-                            <li><a href="/discovery">Discovery</a></li>
+                            <li><a href="/app/health">Service status</a></li>
                         </ul>
                     </div>
 
@@ -623,7 +623,7 @@
                 </div>
 
                 <div class="ts-footer__legal">
-                    <span>© TerraScale · @Model.Options.Region · @Model.Options.Node</span>
+                    <span>© TerraScale</span>
                     <span>
                         <a href="@DashboardUrls.Privacy">Privacy</a>
                         &nbsp;·&nbsp;

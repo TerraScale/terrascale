@@ -131,18 +131,20 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.get(col, { token }), 404, "dogfood_notes dropped");
   });
 
-  await step("dashboard renders the platform workspace", async () => {
+  await step("customer console excludes the platform workspace even for its owner", async () => {
     const headers = { cookie: `ts_session=${token}`, "datastar-request": "true" };
-    const authTab = await http.get(`/app/_/tabs/auth?projectId=${projectId}`, { headers });
-    expectStatus(authTab, 200, "dashboard Auth tab");
-    ok(authTab.text.includes("Platform feature gates") && authTab.text.includes("create-databases"), "owner can manage platform gates through Auth");
-    const dbsTab = await http.get(`/app/_/tabs/databases?projectId=${projectId}`, { headers });
-    expectStatus(dbsTab, 200, "dashboard databases tab");
-    ok(dbsTab.text.includes("Platform"), "databases tab shows the Platform badge");
-    const explorer = await http.get(`/app/_/tabs/explorer?projectId=${projectId}&db=system&col=mail_outbox`, { headers });
-    expectStatus(explorer, 200, "dashboard explorer tab");
-    ok(explorer.text.includes("mail_outbox"), "explorer shows mail_outbox");
-    ok(explorer.text.includes(PLATFORM_OWNER_EMAIL), "explorer shows the owner mail record");
+    for (const path of ["/app/projects", "/app/_/tabs/projects"]) {
+      const page = await http.get(path, { headers });
+      expectStatus(page, 200, path);
+      ok(!page.text.includes(projectId), "platform project must be absent from navigation and project lists");
+    }
+    const remembered = await http.get("/app/_/tabs/databases", { headers: { ...headers, cookie: headers.cookie + "; ts_project=" + projectId } });
+    expectStatus(remembered, 404, "remembered platform project");
+    for (const path of ["tabs/auth", "tabs/databases", "tabs/explorer", "stream/databases", "explorer/export"]) {
+      const response = await http.get(`/app/_/${path}?projectId=${projectId}&db=system&col=mail_outbox`, { headers });
+      expectStatus(response, 404, path);
+      ok(!["Platform feature gates", "create-databases", "mail_outbox", PLATFORM_OWNER_EMAIL].some(value => response.text.includes(value)), "platform data must stay out of console responses");
+    }
   });
 
   await step("outsiders and delegation are denied and platform resources are protected", async () => {

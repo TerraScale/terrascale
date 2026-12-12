@@ -4,7 +4,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Health;
 
-public sealed record ReadyResponse(string Status, string Region, string Node, IReadOnlyList<ReadyDegradation>? Degraded = null);
+public sealed record ReadyResponse(string Status, string Region, string Node, bool Limited);
 
 public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest<IResult>
 {
@@ -15,7 +15,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         AllowAnonymous();
         Tags("Health");
         Summary("Readiness check");
-        Description("Returns 200 when this node can serve traffic and 503 during initial replication sync or shutdown, when the system store is unreadable or unwritable, when the data volume is low on space, or when the OIDC issuer conflicts with another node. Outages that disable only some features, such as object storage, keep the node ready and are listed under degraded. No authentication.");
+        Description("Returns 200 when the service can receive requests or 503 when temporarily unavailable.");
         Produces<ReadyResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
@@ -27,20 +27,20 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         return result switch
         {
             ReadyOk ok => Results.Json(
-                new ReadyResponse("ready", ok.Region, ok.Node, ok.Degraded.Count == 0 ? null : ok.Degraded),
+                new ReadyResponse("ready", ok.Region, string.Empty, ok.Degraded.Count > 0),
                 ServerJson.Options,
                 statusCode: StatusCodes.Status200OK),
-            ReadyStopping => Unavailable("shutting_down", "The node is shutting down."),
-            ReadyInitialSync => Unavailable("replication_initial_sync", "Initial replication sync is still in progress."),
-            ReadySystemUnavailable system => Unavailable(system.Reason, "The system store is unavailable."),
-            ReadyDiskLow => Unavailable("disk_low", "The data volume is low on free space."),
-            ReadyIssuerConflict => Unavailable("oidc_issuer_conflict", "This node's OIDC issuer differs from one declared earlier by another live node; set TS_OIDC_ISSUER to the same value on every node."),
+            ReadyStopping => Unavailable(),
+            ReadyInitialSync => Unavailable(),
+            ReadySystemUnavailable => Unavailable(),
+            ReadyDiskLow => Unavailable(),
+            ReadyIssuerConflict => Unavailable(),
         };
     }
 
-    private IResult Unavailable(string code, string message)
+    private IResult Unavailable()
     {
         HttpContext.Response.Headers[HeaderNames.RetryAfter] = "5";
-        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, code, message);
+        return RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "service_unavailable", "The service is temporarily unavailable.");
     }
 }

@@ -64,6 +64,7 @@ impl RegionHintCache {
         };
         if expired {
             guard.entries.remove(db_key);
+            guard.order.retain(|key| key != db_key);
         }
         None
     }
@@ -106,6 +107,7 @@ impl RegionHintCache {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.entries.get(db_key).is_some_and(|entry| entry.origin.as_ref() == origin) {
             guard.entries.remove(db_key);
+            guard.order.retain(|key| key != db_key);
         }
     }
 }

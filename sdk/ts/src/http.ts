@@ -147,6 +147,7 @@ export class Transport {
   #latest: BookmarkMark | null;
   #lastBearer: string | null = null;
   #lastAuthHeader: string | null = null;
+  #authEpoch = 0;
 
   constructor(
     config: TransportConfig,
@@ -259,6 +260,7 @@ export class Transport {
     } else {
       this.#readTokens.clear();
     }
+    this.#authEpoch++;
     this.#auth.token = token;
   }
 
@@ -269,18 +271,16 @@ export class Transport {
     }
     const previous = source.last;
     const refreshed = await source.refresh();
-    return refreshed.ok && refreshed.data !== null && refreshed.data !== previous;
+    const changed = refreshed.ok && refreshed.data !== null && refreshed.data !== previous;
+    if (changed) {
+      this.#authEpoch++;
+      this.#readTokens.clear();
+    }
+    return changed;
   }
 
   withToken(token: string | null): Transport {
-    return new Transport(
-      this.#config,
-      { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true },
-      this.#marks,
-      this.#affinity.fork(),
-      new ReadTokenCache(),
-      this.#regionHints,
-    );
+    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true }, this.#marks, this.#affinity.fork(), new ReadTokenCache(), this.#regionHints);
   }
 
   withHeaders(headers: HeadersInit): Transport {
@@ -365,6 +365,7 @@ export class Transport {
       let token: string | null = null;
       let provided = false;
       let usedEdgeToken: string | null = null;
+      const authEpoch = this.#authEpoch;
       const auth = this.#auth;
       const emptyTokenOverride = auth.token === '' && (auth.exclusive === true || (auth.apiKey !== null && auth.apiKey !== ''));
       if (
@@ -417,7 +418,7 @@ export class Transport {
       if (limits.deadline !== null && Date.now() >= limits.deadline) {
         return fail(withRetryInfo(timeoutError(limits.timeoutMs ?? 0, undefined), true, false));
       }
-      const result = await this.#attempt(request, token, limits, external, directMode, consume);
+      const result = await this.#attempt(request, token, authEpoch, limits, external, directMode, consume);
       if (result.ok) {
         return result;
       }
@@ -493,6 +494,7 @@ export class Transport {
   #attempt<T>(
     request: PreparedRequest,
     bearer: string | null,
+    authEpoch: number,
     limits: Limits,
     external: AbortSignal | undefined,
     directMode: DirectMode | null,
@@ -522,26 +524,26 @@ export class Transport {
     const progressMs = limits.progressMs;
     if (directMode !== null && external === undefined && progressMs === null) {
       if (remaining === null) {
-        return this.#sendDirect(request, null, undefined, 0, directMode);
+        return this.#sendDirect(request, authEpoch, null, undefined, 0, directMode);
       }
       const timeoutMs = limits.timeoutMs ?? remaining;
       if (USE_SIGNAL_TIMEOUT) {
         const signal = AbortSignal.timeout(remaining);
         init.signal = signal;
-        return this.#sendDirect(request, signal, undefined, timeoutMs, directMode);
+        return this.#sendDirect(request, authEpoch, signal, undefined, timeoutMs, directMode);
       }
       const controller = new AbortController();
       init.signal = controller.signal;
       const timer = setTimeout(abortController, remaining, controller);
-      return this.#sendDirect(request, controller.signal, timer, timeoutMs, directMode);
+      return this.#sendDirect(request, authEpoch, controller.signal, timer, timeoutMs, directMode);
     }
     if (remaining === null && progressMs === null) {
       if (external === undefined) {
-        return this.#send(request, networkError, NOOP, NOOP, null, consume);
+        return this.#send(request, authEpoch, networkError, NOOP, NOOP, null, consume);
       }
       init.signal = external;
       const classifyExternal = (cause: unknown): SdkError => (external.aborted ? abortedError(external.reason ?? cause) : networkError(cause));
-      return this.#send(request, classifyExternal, NOOP, NOOP, null, consume);
+      return this.#send(request, authEpoch, classifyExternal, NOOP, NOOP, null, consume);
     }
     const controller = new AbortController();
     let timedOut = false;
@@ -593,11 +595,12 @@ export class Transport {
         stall.arm();
       }
     }
-    return this.#send(request, classify, release, stopTimer, stall, consume);
+    return this.#send(request, authEpoch, classify, release, stopTimer, stall, consume);
   }
 
   async #sendDirect<T>(
     request: PreparedRequest,
+    authEpoch: number,
     signal: AbortSignal | null,
     timer: ReturnType<typeof setTimeout> | undefined,
     timeoutMs: number,
@@ -619,7 +622,7 @@ export class Transport {
       if (!isResponse(response)) {
         return fail(callbackError('The fetch function did not resolve to a Response', undefined));
       }
-      this.#observe(request, response);
+      this.#observeResponse(request, response, authEpoch);
       let text: string;
       try {
         text = await response.text();
@@ -648,6 +651,7 @@ export class Transport {
 
   async #send<T>(
     request: PreparedRequest,
+    authEpoch: number,
     classify: (cause: unknown) => SdkError,
     release: () => void,
     stopTimer: () => void,
@@ -672,20 +676,20 @@ export class Transport {
       release();
       return fail(callbackError('The fetch function did not resolve to a Response', undefined));
     }
-    this.#observe(request, response);
+    this.#observeResponse(request, response, authEpoch);
     return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
   }
 
-  #observe(request: PreparedRequest, response: Response): void {
+  #observeResponse(request: PreparedRequest, response: Response, authEpoch: number): void {
     if (request.revision !== this.sessionRevision) {
       return;
     }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(request.init.method, response.headers);
-    if (request.dbKey !== null) {
+    if (request.dbKey !== null && response.status < 500) {
       this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
     }
-    if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
+    if (response.ok && !request.authOverride && this.#auth.exclusive !== true && this.#authEpoch === authEpoch) {
       this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
     }
   }

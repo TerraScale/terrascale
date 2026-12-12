@@ -13,7 +13,7 @@ public sealed class ChangePasswordEndpoint(RequestAuth auth, SystemStore systemS
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Change password");
-        Description("Changes the signed-in user's password and revokes their OAuth refresh tokens. A wrong current password counts toward the same per-account limit as sign-in on every node; once it is reached the route answers 429 account_locked, even for the right password. Requires a user session.");
+        Description("Changes the signed-in user’s password and revokes OAuth refresh tokens. Repeated incorrect attempts may temporarily lock sign-in.");
         Produces<PasswordChangedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

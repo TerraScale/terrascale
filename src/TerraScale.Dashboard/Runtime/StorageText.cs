@@ -11,8 +11,8 @@ public static class StorageText
     public static IReadOnlyList<OnDeleteAction> DeleteActions { get; } = Enum.GetValues<OnDeleteAction>();
 
     public static string Tier(string tier) =>
-        string.Equals(tier, StorageTiers.Cold, StringComparison.Ordinal) ? "Cold · S3"
-        : string.Equals(tier, StorageTiers.Hot, StringComparison.Ordinal) ? "Hot · local"
+        string.Equals(tier, StorageTiers.Cold, StringComparison.Ordinal) ? "Cold"
+        : string.Equals(tier, StorageTiers.Hot, StringComparison.Ordinal) ? "Hot"
         : tier;
 
     public static string TierTone(string tier) =>

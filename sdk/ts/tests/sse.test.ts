@@ -268,4 +268,15 @@ describe('CollectionSubscription', () => {
     expect(subscription.error?.kind).toBe('invalid');
     expect(subscription.error?.code).toBe('invalid_request');
   });
+
+  test('pre-aborted signal marks subscription closed immediately', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const subscription = new CollectionSubscription<unknown>(
+      () => Promise.reject(new Error('unreachable')),
+      { signal: controller.signal },
+    );
+    expect(subscription.closed).toBe(true);
+    expect(await subscription.ready).toBe(false);
+  });
 });

@@ -59,7 +59,7 @@ public sealed class BillingViewModel(DashboardOptions options, TimeProvider time
             ApiFailure failure => MapFailure(
                 failure,
                 "Checkout unavailable",
-                "Stripe checkout is not available on this deployment yet."),
+                "Checkout is currently unavailable."),
         };
     }
 

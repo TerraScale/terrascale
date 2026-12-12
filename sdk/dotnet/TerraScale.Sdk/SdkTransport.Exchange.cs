@@ -198,6 +198,11 @@ internal sealed partial class SdkTransport
                     : string.Create(CultureInfo.InvariantCulture, $"{target} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s).");
                 return (ApiFailure)new RequestTimedOut(message, !call.Idempotent);
             }
+            catch (OperationCanceledException)
+            {
+                response?.Dispose();
+                throw;
+            }
             catch (HttpRequestException ex) when (NeverSent(ex) && response is null)
             {
                 pinFallback |= EvictPin(dbKey, pinnedOrigin);

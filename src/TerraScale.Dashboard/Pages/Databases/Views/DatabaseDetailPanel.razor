@@ -16,10 +16,6 @@
                     {
                         <Badge Tone="@StorageText.TierTone(st.Tier)" Dot="true" Text="@StorageText.Tier(st.Tier)" />
                     }
-                    @if (IsPlatform)
-                    {
-                        <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
-                    }
                 </div>
                 <div class="row">
                     @if (SelectedDbInfo is { } info)
@@ -48,7 +44,7 @@
     </div>
     <div class="row">
         <button type="button" class="btn btn-secondary btn-sm" aria-controls="db-connect" data-on:click="@SelectTab">@UiIcons.Svg("Zap", 14) Connect</button>
-        <button type="button" class="btn btn-secondary btn-sm" aria-controls="db-backups" data-on:click="@SelectTab">@UiIcons.Svg("Archive", 14) @(Detail.BackupsError is null ? $"Backups ({Detail.Backups.Count})" : "Backups")</button>
+        <button type="button" class="btn btn-secondary btn-sm" aria-controls="db-backups" data-on:click="@SelectTab">@UiIcons.Svg("Archive", 14) Backups (@Detail.Backups.Count)</button>
         <a class="btn btn-primary btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name ?? string.Empty)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Open Explorer</a>
     </div>
 </section>
@@ -76,9 +72,9 @@
         <div class="card-header row-between">
             <div>
                 <h3 class="card-title">
-                    Tiered S3 storage · <span class="mono">@Detail.Name</span>
+                    Storage · <span class="mono">@Detail.Name</span>
                 </h3>
-                <p class="card-sub">Hot databases live on local disk; evicted databases are Zstd-compressed to S3 and rehydrate automatically on the next data request or manual hydrate.</p>
+                <p class="card-sub">Cold databases return to active storage on the next data request. Choose Hydrate now to bring one back before browsing.</p>
             </div>
             <div class="row">
                 @if (DatabasesModel.CanHydrate(Detail.Storage))
@@ -89,14 +85,11 @@
                         <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
                     </form>
                 }
-                @if (!IsPlatform)
-                {
-                    <form id="@($"db-{Model.ProjectId}-{Detail.Name}-evict")" action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' is snapshotted, Zstd-compressed to S3 and removed from local disk. Browsing it in the console stays cold; the next data request or Hydrate brings it back.", "Evict to cold storage?", "Evict to S3", danger: false)">
-                        <input type="hidden" name="db" value="@Detail.Name" />
-                        <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
-                        <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Evict to S3</SubmitButton>
-                    </form>
-                }
+                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                    <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                </form>
             </div>
         </div>
         <ErrorBanner Error="@Detail.StorageError" />
@@ -104,26 +97,17 @@
         {
             <div class="row">
                 <Badge Tone="@StorageText.TierTone(storage.Tier)" Dot="true" Text="@StorageText.Tier(storage.Tier)" />
-                <Badge Tone="@(storage.TieringEnabled ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(storage.TieringEnabled ? "S3 tiering enabled" : "S3 tiering disabled")" />
-                <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@($"restore epoch {storage.RestoreEpoch}")" />
+                <Badge Tone="@(storage.TieringEnabled ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(storage.TieringEnabled ? "Tiering enabled" : "Tiering disabled")" />
             </div>
-            <div class="grid-4" style="grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr))">
-                <StatCard Label="Local bytes" Value="@DashboardFormat.Bytes(storage.LocalBytes)" Subtitle="On this node" Hue="1" Tone="@DashboardTones.Ok" />
+            <div class="grid-3" style="grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr))">
+                <StatCard Label="Active storage" Value="@DashboardFormat.Bytes(storage.LocalBytes)" Subtitle="Database size" Hue="1" Tone="@DashboardTones.Ok" />
                 <StatCard Label="Raw snapshot" Value="@DashboardFormat.Bytes(storage.RawBytes)" Subtitle="Uncompressed" Hue="2" Tone="@DashboardTones.Muted" />
-                <StatCard Label="Zstd compressed" Value="@DashboardFormat.Bytes(storage.CompressedBytes)" Subtitle="@($"Ratio {StorageText.Ratio(storage.RawBytes, storage.CompressedBytes)}")" Hue="3" Tone="@DashboardTones.Info" />
-                <StatCard Label="Last sequence" Value="@DashboardFormat.Count(storage.LastSeq)" Subtitle="@(storage.LastEvictedAt is { } evicted ? $"Evicted {evicted.UtcDateTime:yyyy-MM-dd}" : "Never evicted")" Hue="5" Tone="@DashboardTones.Accent" />
+                <StatCard Label="Compressed" Value="@DashboardFormat.Bytes(storage.CompressedBytes)" Subtitle="@($"Ratio {StorageText.Ratio(storage.RawBytes, storage.CompressedBytes)}")" Hue="3" Tone="@DashboardTones.Info" />
             </div>
-            @if (storage.S3Key is { Length: > 0 } s3Key)
-            {
-                <div class="row">
-                    <span class="field-label">Object key</span>
-                    <CopyPill Value="@s3Key" Label="S3 object key" />
-                </div>
-            }
         }
         @if (ActiveRegions.Count > 0)
         {
-            <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowPings="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
+            <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" AriaLabel="@($"Region placement for {Detail.Name}")" />
         }
     </section>
 </div>
@@ -139,7 +123,7 @@
         <ErrorBanner Error="@Detail.CollectionsError" />
         @if (Detail.Cold)
         {
-            <EmptyState Title="Cold · hydrate to browse" Message="@($"{Detail.Name} is evicted to S3. The console does not read it while it is cold, so viewing this page keeps it there. Select Hydrate now on the Overview tab to browse its collections.")" Icon="Database" Id="database-cold" />
+            <EmptyState Title="Cold · hydrate to browse" Message="@($"{Detail.Name} is in cold storage. The console does not read it while it is cold, so viewing this page keeps it there. Select Hydrate now on the Overview tab to browse its collections.")" Icon="Database" Id="database-cold" />
         }
         else if (Detail.Browsable && Detail.Collections.Count == 0)
         {
@@ -150,25 +134,21 @@
             <div class="table-wrap">
                 <table class="table" id="database-collections-table">
                     <caption class="sr-only">Collections in @Detail.Name</caption>
-                    <thead><tr><th scope="col">Collection</th><th scope="col">Mode</th><th scope="col">Structure</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                    <thead><tr><th>Collection</th><th>Mode</th><th>Structure</th><th><span class="sr-only">Actions</span></th></tr></thead>
                     <tbody>
                         @foreach (var listed in Detail.Collections)
                         {
                             var active = string.Equals(listed.Name, Detail.Selected?.Name, StringComparison.Ordinal);
-                            <tr id="@($"collection-row-{Model.ProjectId}-{Detail.Name}-{listed.Name}")" class="@(active ? "selectable active" : "selectable")" data-collection-row="@listed.Name">
+                            <tr class="@(active ? "selectable active" : "selectable")" aria-selected="@(active ? "true" : "false")" data-collection-row="@listed.Name">
                                 <td>
                                     <div class="row">
                                         @UiIcons.Svg("Table", 15)
                                         <a class="row-link mono" href="@($"{Model.SelectUrl(Detail.Name, listed.Name)}#db-collections")" aria-current="@(active ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name, listed.Name))">@listed.Name</a>
-                                        @if (Model.IsProtectedCollection(Detail.Name, listed.Name))
-                                        {
-                                            <Badge Tone="@DashboardTones.Accent" Text="Core" Title="Protected core system collection schema" />
-                                        }
                                     </div>
                                 </td>
                                 <td><Badge Tone="@StorageText.ModeTone(listed.Mode)" Text="@StorageText.ModeLabel(listed.Mode)" /></td>
                                 <td class="muted mono">@listed.Fields.Count fields · @listed.Relations.Count relations · @listed.Indexes.Count indexes</td>
-                                <td><a class="btn btn-ghost btn-sm" aria-label="@($"Explore {listed.Name}")" href="@Model.ExplorerUrl(Detail.Name, listed.Name)" data-on:click="@DashboardNav.Page">Explore</a></td>
+                                <td><a class="btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, listed.Name)" data-on:click="@DashboardNav.Page">Explore</a></td>
                             </tr>
                         }
                     </tbody>
@@ -177,27 +157,19 @@
         }
         @if (Detail.Selected is { } collection)
         {
-            var protectedCollection = Model.IsProtectedCollection(Detail.Name, collection.Name);
             <article class="card ts-card-nested stack-sm" data-collection="@collection.Name" id="database-collection-detail">
                 <div class="row-between">
                     <div class="row">
                         <strong class="mono">@collection.Name</strong>
                         <Badge Tone="@StorageText.ModeTone(collection.Mode)" Text="@StorageText.ModeLabel(collection.Mode)" />
-                        @if (protectedCollection)
-                        {
-                            <Badge Tone="@DashboardTones.Accent" Text="Core" Title="Protected core system collection schema" />
-                        }
                     </div>
                     <div class="row">
                         <a class="btn btn-secondary btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 13) Explore documents</a>
-                        @if (!protectedCollection)
-                        {
-                            <form id="@($"db-{Model.ProjectId}-{Detail.Name}-drop-collection-{collection.Name}")" action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, collection.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("collections/drop"), $"Collection '{collection.Name}' in database '{Detail.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
-                                <input type="hidden" name="db" value="@Detail.Name" />
-                                <input type="hidden" name="collection" value="@collection.Name" />
-                                <SubmitButton Busy="@Model.Busy("drop-collection", Detail.Name, collection.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Drop collection {collection.Name}")">Drop</SubmitButton>
-                            </form>
-                        }
+                        <form action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, collection.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("collections/drop"), $"Collection '{collection.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
+                            <input type="hidden" name="db" value="@Detail.Name" />
+                            <input type="hidden" name="collection" value="@collection.Name" />
+                            <SubmitButton Busy="@Model.Busy("drop-collection", Detail.Name, collection.Name)" Class="btn btn-danger btn-sm">Drop</SubmitButton>
+                        </form>
                     </div>
                 </div>
                 @if (collection.Fields.Count > 0)
@@ -205,7 +177,7 @@
                     <div class="table-wrap">
                         <table class="table">
                             <caption class="sr-only">Fields in @collection.Name</caption>
-                            <thead><tr><th scope="col">Field</th><th scope="col">Type</th><th scope="col">Constraints</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+                            <thead><tr><th>Field</th><th>Type</th><th>Constraints</th><th><span class="sr-only">Actions</span></th></tr></thead>
                             <tbody>
                                 @foreach (var field in collection.Fields)
                                 {
@@ -214,15 +186,12 @@
                                         <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@field.Type.ToString()" /></td>
                                         <td>@StorageText.Constraints(field)</td>
                                         <td>
-                                            @if (!protectedCollection)
-                                            {
-                                                <form id="@($"db-{Model.ProjectId}-{Detail.Name}-drop-field-{collection.Name}-{field.Name}")" action="@Model.ActionUrl("fields/drop")" method="post" data-indicator="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("fields/drop"), $"Field '{collection.Name}.{field.Name}' in database '{Detail.Name}' is removed from the schema and its values are deleted from every document.", "Drop this field?", "Drop field")">
-                                                    <input type="hidden" name="db" value="@Detail.Name" />
-                                                    <input type="hidden" name="collection" value="@collection.Name" />
-                                                    <input type="hidden" name="field" value="@field.Name" />
-                                                    <SubmitButton Busy="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" Class="btn btn-ghost btn-sm" AriaLabel="@($"Drop field {field.Name}")">Drop field</SubmitButton>
-                                                </form>
-                                            }
+                                            <form action="@Model.ActionUrl("fields/drop")" method="post" data-indicator="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("fields/drop"), $"Field '{collection.Name}.{field.Name}' is removed from the schema and its values are deleted from every document.", "Drop this field?", "Drop field")">
+                                                <input type="hidden" name="db" value="@Detail.Name" />
+                                                <input type="hidden" name="collection" value="@collection.Name" />
+                                                <input type="hidden" name="field" value="@field.Name" />
+                                                <SubmitButton Busy="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" Class="btn btn-ghost btn-sm">Drop field</SubmitButton>
+                                            </form>
                                         </td>
                                     </tr>
                                 }
@@ -237,15 +206,12 @@
                             <Badge Tone="@DashboardTones.Accent" Text="relation" />
                             <span class="mono">@relation.Name: @collection.Name.@relation.LocalField → @relation.TargetCollection.@relation.TargetField @(relation.Many ? "(many)" : "(one)")</span>
                         </span>
-                        @if (!protectedCollection)
-                        {
-                            <form id="@($"db-{Model.ProjectId}-{Detail.Name}-drop-relation-{collection.Name}-{relation.Name}")" action="@Model.ActionUrl("relations/drop")" method="post" data-indicator="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("relations/drop"), $"Relation '{collection.Name}.{relation.Name}' in database '{Detail.Name}' is removed. Queries can no longer include it.", "Drop this relation?", "Drop relation")">
-                                <input type="hidden" name="db" value="@Detail.Name" />
-                                <input type="hidden" name="collection" value="@collection.Name" />
-                                <input type="hidden" name="relation" value="@relation.Name" />
-                                <SubmitButton Busy="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" Class="btn btn-ghost btn-sm" AriaLabel="@($"Drop relation {relation.Name}")">Drop relation</SubmitButton>
-                            </form>
-                        }
+                        <form action="@Model.ActionUrl("relations/drop")" method="post" data-indicator="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("relations/drop"), $"Relation '{collection.Name}.{relation.Name}' is removed. Queries can no longer include it.", "Drop this relation?", "Drop relation")">
+                            <input type="hidden" name="db" value="@Detail.Name" />
+                            <input type="hidden" name="collection" value="@collection.Name" />
+                            <input type="hidden" name="relation" value="@relation.Name" />
+                            <SubmitButton Busy="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" Class="btn btn-ghost btn-sm">Drop relation</SubmitButton>
+                        </form>
                     </div>
                 }
                 @foreach (var index in collection.Indexes)
@@ -255,15 +221,12 @@
                             <Badge Tone="@(index.Unique ? DashboardTones.Warn : DashboardTones.Info)" Text="@(index.Unique ? "unique index" : "index")" />
                             <span class="mono">@index.Name (@string.Join(", ", index.Fields))</span>
                         </span>
-                        @if (!protectedCollection)
-                        {
-                            <form id="@($"db-{Model.ProjectId}-{Detail.Name}-drop-index-{collection.Name}-{index.Name}")" action="@Model.ActionUrl("indexes/drop")" method="post" data-indicator="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("indexes/drop"), $"Index '{index.Name}' on '{collection.Name}' in database '{Detail.Name}' is dropped. Queries that relied on it may slow down.", "Drop this index?", "Drop index")">
-                                <input type="hidden" name="db" value="@Detail.Name" />
-                                <input type="hidden" name="collection" value="@collection.Name" />
-                                <input type="hidden" name="index" value="@index.Name" />
-                                <SubmitButton Busy="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" Class="btn btn-ghost btn-sm" AriaLabel="@($"Drop index {index.Name}")">Drop index</SubmitButton>
-                            </form>
-                        }
+                        <form action="@Model.ActionUrl("indexes/drop")" method="post" data-indicator="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("indexes/drop"), $"Index '{index.Name}' on '{collection.Name}' is dropped. Queries that relied on it may slow down.", "Drop this index?", "Drop index")">
+                            <input type="hidden" name="db" value="@Detail.Name" />
+                            <input type="hidden" name="collection" value="@collection.Name" />
+                            <input type="hidden" name="index" value="@index.Name" />
+                            <SubmitButton Busy="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" Class="btn btn-ghost btn-sm">Drop index</SubmitButton>
+                        </form>
                     </div>
                 }
             </article>
@@ -295,8 +258,6 @@
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
 
-    private bool IsPlatform => Model.IsPlatform(Detail.Name);
-
     private DatabaseInfo? SelectedDbInfo =>
         Model.Databases.FirstOrDefault(d => string.Equals(d.Name, Detail.Name, StringComparison.Ordinal));
 
@@ -319,9 +280,9 @@
     private (string Key, string Label, int? Count)[] Tabs =>
     [
         ("overview", "Overview", null),
-        ("collections", "Collections", Detail.Browsable ? Detail.Collections.Count : null),
+        ("collections", "Collections", Detail.Collections.Count),
         ("connect", "Connect", null),
-        ("backups", "Backups", Detail.BackupsError is null ? Detail.Backups.Count : null),
+        ("backups", "Backups", Detail.Backups.Count),
     ];
 
     private const string SelectTab =
@@ -331,7 +292,7 @@
         "$_dbTab = ['#databases-schema', '#schema-builder', '#db-collections', '#database-collections'].includes(location.hash) ? 'collections' "
         + ": ['#db-backups', '#database-backups'].includes(location.hash) ? 'backups' "
         + ": ['#db-connect', '#database-connect'].includes(location.hash) ? 'connect' : 'overview'; "
-        + "if (location.hash === '#databases-schema' || location.hash === '#schema-builder') { requestAnimationFrame(() => { const builder = document.getElementById('databases-schema'); builder?.scrollIntoView(); builder?.querySelector('input[name=collection]')?.focus({preventScroll: true}) }) }";
+        + "if (location.hash === '#databases-schema' || location.hash === '#schema-builder') { requestAnimationFrame(() => document.getElementById('databases-schema')?.scrollIntoView()) }";
 
     private const string TabKeys =
         "const tabs = [...el.querySelectorAll('[role=tab]')], i = tabs.indexOf(evt.target); "

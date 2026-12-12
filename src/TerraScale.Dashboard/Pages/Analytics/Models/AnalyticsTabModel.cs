@@ -1,4 +1,3 @@
-using System.Globalization;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Analytics.Models;
@@ -53,19 +52,9 @@ public sealed record AnalyticsTabModel(
 
     public AnalyticsCoverage? Coverage => Analytics?.Coverage ?? Summary?.Coverage;
 
-    public string CoverageLabel =>
-        Coverage is { Nodes.Count: > 0 } coverage
-            ? string.Create(
-                CultureInfo.InvariantCulture,
-                $"Data from {coverage.Nodes.Count} {(coverage.Nodes.Count == 1 ? "node" : "nodes")} in {string.Join(", ", coverage.Nodes.Select(static node => node.Region).Distinct(StringComparer.Ordinal))}")
-            : string.Empty;
-
-    public string? CoverageWarning =>
-        Coverage is { Complete: false, Missing: { Count: > 0 } missing }
-            ? "These figures leave out " + string.Join("; ", missing.Select(static node => string.Create(
-                CultureInfo.InvariantCulture,
-                $"node {node.Node} ({node.Region}) from {node.Since.ToUniversalTime():yyyy-MM-dd HH:mm} UTC: {node.Reason}"))) + ". They fill in when the node answers again."
-            : null;
+    public string? CoverageWarning => Coverage is { Complete: false }
+        ? "Some activity is still being processed. Totals may change as more data becomes available."
+        : null;
 
     public IReadOnlyList<AnalyticsEndpointStat> Endpoints => Analytics?.Endpoints is not { } endpoints
         ? []

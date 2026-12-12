@@ -128,7 +128,7 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
                 pending.RemoveAt(0);
             }
 
-            return $"Live · last {change.EventType} at seq {change.Seq}";
+            return $"Live · last {change.EventType}";
         }
 
         private string Reload(ChangeResync reload)
@@ -136,17 +136,16 @@ public sealed class ExplorerLiveEndpoint(DashboardTabScopes scopes, TimeProvider
             pending.Clear();
             replayWindow = 0;
             resync = reload;
-            return $"Live · reloaded after {reload.Reason}";
+            return "Live · feed refreshed";
         }
 
         public async ValueTask FlushAsync(CancellationToken cancellationToken)
         {
-            if (resync is { } reload)
+            if (resync is not null)
             {
                 await writer.PatchComponentAsync<LiveFeedResync>(
                     DashboardResponses.Parameters(
                         (nameof(LiveFeedResync.FeedId), feedId),
-                        (nameof(LiveFeedResync.Reason), reload.Reason),
                         (nameof(LiveFeedResync.At), timeProvider.GetUtcNow())),
                     $"#{feedId}",
                     DatastarPatchMode.Replace,

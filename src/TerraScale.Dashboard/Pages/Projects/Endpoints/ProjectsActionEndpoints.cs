@@ -15,6 +15,11 @@ public abstract class ProjectsActionEndpoint(DashboardTabScopes scopes, Projects
         WorkspaceView view,
         CancellationToken cancellationToken)
     {
+        if (IsPlatformProject(form["target"]))
+        {
+            return DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found.");
+        }
+
         var outcome = await ExecuteCommandAsync(scope, form, cancellationToken);
         return outcome switch
         {

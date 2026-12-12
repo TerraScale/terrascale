@@ -2,52 +2,11 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class OperationsSnippets
 {
-    public const string S01 = """
-        {
-          "databaseKey": "p_01JFPROJ..._main",
-          "projectId": "01JFPROJ...",
-          "databaseName": "main",
-          "tier": "hot",
-          "tieringEnabled": true,
-          "localBytes": 1105920,
-          "lastSeq": 412,
-          "maxHlc": 1733220000000123,
-          "rawBytes": 0,
-          "compressedBytes": 0,
-          "restoreEpoch": 0
-        }
-        """;
-
-    public const string S02 = """
-        { "databaseKey": "p_01JFPROJ..._main", "databaseName": "main", "tier": "hot", "hydrated": true, "rawBytes": 1105920 }
-        """;
-
     public const string S03 = """
         curl -s -X POST $TS_URL/projects/$TS_PROJECT/databases/main/backups \
           -H "Authorization: Bearer $TS_KEY" \
           -H 'Content-Type: application/json' \
           -d '{"label":"before-migration"}'
-        """;
-
-    public const string S04 = """
-        {
-          "id": "01JFBAK...",
-          "projectId": "01JFPROJ...",
-          "databaseName": "main",
-          "databaseKey": "p_01JFPROJ..._main",
-          "status": "completed",
-          "storageBackend": "s3",
-          "objectKey": "backups/...",
-          "rawBytes": 1105920,
-          "compressedBytes": 211804,
-          "rawSha256": "9f86d081...",
-          "compressedSha256": "2c26b46b...",
-          "lastSeq": 412,
-          "maxHlc": 1733220000000123,
-          "createdByNode": "gru-1",
-          "label": "before-migration",
-          "createdAt": "2026-12-03T10:20:00+00:00"
-        }
         """;
 
     public const string S05 = """

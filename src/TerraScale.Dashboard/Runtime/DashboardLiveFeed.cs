@@ -89,13 +89,13 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
                     writer,
                     string.Create(
                         CultureInfo.InvariantCulture,
-                        $"This view is not updating live: your account already has {limit.MaxStreams} live console views open on this server. Close console tabs you no longer need, then reload this one."),
+                        $"This view is not updating live: your account already has {limit.MaxStreams} live console views open. Close console tabs you no longer need, then reload this one."),
                     render,
                     tab,
                     cancellationToken),
-                DashboardLiveUnavailable unavailable => PausedAsync(
+                DashboardLiveUnavailable => PausedAsync(
                     writer,
-                    $"This view is not updating live: {unavailable.Reason}. Reload it in a moment to try again.",
+                    "Live updates are unavailable. Reload in a moment to try again.",
                     render,
                     tab,
                     cancellationToken),

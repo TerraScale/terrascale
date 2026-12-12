@@ -65,18 +65,6 @@ internal static class AppsSnippets
         }
         """;
 
-    public const string Merchant = """
-        [
-          {
-            "projectId": "01J00000000000000000000000",
-            "app": "practice-club",
-            "merchant": "practice",
-            "keyFile": "/run/secrets/practice-stripe",
-            "webhookFile": "/run/secrets/practice-webhook"
-          }
-        ]
-        """;
-
     public const string Check = """
         curl -sS http://127.0.0.1:5080/api/goal
         curl -i --data '7' http://127.0.0.1:5080/api/goal

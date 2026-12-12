@@ -3,7 +3,10 @@ using System.Text.Json.Serialization;
 
 namespace TerraScale.Sdk;
 
-public sealed record HealthResponse(string Status, string Region, string Node);
+public sealed record HealthResponse(string Status, string Region, string Node)
+{
+    public bool Limited { get; init; }
+}
 
 public static class RegionStatuses
 {

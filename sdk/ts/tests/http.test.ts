@@ -233,4 +233,80 @@ describe('transport', () => {
       ]);
     }
   });
+
+  test('region hint fallback does not replay non-idempotent writes on 5xx', async () => {
+    const urls: string[] = [];
+    let call = 0;
+    const fetch = (input: string): Promise<Response> => {
+      urls.push(input);
+      call++;
+      if (call === 1) {
+        return Promise.resolve(Response.json({ id: 'a', data: {} }, { headers: { 'x-terrascale-regions': 'gru' } }));
+      }
+      if (call === 2) {
+        return Promise.resolve(new Response('bad gateway', { status: 502 }));
+      }
+      return Promise.resolve(Response.json({ id: 'b', data: {} }, { status: 201 }));
+    };
+    const col = createClient({ url: 'https://terrascale.tech', apiKey: 'k', fetch }).db('p', 'br').collection('items');
+    expect((await col.get('a')).ok).toBe(true);
+    const inserted = await col.insert({ name: 'once' });
+    expect(inserted.ok).toBe(false);
+    expect(urls).toEqual([
+      'https://terrascale.tech/projects/p/databases/br/collections/items/documents/a',
+      'https://gru.terrascale.tech/projects/p/databases/br/collections/items/documents',
+    ]);
+  });
+
+  test('aborting while tokenProvider resolves does not send fetch', async () => {
+    let fetchCalls = 0;
+    let releaseToken!: (value: string) => void;
+    const client = createClient({
+      url: 'http://sdk.invalid',
+      getToken: () => new Promise<string>((resolve) => {
+        releaseToken = resolve;
+      }),
+      fetch: () => {
+        fetchCalls++;
+        return Promise.resolve(Response.json({ id: 'a', data: {} }));
+      },
+    });
+    const controller = new AbortController();
+    const pending = client.db('p', 'd').collection('c').get('a', { signal: controller.signal });
+    await Promise.resolve();
+    controller.abort();
+    releaseToken('tok1');
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    expect(result.ok ? null : result.error.kind).toBe('aborted');
+    expect(fetchCalls).toBe(0);
+  });
+
+  test('in-flight read token response from old auth epoch is ignored after setToken', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const payload = btoa(JSON.stringify({ p: 'p', s: 'read', exp })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const oldReadToken = `v0.${payload}.sig`;
+    let releaseFirst!: (response: Response) => void;
+    const authHeaders: (string | null)[] = [];
+    const client = createClient({
+      url: 'http://sdk.invalid',
+      token: 'userA',
+      fetch: (_input, init) => {
+        authHeaders.push(new Headers(init?.headers).get('authorization'));
+        if (authHeaders.length === 1) {
+          return new Promise<Response>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return Promise.resolve(Response.json({ id: 'b', data: {} }));
+      },
+    });
+    const col = client.db('p', 'd').collection('c');
+    const first = col.get('a');
+    client.setToken('userB');
+    releaseFirst(Response.json({ id: 'a', data: {} }, { headers: { 'x-terrascale-read-token': oldReadToken } }));
+    expect((await first).ok).toBe(true);
+    expect((await col.get('b')).ok).toBe(true);
+    expect(authHeaders).toEqual(['Bearer userA', 'Bearer userB']);
+  });
 });

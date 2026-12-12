@@ -23,6 +23,7 @@ public sealed class ExplorerExportEndpoint(DashboardTabScopes scopes) : Endpoint
         return await scopes.ResolveAsync(HttpContext, ExplorerRoutes.Key, cancellationToken) switch
         {
             DashboardTabScope scope => await ExportAsync(scope, state, cancellationToken),
+            DashboardProjectUnavailable => Results.NotFound(),
             DashboardAnonymous => Results.Redirect(DashboardUrls.LoginFor(DashboardTabs.PageUrl(ExplorerRoutes.Key, DashboardTabScopes.ProjectIdOf(HttpContext)))),
             DashboardUnavailable unavailable => Problem(DashboardErrorMapper.Map(unavailable.Failure)),
             DashboardUnknownTab unknown => Results.Problem($"'{unknown.Key}' is not a console view.", statusCode: StatusCodes.Status404NotFound),

@@ -44,7 +44,7 @@ public sealed partial class AnalyticsCluster(
 
     private readonly SemaphoreSlim _fanOut = new(MaxConcurrentReads, MaxConcurrentReads);
 
-    private readonly record struct QueryKey(string ProjectId, AnalyticsWindow Window, string? Database);
+    private readonly record struct QueryKey(string ProjectId, string Range, long EndEpoch, string? Database);
 
     private readonly union ClusterRollupOutcome(ClusterRollup, AnalyticsStorageFailure);
 
@@ -59,27 +59,35 @@ public sealed partial class AnalyticsCluster(
         AnalyticsWindow.Resolve(range, timeProvider.GetUtcNow()) switch
         {
             AnalyticsInvalidRange invalid => ValueTask.FromResult<AnalyticsJsonQueryOutcome>(invalid),
-            AnalyticsWindow window => ReadAsync(new QueryKey(projectId, window, database), summary, cancellationToken),
+            AnalyticsWindow window => ReadAsync(projectId, window, database, summary, cancellationToken),
         };
 
-    private async ValueTask<AnalyticsJsonQueryOutcome> ReadAsync(QueryKey key, bool summary, CancellationToken cancellationToken)
+    private ValueTask<AnalyticsJsonQueryOutcome> ReadAsync(string projectId, AnalyticsWindow window, string? database, bool summary, CancellationToken cancellationToken)
     {
-        var rollup = _reads.GetOrStart(key, this, static (cluster, query) =>
-            cluster.ReadClusterAsync(query.ProjectId, query.Window, query.Database, CancellationToken.None));
+        var key = new QueryKey(projectId, window.Range, window.EndEpoch, database);
+        var rollup = _reads.GetOrStart(key, (Cluster: this, Window: window), static (state, query) =>
+            state.Cluster.ReadClusterAsync(query.ProjectId, state.Window, query.Database, CancellationToken.None));
         var storage = _storageReads.GetOrStart(key.ProjectId, store, static (local, project) =>
             local.ComputeStorageAsync(project, CancellationToken.None));
-        if (!rollup.IsCompletedSuccessfully || !storage.IsCompletedSuccessfully)
-        {
-            await Task.WhenAll(rollup, storage).WaitAsync(cancellationToken);
-        }
+        return rollup.IsCompletedSuccessfully && storage.IsCompletedSuccessfully
+            ? ValueTask.FromResult(Response(key, summary, rollup.Result, storage.Result))
+            : AwaitResponseAsync(key, summary, rollup, storage, cancellationToken);
+    }
 
-        return (rollup.Result, storage.Result) switch
+    private static async ValueTask<AnalyticsJsonQueryOutcome> AwaitResponseAsync(
+        QueryKey key, bool summary, Task<ClusterRollupOutcome> rollup, Task<StorageBreakdownOutcome> storage, CancellationToken cancellationToken)
+    {
+        await Task.WhenAll(rollup, storage).WaitAsync(cancellationToken);
+        return Response(key, summary, rollup.Result, storage.Result);
+    }
+
+    private static AnalyticsJsonQueryOutcome Response(QueryKey key, bool summary, ClusterRollupOutcome rollup, StorageBreakdownOutcome storage) =>
+        (rollup, storage) switch
         {
             (_, AnalyticsStorageFailure failure) => failure,
             (AnalyticsStorageFailure failure, StorageBreakdown) => failure,
             (ClusterRollup cluster, StorageBreakdown measured) => cluster.Response(key, measured, summary),
         };
-    }
 
     private sealed class ClusterRollup(MetricsRollup rollup, AnalyticsCoverage coverage)
     {

@@ -1,16 +1,15 @@
-using TerraScale.Landing.Pages.Landing.Models;
 using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Landing.Pages.Landing.ViewModels;
 
-public sealed class LandingHealthCache(DashboardSdkFactory sdk, DashboardOptions options, TimeProvider timeProvider)
+public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider timeProvider)
 {
     public static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(15);
 
     private readonly Lock gate = new();
-    private LandingHealth? snapshot;
+    private ServiceStatus? snapshot;
 
-    public async ValueTask<LandingHealth> GetAsync(HttpContext context, CancellationToken cancellationToken)
+    public async ValueTask<ServiceStatus> GetAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         var now = timeProvider.GetUtcNow();
@@ -22,8 +21,7 @@ public sealed class LandingHealthCache(DashboardSdkFactory sdk, DashboardOptions
             }
         }
 
-        var discovered = await sdk.Anonymous(context).Discovery.GetDiscoveryAsync(cancellationToken);
-        var fresh = LandingHealth.From(discovered, options, timeProvider.GetUtcNow());
+        var fresh = await ServiceStatus.CheckAsync(sdk.Anonymous(context), timeProvider, cancellationToken);
         lock (gate)
         {
             if (snapshot is not { } current || current.CheckedAt < fresh.CheckedAt)

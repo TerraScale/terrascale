@@ -5,11 +5,8 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static class QuickstartSnippets
 {
     public const string S01 = """
-        curl -s $TS_URL/health
-        """;
-
-    public const string S02 = """
-        { "status": "ok", "region": "local", "node": "local-1" }
+        export TS_URL=https://terrascale.tech
+        curl -fsS -o /dev/null -w '%{http_code}' "$TS_URL/ready"
         """;
 
     public const string S03 = """
@@ -187,8 +184,8 @@ internal static class QuickstartSnippets
 
     public const string S23 = """
         event: live
-        id: local-1:0:4
-        data: {"w":{"e":0,"n":"local-1","s":4,"vv":{"local-1":4}},"q":{"top":{"d":"kq3Vf0xR2aE","reset":true,"total":3,"put":[{"id":"01JF...","h":"Zx81mQ0t4hA","createdAt":"...","updatedAt":"...","data":{"title":"Hello TerraScale","views":42,"published":true,"tags":["intro"]}}]}}}
+        id: <event-id>
+        data: {"q":{"top":{"d":"kq3Vf0xR2aE","reset":true,"total":3,"put":[{"id":"01JF...","h":"Zx81mQ0t4hA","createdAt":"...","updatedAt":"...","data":{"title":"Hello TerraScale","views":42,"published":true,"tags":["intro"]}}]}}}
         """;
 
     public const string S24 = """
@@ -200,8 +197,8 @@ internal static class QuickstartSnippets
 
     public const string S25 = """
         event: live
-        id: local-1:0:5
-        data: {"w":{"e":0,"n":"local-1","s":5,"vv":{"local-1":5}},"q":{"top":{"d":"P0b7uN2cQ4w","total":3,"chg":[["live-queries","b8Hq2LmR0sY",[["=",["updatedAt"],"2026-12-03T10:02:00+00:00"],["=",["data","views"],99]]]],"mv":[["live-queries",null]]}}}
+        id: <event-id>
+        data: {"q":{"top":{"d":"P0b7uN2cQ4w","total":3,"chg":[["live-queries","b8Hq2LmR0sY",[["=",["updatedAt"],"2026-12-03T10:02:00+00:00"],["=",["data","views"],99]]]],"mv":[["live-queries",null]]}}}
         """;
 
     public const string S26 = """
@@ -214,23 +211,4 @@ internal static class QuickstartSnippets
         curl -s $TS_URL/openapi.json -o terrascale-openapi.json
         """;
 
-    public static readonly DocsCodeTab[] Group01 =
-    [
-        new("Hosted", "Shell", """
-            export TS_URL=https://terrascale.tech
-            """),
-        new("Docker", "Shell", """
-            docker build -t terrascale .
-            docker run -d --name terrascale -p 8080:8080 -e TS_LOCAL_DEV=true -v terrascale-data:/data terrascale
-            export TS_URL=http://127.0.0.1:8080
-            """),
-        new("Local binary", "Shell", """
-            dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -o ./out
-            export TS_DATA_DIR=./terrascale-data
-            export TS_PORT=8080
-            export TS_LOCAL_DEV=true
-            ./out/terrascale &
-            export TS_URL=http://127.0.0.1:8080
-            """),
-    ];
 }

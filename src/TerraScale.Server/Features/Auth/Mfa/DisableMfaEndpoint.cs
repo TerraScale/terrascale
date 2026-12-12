@@ -12,7 +12,7 @@ public sealed class DisableMfaEndpoint(RequestAuth auth, SystemStore systemStore
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Disable two-factor authentication");
-        Description("Disables two-factor authentication after verifying the account password (accounts without a password skip it) and a current TOTP or single-use recovery code. Pending sign-in challenges are revoked. A wrong password counts toward the sign-in limit of the account (429 account_locked) and too many invalid codes lock two-factor sign-in (429 mfa_locked), on every node. Requires a user session. Rate limited.");
+        Description("Disables two-factor authentication after verifying the account password (accounts without a password skip it) and a current TOTP or single-use recovery code. Pending sign-in challenges are revoked. A wrong password counts toward the sign-in limit of the account (429 account_locked) and too many invalid codes lock two-factor sign-in (429 mfa_locked). Requires a user session. Rate limited.");
         Produces<MfaDisabledResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

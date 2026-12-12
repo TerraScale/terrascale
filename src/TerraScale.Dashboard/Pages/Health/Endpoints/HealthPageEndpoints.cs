@@ -1,5 +1,4 @@
 using TerraScale.Dashboard.Pages.Health.Models;
-using TerraScale.Dashboard.Pages.Health.ViewModels;
 using TerraScale.Dashboard.Pages.Health.Views;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
@@ -9,23 +8,14 @@ namespace TerraScale.Dashboard.Pages.Health.Endpoints;
 
 internal static class HealthRenderer
 {
-    public static DatastarResponse Fragment(HealthViewModel viewModel, DashboardTabScope scope) =>
-        DatastarResults.Stream(async (writer, cancellationToken) => await RenderAsync(viewModel, writer, scope, null, cancellationToken));
-
-    public static async ValueTask<DiscoveryResponse?> RenderAsync(
-        HealthViewModel viewModel,
-        DatastarWriter writer,
-        DashboardTabScope scope,
-        DiscoveryResponse? knownDocument,
-        CancellationToken cancellationToken)
+    public static async ValueTask RenderAsync(TimeProvider clock, DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
     {
-        var model = await viewModel.LoadAsync(scope.Client, knownDocument, cancellationToken);
+        var model = await ServiceStatus.CheckAsync(scope.Client, clock, cancellationToken);
         await DashboardResponses.PatchTabAsync<HealthTab>(writer, DashboardResponses.Parameters((nameof(HealthTab.Model), model)), cancellationToken);
-        return model.Discovery;
     }
 }
 
-public sealed class HealthTabEndpoint(DashboardTabScopes scopes, HealthViewModel viewModel) : EndpointWithoutRequest<DatastarResponse>
+public sealed class HealthTabEndpoint(DashboardTabScopes scopes, TimeProvider clock) : EndpointWithoutRequest<DatastarResponse>
 {
     public override void Configure()
     {
@@ -39,11 +29,11 @@ public sealed class HealthTabEndpoint(DashboardTabScopes scopes, HealthViewModel
         scopes.RespondAsync(
             HttpContext,
             HealthRoutes.Key,
-            scope => ValueTask.FromResult(HealthRenderer.Fragment(viewModel, scope)),
+            scope => ValueTask.FromResult(DatastarResults.Stream((writer, ct) => HealthRenderer.RenderAsync(clock, writer, scope, ct))),
             cancellationToken);
 }
 
-public sealed class HealthStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, HealthViewModel viewModel)
+public sealed class HealthStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TimeProvider clock)
     : EndpointWithoutRequest<DatastarResponse>
 {
     public override void Configure()
@@ -56,10 +46,5 @@ public sealed class HealthStreamEndpoint(DashboardTabScopes scopes, DashboardLiv
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
         scopes.RespondStreamAsync(HttpContext, HealthRoutes.Key, scope =>
-        {
-            DiscoveryResponse? document = null;
-            return ValueTask.FromResult(live.Periodic(
-                HealthRoutes.Interval,
-                async (writer, _, ct) => document = await HealthRenderer.RenderAsync(viewModel, writer, scope, document, ct)));
-        }, cancellationToken);
+            ValueTask.FromResult(live.Periodic(HealthRoutes.Interval, (writer, _, ct) => HealthRenderer.RenderAsync(clock, writer, scope, ct))), cancellationToken);
 }

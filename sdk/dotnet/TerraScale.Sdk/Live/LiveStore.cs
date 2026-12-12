@@ -113,8 +113,87 @@ internal sealed class LiveStore
 
     public bool Contains(string id) => _rows.ContainsKey(id);
 
-    public LiveApplyOutcome Apply(LiveQueryFrame frame)
+    public LiveApplyOutcome Apply(LiveQueryFrame frame, bool verifyDigest, string queryName, out bool digestMatched)
     {
+        digestMatched = true;
+        var stagedOrder = frame.Reset ? new List<LiveSlot>(frame.Put.Count) : new List<LiveSlot>(_order);
+        var stagedRows = frame.Reset
+            ? new Dictionary<string, LiveSlot>(frame.Put.Count, StringComparer.Ordinal)
+            : new Dictionary<string, LiveSlot>(_rows, StringComparer.Ordinal);
+        foreach (var id in frame.Removed)
+        {
+            if (stagedRows.Remove(id, out var slot))
+            {
+                stagedOrder.Remove(slot);
+            }
+        }
+        List<StoredDocument>? patchedDocs = frame.Changed.Count > 0 ? new List<StoredDocument>(frame.Changed.Count) : null;
+        foreach (var change in frame.Changed)
+        {
+            if (!stagedRows.TryGetValue(change.Id, out var existing))
+            {
+                return Fail($"A change arrived for unknown row '{change.Id}'.");
+            }
+            if (LivePatcher.Apply(existing.Document, change.Patches) is not { } patched)
+            {
+                return Fail($"The field patches for row '{change.Id}' could not be applied.");
+            }
+            patchedDocs!.Add(patched);
+            var updated = new LiveSlot(change.Id, change.Hash, patched);
+            stagedRows[change.Id] = updated;
+            var existingIndex = stagedOrder.IndexOf(existing);
+            if (existingIndex >= 0)
+            {
+                stagedOrder[existingIndex] = updated;
+            }
+        }
+        foreach (var row in frame.Put)
+        {
+            var id = row.Document.Id;
+            var replacement = new LiveSlot(id, row.Hash, row.Document);
+            if (stagedRows.TryGetValue(id, out var existing))
+            {
+                stagedRows[id] = replacement;
+                var existingIndex = stagedOrder.IndexOf(existing);
+                if (existingIndex >= 0)
+                {
+                    stagedOrder[existingIndex] = replacement;
+                }
+            }
+            else
+            {
+                stagedOrder.Add(replacement);
+                stagedRows[id] = replacement;
+            }
+        }
+        foreach (var move in frame.Moved)
+        {
+            if (!stagedRows.TryGetValue(move.Id, out var slot))
+            {
+                return Fail($"A move arrived for unknown row '{move.Id}'.");
+            }
+            var index = stagedOrder.IndexOf(slot);
+            stagedOrder.RemoveAt(index);
+            if (move.AfterId is not { } afterId)
+            {
+                stagedOrder.Insert(0, slot);
+                continue;
+            }
+            if (!stagedRows.TryGetValue(afterId, out var anchor) || ReferenceEquals(anchor, slot))
+            {
+                return Fail($"Row '{move.Id}' was moved after unknown row '{afterId}'.");
+            }
+            stagedOrder.Insert(stagedOrder.IndexOf(anchor) + 1, slot);
+        }
+        var nextTotal = frame.HasTotal ? frame.Total : (frame.Reset ? null : Total);
+        if (frame.Digest is { } expectedDigest)
+        {
+            digestMatched = string.Equals(LiveWire.Digest(nextTotal, stagedOrder), expectedDigest, StringComparison.Ordinal);
+            if (!frame.Reset && verifyDigest && !digestMatched)
+            {
+                return Fail($"The digest of live query '{queryName}' did not match after applying a delta.");
+            }
+        }
         if (frame.Reset)
         {
             _order.Clear();
@@ -132,18 +211,12 @@ internal sealed class LiveStore
             }
         }
         Dictionary<string, IReadOnlyList<LiveFieldPatch>>? patches = null;
-        foreach (var change in frame.Changed)
+        for (var i = 0; i < frame.Changed.Count; i++)
         {
-            if (!_rows.TryGetValue(change.Id, out var existing))
-            {
-                return Fail($"A change arrived for unknown row '{change.Id}'.");
-            }
-            if (LivePatcher.Apply(existing.Document, change.Patches) is not { } patched)
-            {
-                return Fail($"The field patches for row '{change.Id}' could not be applied.");
-            }
+            var change = frame.Changed[i];
+            var existing = _rows[change.Id];
             Touch(existing);
-            existing.Document = patched;
+            existing.Document = patchedDocs![i];
             existing.Hash = change.Hash;
             patches ??= new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
             patches[change.Id] = change.Patches;
@@ -172,10 +245,7 @@ internal sealed class LiveStore
         }
         foreach (var move in frame.Moved)
         {
-            if (!_rows.TryGetValue(move.Id, out var slot))
-            {
-                return Fail($"A move arrived for unknown row '{move.Id}'.");
-            }
+            var slot = _rows[move.Id];
             var index = _order.IndexOf(slot);
             _order.RemoveAt(index);
             if (move.AfterId is not { } afterId)
@@ -184,22 +254,11 @@ internal sealed class LiveStore
                 _order.Insert(0, slot);
                 continue;
             }
-            if (!_rows.TryGetValue(afterId, out var anchor) || ReferenceEquals(anchor, slot))
-            {
-                _order.Insert(index, slot);
-                return Fail($"Row '{move.Id}' was moved after unknown row '{afterId}'.");
-            }
+            var anchor = _rows[afterId];
             Reposition(slot);
             _order.Insert(_order.IndexOf(anchor) + 1, slot);
         }
-        if (frame.HasTotal)
-        {
-            Total = frame.Total;
-        }
-        else if (frame.Reset)
-        {
-            Total = null;
-        }
+        Total = nextTotal;
         if (frame.Digest is { } digest)
         {
             Digest = digest;

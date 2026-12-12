@@ -168,15 +168,13 @@
         {
             <DataTable TItem="AccountSession" Items="@Tab.Sessions" Id="account-sessions-table" Caption="Active sessions" EmptyTitle="Only this device is signed in" EmptyMessage="Additional browser and CLI sessions appear here once you sign in elsewhere.">
                 <Header>
-                    <th>Session</th>
                     <th>Status</th>
                     <th>Signed in</th>
                     <th>Expires</th>
                     <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="session">
-                    <tr data-session-id="@session.Id">
-                        <td><CopyPill Value="@session.Id" Display="@AccountTabModel.ShortSessionId(session.Id)" Label="session id" /></td>
+                    <tr>
                         <td>
                             @if (session.Current)
                             {

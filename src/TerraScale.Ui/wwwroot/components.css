@@ -323,10 +323,6 @@ body:has(.modal-backdrop) .toast-region {
   color: var(--text);
 }
 
-.error-request {
-  font-size: 12px;
-}
-
 .badge-info {
   border-color: color-mix(in oklab, var(--ts-accent) 32%, transparent);
   background: var(--accent-soft);
@@ -480,11 +476,6 @@ body:has(.modal-backdrop) .toast-region {
 .status-pill-label {
   color: var(--text);
   font-weight: 600;
-}
-
-.status-pill-meta {
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .status-ok {
@@ -1815,28 +1806,6 @@ button.ts-region-name::after {
   font-size: 12px;
   color: var(--muted);
 }
-
-.ts-region-ping {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.ts-region-ping-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--muted);
-}
-
-.ts-region-ping[data-ping-state="good"] .ts-region-ping-dot { background: var(--ok); }
-.ts-region-ping[data-ping-state="fair"] .ts-region-ping-dot { background: var(--warn); }
-.ts-region-ping[data-ping-state="slow"] .ts-region-ping-dot { background: var(--danger); }
-.ts-region-ping[data-fastest="true"] { color: var(--ok); }
 
 .ts-auth-split {
   display: grid;

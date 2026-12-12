@@ -208,7 +208,15 @@ public sealed partial class LiveClient
             using var reader = new ServerSentEventReader(stream.Stream, watchdog.Touch, Options.MaxEventBytes);
             while (true)
             {
+                if (connection.IsCancellationRequested)
+                {
+                    return Interrupted();
+                }
                 var outcome = await reader.NextAsync(idle.Token).ConfigureAwait(false);
+                if (connection.IsCancellationRequested)
+                {
+                    return Interrupted();
+                }
                 var stop = outcome switch
                 {
                     ServerSentEvent received => Dispatch(received),

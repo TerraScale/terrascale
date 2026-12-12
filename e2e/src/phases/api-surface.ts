@@ -5,7 +5,7 @@ import { arr, equal, isObject, obj, ok, str, type JsonObject } from "../assert.t
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { serverLimits } from "../server.ts";
+import { serverIdentity, serverLimits } from "../server.ts";
 import { SseStream, type SseEvent } from "../sse.ts";
 import { createTenant, type Tenant } from "../tenant.ts";
 
@@ -62,6 +62,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(primary, 200, "GET /openapi/terrascale.json");
     expectStatus(alias, 200, "GET /openapi.json");
     ok(primary.text === alias.text, "/openapi.json must be byte-identical to /openapi/terrascale.json");
+    ok(!primary.text.includes("reserved platform project"), "API reference omits operator project details");
     const doc = obj(primary.body, "openapi document");
     ok(String(doc["openapi"]).startsWith("3.1."), `openapi version must be 3.1.x, got ${String(doc["openapi"])}`);
     obj(obj(obj(doc["components"], "components")["securitySchemes"], "securitySchemes")["BearerAuth"], "BearerAuth scheme");
@@ -106,13 +107,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     }
   });
 
-  await step("discovery reports partial Stripe as a warning and keeps billing disabled", async () => {
+  await step("discovery keeps billing disabled without publishing configuration warnings", async () => {
     const discovery = expectJson(await http.get("/discovery"), 200, "GET /discovery");
     const capabilities = obj(discovery["capabilities"], "discovery.capabilities");
     equal(obj(capabilities["realtime"], "capabilities.realtime")["eventIdFormat"], "v0", "capabilities.realtime.eventIdFormat");
     equal(obj(capabilities["billing"], "capabilities.billing")["enabled"], false, "partially configured Stripe must stay disabled");
     const warnings = arr(discovery["warnings"], "discovery.warnings").map((w, i) => str(w, `warnings[${i}]`));
-    ok(warnings.some((w) => w.startsWith("Stripe billing is disabled") && !w.includes("TS_STRIPE_") && !w.includes(serverLimits.stripeWebhookSecret)), `discovery must warn about partial Stripe without leaking env names or secrets (got ${JSON.stringify(warnings)})`);
+    equal(warnings, [], "discovery omits configuration diagnostics");
+    ok(!JSON.stringify(discovery).includes(serverLimits.stripeWebhookSecret), "discovery omits private settings");
   });
 
   await step("Scalar API reference (/api/docs) and assets", async () => {
@@ -288,11 +290,19 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     } finally {
       live.close();
     }
-    const [download, keysTab, analyticsTab] = await Promise.all([
+    const [download, keysTab, analyticsTab, serviceTab, databasesTab] = await Promise.all([
       http.get(`/app/_/explorer/export?${query}&field=status&op=eq&value=open&format=ndjson`, { headers: { cookie } }),
       http.get(`/app/_/tabs/keys?projectId=${projectId}`, { headers: { cookie } }),
       http.get(`/app/_/tabs/analytics?projectId=${projectId}&db=${db}&range=7d&sort=errors`, { headers: { cookie } }),
+      http.get("/app/_/tabs/health", { headers: { cookie } }),
+      http.get(`/app/_/tabs/databases?projectId=${projectId}&db=${db}`, { headers: { cookie } }),
     ]);
+    expectStatus(serviceTab, 200, "service status");
+    expectStatus(databasesTab, 200, "database storage");
+    ok(serviceTab.text.includes("Operational") && databasesTab.text.includes("database-storage"), "service and storage views render");
+    for (const tab of [serviceTab, databasesTab, analyticsTab, keysTab]) {
+      ok(![serverIdentity.node, "data-node=", "data-region-ping", "restore epoch", "S3 object key", "health-peers"].some(value => tab.text.includes(value)), "console fragments omit operator details");
+    }
     expectStatus(analyticsTab, 200, "GET /app/_/tabs/analytics");
     ok(analyticsTab.text.includes('data-range="7d"') && analyticsTab.text.includes('id="analytics-traffic-chart"'), "weekly database traffic renders");
     ok(analyticsTab.text.includes('id="analytics-endpoints"') && analyticsTab.text.includes('aria-sort="descending">Errors'), "endpoint groups ranked by errors");

@@ -43,7 +43,6 @@ public sealed class DatastarLiveList<
     private bool synced;
     private int changes;
     private long? total;
-    private string? eventId;
     private string status = "Live · subscribed";
 
     public TimeSpan? Due => throttle.Due;
@@ -58,7 +57,7 @@ public sealed class DatastarLiveList<
             {
                 var rejected = await (stream.Current switch
                 {
-                    LiveReset reset => Reset(reset.Result.Items, reset.Result.Total, DatastarHeartbeat.EventId(reset.Result.Watermark), "Live · subscribed"),
+                    LiveReset reset => Reset(reset.Result.Items, reset.Result.Total, "Live · subscribed"),
                     LiveDelta delta => Apply(delta),
                     LiveFailed failed => FailedAsync(failed.Error, cancellationToken),
                 });
@@ -89,13 +88,12 @@ public sealed class DatastarLiveList<
     public async ValueTask ShowAsync(IReadOnlyList<StoredDocument> items, long? count, string label, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(items);
-        await Reset(items, count, eventId ?? string.Empty, label);
+        await Reset(items, count, label);
         await FlushAsync(cancellationToken);
     }
 
     public async ValueTask FlushAsync(CancellationToken cancellationToken)
     {
-        var id = eventId is { Length: > 0 } mark ? mark : null;
         var staged = order.Where(row => !synced || !shownRows.ContainsKey(row)).Select(row => rows[row]).ToList();
         if (staged.Count > 0)
         {
@@ -103,7 +101,6 @@ public sealed class DatastarLiveList<
                 view.RowsParameters(staged, touched),
                 $"#{view.IncomingId}",
                 DatastarPatchMode.Append,
-                id,
                 cancellationToken);
         }
 
@@ -117,7 +114,6 @@ public sealed class DatastarLiveList<
                         view.RowParameters(rows[row], FlashOf(row)),
                         $"#{view.RowViewId(row)}",
                         DatastarPatchMode.Replace,
-                        id,
                         cancellationToken);
                 }
             }
@@ -139,7 +135,7 @@ public sealed class DatastarLiveList<
         throttle.Flushed();
     }
 
-    private ValueTask<LiveError?> Reset(IReadOnlyList<StoredDocument> items, long? count, string mark, string label)
+    private ValueTask<LiveError?> Reset(IReadOnlyList<StoredDocument> items, long? count, string label)
     {
         order.Clear();
         rows.Clear();
@@ -153,7 +149,6 @@ public sealed class DatastarLiveList<
 
         changes = 0;
         total = count;
-        eventId = mark;
         status = label;
         throttle.Mark();
         return ValueTask.FromResult<LiveError?>(null);
@@ -174,7 +169,6 @@ public sealed class DatastarLiveList<
         }
 
         total = delta.Total ?? total;
-        eventId = DatastarHeartbeat.EventId(delta.Watermark);
         throttle.Mark();
         return ValueTask.FromResult<LiveError?>(null);
     }
@@ -186,7 +180,7 @@ public sealed class DatastarLiveList<
             return error;
         }
 
-        await SignalsAsync(null, $"Reconnecting · {error.Message}", null, false, cancellationToken);
+        await SignalsAsync(null, "Reconnecting…", null, false, cancellationToken);
         return null;
     }
 
@@ -258,7 +252,7 @@ public sealed class DatastarLiveList<
             signals[view.TotalSignal] = value;
         }
 
-        return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), false, id, cancellationToken);
+        return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), cancellationToken: cancellationToken);
     }
 
     private static string Describe(int ops) => ops == 1 ? "1 change" : $"{ops.ToString(CultureInfo.InvariantCulture)} changes";
@@ -295,9 +289,6 @@ public sealed class DatastarThrottle(TimeProvider timeProvider, TimeSpan interva
 
 public static class DatastarHeartbeat
 {
-    public static string EventId(LiveWatermark? watermark) =>
-        watermark is { } mark ? string.Create(CultureInfo.InvariantCulture, $"{mark.Epoch}:{mark.Node}:{mark.Seq}") : string.Empty;
-
     public static async ValueTask<bool> NextAsync<T>(
         DatastarWriter writer,
         IAsyncEnumerator<T> changes,

@@ -12,7 +12,7 @@ public sealed class RegionsEndpoint(ServerConfig config, PeerDiscovery discovery
         AllowAnonymous();
         Tags("Discovery");
         Summary("List regions");
-        Description("Lists the regions and nodes in this TerraScale cluster with their status. No authentication.");
+        Description("Lists available regions, their public endpoints and service status.");
     }
 
     public override ValueTask<IReadOnlyList<RegionPeer>> HandleAsync(CancellationToken cancellationToken)

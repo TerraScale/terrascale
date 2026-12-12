@@ -105,7 +105,10 @@ public sealed partial class AppWeb
             ("pt-BR", 401) => "Não foi possível entrar. Confira seu e-mail e sua senha.",
             ("pt-BR", 400) => "Use um e-mail válido e uma senha de 12 a 256 caracteres. Evite sequências simples.",
             ("pt-BR", not null) => "Não foi possível concluir a operação. Tente novamente.",
-            _ => error?.Message,
+            (_, 401) => "Check your email and password and try again.",
+            (_, 400) => "Use a valid email and a password of 12 to 256 characters. Avoid simple sequences.",
+            (_, not null) => "We couldn’t complete your request. Please try again.",
+            _ => null,
         };
         return RazorResults.Page<AppAccount>(new Dictionary<string, object?>(StringComparer.Ordinal)
         {

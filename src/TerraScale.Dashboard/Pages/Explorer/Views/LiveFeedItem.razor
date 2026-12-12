@@ -1,10 +1,10 @@
-<article class="list-item" data-event-id="@Change.EventId" data-event-seq="@Change.Seq" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId">
+<article class="list-item" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId">
     <div class="row-between">
         <div class="row">
             <Badge Tone="@Tone" Dot="true" Text="@Change.EventType" />
             <span class="mono">@Change.Collection/@Change.DocumentId</span>
         </div>
-        <span class="muted mono">seq @Change.Seq · @DashboardFormat.Time(Change.Timestamp) · @Change.OriginNode</span>
+        <span class="muted mono">@DashboardFormat.Time(Change.Timestamp)</span>
     </div>
 </article>
 

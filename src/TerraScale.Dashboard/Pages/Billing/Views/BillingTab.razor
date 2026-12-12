@@ -64,7 +64,7 @@
                     <h3 class="card-title">This billing period</h3>
                     <p class="card-sub">@Period · @EffectiveDetail</p>
                 </div>
-                <Badge Tone="@DashboardTones.Info" Text="@(Model.StripeEnabled ? "Stripe active" : "Self-hosted")" />
+                <Badge Tone="@DashboardTones.Info" Text="@(Model.StripeEnabled ? "Online billing" : "Billing unavailable")" />
             </div>
             <dl class="ts-billing-facts ts-billing-facts-3">
                 <div>

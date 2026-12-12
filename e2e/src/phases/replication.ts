@@ -522,7 +522,11 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
         }
       }, 50);
     const doc = `${dbBase}/collections/durable/documents/d_crash`;
-    expectJson(remember(await h1.post(`${dbBase}/collections`, { name: "durable", mode: "Schemaless" }, { token })), 201, "POST durable");
+    const created = await h1.post(`${dbBase}/collections`, { name: "durable", mode: "Schemaless" }, { token });
+    expectJson(created, 201, "POST durable");
+    const collectionBookmark = str(created.headers.get(bookmarkHeader), "durable collection bookmark");
+    const baseline = await h2.post(`${dbBase}/collections/durable/query`, { limit: 1 }, { token, headers: { [bookmarkHeader]: collectionBookmark } });
+    equal(expectJson(baseline, 200, "durable on fra-1 before partition")["items"], [], "fra-1 starts with an empty durable collection");
     const linked = fs.readFileSync(peersFile, "utf8");
     fs.writeFileSync(peersFile, "[]");
     let acked: JsonObject;

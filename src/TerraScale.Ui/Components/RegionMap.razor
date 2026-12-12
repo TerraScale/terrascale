@@ -63,14 +63,7 @@
                                 <span class="ts-region-detail truncate">@detail</span>
                             }
                         </span>
-                        @if (ShowPings && item.PingUrl is { Length: > 0 } ping)
-                        {
-                            <span class="ts-region-ping" data-region-ping="@ping" data-ping-state="pending" title="@($"Round trip from your browser to {item.Meta.Name}")">
-                                <span class="ts-region-ping-dot" aria-hidden="true"></span>
-                                <span data-ping-text>Measuring…</span>
-                            </span>
-                        }
-                        else if (item.Status is { Length: > 0 } status)
+                        @if (item.Status is { Length: > 0 } status)
                         {
                             <Badge Text="@status" Tone="@item.StatusTone" Dot="true" />
                         }
@@ -87,8 +80,7 @@
         bool Active = true,
         string? Detail = null,
         string? Status = null,
-        string StatusTone = DashboardTones.Ok,
-        string? PingUrl = null);
+        string StatusTone = DashboardTones.Ok);
 
     private sealed record ResolvedItem(
         RegionMeta Meta,
@@ -96,7 +88,6 @@
         string? Detail,
         string? Status,
         string StatusTone,
-        string? PingUrl,
         bool HasCoords);
 
     [Parameter]
@@ -113,9 +104,6 @@
 
     [Parameter]
     public bool Compact { get; set; }
-
-    [Parameter]
-    public bool ShowPings { get; set; } = true;
 
     [Parameter]
     public bool ShowCards { get; set; } = true;
@@ -140,7 +128,7 @@
         foreach (var item in source)
         {
             var meta = RegionCatalog.Resolve(item.Code);
-            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, item.PingUrl, RegionCatalog.HasKnownCoordinates(item.Code)));
+            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, RegionCatalog.HasKnownCoordinates(item.Code)));
         }
 
         Items = resolved;

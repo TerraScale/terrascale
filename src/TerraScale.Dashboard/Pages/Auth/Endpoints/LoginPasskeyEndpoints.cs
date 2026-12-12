@@ -34,7 +34,7 @@ public sealed class LoginPasskeyOptionsEndpoint(DashboardSdkFactory sdk) : Endpo
         {
             PasskeyLoginOptionsResponse options => Results.Json(options),
             ApiFailure failure => Results.Json(
-                new DashboardPasskeyErrorResponse(DashboardErrorMapper.Map(failure).Code ?? "error", DashboardErrorMapper.Map(failure).Message),
+                new DashboardPasskeyErrorResponse("passkey_unavailable", DashboardErrorMapper.Map(failure).Message),
                 statusCode: DashboardErrorMapper.Map(failure).StatusCode),
         };
     }
@@ -84,6 +84,6 @@ public sealed class LoginPasskeyVerifyEndpoint(DashboardSdkFactory sdk) : Endpoi
     private static IResult Fail(ApiFailure failure)
     {
         var mapped = DashboardErrorMapper.Map(failure);
-        return Results.Json(new DashboardPasskeyErrorResponse(mapped.Code ?? "invalid_passkey", mapped.Message), statusCode: mapped.StatusCode);
+        return Results.Json(new DashboardPasskeyErrorResponse("invalid_passkey", mapped.Message), statusCode: mapped.StatusCode);
     }
 }

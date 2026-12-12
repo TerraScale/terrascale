@@ -145,8 +145,20 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
         };
 
     private static Task ErrorAsync(HttpContext context, HostingError error) =>
-        Results.Json(new { code = error.Code, message = error.Message, requestId = context.TraceIdentifier },
+        Results.Json(new { code = error.Code, message = PublicMessage(error.Status), requestId = context.TraceIdentifier },
             HostingJson.Options, statusCode: error.Status).ExecuteAsync(context);
+
+    private static string PublicMessage(int status) => status switch
+    {
+        400 => "Check your request and try again.",
+        401 => "Sign in to continue.",
+        403 => "You don’t have permission to do this.",
+        404 => "The requested item was not found.",
+        409 => "The application changed. Refresh and try again.",
+        413 => "Reduce the size of your upload or form.",
+        429 => "Too many requests. Try again later.",
+        _ => "The application couldn’t complete your request.",
+    };
 
     private Task StreamAsync(
         HttpContext context, AppSubscription subscription, AppExecution first, string url, AppKey key, AppRequest request, string token) =>

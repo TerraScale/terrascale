@@ -8,18 +8,15 @@
         {
             <Badge Tone="@DashboardTones.Ok" Mono="true" Text="@DatabaseName" Title="Database" />
         }
-        <Badge Tone="@(HasKey ? DashboardTones.Warn : DashboardTones.Muted)" Mono="true" Text="@(HasKey ? "API key prefilled" : QuickConnectSnippets.KeyPlaceholder)" />
+        <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@QuickConnectSnippets.KeyPlaceholder" />
     </div>
-    <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.For(Options.PublicUri, ProjectId, ApiKey, DatabaseName, CollectionName)" />
+    <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.For(Options.PublicUri, ProjectId, DatabaseName, CollectionName)" />
     @ChildContent
 </section>
 
 @code {
     [Parameter, EditorRequired]
     public string ProjectId { get; set; } = string.Empty;
-
-    [Parameter]
-    public string? ApiKey { get; set; }
 
     [Parameter]
     public string? DatabaseName { get; set; }
@@ -33,8 +30,6 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private bool HasKey => ApiKey is { Length: > 0 };
-
     private string BaseUrl => Options.PublicUri.GetLeftPart(UriPartial.Authority);
 
     private string Subtitle
@@ -43,15 +38,13 @@
         {
             if (string.IsNullOrWhiteSpace(DatabaseName) && string.IsNullOrWhiteSpace(CollectionName))
             {
-                return HasKey
-                    ? "These snippets use your new key to create database main and collection posts if missing, insert a post and query it back. Creation requires admin scope. Store the key in a secret manager now."
-                    : $"Create database main and collection posts if missing, insert a post and query it back. Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has admin scope for creation or read and write access for an existing collection.";
+                return $"Create database main and collection posts if missing, insert a post and query it back. Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has admin scope for creation or read and write access for an existing collection.";
             }
 
             var target = string.IsNullOrWhiteSpace(CollectionName)
                 ? "Replace posts with an existing collection name to read up to 10 documents."
                 : $"Read up to 10 documents from {CollectionName}.";
-            return HasKey ? target : $"{target} Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has read access.";
+            return $"{target} Replace {QuickConnectSnippets.KeyPlaceholder} with a key that has read access.";
         }
     }
 }

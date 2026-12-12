@@ -28,6 +28,7 @@ export class LiveConnection {
   readonly #core: SessionCore;
   readonly #frames: LiveFrames;
   #scheduled = false;
+  #scheduleToken = 0;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #cleanup: ReturnType<typeof setTimeout> | undefined;
   #controller: AbortController | null = null;
@@ -49,8 +50,9 @@ export class LiveConnection {
       return;
     }
     this.#scheduled = true;
+    const token = ++this.#scheduleToken;
     queueMicrotask(() => {
-      if (this.#core.closed || !this.#scheduled) {
+      if (this.#core.closed || !this.#scheduled || token !== this.#scheduleToken) {
         return;
       }
       const delay = nonNegative(this.#core.options.debounceMs, DEFAULT_DEBOUNCE_MS);
@@ -58,6 +60,9 @@ export class LiveConnection {
         this.#scheduled = false;
         this.connect();
         return;
+      }
+      if (this.#timer !== undefined) {
+        clearTimeout(this.#timer);
       }
       this.#timer = setTimeout(() => {
         this.#timer = undefined;
@@ -108,6 +113,7 @@ export class LiveConnection {
 
   #cancelSchedule(): void {
     this.#scheduled = false;
+    this.#scheduleToken++;
     if (this.#timer !== undefined) {
       clearTimeout(this.#timer);
       this.#timer = undefined;

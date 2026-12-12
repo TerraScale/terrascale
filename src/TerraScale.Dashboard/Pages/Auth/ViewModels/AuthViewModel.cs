@@ -6,7 +6,7 @@ namespace TerraScale.Dashboard.Pages.Auth.ViewModels;
 public static class AuthViewModel
 {
     public static DashboardError Missing(string message) =>
-        new("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null);
+        new("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError);
 
     public static async ValueTask<LoginSubmitOutcome> LoginAsync(
         TerraScaleClient client,
@@ -81,7 +81,7 @@ public static class AuthViewModel
 
         return await client.Auth.ForgotPasswordAsync(email, cancellationToken) switch
         {
-            ForgotPasswordResponse accepted => new ForgotPasswordSent(accepted.Message),
+            ForgotPasswordResponse => new ForgotPasswordSent("If an account exists for that email, a password reset link has been sent."),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -100,7 +100,7 @@ public static class AuthViewModel
 
         return await client.Auth.RequestLoginCodeAsync(email, cancellationToken) switch
         {
-            LoginCodeRequestedResponse accepted => new PasswordlessRequestSent(accepted.Message),
+            LoginCodeRequestedResponse => new PasswordlessRequestSent("If that email is registered, check your inbox for a sign-in code."),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -148,7 +148,7 @@ public static class AuthViewModel
 
         return await client.Auth.RequestMagicLinkAsync(email, cancellationToken) switch
         {
-            MagicLinkRequestedResponse accepted => new PasswordlessRequestSent(accepted.Message),
+            MagicLinkRequestedResponse => new PasswordlessRequestSent("If that email is registered, check your inbox for a sign-in link."),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -246,8 +246,8 @@ public static class AuthViewModel
         return await client.Auth.CompleteMfaChallengeAsync(challengeToken, code, cancellationToken) switch
         {
             AuthResponse signedIn => new AuthSignedIn(signedIn.Token, next),
-            ApiFailure failure => failure is Unauthorized { Code: ApiErrorCodes.InvalidMfaChallenge } expired
-                ? new MfaChallengeExpired(DashboardErrorMapper.Map(failure) with { Title = "Sign in again", Message = expired.Message })
+            ApiFailure failure => failure is Unauthorized { Code: ApiErrorCodes.InvalidMfaChallenge }
+                ? new MfaChallengeExpired(DashboardErrorMapper.Map(failure) with { Title = "Sign in again" })
                 : new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -271,7 +271,7 @@ public static class AuthViewModel
         return await bridge.LookupAsync(user.Id, user.Token, requestToken, cancellationToken) switch
         {
             OAuthConsentView view => new ConsentPrompt(new ConsentPageModel(user, view)),
-            OAuthConsentRejected rejected => new ConsentFailed(rejected.Message, StatusCodes.Status400BadRequest),
+            OAuthConsentRejected => new ConsentFailed("This authorization request is invalid or expired. Start again from the requesting app.", StatusCodes.Status400BadRequest),
         };
     }
 }

@@ -198,6 +198,7 @@ export class CollectionSubscription<T = Record<string, unknown>> implements Asyn
     });
     if (options.signal !== undefined) {
       if (options.signal.aborted) {
+        this.#closed = true;
         this.#controller.abort(options.signal.reason);
         this.#signalReady(false);
       } else {

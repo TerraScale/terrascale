@@ -7,6 +7,8 @@ public abstract class WorkspaceActionEndpoint(DashboardTabScopes scopes) : Endpo
 {
     protected abstract string TabKey { get; }
 
+    protected bool IsPlatformProject(string projectId) => scopes.IsPlatformProject(projectId);
+
     protected abstract string ActionPath { get; }
 
     public override void Configure()

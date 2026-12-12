@@ -30,6 +30,7 @@ type liveDeltaOutcome string
 const (
 	liveDeltaApplied liveDeltaOutcome = "applied"
 	liveDeltaResync  liveDeltaOutcome = "resync"
+	liveDeltaDigest  liveDeltaOutcome = "digest"
 )
 
 type LiveRow struct {
@@ -367,10 +368,32 @@ func (s *liveStore) digestInto(out *[liveDigestLen]byte) {
 	putDigestScratch(p, b)
 }
 
-func (s *liveStore) applyWire(w *deltaWire, at *LiveWatermark) liveDeltaOutcome {
+type liveNodeUndo struct {
+	node *liveNode
+	row  *LiveRow
+	hash string
+}
+
+type liveUndo struct {
+	reset      bool
+	rows       map[string]*liveNode
+	order      []*liveNode
+	server     []*LiveRow
+	shared     bool
+	hasTotal   bool
+	total      int64
+	rebase     bool
+	touchedLen int
+	version    uint64
+	removed    []*liveNode
+	added      []string
+	mutated    []liveNodeUndo
+}
+
+func (s *liveStore) applyWire(w *deltaWire, at *LiveWatermark, verify bool) liveDeltaOutcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.applyLocked(w, at)
+	return s.applyLocked(w, at, verify)
 }
 
 func (s *liveStore) resyncLocked() liveDeltaOutcome {
@@ -378,38 +401,90 @@ func (s *liveStore) resyncLocked() liveDeltaOutcome {
 	return liveDeltaResync
 }
 
-func (s *liveStore) applyLocked(w *deltaWire, at *LiveWatermark) liveDeltaOutcome {
+func (s *liveStore) rollbackLocked(u *liveUndo) {
+	s.version = u.version
+	s.hasTotal, s.total = u.hasTotal, u.total
+	s.rebase = true
+	s.touched = s.touched[:0]
+	s.server = u.server
+	s.shared = u.shared
+	if u.reset {
+		s.rows = u.rows
+		s.order = u.order
+		s.invalidateLocked()
+		return
+	}
+	for _, id := range u.added {
+		delete(s.rows, id)
+	}
+	for _, n := range u.removed {
+		n.detached = false
+		s.rows[n.id] = n
+	}
+	for i := len(u.mutated) - 1; i >= 0; i-- {
+		m := u.mutated[i]
+		m.node.row = m.row
+		m.node.hash = m.hash
+		m.node.detached = false
+	}
+	s.order = s.order[:0]
+	for i, row := range u.server {
+		n := s.rows[row.ID]
+		n.pos = i
+		n.detached = false
+		s.order = append(s.order, n)
+	}
+	s.invalidateLocked()
+}
+
+func (s *liveStore) applyLocked(w *deltaWire, at *LiveWatermark, verify bool) liveDeltaOutcome {
+	if (w.Rm.present && !w.Rm.ok) || (w.Chg.present && !w.Chg.ok) || (w.Put.present && !w.Put.ok) || (w.Mv.present && !w.Mv.ok) {
+		return s.resyncLocked()
+	}
+	u := liveUndo{
+		reset:      bool(w.Reset),
+		rows:       s.rows,
+		order:      s.order,
+		server:     s.server,
+		shared:     s.shared,
+		hasTotal:   s.hasTotal,
+		total:      s.total,
+		rebase:     s.rebase,
+		touchedLen: len(s.touched),
+		version:    s.version,
+	}
 	previous := s.rows
 	if w.Reset {
 		s.rows = make(map[string]*liveNode, len(previous))
-		clear(s.order)
-		s.order = s.order[:0]
+		s.order = make([]*liveNode, 0, len(previous))
 		s.server = make([]*LiveRow, 0, len(previous))
 		s.shared = false
 		s.rebase = true
 		s.hasTotal, s.total = false, 0
+	} else {
+		s.shared = true
 	}
 	s.version++
 	if w.Rm.present {
-		if !w.Rm.ok {
-			return s.resyncLocked()
-		}
-		s.remove(w.Rm.v)
+		s.remove(w.Rm.v, &u)
 	}
-	if w.Chg.present && (!w.Chg.ok || !s.change(w.Chg.v)) {
-		return s.resyncLocked()
+	if w.Chg.present && !s.change(w.Chg.v, &u) {
+		s.rollbackLocked(&u)
+		return liveDeltaResync
 	}
 	if w.Put.present {
-		if !w.Put.ok {
-			return s.resyncLocked()
-		}
-		s.put(w.Put.v, previous)
+		s.put(w.Put.v, previous, &u)
 	}
-	if w.Mv.present && (!w.Mv.ok || !s.move(w.Mv.v)) {
-		return s.resyncLocked()
+	if w.Mv.present && !s.move(w.Mv.v) {
+		s.rollbackLocked(&u)
+		return liveDeltaResync
 	}
 	if w.Total.present {
 		s.hasTotal, s.total = w.Total.has, w.Total.v
+	}
+	if verify && w.D != "" && s.digestLocked() != string(w.D) {
+		s.rollbackLocked(&u)
+		return liveDeltaDigest
 	}
 	if w.Agg.ok {
 		s.applyAggregatesLocked(&w.Agg)
@@ -471,10 +546,13 @@ func (s *liveStore) place(n *liveNode, p int) {
 	n.pos = p
 }
 
-func (s *liveStore) remove(ids []string) {
+func (s *liveStore) remove(ids []string, u *liveUndo) {
 	for _, id := range ids {
 		if n, ok := s.rows[id]; ok {
 			delete(s.rows, id)
+			if !u.reset {
+				u.removed = append(u.removed, n)
+			}
 			s.touch(id)
 			if p := s.position(n); p >= 0 {
 				s.cut(p)
@@ -495,7 +573,7 @@ func (s *liveStore) setRow(n *liveNode, row *LiveRow) {
 	}
 }
 
-func (s *liveStore) change(changes []liveWireChange) bool {
+func (s *liveStore) change(changes []liveWireChange, u *liveUndo) bool {
 	for i := range changes {
 		c := &changes[i]
 		n, ok := s.rows[c.ID]
@@ -506,13 +584,16 @@ func (s *liveStore) change(changes []liveWireChange) bool {
 		if !ok {
 			return false
 		}
+		if !u.reset {
+			u.mutated = append(u.mutated, liveNodeUndo{node: n, row: n.row, hash: n.hash})
+		}
 		s.setRow(n, next)
 		n.hash = c.Hash
 	}
 	return true
 }
 
-func (s *liveStore) put(rows []liveWireRow, previous map[string]*liveNode) {
+func (s *liveStore) put(rows []liveWireRow, previous map[string]*liveNode, u *liveUndo) {
 	for i := range rows {
 		r := &rows[i]
 		n, present := s.rows[r.ID]
@@ -527,10 +608,16 @@ func (s *liveStore) put(rows []liveWireRow, previous map[string]*liveNode) {
 			row = &LiveRow{StoredDocument: StoredDocument[Document]{ID: r.ID, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, Data: r.Data}}
 		}
 		if present {
+			if !u.reset {
+				u.mutated = append(u.mutated, liveNodeUndo{node: n, row: n.row, hash: n.hash})
+			}
 			s.setRow(n, row)
 		} else {
 			n = &liveNode{id: r.ID, row: row}
 			s.rows[r.ID] = n
+			if !u.reset {
+				u.added = append(u.added, r.ID)
+			}
 			s.touch(r.ID)
 			s.place(n, len(s.order))
 		}

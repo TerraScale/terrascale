@@ -11,7 +11,7 @@ public sealed class ListSocialIdentitiesEndpoint(RequestAuth auth, AuthStore aut
         AuthenticateInHandler();
         Tags("Auth");
         Summary("List connected social accounts");
-        Description("Returns the Google and GitHub accounts linked to the signed-in user, plus the social providers this node can link. Requires a user session.");
+        Description("Returns the Google and GitHub accounts linked to the signed-in user, plus the social providers available to link. Requires a user session.");
         Produces<SocialIdentityListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
