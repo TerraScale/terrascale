@@ -33,6 +33,7 @@ public sealed partial class SystemStore(
     public const string ApiKeysCol = "api_keys";
     internal const string DatabasesCol = "databases";
     private const string EmailVerifiedField = "email_verified";
+    internal static IReadOnlyList<string> UserProfileFields { get; } = ["email", "name", EmailVerifiedField];
     private const string RegionsField = "regions";
 
     public const int MaxPasswordLength = 256;
@@ -320,7 +321,7 @@ public sealed partial class SystemStore(
         var result = await engine.QueryAsync(
             SystemDb,
             UsersCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "email", ToElement(normalized)), Limit: 1, IncludeTotal: false),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "email", ToElement(normalized)), Select: UserProfileFields, Limit: 1, IncludeTotal: false),
             cancellationToken);
         return result switch
         {
@@ -456,7 +457,7 @@ public sealed partial class SystemStore(
         };
     }
 
-    private static UserInfo ToUserInfo(StoredDocument doc) =>
+    internal static UserInfo ToUserInfo(StoredDocument doc) =>
         new(
             doc.Id,
             GetString(doc, "email"),

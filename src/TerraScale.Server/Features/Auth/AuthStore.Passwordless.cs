@@ -229,7 +229,7 @@ public sealed partial class AuthStore
         ];
 
         var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
-        var info = ToUserInfo(userDoc) with { EmailVerified = true };
+        var info = SystemStore.ToUserInfo(userDoc) with { EmailVerified = true };
         return committed switch
         {
             TransactionResponse => await ConfirmSinglePasswordlessUseAsync(tokenHash, info, wasUnverified, invalid, cancellationToken),

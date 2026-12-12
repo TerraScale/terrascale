@@ -205,7 +205,7 @@ public sealed partial class AuthStore(
 
     public async ValueTask<AuthUserLookupOutcome> GetUserByIdAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, select: SystemStore.UserProfileFields, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc => await UserUnlessDeletedAsync(doc, cancellationToken),
@@ -220,7 +220,7 @@ public sealed partial class AuthStore(
         await ledger.IsUserDeletedAsync(doc.Id, cancellationToken) switch
         {
             bool gone when gone => new UserNotFound(doc.Id),
-            bool => ToUserInfo(doc),
+            bool => SystemStore.ToUserInfo(doc),
             SystemStorageError s => s,
         };
 
@@ -331,9 +331,6 @@ public sealed partial class AuthStore(
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
-
-    private static UserInfo ToUserInfo(StoredDocument doc) =>
-        new(doc.Id, GetString(doc, "email"), GetString(doc, "name"), doc.CreatedAt, GetOptionalBool(doc, "email_verified"));
 
     private static StoredSigningKey ToSigningKey(StoredDocument doc) =>
         new(GetString(doc, "kid"), GetString(doc, "algorithm"), GetString(doc, "encrypted_private_pem"), doc.CreatedAt);

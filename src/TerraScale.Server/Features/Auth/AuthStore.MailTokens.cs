@@ -61,7 +61,7 @@ public sealed partial class AuthStore
         return deleted switch
         {
             bool gone when gone => new UserNotFound(normalizedEmail),
-            bool => ToUserInfo(doc),
+            bool => SystemStore.ToUserInfo(doc),
             SystemStorageError s => s,
         };
     }

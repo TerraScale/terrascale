@@ -74,9 +74,9 @@ public sealed partial class AuthStore
         };
     }
 
-    private async ValueTask<FindManyResult> SocialIdentityDocsAsync(string userId, CancellationToken cancellationToken) =>
-        await FindManyAsync(
+    private ValueTask<FindManyResult> SocialIdentityDocsAsync(string userId, CancellationToken cancellationToken) =>
+        FindManyAsync(
             SocialAccountsCol,
-            new QueryRequest(Where: Eq("user_id", userId), Limit: MaxSocialIdentities, IncludeTotal: false),
+            new QueryRequest(Where: Eq("user_id", userId), Select: ["provider", "email"], Limit: MaxSocialIdentities, IncludeTotal: false),
             cancellationToken);
 }

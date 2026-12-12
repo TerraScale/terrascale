@@ -156,7 +156,7 @@ public sealed partial class AuthStore
         {
             bool gone when gone => new SystemConflict("An account with this email already exists."),
             bool when !GetOptionalBool(userDoc, "email_verified") => new SocialEmailConflict(provider, email),
-            bool => await LinkAsync(ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
+            bool => await LinkAsync(SystemStore.ToUserInfo(userDoc), provider, providerUserId, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -191,7 +191,7 @@ public sealed partial class AuthStore
         var inserted = await InsertAsync(UsersCol, payload, cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => await LinkAsync(ToUserInfo(doc), provider, providerUserId, cancellationToken),
+            StoredDocument doc => await LinkAsync(SystemStore.ToUserInfo(doc), provider, providerUserId, cancellationToken),
             UniqueConstraintFailure => new SystemConflict("An account with this email already exists."),
             SystemStorageError s => s,
         };
