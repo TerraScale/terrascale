@@ -36,14 +36,9 @@ public sealed class RollbackAppEndpoint(RequestAuth auth, AuditStore audit, AppS
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess granted => await RollbackAsync(apps, granted.Project.Id, request, cancellationToken),
+            AuthorizedProjectAccess granted => await AppEndpointSupport.ApplyAsync(
+                HttpContext, apps, audit, new AppMutation(
+                    new AppKey(granted.Project.Id, DatabaseAccess.RouteValue(HttpContext, "app")), Rollback: request), cancellationToken),
         };
-    }
-
-    private async ValueTask<IResult> RollbackAsync(AppService service, string projectId, RollbackAppRequest request, CancellationToken cancellationToken)
-    {
-        var key = new AppKey(projectId, DatabaseAccess.RouteValue(HttpContext, "app"));
-        var result = await service.RollbackAsync(key, request, cancellationToken);
-        return await AppEndpointSupport.RecordReleaseAsync(HttpContext, audit, key, AuditActions.AppRolledBack, result);
     }
 }

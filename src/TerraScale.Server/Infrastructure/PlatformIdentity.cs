@@ -24,6 +24,7 @@ public static class PlatformIdentity
         "auth_ledger",
         "auth_failures",
         Features.Auth.FeatureGateStore.Collection,
+        Features.Queues.QueueStore.Collection,
         HostingSchema.Apps,
         HostingSchema.Releases,
         HostingSchema.State,

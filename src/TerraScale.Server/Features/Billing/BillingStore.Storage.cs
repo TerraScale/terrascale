@@ -293,6 +293,7 @@ public sealed partial class BillingStore
                         || string.Equals(collection, BackupStore.BackupsCollection, StringComparison.Ordinal)
                         || string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal)
                         || string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
+                        || string.Equals(collection, Queues.QueueStore.Collection, StringComparison.Ordinal)
                         || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
                         || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal))
                     {

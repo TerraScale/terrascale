@@ -21,6 +21,7 @@ public static class PlatformGuards
                 || string.Equals(collection, ApiKeyLedgerCollection, StringComparison.Ordinal)
                 || string.Equals(collection, SystemStore.ProjectFilePurgesCol, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.FeatureGateStore.Collection, StringComparison.Ordinal)
+                || string.Equals(collection, Queues.QueueStore.Collection, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Apps, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
                 || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal)

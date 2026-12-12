@@ -7,6 +7,8 @@ namespace TerraScale.Hosting;
 
 public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
 {
+    private sealed record CatalogRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database,
+        AppPlacement? Placement, string? WriterNode);
 
     public async ValueTask<AppRecordsResult> ListAsync(string projectId, CancellationToken cancellationToken)
     {
@@ -37,18 +39,20 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
         AppKey key,
         IReadOnlyList<AppRelease> releases,
         DateTimeOffset? expectedUpdatedAt,
+        string? writerNode,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(releases);
-        if (!Identifiers.IsValidDocumentId(key.ProjectId) || !AppOrigins.IsValidName(key.Name) || !ValidReleases(releases))
+        if (!Identifiers.IsValidDocumentId(key.ProjectId) || !AppOrigins.IsValidName(key.Name) || !ValidReleases(releases, writerNode))
         {
             return HostingError.Invalid("Invalid application or release metadata.");
         }
 
+        var stored = releases.Select(r => new CatalogRelease(r.Version, r.CreatedAt, r.Bytes, r.Database, r.Placement, writerNode)).ToArray();
         if (expectedUpdatedAt is null)
         {
-            var payload = JsonSerializer.SerializeToElement(new { project_id = key.ProjectId, key.Name, releases }, HostingJson.Options);
+            var payload = JsonSerializer.SerializeToElement(new { project_id = key.ProjectId, key.Name, releases = stored }, HostingJson.Options);
             return await engine.InsertDocumentAsync(database.DatabaseKey, HostingSchema.Apps, payload, key.Id, cancellationToken) switch
             {
                 StoredDocument document => ReadRecord(document, key),
@@ -62,7 +66,7 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
             database.DatabaseKey,
             HostingSchema.Apps,
             key.Id,
-            JsonSerializer.SerializeToElement(new { releases }, HostingJson.Options),
+            JsonSerializer.SerializeToElement(new { releases = stored }, HostingJson.Options),
             partial: true,
             expectedUpdatedAt.Value.ToString("O", CultureInfo.InvariantCulture),
             cancellationToken) switch
@@ -134,8 +138,14 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
 
         try
         {
-            var items = releases.Deserialize<AppRelease[]>(HostingJson.Options);
-            return items is not null && ValidReleases(items) ? new AppRecord(key, items, document.UpdatedAt) : null;
+            var stored = releases.Deserialize<CatalogRelease[]>(HostingJson.Options);
+            if (stored is not { Length: > 0 } || stored[0] is null || stored.Any(r => r is null || r.WriterNode != stored[0].WriterNode))
+            {
+                return null;
+            }
+            var items = stored.Select(r => new AppRelease(r.Version, r.CreatedAt, r.Bytes, r.Database, r.Placement)).ToArray();
+            var writer = stored[0].WriterNode;
+            return ValidReleases(items, writer) ? new AppRecord(key, items, document.UpdatedAt, writer) : null;
         }
         catch (JsonException)
         {
@@ -143,7 +153,7 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
         }
     }
 
-    private static bool ValidReleases(IReadOnlyList<AppRelease> releases)
+    private static bool ValidReleases(IReadOnlyList<AppRelease> releases, string? writer)
     {
         if (releases.Count is < 1 or > HostingLimits.MaxReleases)
         {
@@ -155,6 +165,7 @@ public sealed class AppCatalog(DocumentEngine engine, HostingDatabase database)
         {
             if (release is null || !AppOrigins.IsValidVersion(release.Version)
                 || release.CreatedAt == default || release.Bytes is < 1 or > HostingLimits.MaxComponentBytes
+                || !AppRegions.Valid(release.Placement, writer) || !AppRegions.Equivalent(releases[0].Placement, release.Placement)
                 || release.Database is { } db && (!Identifiers.IsValidName(db.Name) || !Identifiers.IsValidDocumentId(db.Id))
                 || !versions.Add(release.Version))
             {

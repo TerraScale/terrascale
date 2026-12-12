@@ -9,7 +9,7 @@ import { equal, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { cliDll } from "../server.ts";
+import { cliDll, serverIdentity } from "../server.ts";
 
 const run = promisify(execFile);
 
@@ -33,7 +33,8 @@ export async function appsPhase(ctx: Context, step: Step): Promise<void> {
     const name = "brew";
     const app = `/projects/${a.id}/apps/${name}`;
     const component = await buildStarter(name);
-    const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
+    const placement = { regions: [serverIdentity.region], primaryRegion: serverIdentity.region };
+    const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64"), placement }, { token });
     const deployed = expectJson(await deploy(component), 200, "deploy starter");
     try {
       const version = str(deployed["version"], "deployed version");
@@ -49,6 +50,7 @@ export async function appsPhase(ctx: Context, step: Step): Promise<void> {
         const body = await text(response);
         equal(response.statusCode, 200, `${method} ${route} ${body.slice(0, 200)}`);
         equal(response.headers["x-app-version"], version, "active app version");
+        equal(response.headers["x-app-primary-region"], serverIdentity.region, "app writer region");
         return body;
       };
 

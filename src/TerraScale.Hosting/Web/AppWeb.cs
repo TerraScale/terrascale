@@ -5,7 +5,8 @@ using TerraScale.Ui.Components.Apps;
 
 namespace TerraScale.Hosting;
 
-public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdentity identity, TimeProvider time, AppFiles files, AppPayments payments)
+public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdentity identity, TimeProvider time, AppFiles files,
+    AppPayments payments, AppCatalog catalog, AppRegions regions, ForwardAppRequest? forward = null)
 {
     public static bool IsAsset(HttpRequest request)
     {
@@ -28,6 +29,32 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
         var input = context.Request;
         var ct = context.RequestAborted;
         var token = input.Cookies[CookieName(input)] ?? "";
+        var writer = token.Length != 0 || !HttpMethods.IsGet(input.Method) && !HttpMethods.IsHead(input.Method)
+            || input.Path.StartsWithSegments("/_auth") || input.Path.StartsWithSegments("/_pay") || input.Path.StartsWithSegments("/_files");
+        await (await catalog.GetAsync(key, ct) switch
+        {
+            AppRecord record => RouteAsync(context, record, writer, token, ct),
+            HostingError error => ErrorAsync(context, error),
+        });
+    }
+
+    private async Task RouteAsync(HttpContext context, AppRecord record, bool writer, string token, CancellationToken ct)
+    {
+        regions.ApplyHeaders(context.Response, record.Placement);
+        if (regions.Denied(record, writer) is HostingError denied)
+        {
+            if (denied.Code == AppRegions.WriterRequired && forward is not null)
+            {
+                await forward(context, record);
+            }
+            else
+            {
+                await ErrorAsync(context, denied);
+            }
+            return;
+        }
+        var key = record.Key;
+        var input = context.Request;
         if (input.Path.StartsWithSegments("/_auth", StringComparison.Ordinal))
         {
             await AccountAsync(context, key, token, ct);

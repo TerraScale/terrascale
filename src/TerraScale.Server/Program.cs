@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Hosting;
+using TerraScale.Server.Features.Stacks;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
@@ -26,6 +27,8 @@ builder.Services
     .AddTerraScaleProjects()
     .AddTerraScaleAuth()
     .AddTerraScaleBilling()
+    .AddSingleton<StackBridge>()
+    .AddScoped<StackOperations>()
     .AddHostedApps(config)
     .AddTerraScaleObjectStorage()
     .AddTerraScalePlatformEvents()
@@ -38,6 +41,7 @@ builder.Services
     .AddTerraScaleRealtime()
     .AddTerraScaleLive()
     .AddTerraScaleMail()
+    .AddTerraScaleQueues()
     .AddTerraScaleServerDashboard(config, security);
 
 var app = builder.Build();

@@ -154,6 +154,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         }
 
         return await AddHostingBytesAsync(HostingSchema.Releases, "component", inProjects, result, cancellationToken)
+            ?? await AddHostingBytesAsync(Queues.QueueStore.Collection, "payload_bytes", inProjects, result, cancellationToken)
             ?? await AddHostingBytesAsync(HostingSchema.Payments, "payment", inProjects, result, cancellationToken)
             ?? await AddHostingBytesAsync(HostingSchema.State, "state", inProjects, result, cancellationToken);
     }
@@ -165,7 +166,8 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         Dictionary<string, DatabaseStorage> result,
         CancellationToken cancellationToken)
     {
-        var request = new QueryRequest(Where: inProjects, Sort: [new SortSpec("id")], Select: ["project_id", field], Limit: 4, IncludeTotal: false);
+        var request = new QueryRequest(Where: inProjects, Sort: [new SortSpec("id")], Select: ["project_id", field],
+            Limit: field == "payload_bytes" ? 250 : 4, IncludeTotal: false);
         string? cursor = null;
         do
         {
@@ -210,6 +212,14 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
                 if (value.ValueKind != JsonValueKind.String || !Base64.IsValid(value.GetString(), out bytes) || bytes == 0)
                 {
                     return new BillingStorageError("Application storage could not be measured.");
+                }
+            }
+            else if (field == "payload_bytes")
+            {
+                if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out bytes)
+                    || bytes is < 0 or > Queues.QueueStore.MaxPayloadBytes)
+                {
+                    return new BillingStorageError("Queue storage could not be measured.");
                 }
             }
             else if (value.ValueKind == JsonValueKind.Object)

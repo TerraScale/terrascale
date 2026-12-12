@@ -6,7 +6,7 @@ using TerraScale.Engine.Schema;
 
 namespace TerraScale.Hosting;
 
-public sealed record AppDatabaseLocation(string Id, string EngineKey);
+public sealed record AppDatabaseLocation(string Id, string EngineKey, IReadOnlyList<string>? Regions = null);
 public readonly union AppLocationResult(AppDatabaseLocation, HostingError);
 public delegate ValueTask<AppLocationResult> ResolveAppDatabase(AppKey key, string name, CancellationToken ct);
 public sealed record AppQuery(string Collection, string? Field = null, string? Value = null,

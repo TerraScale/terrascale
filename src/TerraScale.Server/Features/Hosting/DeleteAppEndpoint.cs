@@ -38,24 +38,9 @@ public sealed class DeleteAppEndpoint(RequestAuth auth, AuditStore audit, AppSer
         return access switch
         {
             AccessDenied denied => AppEndpointSupport.Denied(denied),
-            AuthorizedProjectAccess granted => await DeleteAsync(apps, granted.Project.Id, cancellationToken),
-        };
-    }
-
-    private async ValueTask<IResult> DeleteAsync(AppService service, string projectId, CancellationToken cancellationToken)
-    {
-        var key = new AppKey(projectId, DatabaseAccess.RouteValue(HttpContext, "app"));
-        var result = await service.DeleteAsync(key, cancellationToken);
-        return result switch
-        {
-            HostingSuccess => await audit.RecordedAsync(
-                HttpContext,
-                Results.Json(new DeletedAppResponse(key.Name), HostingJson.Options),
-                key.ProjectId,
-                AuditActions.AppDeleted,
-                AuditTargets.App,
-                key.Name),
-            HostingError error => AppEndpointSupport.Error(error),
+            AuthorizedProjectAccess granted => await AppEndpointSupport.ApplyAsync(
+                HttpContext, apps, audit, new AppMutation(
+                    new AppKey(granted.Project.Id, DatabaseAccess.RouteValue(HttpContext, "app")), Delete: true), cancellationToken),
         };
     }
 }

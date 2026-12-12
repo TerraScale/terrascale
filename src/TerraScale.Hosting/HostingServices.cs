@@ -10,6 +10,7 @@ public static class HostingServices
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(AppRegions.Local);
         services.AddSingleton(database);
         services.AddSingleton(origins);
         services.AddSingleton<HostingSchema>();

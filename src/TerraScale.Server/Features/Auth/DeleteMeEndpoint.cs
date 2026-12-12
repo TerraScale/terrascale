@@ -1,5 +1,7 @@
 using TerraScale.Endpoints;
+using TerraScale.Hosting;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Stacks;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -9,6 +11,7 @@ public sealed partial class DeleteMeEndpoint(
     AccountStepUp stepUp,
     TimeProvider timeProvider,
     SystemStore systemStore,
+    StackBridge stacks,
     BillingStore billingStore,
     StripeAdapter stripe,
     ILogger<DeleteMeEndpoint> logger)
@@ -51,7 +54,14 @@ public sealed partial class DeleteMeEndpoint(
     }
 
     public override ValueTask<IResult> HandleAsync(AccountStepUpRequest request, CancellationToken cancellationToken) =>
-        AccountStepUpHttp.WithStepUpAsync(auth, stepUp, timeProvider, HttpContext, request, user => SettleBillingAsync(user, cancellationToken), cancellationToken);
+        AccountStepUpHttp.WithStepUpAsync(auth, stepUp, timeProvider, HttpContext, request, user => CheckComputeAsync(user, cancellationToken), cancellationToken);
+
+    private async ValueTask<IResult> CheckComputeAsync(AuthenticatedUser user, CancellationToken cancellationToken) =>
+        await stacks.CheckOwnerAsync(systemStore, user.UserId, cancellationToken) switch
+        {
+            bool => await SettleBillingAsync(user, cancellationToken),
+            HostingError error => RequestAuth.ErrorResult(error.Status, error.Code, error.Message),
+        };
 
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {

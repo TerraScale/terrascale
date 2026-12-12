@@ -95,6 +95,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
     TS_REPLICATION_INTERVAL_MS: "250",
+    TS_QUEUE_WRITER_NODE: "gru-1",
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
@@ -176,6 +177,24 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     await write(h2, { id: "o_fra", from: "fra" });
     const seenOnGru = expectJson(await h1.get(`${dbBase}/collections/orders/documents/o_fra`, { token, headers: { [bookmarkHeader]: bookmark } }), 200, "causal read on gru-1");
     equal(obj(seenOnGru["data"], "o_fra.data")["from"], "fra", "o_fra on gru-1");
+  });
+
+  await step("both regions share one durable job and only one worker can complete it", async () => {
+    const queue = dbBase.slice(0, dbBase.lastIndexOf("/databases/")) + "/queues/orders";
+    const job = { key: "receipt:42", payload: { order: 42, name: "Café" } };
+    const create = expectJson(await h2.post(queue + "/jobs", job, { token }), 200, "enqueue on fra-1");
+    const id = str(create["id"], "job.id");
+    const replay = expectJson(await h1.post(queue + "/jobs", job, { token }), 200, "replay on gru-1");
+    equal(replay["id"], id, "one job across regions");
+    const responses = await Promise.all([h1, h2].map(http => http.post(queue + "/lease", {}, { token })));
+    const leases = responses.map(response => expectJson(response, 200, "lease")).filter(lease => lease["job"]);
+    equal(leases.length, 1, "one active lease");
+    const lease = obj(leases[0], "lease");
+    equal(lease["payload"], job.payload, "payload round trip");
+    const resource = queue + "/jobs/" + id;
+    expectStatus(await h2.post(resource + "/complete", { receipt: str(lease["receipt"], "receipt") }, { token }), 200, "ack on fra-1");
+    const status = expectJson(await h1.get(resource, { token }), 200, "read on gru-1");
+    equal(status["status"], "completed", "writer confirmed completion");
   });
 
   await step("only authenticated peers can manage platform OAuth clients and see each new secret once", async () => {

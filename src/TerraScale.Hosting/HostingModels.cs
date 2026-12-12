@@ -31,6 +31,7 @@ public sealed record AppKey(string ProjectId, string Name)
 
 public sealed record HostingError(int Status, string Code, string Message)
 {
+    public AppPlacement? RoutingHint { get; init; }
     public static HostingError Invalid(string message) => new(400, "invalid_app", message);
     public static HostingError Missing() => new(404, "app_not_found", "The application or release was not found.");
     public static HostingError Conflict() => new(409, "app_conflict", "The application changed. Refresh and try again.");
@@ -42,10 +43,11 @@ public sealed record HostingError(int Status, string Code, string Message)
 public readonly record struct HostingSuccess;
 public readonly union HostingResult(HostingSuccess, HostingError);
 public sealed record AppDatabase(string Name, string Id, bool ReadOnly);
-public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null);
+public sealed record AppPlacement(IReadOnlyList<string> Regions, string PrimaryRegion);
+public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null, AppPlacement? Placement = null);
 public sealed record HostedAppInfo(string ProjectId, string Name, string Url, string Version, DateTimeOffset UpdatedAt, IReadOnlyList<AppRelease> Releases);
 public sealed record HostedAppList(IReadOnlyList<HostedAppInfo> Items);
-public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false);
+public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false, AppPlacement? Placement = null);
 public sealed record InvokeAppRequest(string Path, string Body, string? ExpectedVersion = null);
 public sealed record InvokeAppResponse(int Status, string Body, string Format, string Version);
 public sealed record RollbackAppRequest(string? Version = null, string? ExpectedVersion = null);
@@ -69,7 +71,9 @@ public sealed record AppRequest(
     AppDocuments? Documents = null,
     string PaymentMode = "",
     AppPayment? Payment = null,
-    AppFileList? Uploads = null);
+    AppFileList? Uploads = null,
+    string Region = "",
+    string PrimaryRegion = "");
 
 public sealed record AppReply(
     AppPage? Page = null,

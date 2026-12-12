@@ -2,6 +2,7 @@ using System.Globalization;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Hosting;
@@ -40,6 +41,20 @@ internal static class AppHostRegistration
         }
 
         services.AddSingleton(AppMerchantPayments.Configure(origins, local));
+        services.AddSingleton(static provider =>
+        {
+            var server = provider.GetRequiredService<ServerConfig>();
+            var peers = provider.GetRequiredService<PeerDiscovery>();
+            var region = DatabaseRegions.NormalizeRegion(server.Region) ?? "";
+            return new AppRegions(region, server.Node, () =>
+            [
+                new AppRegionMember(region, server.Node),
+                .. peers.GetPeers().Select(peer => new AppRegionMember(DatabaseRegions.NormalizeRegion(peer.Region) ?? "", peer.Node)),
+            ]);
+        });
+        services.AddSingleton<AppPeerTransport>();
+        services.AddSingleton<ForwardAppRequest>(static provider => provider.GetRequiredService<AppPeerTransport>().ForwardAsync);
+        services.AddSingleton<PublishFirstRelease>(static provider => provider.GetRequiredService<AppPeerTransport>().PublishAsync);
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
         services.AddSingleton<ResolveAppDatabase>(static provider =>
         {
@@ -50,7 +65,7 @@ internal static class AppHostRegistration
                 DatabaseInfo database when database.ProjectId == key.ProjectId && database.Name == name
                     && !database.IsPlatform && !PlatformIdentity.IsSystemDatabase(key.ProjectId, name)
                     && DatabaseRegions.AllowsRegion(database.Regions, config.Region) =>
-                    new AppDatabaseLocation(database.Id, SystemStore.ProjectDbKey(key.ProjectId, name)),
+                    new AppDatabaseLocation(database.Id, SystemStore.ProjectDbKey(key.ProjectId, name), database.Regions),
                 DatabaseInfo or SystemNotFound => HostingError.Invalid("Choose an available project database in this region."),
                 SystemStorageError => HostingError.Storage(),
             };
@@ -88,6 +103,11 @@ internal static class AppHostRegistration
         app.Use(async (context, next) =>
         {
             var request = context.Request;
+            if (request.Path.StartsWithSegments(AppPeerTransport.Prefix, StringComparison.Ordinal, out var target))
+            {
+                await context.RequestServices.GetRequiredService<AppPeerTransport>().ReceiveAsync(context, target);
+                return;
+            }
             var host = request.Host.Host;
             if (!origins.Owns(host) || host.TrimEnd('.').Equals("localhost", StringComparison.OrdinalIgnoreCase))
             {

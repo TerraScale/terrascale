@@ -14,7 +14,9 @@ public sealed partial class AppService(
     AppFiles files,
     AppMerchantDirectory merchants,
     TimeProvider time,
-    ILogger<AppService> logger) : IDisposable
+    ILogger<AppService> logger,
+    AppRegions regions,
+    PublishFirstRelease? publishFirst = null) : IDisposable
 {
     private readonly KeyedGatePool gates = new();
     private static readonly IReadOnlyDictionary<string, string> NoFields = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -86,18 +88,32 @@ public sealed partial class AppService(
 
     private async ValueTask<HostedAppResult> DeployReleaseAsync(AppKey key, AppRecord? current, string version,
         byte[] component, DeployAppRequest request, CancellationToken ct)
+        => regions.Resolve(current, request.Placement) switch
+        {
+            AppPlan plan => await BindReleaseAsync(key, current, version, component, request, plan, ct),
+            HostingError error => error,
+        };
+
+    private async ValueTask<HostedAppResult> BindReleaseAsync(AppKey key, AppRecord? current, string version,
+        byte[] component, DeployAppRequest request, AppPlan plan, CancellationToken ct)
     {
         if (request.Database is null)
         {
-            return await PrepareAsync(key, current, version, component, request.Component, null, ct);
+            return await PrepareAsync(key, current, version, component, request.Component, null, plan, ct);
         }
         return await documents.ResolveAsync(key, request.Database, ct) switch
         {
+            AppDatabaseLocation location when !DatabaseAvailable(location, plan.Placement) =>
+                HostingError.Invalid("Choose a database available in every selected application region."),
             AppDatabaseLocation location => await PrepareAsync(key, current, version, component, request.Component,
-                new AppDatabase(request.Database, location.Id, request.ReadOnly), ct),
+                new AppDatabase(request.Database, location.Id, request.ReadOnly), plan, ct),
             HostingError error => error,
         };
     }
+
+    private static bool DatabaseAvailable(AppDatabaseLocation location, AppPlacement? placement) =>
+        placement is null || location.Regions is not { Count: > 0 }
+        || placement.Regions.All(r => location.Regions.Contains(r, StringComparer.OrdinalIgnoreCase));
 
     public async ValueTask<HostedAppResult> RollbackAsync(AppKey key, RollbackAppRequest request, CancellationToken cancellationToken)
     {
@@ -124,6 +140,10 @@ public sealed partial class AppService(
 
     private async ValueTask<HostedAppResult> ReactivateAsync(AppRecord current, string? version, CancellationToken ct)
     {
+        if (regions.Denied(current, true) is HostingError denied)
+        {
+            return denied;
+        }
         var release = version is null
             ? current.Releases.ElementAtOrDefault(1)
             : current.Releases.FirstOrDefault(item => item.Version == version);
@@ -138,15 +158,28 @@ public sealed partial class AppService(
             return Describe(current);
         }
 
+        if (release.Database is { } db)
+        {
+            var available = await documents.ResolveAsync(current.Key, db.Name, ct) switch
+            {
+                AppDatabaseLocation location => location.Id == db.Id && DatabaseAvailable(location, current.Placement),
+                HostingError => false,
+            };
+            if (!available)
+            {
+                return new HostingError(409, "database_unavailable", "The release requires its original database in every application region.");
+            }
+        }
         return await bundles.GetAsync(current.Key, release.Version, ct) switch
         {
-            byte[] component => await PrepareAsync(current.Key, current, release.Version, component, null, release.Database, ct),
+            byte[] component => await PrepareAsync(current.Key, current, release.Version, component, null, release.Database,
+                new AppPlan(current.Placement, current.WriterNode), ct),
             HostingError error => error,
         };
     }
 
     private async ValueTask<HostedAppResult> PrepareAsync(
-        AppKey key, AppRecord? current, string version, byte[] component, byte[]? package, AppDatabase? database, CancellationToken ct)
+        AppKey key, AppRecord? current, string version, byte[] component, byte[]? package, AppDatabase? database, AppPlan plan, CancellationToken ct)
     {
         var previous = current?.Releases ?? [];
         var release = previous.FirstOrDefault(item => item.Version == version);
@@ -160,7 +193,7 @@ public sealed partial class AppService(
             return Describe(current);
         }
         var isNew = release is null;
-        if (await CheckReleaseAsync(key, version, component, database, ct) is HostingError invalid)
+        if (await CheckReleaseAsync(key, version, component, database, plan.Placement, ct) is HostingError invalid)
         {
             return invalid;
         }
@@ -176,23 +209,27 @@ public sealed partial class AppService(
             {
                 return failure;
             }
-            release = new AppRelease(version, time.GetUtcNow(), component.Length, database);
+            release = new AppRelease(version, time.GetUtcNow(), component.Length, database, plan.Placement);
         }
 
         AppRelease[] next = [release, .. previous.Where(item => item.Version != version).Take(HostingLimits.MaxReleases - 1)];
         AppRecordResult saved;
         using (await gates.AcquireAsync(key.Id, CancellationToken.None))
         {
-            if (current is not null && await CheckReleaseAsync(key, version, component, database, CancellationToken.None) is HostingError error)
+            if (current is not null && await CheckReleaseAsync(key, version, component, database, plan.Placement, CancellationToken.None) is HostingError error)
             {
                 saved = error;
             }
+            else if (current is null && publishFirst is not null)
+            {
+                saved = await publishFirst(key, release, plan.WriterNode, CancellationToken.None);
+            }
             else
             {
-                saved = await catalog.SaveAsync(key, next, current?.UpdatedAt, CancellationToken.None);
+                saved = await catalog.SaveAsync(key, next, current?.UpdatedAt, plan.WriterNode, CancellationToken.None);
             }
         }
-        if (saved is HostingError && isNew)
+        if (saved is HostingError { Code: not "app_catalog_pending" } && isNew)
         {
             await RemoveUnpublishedAsync(key, version);
         }
@@ -207,10 +244,10 @@ public sealed partial class AppService(
     }
 
     private async ValueTask<HostingResult> CheckReleaseAsync(
-        AppKey key, string version, byte[] component, AppDatabase? database, CancellationToken ct)
+        AppKey key, string version, byte[] component, AppDatabase? database, AppPlacement? placement, CancellationToken ct)
     {
         var request = new AppRequest("GET", "/", "", NoFields, NoFields, "");
-        var preflight = await EvaluateAsync(key, version, request, component, database, ct);
+        var preflight = await EvaluateAsync(key, version, request, component, database, placement, ct);
         return preflight switch
         {
             ApplicationOutput { Reply.Status: >= 400 } => HostingError.Invalid("The app must return a successful response at /."),
@@ -253,6 +290,10 @@ public sealed partial class AppService(
 
     private async ValueTask<HostingResult> RemoveAsync(AppRecord record, CancellationToken ct)
     {
+        if (regions.Denied(record, true) is HostingError denied)
+        {
+            return denied;
+        }
         if (await catalog.DeleteAsync(record, ct) is HostingError failure)
         {
             return failure;

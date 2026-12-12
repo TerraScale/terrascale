@@ -24,6 +24,7 @@ using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Queues;
 using TerraScale.Server.Features.Realtime;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Tiering;
@@ -388,6 +389,16 @@ public static class ServicesExtension
             services.TryAddSingleton<LiveRegistry>();
             services.TryAddSingleton<LiveUsageMeter>();
             services.TryAddSingleton<LiveGateway>();
+            return services;
+        }
+
+        public IServiceCollection AddTerraScaleQueues()
+        {
+            services.AddServerInitializer<QueueStore>();
+            services.AddSingleton<QueueAuthority>();
+            services.AddSingleton<QueueDispatcher>();
+            services.AddSingleton<ProjectMail>();
+            services.AddHostedService(static sp => sp.GetRequiredService<ProjectMail>());
             return services;
         }
 

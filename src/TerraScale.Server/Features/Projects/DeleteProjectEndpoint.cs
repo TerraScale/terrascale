@@ -1,9 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Hosting;
+using TerraScale.Server.Features.Stacks;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects;
 
-public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemStore) : EndpointWithoutRequest<IResult>
+public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemStore, StackBridge stacks) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -17,6 +19,7 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         Produces<DeletedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status404NotFound);
         Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -26,7 +29,11 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await DeleteAsync(projectId, cancellationToken),
+            OwnerSessionGranted => await stacks.CheckProjectsAsync([projectId], cancellationToken) switch
+            {
+                bool => await DeleteAsync(projectId, cancellationToken),
+                HostingError error => RequestAuth.ErrorResult(error.Status, error.Code, error.Message),
+            },
         };
     }
 

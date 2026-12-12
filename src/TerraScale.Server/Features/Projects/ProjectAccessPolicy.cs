@@ -25,6 +25,7 @@ public static class ProjectAccessPolicy
     private const string Backups = Database + "/backups";
     private const string Webhook = "/webhooks/{webhookId}";
     private const string Bucket = "/buckets/{bucket}";
+    private const string Stack = "/stacks/{stack}";
     private const string App = "/apps/{app}";
 
     private const ProjectRole Viewer = ProjectRole.Viewer;
@@ -48,6 +49,13 @@ public static class ProjectAccessPolicy
         new(Get, "/metrics/summary", Viewer, ReadKey),
         new(Get, "/usage", Viewer, ReadKey),
         new(Get, "/events", Viewer, ReadKey),
+        new(Post, "/queues/{queue}/jobs", Member, WriteKey),
+        new(Post, "/queues/{queue}/lease", Admin, AdminKey),
+        new(Get, "/queues/{queue}/jobs/{jobId}", Viewer, ReadKey),
+        new(Post, "/queues/{queue}/jobs/{jobId}/complete", Admin, AdminKey),
+        new(Post, "/queues/{queue}/jobs/{jobId}/release", Admin, AdminKey),
+        new(Post, "/queues/{queue}/jobs/{jobId}/cancel", Admin, AdminKey),
+        new(Post, "/email", Admin, AdminKey),
         new(Get, "/auth/features", Admin, SessionOnly),
         new(Get, "/auth/features/{key}", Viewer, ReadKey),
         new(Put, "/auth/features/{key}", Admin, SessionOnly),
@@ -67,6 +75,11 @@ public static class ProjectAccessPolicy
         new(Delete, "/members/{userId}", Viewer, SessionOnly),
         new(Get, "/members/{userId}/removal-preview", Viewer, SessionOnly),
         new(Delete, "/invites/{inviteId}", Admin, SessionOnly),
+        new(Get, "/stacks", Viewer, ReadKey),
+        new(Get, Stack, Viewer, ReadKey),
+        new(Post, Stack + "/deploy", Admin, AdminKey),
+        new(Post, Stack + "/rollback", Admin, AdminKey),
+        new(Delete, Stack, Admin, AdminKey),
         new(Get, "/apps", Viewer, ReadKey),
         new(Get, App, Viewer, ReadKey),
         new(Post, App + "/deploy", Admin, AdminKey),

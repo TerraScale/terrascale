@@ -37,6 +37,8 @@ public sealed class Request
         Path = root.GetProperty("path").GetString() ?? "";
         Action = root.GetProperty("action").GetString() ?? "";
         UserId = root.GetProperty("userId").GetString() ?? "";
+        Region = root.TryGetProperty("region", out var region) ? region.GetString() ?? "" : "";
+        PrimaryRegion = root.TryGetProperty("primaryRegion", out var primaryRegion) ? primaryRegion.GetString() ?? "" : "";
         UnixTime = root.TryGetProperty("unixTime", out var unixTime) ? unixTime.GetInt64() : 0;
         IsAdmin = root.TryGetProperty("isAdmin", out var isAdmin) && isAdmin.GetBoolean();
         InvocationId = root.TryGetProperty("invocationId", out var invocationId) ? invocationId.GetString() ?? "" : "";
@@ -67,6 +69,8 @@ public sealed class Request
     public string Path { get; }
     public string Action { get; }
     public string UserId { get; }
+    public string Region { get; }
+    public string PrimaryRegion { get; }
     public long UnixTime { get; }
     public bool IsAdmin { get; }
     public string InvocationId { get; }

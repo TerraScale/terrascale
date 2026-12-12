@@ -21,8 +21,10 @@ public sealed partial class AppService
         using var lease = request.Method == "POST" ? await gates.AcquireAsync(key.Id, ct) : null;
         return await catalog.GetAsync(key, ct) switch
         {
+            AppRecord record when regions.Denied(record, request.Method is not ("GET" or "HEAD") || request.IsAdmin
+                || request.Payment is not null || !string.IsNullOrEmpty(request.UserId)) is HostingError denied => denied,
             AppRecord record when expectedVersion is not null && expectedVersion != record.Version => HostingError.Conflict(),
-            AppRecord record => await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, ct) switch
+            AppRecord record => await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, record.Placement, ct) switch
             {
                 ApplicationOutput output when request.Payment is not null
                     && output.Reply is not { Status: 200, Format: "text", Body: "accepted" } =>
@@ -41,7 +43,7 @@ public sealed partial class AppService
     }
 
     private async ValueTask<OutputResult> EvaluateAsync(
-        AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, CancellationToken ct)
+        AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, AppPlacement? placement, CancellationToken ct)
     {
         var input = request with
         {
@@ -53,6 +55,8 @@ public sealed partial class AppService
             Documents = null,
             Uploads = null,
             PaymentMode = merchants.For(key)?.Mode ?? "",
+            Region = regions.Region,
+            PrimaryRegion = placement?.PrimaryRegion ?? regions.Region,
         };
         return await states.ReadAsync(key, ct) switch
         {
