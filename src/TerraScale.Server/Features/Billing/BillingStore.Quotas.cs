@@ -152,10 +152,10 @@ public sealed partial class BillingStore
 
     private async ValueTask<CountOutcome> CountAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(Db, collection, new QueryRequest(Where: filter, Limit: 1), cancellationToken);
+        var res = await engine.CountDocumentsAsync(Db, collection, filter, cancellationToken);
         return res switch
         {
-            QueryResponse r => r.Total,
+            long count => count,
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),

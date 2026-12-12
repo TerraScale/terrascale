@@ -57,14 +57,10 @@ public sealed partial class ProjectTeamStore
 
     public async ValueTask<SeatCountOutcome> CountSeatsAsync(string projectId, string replacingEmail, CancellationToken cancellationToken)
     {
-        var members = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            MembersCollection,
-            new QueryRequest(Where: Eq("project_id", projectId), Limit: 1),
-            cancellationToken);
+        var members = await engine.CountDocumentsAsync(SystemStore.SystemDb, MembersCollection, Eq("project_id", projectId), cancellationToken);
         return members switch
         {
-            QueryResponse r => await AddPendingSeatsAsync(projectId, replacingEmail, r.Total, cancellationToken),
+            long total => await AddPendingSeatsAsync(projectId, replacingEmail, total, cancellationToken),
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),

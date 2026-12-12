@@ -72,7 +72,7 @@ public static class DocumentQueryStringParser
     public static DocumentQueryParseOutcome ParseCount(CountDocumentsRequest query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        var request = new QueryRequest(Limit: 1, IncludeTotal: true);
+        var request = new QueryRequest();
         var invalid = Optional(query.Where, raw => ParseWhere(raw, value => request = request with { Where = value }));
         if (invalid is { } failed)
         {

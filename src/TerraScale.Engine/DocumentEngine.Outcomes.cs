@@ -142,6 +142,12 @@ public readonly union QueryDocumentsOutcome(
     EngineValidationFailure,
     StorageFailure);
 
+public readonly union CountDocumentsOutcome(
+    long,
+    CollectionNotFound,
+    EngineValidationFailure,
+    StorageFailure);
+
 public readonly union AggregateDocumentsOutcome(
     AggregateResponse,
     CollectionNotFound,

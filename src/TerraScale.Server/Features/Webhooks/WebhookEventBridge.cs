@@ -284,17 +284,17 @@ public sealed partial class WebhookEventBridge(
 
     private async ValueTask<int> QueueBillingAsync(BillingUpdatedEvent billing, CancellationToken cancellationToken)
     {
-        var listed = await systemStore.ListProjectsAsync(billing.UserId, cancellationToken);
+        var listed = await systemStore.ListOwnedProjectIdsAsync(billing.UserId, cancellationToken);
         var projects = listed switch
         {
-            IReadOnlyList<ProjectInfo> items => items,
+            string[] ids => ids,
             SystemStorageError error => SkipBilling(error),
         };
         var queued = 0;
-        foreach (var project in projects)
+        foreach (var projectId in projects)
         {
             queued += await QueueForProjectAsync(
-                project.Id,
+                projectId,
                 WebhookEventTypes.BillingUpdated,
                 new BillingEventData(billing.UserId, billing.PlanSlug, billing.Status),
                 billing.OccurredAt,
@@ -304,7 +304,7 @@ public sealed partial class WebhookEventBridge(
         return queued;
     }
 
-    private ProjectInfo[] SkipBilling(SystemStorageError error)
+    private string[] SkipBilling(SystemStorageError error)
     {
         LogStorageFailed(logger, error.Message);
         return [];

@@ -101,10 +101,10 @@ public sealed class MeSummaryEndpoint(
 
     private async ValueTask<IResult> LoadProjectsAsync(SummaryParts parts, CancellationToken cancellationToken)
     {
-        var owned = await systemStore.ListProjectsAsync(parts.User.Id, cancellationToken);
+        var owned = await systemStore.CountOwnedProjectsAsync(parts.User.Id, cancellationToken);
         return owned switch
         {
-            IReadOnlyList<ProjectInfo> projects => await LoadSharedAsync(parts, projects.Count, cancellationToken),
+            int count => await LoadSharedAsync(parts, count, cancellationToken),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }

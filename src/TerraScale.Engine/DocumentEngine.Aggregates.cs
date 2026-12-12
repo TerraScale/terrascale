@@ -34,6 +34,21 @@ public sealed partial class DocumentEngine
         if (list.Capacity <= MaxRetainedAggSlicesCapacity) { _aggSlices = list; }
     }
 
+    public async ValueTask<CountDocumentsOutcome> CountDocumentsAsync(
+        string databaseKey, string collectionName, FilterNode? where = null, CancellationToken cancellationToken = default)
+    {
+        var counted = await AggregateAsync(databaseKey, collectionName, new AggregateRequest(Where: where), cancellationToken).ConfigureAwait(false);
+        return counted switch
+        {
+            AggregateResponse { Rows: [var row] } when row.TryGetValue("count", out var count) && count.TryGetInt64(out var total) => total,
+            AggregateResponse { Rows.Count: 0 } => 0L,
+            AggregateResponse => new StorageFailure("Expected one count from the collection aggregate."),
+            CollectionNotFound nf => nf,
+            EngineValidationFailure v => v,
+            StorageFailure failure => failure,
+        };
+    }
+
     public ValueTask<AggregateDocumentsOutcome> AggregateAsync(
         string databaseKey, string collectionName, AggregateRequest request, CancellationToken cancellationToken = default)
     {

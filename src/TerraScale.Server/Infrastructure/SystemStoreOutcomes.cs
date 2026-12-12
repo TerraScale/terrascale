@@ -18,7 +18,7 @@ public readonly union ProjectCreateOutcome(ProjectInfo, SystemConflict, SystemVa
 
 public readonly union ProjectLookupOutcome(ProjectInfo, SystemNotFound, SystemStorageError);
 
-public readonly union ProjectListOutcome(IReadOnlyList<ProjectInfo>, SystemStorageError);
+public readonly union ProjectCountOutcome(int, SystemStorageError);
 
 public readonly union ApiKeyCreateOutcome(CreatedApiKeyResponse, SystemValidation, SystemStorageError);
 

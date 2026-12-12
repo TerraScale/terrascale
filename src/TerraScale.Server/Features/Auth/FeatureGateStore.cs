@@ -106,11 +106,10 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         }
 
         await using var lease = await _writes.AcquireAsync(projectId, cancellationToken);
-        var query = new QueryRequest(Where: Eq(Project, projectId), Limit: 1);
-        var count = await engine.QueryAsync(SystemStore.SystemDb, Collection, query, cancellationToken);
+        var count = await engine.CountDocumentsAsync(SystemStore.SystemDb, Collection, Eq(Project, projectId), cancellationToken);
         return count switch
         {
-            QueryResponse page => await SaveAsync(projectId, key, tenantId ?? DefaultScope, enabled, page.Total >= MaxSettings, cancellationToken),
+            long total => await SaveAsync(projectId, key, tenantId ?? DefaultScope, enabled, total >= MaxSettings, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),

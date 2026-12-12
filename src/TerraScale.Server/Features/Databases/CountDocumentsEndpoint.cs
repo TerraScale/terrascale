@@ -35,10 +35,10 @@ public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private async ValueTask<IResult> CountAsync(AuthorizedDocumentRead db, string collection, QueryRequest query, CancellationToken cancellationToken)
     {
-        var res = await engine.QueryAsync(db.EngineKey, collection, query, cancellationToken);
+        var res = await engine.CountDocumentsAsync(db.EngineKey, collection, query.Where, cancellationToken);
         return res switch
         {
-            QueryResponse resp => FormatSuccess(db, collection, resp.Total),
+            long count => FormatSuccess(db, collection, count),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),

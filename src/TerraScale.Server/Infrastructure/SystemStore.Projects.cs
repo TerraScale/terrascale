@@ -34,13 +34,16 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<ProjectListOutcome> ListProjectsAsync(string ownerId, CancellationToken cancellationToken)
+    public async ValueTask<ProjectCountOutcome> CountOwnedProjectsAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var page = await ListProjectsAsync(ownerId, new PageRequest(CursorPagination.MaxLimit, 0), cancellationToken);
-        return page switch
+        var owned = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(ownerId));
+        var count = await engine.CountDocumentsAsync(SystemDb, ProjectsCol, owned, cancellationToken);
+        return count switch
         {
-            ItemPage<ProjectInfo> items => (ProjectListOutcome)items.Items,
-            SystemStorageError s => s,
+            long total => (int)Math.Min(total, int.MaxValue),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
