@@ -88,6 +88,8 @@ export interface OpenIdConfiguration {
   readonly grant_types_supported: readonly string[];
   readonly code_challenge_methods_supported: readonly string[];
   readonly claims_supported: readonly string[];
+  readonly revocation_endpoint?: string;
+  readonly revocation_endpoint_auth_methods_supported?: readonly string[];
 }
 
 export interface JsonWebKey {
@@ -425,6 +427,8 @@ export interface BillingSubscription {
   readonly currentPeriodEnd?: string | null;
   readonly cancelAtPeriodEnd: boolean;
   readonly limits: PlanLimits;
+  readonly checkoutBlocked?: boolean;
+  readonly checkoutBlockedReason?: string | null;
 }
 
 export interface CheckoutRequest {

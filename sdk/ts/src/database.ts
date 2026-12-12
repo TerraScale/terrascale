@@ -1,4 +1,4 @@
-import { CollectionHandle, type CollectionContext, type CreateIndexOptions } from './collection.js';
+import { CollectionHandle, sessionRevision, type CollectionContext, type CreateIndexOptions } from './collection.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
 import {
   appendSegment,
@@ -85,6 +85,10 @@ export class DatabaseClient {
     this.#storagePath = appendStatic(basePath, '/storage');
     this.#backupsPath = appendStatic(basePath, '/backups');
     this.#transactionsPath = appendStatic(basePath, '/transactions');
+  }
+
+  get [sessionRevision](): number {
+    return this.#transport.sessionRevision;
   }
 
   get projectInferred(): boolean {

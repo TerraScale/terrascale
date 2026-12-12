@@ -208,8 +208,7 @@ internal sealed partial class SdkTransport(
             return exchange switch
             {
                 SdkResponse response => await ReadJsonAsync(response, call, deadline, responseType, (body, _) => onSuccess(body), cancellationToken).ConfigureAwait(false),
-                TransportFailure failure => TOutcome.FromFailure(failure),
-                RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+                ApiFailure failure => TOutcome.FromFailure(failure),
             };
         }
     }
@@ -236,8 +235,7 @@ internal sealed partial class SdkTransport(
             return exchange switch
             {
                 SdkResponse response => await ReadRawAsync(response, call, deadline, onSuccess, cancellationToken).ConfigureAwait(false),
-                TransportFailure failure => TOutcome.FromFailure(failure),
-                RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+                ApiFailure failure => TOutcome.FromFailure(failure),
             };
         }
     }
@@ -272,8 +270,7 @@ internal sealed partial class SdkTransport(
                     responseType,
                     (body, message) => onSuccess(body, BookmarkOf(message)),
                     cancellationToken).ConfigureAwait(false),
-                TransportFailure failure => TOutcome.FromFailure(failure),
-                RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+                ApiFailure failure => TOutcome.FromFailure(failure),
             };
         }
     }
@@ -341,8 +338,7 @@ internal sealed partial class SdkTransport(
         return exchange switch
         {
             SdkResponse response => await ReadHeadAsync(response, call, deadline, onSuccess, cancellationToken).ConfigureAwait(false),
-            TransportFailure failure => TOutcome.FromFailure(failure),
-            RequestTimedOut timeout => TOutcome.FromFailure(timeout),
+            ApiFailure failure => TOutcome.FromFailure(failure),
         };
     }
 
@@ -410,18 +406,6 @@ internal sealed partial class SdkTransport(
             }
         }
         return regions.Count > 0 ? regions : null;
-    }
-
-    private static async Task<bool> IsQueryTimeoutAsync(HttpResponseMessage response, SdkDeadline deadline)
-    {
-        if (response.StatusCode != HttpStatusCode.GatewayTimeout)
-        {
-            return false;
-        }
-        await response.Content.LoadIntoBufferAsync(deadline.Token).ConfigureAwait(false);
-        var buffered = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
-        var body = ParseErrorBody(buffered.AsSpan(0, Math.Min(buffered.Length, MaxErrorBodyBytes)));
-        return string.Equals(body?.Code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal);
     }
 
     private static async Task<int> ReadErrorBytesAsync(

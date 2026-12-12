@@ -89,12 +89,40 @@ func (a *AuthClient) Me(ctx context.Context) (*UserInfo, error) {
 	return fetchJSON[UserInfo](ctx, a.t, &call{method: http.MethodGet, path: "/auth/me"})
 }
 
+func (a *AuthClient) GetSummary(ctx context.Context) (*AccountSummary, error) {
+	return fetchJSON[AccountSummary](ctx, a.t, &call{method: http.MethodGet, path: "/auth/me/summary"})
+}
+
+func (a *AuthClient) ListSocialIdentities(ctx context.Context) (*SocialIdentityList, error) {
+	return fetchJSON[SocialIdentityList](ctx, a.t, &call{method: http.MethodGet, path: "/auth/social"})
+}
+
+func (a *AuthClient) UnlinkSocialIdentity(ctx context.Context, provider SocialProvider) (*SocialIdentityUnlinked, error) {
+	path, err := pathOf("auth", "social", string(provider))
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[SocialIdentityUnlinked](ctx, a.t, &call{method: http.MethodDelete, path: path})
+}
+
 func (a *AuthClient) UpdateMe(ctx context.Context, in UpdateProfileRequest) (*UserInfo, error) {
 	return fetchJSON[UserInfo](ctx, a.t, &call{method: http.MethodPatch, path: "/auth/me", json: &authNameBody{Name: in.Name}})
 }
 
 func (a *AuthClient) DeleteMe(ctx context.Context, opts *SessionOptions) (*AccountDeletedResponse, error) {
-	out, err := fetchJSON[AccountDeletedResponse](ctx, a.t, &call{method: http.MethodDelete, path: "/auth/me"})
+	return a.deleteMe(ctx, nil, opts)
+}
+
+func (a *AuthClient) DeleteMeWithStepUp(ctx context.Context, stepUp AccountStepUp, opts *SessionOptions) (*AccountDeletedResponse, error) {
+	return a.deleteMe(ctx, &stepUp, opts)
+}
+
+func (a *AuthClient) deleteMe(ctx context.Context, stepUp *AccountStepUp, opts *SessionOptions) (*AccountDeletedResponse, error) {
+	request := &call{method: http.MethodDelete, path: "/auth/me"}
+	if stepUp != nil {
+		request.json = stepUp
+	}
+	out, err := fetchJSON[AccountDeletedResponse](ctx, a.t, request)
 	if err != nil {
 		return nil, err
 	}

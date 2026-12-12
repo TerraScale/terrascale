@@ -196,6 +196,54 @@ const (
 	SocialGitHub SocialProvider = "github"
 )
 
+type AccountSummary struct {
+	User               UserInfo         `json:"user"`
+	MfaEnabled         bool             `json:"mfaEnabled"`
+	LinkedProviders    []SocialProvider `json:"linkedProviders"`
+	PlanSlug           string           `json:"planSlug"`
+	PlanName           string           `json:"planName"`
+	SubscriptionStatus string           `json:"subscriptionStatus"`
+	CancelAtPeriodEnd  bool             `json:"cancelAtPeriodEnd"`
+	CurrentPeriodEnd   string           `json:"currentPeriodEnd,omitempty"`
+	OwnedProjects      int              `json:"ownedProjects"`
+	SharedProjects     int              `json:"sharedProjects"`
+}
+
+type SocialIdentity struct {
+	Provider  SocialProvider `json:"provider"`
+	Email     string         `json:"email"`
+	CreatedAt string         `json:"createdAt"`
+}
+
+type SocialIdentityList struct {
+	Items              []SocialIdentity `json:"items"`
+	AvailableProviders []SocialProvider `json:"availableProviders"`
+}
+
+type SocialIdentityUnlinked struct {
+	Provider SocialProvider `json:"provider"`
+	Unlinked bool           `json:"unlinked"`
+}
+
+type AccountStepUp struct {
+	Password *string `json:"password,omitempty"`
+	Code     *string `json:"code,omitempty"`
+}
+
+type AccountStepUpRequirements struct {
+	PasswordRequired  bool   `json:"passwordRequired"`
+	CodeRequired      bool   `json:"codeRequired"`
+	SignInRequired    bool   `json:"signInRequired"`
+	RecentSignInUntil string `json:"recentSignInUntil,omitempty"`
+}
+
+type AccountExportMembership struct {
+	ProjectID   string      `json:"projectId"`
+	ProjectName string      `json:"projectName"`
+	Role        ProjectRole `json:"role"`
+	JoinedAt    string      `json:"joinedAt"`
+}
+
 type AccountExportProfile struct {
 	ID            string `json:"id"`
 	Email         string `json:"email"`
@@ -274,6 +322,7 @@ type AccountExport struct {
 	Projects     []AccountExportProject     `json:"projects"`
 	Subscription *AccountExportSubscription `json:"subscription,omitempty"`
 	Usage        *AccountUsage              `json:"usage,omitempty"`
+	Memberships  []AccountExportMembership  `json:"memberships,omitempty"`
 }
 
 type CreateOAuthClientRequest struct {

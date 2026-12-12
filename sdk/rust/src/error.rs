@@ -128,6 +128,10 @@ pub const INVALID_BOOKMARK: &str = "invalid_bookmark";
 pub const PROJECT_MISMATCH: &str = "project_mismatch";
 pub const EMAIL_UNVERIFIED: &str = "email_unverified";
 pub const SUBSCRIPTION_EXISTS: &str = "subscription_exists";
+pub const PASSWORD_REQUIRED: &str = "password_required";
+pub const INVALID_PASSWORD: &str = "invalid_password";
+pub const MFA_CODE_REQUIRED: &str = "mfa_code_required";
+pub const REAUTHENTICATION_REQUIRED: &str = "reauthentication_required";
 pub const INVALID_MFA_CODE: &str = "invalid_mfa_code";
 pub const INVALID_MFA_CHALLENGE: &str = "invalid_mfa_challenge";
 pub const LAST_AUTH_METHOD: &str = "last_auth_method";
@@ -216,9 +220,13 @@ impl SdkError {
         self.outcome_unknown
     }
 
+    pub(crate) fn never_retryable(&self) -> bool {
+        NON_RETRYABLE_CODES.contains(&self.code.as_str())
+    }
+
     pub(crate) fn classify(mut self, idempotent: bool) -> Self {
-        let blocked = NON_RETRYABLE_CODES.contains(&self.code.as_str());
-        let never_sent = self.code == CONNECTION_FAILED || self.code == TOKEN_UNAVAILABLE;
+        let blocked = self.never_retryable();
+        let never_sent = self.kind == ErrorKind::Network && matches!(self.code.as_str(), CONNECTION_FAILED | TOKEN_UNAVAILABLE);
         let rate_limited = self.status == Some(429);
         let maybe_applied = !never_sent
             && (matches!(self.kind, ErrorKind::Timeout | ErrorKind::Network) || matches!(self.status, Some(502..=504)));

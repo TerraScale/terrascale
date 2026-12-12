@@ -3,6 +3,8 @@ import {
   getAccountSummary,
   listSocialIdentities,
   unlinkSocialIdentity,
+  type AccountStepUp,
+  type AccountStepUpRequirements,
   type AccountSummary,
   type SocialIdentityList,
   type SocialIdentityUnlinked,
@@ -13,6 +15,7 @@ import {
   getMfaStatus,
   isMfaChallenge,
   setupMfa,
+  stepUpBody,
   type AccountExport,
   type LoginResponse,
   type MfaChallengeInput,
@@ -119,7 +122,11 @@ export class AuthClient {
     return unlinkSocialIdentity(this.#transport, provider, options);
   }
 
-  exportAccountData(options?: RequestOptions): Promise<SdkResult<AccountExport>> {
+  getStepUpRequirements(options?: RequestOptions): Promise<SdkResult<AccountStepUpRequirements>> {
+    return this.#transport.json<AccountStepUpRequirements>({ method: 'GET', path: '/auth/me/step-up', options });
+  }
+
+  exportAccountData(options?: RequestOptions & { readonly stepUp?: AccountStepUp }): Promise<SdkResult<AccountExport>> {
     return exportAccountData(this.#transport, options);
   }
 
@@ -147,8 +154,13 @@ export class AuthClient {
     return this.#transport.json<UserInfo>({ method: 'PATCH', path: '/auth/me', json: { name: input.name }, options });
   }
 
-  async deleteMe(options?: SessionOptions): Promise<SdkResult<AccountDeletedResponse>> {
-    const result = await this.#transport.json<AccountDeletedResponse>({ method: 'DELETE', path: '/auth/me', options });
+  async deleteMe(options?: SessionOptions & { readonly stepUp?: AccountStepUp }): Promise<SdkResult<AccountDeletedResponse>> {
+    const result = await this.#transport.json<AccountDeletedResponse>({
+      method: 'DELETE',
+      path: '/auth/me',
+      ...(options?.stepUp === undefined ? {} : { json: stepUpBody(options.stepUp) }),
+      options,
+    });
     if (result.ok && options?.persistToken !== false) {
       this.#transport.setToken(null);
     }

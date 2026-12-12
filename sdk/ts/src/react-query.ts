@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CollectionHandle, type UpdateDocumentOptions, type WriteConditionOptions } from './collection.js';
+import { CollectionHandle, sessionRevision, type UpdateDocumentOptions, type WriteConditionOptions } from './collection.js';
 import type { DatabaseClient } from './database.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { canonicalKey, type LiveInsertOptions, type LiveQueryCache } from './live/index.js';
@@ -83,8 +83,12 @@ interface MutationState {
   readonly error: SdkError | null;
 }
 
-interface QueryState {
+interface QueryIdentity {
   readonly key: string;
+  readonly scope: string | null;
+}
+
+interface QueryState extends QueryIdentity {
   readonly items: readonly Row[] | null;
   readonly total: number | null;
   readonly nextCursor: string | null;
@@ -94,10 +98,9 @@ interface QueryState {
   readonly origin: 'initial' | 'fetch';
 }
 
-interface QueryInputs {
+interface QueryInputs extends QueryIdentity {
   readonly handle: UntypedHandle | null;
   readonly request: QueryRequest;
-  readonly key: string;
   readonly keepPrevious: boolean;
 }
 
@@ -153,7 +156,8 @@ function sameDatabase(target: LiveHookTarget, database: DatabaseClient | null): 
   if (!(target instanceof CollectionHandle)) {
     return true;
   }
-  return database !== null && target.database === database.name && target.projectId === database.projectId;
+  return database !== null && target[sessionRevision] === database[sessionRevision]
+    && target.database === database.name && target.projectId === database.projectId;
 }
 
 export function useMutation<TDef extends AnyCollectionDef>(target: TDef, options?: UseMutationOptions): UseMutationResult<ShapeOf<TDef>>;
@@ -281,15 +285,16 @@ function toRequest(query: UseQueryInput | undefined): QueryRequest {
   });
 }
 
-function fromInitial(key: string, initial: UseQueryInitialData<unknown> | undefined, fetching: boolean): QueryState {
+function fromInitial({ key, scope }: QueryIdentity, initial: UseQueryInitialData<unknown> | undefined, fetching: boolean): QueryState {
   if (initial === undefined) {
-    return { key, items: null, total: null, nextCursor: null, error: null, fetching, fetchingNext: false, origin: 'fetch' };
+    return { key, scope, items: null, total: null, nextCursor: null, error: null, fetching, fetchingNext: false, origin: 'fetch' };
   }
   const page = Array.isArray(initial)
     ? { items: initial as readonly Row[], total: null, nextCursor: null }
     : (initial as { readonly items: readonly Row[]; readonly total?: number | null; readonly nextCursor?: string | null });
   return {
     key,
+    scope,
     items: page.items,
     total: page.total ?? null,
     nextCursor: page.nextCursor === undefined || page.nextCursor === '' ? null : page.nextCursor,
@@ -300,14 +305,16 @@ function fromInitial(key: string, initial: UseQueryInitialData<unknown> | undefi
   };
 }
 
-function rekey(state: QueryState, key: string, keepPrevious: boolean, fetching: boolean): QueryState {
+function rekey(state: QueryState, { key, scope, keepPrevious }: QueryInputs, fetching: boolean): QueryState {
   if (state.key === key) {
     return state;
   }
+  const keep = keepPrevious && state.scope === scope;
   return {
     key,
-    items: keepPrevious ? state.items : null,
-    total: keepPrevious ? state.total : null,
+    scope,
+    items: keep ? state.items : null,
+    total: keep ? state.total : null,
     nextCursor: null,
     error: null,
     fetching,
@@ -337,27 +344,28 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
   const cache = resolveLiveCache(context, options?.cache, options?.database);
   const name = hookTargetName(target);
   const handle = useMemo(() => handleFor(target, database), [target, database]);
-  const scope = handle === null ? null : `${handle.projectId}/${handle.database}/${name}`;
+  const scope = handle === null ? null : canonicalKey('rest-scope', name, [handle[sessionRevision], handle.projectId, handle.database]);
   const enabled = options?.enabled !== false;
   if (enabled && handle === null) {
     throw missingDatabaseError('useQuery()');
   }
   const request = toRequest(query);
-  const key = canonicalKey('rest-query', name, request);
+  const key = canonicalKey('rest-query', scope ?? '', request);
   const keepPrevious = options?.keepPreviousData === true;
   const refetchOnFocus = options?.refetchOnFocus === true;
   const refetchOnReconnect = options?.refetchOnReconnect === true;
   const mounted = useMounted();
-  const [state, setState] = useState<QueryState>(() => fromInitial(key, options?.initialData, enabled));
-  const view = rekey(state, key, keepPrevious, enabled);
+  const currentInputs: QueryInputs = { handle, request, scope, key, keepPrevious };
+  const [state, setState] = useState<QueryState>(() => fromInitial(currentInputs, options?.initialData, enabled));
+  const view = rekey(state, currentInputs, enabled);
   const viewRef = useRef(view);
   viewRef.current = view;
   const cursorRef = useRef<CursorMark>({ key: view.key, cursor: view.nextCursor, seen: NO_CURSORS });
   if (cursorRef.current.key !== view.key) {
     cursorRef.current = { key: view.key, cursor: view.nextCursor, seen: NO_CURSORS };
   }
-  const inputsRef = useRef<QueryInputs>({ handle, request, key, keepPrevious });
-  inputsRef.current = { handle, request, key, keepPrevious };
+  const inputsRef = useRef(currentInputs);
+  inputsRef.current = currentInputs;
   const controllerRef = useRef<AbortController | null>(null);
 
   const execute = useCallback(
@@ -373,14 +381,14 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
-      const { key: requestKey, keepPrevious: keep } = inputs;
+      const requestKey = inputs.key;
       const body: QueryRequest =
         mode === 'append'
           ? compact({ ...inputs.request, offset: undefined, cursor: mark.cursor ?? undefined, includeTotal: false })
           : inputs.request;
       if (mounted.current) {
         setState((previous) => ({
-          ...rekey(previous, requestKey, keep, true),
+          ...rekey(previous, inputs, true),
           fetching: true,
           fetchingNext: mode === 'append',
         }));
@@ -408,7 +416,7 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
         return;
       }
       setState((previous) => {
-        const base = rekey(previous, requestKey, keep, false);
+        const base = rekey(previous, inputs, false);
         if (!result.ok) {
           return { ...base, error: result.error, fetching: false, fetchingNext: false };
         }
@@ -418,6 +426,7 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
         const nextCursor = next === undefined || next === '' || repeated ? null : next;
         return {
           key: requestKey,
+          scope: inputs.scope,
           items,
           total: typeof page.total === 'number' && page.total >= 0 ? page.total : mode === 'append' ? base.total : null,
           nextCursor,

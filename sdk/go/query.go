@@ -481,6 +481,10 @@ func (b *QueryBuilder[T]) StreamItems(ctx context.Context) iter.Seq2[*StoredDocu
 				return
 			}
 			for i := range page.Items {
+				if err := ctx.Err(); err != nil {
+					yield(nil, contextError(ctx, err))
+					return
+				}
 				if !yield(&page.Items[i], nil) {
 					return
 				}

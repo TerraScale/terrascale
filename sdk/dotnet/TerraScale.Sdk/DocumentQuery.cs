@@ -226,7 +226,12 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
         var outcome = await _collection.QueryAsync(ToFirstRequest(), cancellationToken).ConfigureAwait(false);
         return outcome switch
         {
-            TypedQueryPage<T> page => page.Items.Count > 0 ? page.Items[0] : new NoDocumentFound(_collection.Name),
+            TypedQueryPage<T> { Items: [var first, ..] } => first,
+            TypedQueryPage<T> { Undecodable: [var invalid, ..] } => (ApiFailure)new UnexpectedResponse(
+                200,
+                ApiErrorCodes.InvalidDocument,
+                $"Document '{invalid.Id}' does not match the requested type: {invalid.Detail}"),
+            TypedQueryPage<T> => new NoDocumentFound(_collection.Name),
             ApiFailure failure => failure,
         };
     }
