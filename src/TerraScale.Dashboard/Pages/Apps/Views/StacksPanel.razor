@@ -5,9 +5,12 @@
     @if (Model.Error is { Code: "compute_unavailable" } unavailable)
     {
         <div class="card stack-sm">
-            <div class="row">
-                <Badge Tone="@DashboardTones.Warn" Text="Compute unavailable" />
-                <span>@unavailable.Message</span>
+            <div class="row-between">
+                <div class="row">
+                    <Badge Tone="@DashboardTones.Warn" Text="Compute unavailable" />
+                    <span>@unavailable.Message</span>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">@UiIcons.Svg("RefreshCw", 14) Retry</button>
             </div>
             <p class="card-sub">Validate your TOML or Compose file with <code>ts validate</code> and run the Stack locally with <code>ts dev</code>.</p>
         </div>
@@ -22,23 +25,30 @@
     }
     else
     {
-        @if (Model.Deploying)
+        @if (Model.Polling)
         {
-            <span class="muted" role="status" data-on-interval__duration.5s="@ConsoleActions.Get(Model.RefreshUrl)">Refreshing regional status every 5 seconds during rollout.</span>
+            <span class="muted" role="status" data-on-interval__duration.5s="@ConsoleActions.Get(Model.RefreshUrl)">@Model.PollStatus</span>
         }
         @foreach (var stack in Model.Items)
         {
             <StackSummary Model="@Model" Stack="@stack" />
         }
-        <details class="card" id="stacks-getting-started" open="@(Model.Items.Count == 0)">
-            <summary class="card-title" style="cursor: pointer">@(Model.Items.Count == 0 ? "Deploy your first Stack" : "Deploy a Stack with the TerraScale CLI")</summary>
-            <ol class="stack-sm">
-                <li>Configure the CLI for project <CopyPill Value="@Model.ProjectId" Label="project ID" /> and check that it has compute capacity in each target region.</li>
-                <li>Define the services in <code>terrascale.toml</code> or <code>compose.yaml</code>. Publish one HTTP port and keep sidecars private. Pin production images by digest.</li>
-                <li>Run <code>ts validate</code> in that folder. Named volumes require one replica in a single region.</li>
-                <li>Run <code>ts deploy --wait</code> and check progress with <code>ts stack status name</code>, replacing <code>name</code> with your Stack name.</li>
-            </ol>
-        </details>
+        @if (Model.CanManage)
+        {
+            <details class="card" id="stacks-getting-started" open="@(Model.Items.Count == 0)">
+                <summary class="card-title" style="cursor: pointer">@(Model.Items.Count == 0 ? "Deploy your first Stack" : "Deploy a Stack with the TerraScale CLI")</summary>
+                <ol class="stack-sm">
+                    <li>Configure the CLI for project <CopyPill Value="@Model.ProjectId" Label="project ID" /> and check that it has compute capacity in each target region.</li>
+                    <li>Define the services in <code>terrascale.toml</code> or <code>compose.yaml</code>. Publish one HTTP port and keep sidecars private. Pin production images by digest.</li>
+                    <li>Run <code>ts validate</code> in that folder. Named volumes require one replica in a single region.</li>
+                    <li>Run <code>ts deploy --wait</code> for pinned images or <code>ts deploy --publish HOST/REPO --wait</code> for a Dockerfile. Check progress with <code>ts stack status name</code>, replacing <code>name</code> with your Stack name.</li>
+                </ol>
+            </details>
+        }
+        else if (Model.Items.Count == 0)
+        {
+            <EmptyState Icon="Layers" Title="No Stacks deployed yet" Message="Project owners and admins can deploy Stacks to this project." />
+        }
     }
 </section>
 

@@ -11,7 +11,7 @@
 <DocsHeadingAnchor Level="2" Id="rust" Text="Run a Rust component" />
 <p>With Rust and Cargo installed, add the Wasm target and make <code>wasm-tools</code> available on your PATH. Stop the C# preview first or choose another port with <code>--port</code>.</p>
 <CodeSnippet Language="Shell" Code="@AppsSnippets.Rust" Id="apps-rust" />
-<p>Open the counter in two tabs, press Increment and check <code>/api/results</code>. Edit <code>src/lib.rs</code> to change the page or the function. The generated WIT world exports <code>handle(request: string) -&gt; string</code>. The request and reply contain JSON. The CLI builds the Rust library and wraps the core module in a component.</p>
+<p>Open the counter in two tabs, press Add one and check <code>/api/results</code>. Edit <code>src/lib.rs</code> to change the page or the function. The generated WIT world exports <code>handle(request: string) -&gt; string</code>. The request and reply contain JSON. The CLI builds the Rust library and wraps the core module in a component.</p>
 
 <DocsHeadingAnchor Level="2" Id="page-and-api" Text="Write the page and API" />
 <p>Replace <code>../practice-club/App.cs</code> with this file. The host calls <code>App.Handle</code> for each request. Return a <code>Page</code> for the built-in UI or a <code>Response.Json</code> or <code>Response.Text</code> body for an API call.</p>
@@ -63,7 +63,7 @@
 <p>On the first deployment, choose the regions that can serve requests and one primary region for writes. For a new practice-club deployment on a cluster with both regions, use the following in place of the first deploy command above.</p>
 <CodeSnippet Language="Shell" Code="@AppsSnippets.Placement" Id="apps-regions" />
 <p>Choose a project database available in every selected region. Subsequent releases and rollbacks keep the same placement. The host can serve anonymous reads from a selected replica and stream replicated changes over SSE. A replica can lag behind the writer. Mutations and authenticated traffic use the primary writer.</p>
-<p>The first release pins one writer node in the primary region. Deploy, rollback, delete and admin invocation requests can enter through any project API node. TerraScale checks project access there and forwards the operation to the writer. When the writer is unavailable, check the release status before resubmitting a change.</p>
+<p>The first release pins one writer node in the primary region. Deploy, rollback, delete and admin invocation requests can enter through any project API node. TerraScale checks project access there and forwards the operation to the writer. If you receive <code>app_catalog_refreshing</code>, the change reached the writer. Check status again after replication catches up.</p>
 <p>Check <code>X-App-Region</code> and <code>X-App-Primary-Region</code> on responses. A primary outage can leave anonymous reads available while writes return 503. App placement controls execution. It does not guarantee that replicated system state stays in the selected regions.</p>
 
 <DocsHeadingAnchor Level="2" Id="admin-invocation" Text="Invoke a function as a project admin" />
@@ -83,7 +83,7 @@
         <thead><tr><th>Resource</th><th>Limit</th></tr></thead>
         <tbody>
             <tr><td>Apps and releases</td><td>10 apps per project, 8 retained releases per app</td></tr>
-            <tr><td>WebAssembly</td><td>4 MiB component, 1 MiB upload before base64 encoding. The CLI and .NET SDK compress releases with gzip. Each invocation has 64 MiB of linear memory and 100 million Wasmtime fuel units.</td></tr>
+            <tr><td>WebAssembly</td><td>4 MiB component, 1 MiB upload before base64 encoding. The CLI, .NET SDK and TypeScript SDK compress releases with gzip. Each invocation has 64 MiB of linear memory and 100 million Wasmtime fuel units.</td></tr>
             <tr><td>Request</td><td>64 KiB each for the body and serialized fields, 512 KiB total serialized input including state and query results</td></tr>
             <tr><td>Reply</td><td>512 KiB serialized guest reply including any changed state</td></tr>
             <tr><td>App state</td><td>128 KiB of JSON and 256 entries in the root and in each separate state partition. Each collection in that state uses one entry per collection partition.</td></tr>

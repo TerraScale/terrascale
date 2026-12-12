@@ -6,6 +6,7 @@ internal static partial class SdkRustSnippets
         use terrascale_sdk::{EnqueueJobRequest, ProjectEmailRequest};
 
         #[derive(serde::Serialize, serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Reminder {
             appointment_id: String,
         }

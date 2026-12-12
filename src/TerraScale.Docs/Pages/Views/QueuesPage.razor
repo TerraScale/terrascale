@@ -21,7 +21,7 @@
         </tbody>
     </table>
 </div>
-<p>Choose a stable key for each logical job. Keys use 1–128 ASCII letters, digits or <code>- _ : .</code>. Reusing a key with changed content or delay returns 409. After completion, cancellation or failure the key stays reserved for 24 hours. Receipts expire and change on redelivery. Treat 409 as a reason to check the job again.</p>
+<p>Choose a stable key for each logical job. Keys use 1–128 ASCII letters, digits or <code>- _ : .</code>. Reusing a key with changed content or delay returns 409. After completion, cancellation, failure or an <code>unconfirmed</code> mail result the key stays reserved for 24 hours. Receipts expire and change on redelivery. Treat 409 as a reason to check the job again.</p>
 <p>Consumers may process a job more than once. Use the job ID to deduplicate external effects. If a consumer sends a payment request and loses connectivity, the next consumer should look up that request before sending again. Apply backoff when the queue is empty or unavailable.</p>
 <p>Job payloads accept non-null JSON up to 16 KiB and 32 levels deep. Delays range from zero to 30 days. Each project can retain 1,000 jobs across all queues, including recently completed jobs. When full, enqueue returns 429. Set your throughput and retention expectations accordingly.</p>
 
@@ -29,6 +29,7 @@
 <p>Use an admin credential to <code>POST /projects/{projectId}/email</code>. Replace the example recipient when using a configured mail sender. A successful response confirms enqueueing. A completed job means the configured transport accepted the message. Check <code>GET /projects/{projectId}/queues/ts-email/jobs/{id}</code> for status.</p>
 <CodeSnippet Language="JSON" Code="@QueuesSnippets.Email" Id="queues-email" />
 <p>Send to one address per job with a subject up to 200 characters and a plain text body up to 8 KiB. The server encrypts the queued message with its master key. Only the mail dispatcher can lease it. The dispatcher retries transient errors up to five total attempts. Delivery to the recipient’s inbox depends on the email provider.</p>
+<p>If the mail provider may have accepted a message but the dispatcher lost the confirmation, the job ends with <code>unconfirmed</code>. This also applies when a mail lease expires during a restart. The dispatcher stops retries. Check the provider’s activity before submitting another message.</p>
 
 <DocsHeadingAnchor Level="2" Id="availability" Text="Handling interruptions" />
 <p>A project needs a configured sender before it can queue email. Otherwise the request returns <code>503 project_email_unavailable</code>. Send a test message to an address you control before enabling customer email.</p>

@@ -9,6 +9,7 @@ internal static partial class StackManifest
     private sealed class Reader(bool compose)
     {
         private HostingError? _error;
+        private StackBuild? _build;
         private readonly HashSet<string> _volumes = new(StringComparer.Ordinal);
 
         public StackManifestResult Read(Table root, string defaultName)
@@ -16,7 +17,11 @@ internal static partial class StackManifest
             var options = root;
             if (compose)
             {
-                CheckKeys(root, "Compose", "name", "services", "volumes", "x-terrascale");
+                CheckKeys(root, "Compose", "name", "services", "volumes", "x-terrascale", "version");
+                if (Text(root, "version") is { } version && !ValidComposeVersion(version))
+                {
+                    return Invalid("Omit the Compose version or specify a 2.x or 3.x version.");
+                }
                 options = Mapping(root, "x-terrascale");
                 CheckKeys(options, "x-terrascale", "regions", "replicas", "ready_path");
                 foreach (var (key, value) in Mapping(root, "volumes"))
@@ -55,7 +60,7 @@ internal static partial class StackManifest
                     return Invalid("Each service must be a mapping with an image.");
                 }
 
-                var spec = ReadService(serviceName, service, ready);
+                var spec = ReadService(name, serviceName, service, ready);
                 if (_error is not null)
                 {
                     return _error;
@@ -69,15 +74,18 @@ internal static partial class StackManifest
                     ? "Publish exactly one HTTP port in the stack. Use expose for private services."
                     : "Set port on exactly one service. Other services remain private.");
             }
-            return new StackSpec(name, regions, result, replicas);
+            return new LoadedStack(new StackSpec(name, regions, result, replicas), _build);
         }
 
-        private StackService ReadService(string name, Table service, string? ready)
+        private static bool ValidComposeVersion(string value) =>
+            value.AsSpan() is ['2' or '3'] or ['2' or '3', '.', >= '0' and <= '9'];
+
+        private StackService ReadService(string stack, string name, Table service, string? ready)
         {
             int? port = null;
             if (compose)
             {
-                CheckKeys(service, "Compose service", "image", "user", "command", "depends_on", "environment", "x-secrets", "volumes",
+                CheckKeys(service, "Compose service", "build", "image", "user", "command", "depends_on", "environment", "x-secrets", "volumes",
                     "ports", "expose", "x-cpu-milli", "x-memory-mib");
                 if (Strings(service, "ports") is { } ports)
                 {
@@ -98,7 +106,7 @@ internal static partial class StackManifest
             }
             else
             {
-                CheckKeys(service, "TOML service", "image", "user", "command", "depends_on", "environment", "secrets", "volumes",
+                CheckKeys(service, "TOML service", "build", "image", "user", "command", "depends_on", "environment", "secrets", "volumes",
                     "port", "ready_path", "cpu_milli", "memory_mib");
                 if (service.ContainsKey("port"))
                 {
@@ -113,6 +121,20 @@ internal static partial class StackManifest
             }
 
             var image = Text(service, "image");
+            if (service.TryGetValue("build", out var rawBuild))
+            {
+                var parsedBuild = ReadBuild(rawBuild);
+                var localImage = $"localhost/{stack}:dev";
+                if (_error is null && (port is null || (image is not null && image != localImage)))
+                {
+                    Fail("Use build on the published service without an image. Supply prebuilt images for sidecars.");
+                }
+                if (_error is null && parsedBuild is not null)
+                {
+                    _build = parsedBuild;
+                    image = localImage;
+                }
+            }
             if (string.IsNullOrWhiteSpace(image))
             {
                 Fail("Each service needs a nonempty image.");
@@ -128,9 +150,151 @@ internal static partial class StackManifest
 
             return new StackService(name, image ?? "", port, port is null ? null : ready ?? "/",
                 Strings(service, "command"), EnvironmentValues(service, "environment"),
-                EnvironmentValues(service, compose ? "x-secrets" : "secrets"), Strings(service, "depends_on"),
+                EnvironmentValues(service, compose ? "x-secrets" : "secrets"), DependsOn(service),
                 volumes, Number(service, compose ? "x-cpu-milli" : "cpu_milli", 250),
                 Number(service, compose ? "x-memory-mib" : "memory_mib", 256), Text(service, "user"));
+        }
+
+        private StackBuild? ReadBuild(object raw)
+        {
+            if (raw is string text)
+            {
+                if (!Literal(text))
+                {
+                    return null;
+                }
+                if (!TryRelativePath(text, allowDot: true, out var context))
+                {
+                    Fail("Use a relative path inside the project folder for build context.");
+                    return null;
+                }
+                return new StackBuild(context, "Dockerfile");
+            }
+
+            if (raw is not Table table)
+            {
+                Fail("Use a relative path or a mapping with context and optional dockerfile for build.");
+                return null;
+            }
+
+            CheckKeys(table, "build", "context", "dockerfile");
+            if (_error is not null)
+            {
+                return null;
+            }
+            var contextText = Text(table, "context");
+            if (_error is not null)
+            {
+                return null;
+            }
+            if (contextText is null || !TryRelativePath(contextText, allowDot: true, out var resolvedContext))
+            {
+                Fail("Specify a relative build context inside the project folder, such as context: .");
+                return null;
+            }
+
+            var dockerfile = "Dockerfile";
+            if (table.ContainsKey("dockerfile"))
+            {
+                var dockerfileText = Text(table, "dockerfile");
+                if (_error is not null)
+                {
+                    return null;
+                }
+                if (dockerfileText is null || !TryRelativePath(dockerfileText, allowDot: false, out dockerfile))
+                {
+                    Fail("Use a relative path inside the build context for dockerfile, such as Dockerfile.");
+                    return null;
+                }
+            }
+            return new StackBuild(resolvedContext, dockerfile);
+        }
+
+        private static bool TryRelativePath(string value, bool allowDot, out string normalized)
+        {
+            normalized = "";
+            if (value.Length is 0 or > 256 || value[0] is '/' or '\\' or '-'
+                || value.Contains('\\') || value.Contains(':') || value.Contains('\0'))
+            {
+                return false;
+            }
+            var trimmed = value.Length > 1 && value[^1] == '/' ? value[..^1] : value;
+            var segments = trimmed.Split('/');
+            List<string> parts = [];
+            foreach (var segment in segments)
+            {
+                if (segment is "" or "..")
+                {
+                    return false;
+                }
+                if (segment == ".")
+                {
+                    continue;
+                }
+                if (!segment.All(static c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                {
+                    return false;
+                }
+                parts.Add(segment);
+            }
+            if (parts.Count == 0)
+            {
+                if (!allowDot)
+                {
+                    return false;
+                }
+                normalized = ".";
+                return true;
+            }
+            if (parts[0][0] == '-')
+            {
+                return false;
+            }
+            normalized = string.Join('/', parts);
+            return true;
+        }
+
+        private string[]? DependsOn(Table service)
+        {
+            if (!service.TryGetValue("depends_on", out var raw))
+            {
+                return null;
+            }
+            if (!compose || raw is IList<object>)
+            {
+                return Strings(service, "depends_on");
+            }
+            if (raw is not Table map)
+            {
+                Fail("Use a list of service names or a depends_on mapping with condition: service_started.");
+                return null;
+            }
+            List<string> dependencies = [];
+            foreach (var (dependency, entry) in map)
+            {
+                if (!Literal(dependency))
+                {
+                    return null;
+                }
+                if (entry != YamlNull)
+                {
+                    if (entry is not Table config)
+                    {
+                        Fail("depends_on only supports service names or condition: service_started. Implement readiness checks in the web service.");
+                        return null;
+                    }
+                    foreach (var (key, value) in config)
+                    {
+                        if (key != "condition" || value is not string condition || !Literal(condition) || condition != "service_started")
+                        {
+                            Fail("depends_on only supports service names or condition: service_started. Implement readiness checks in the web service.");
+                            return null;
+                        }
+                    }
+                }
+                dependencies.Add(dependency);
+            }
+            return [.. dependencies];
         }
 
         private static bool TryPort(string value, bool published, out int port)

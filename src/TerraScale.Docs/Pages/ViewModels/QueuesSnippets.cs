@@ -4,7 +4,7 @@ internal static class QueuesSnippets
 {
     public const string Worker = """
         const base = new URL("/projects/" + process.env.TS_PROJECT_ID + "/", process.env.TS_API_URL)
-        const queue = "queues/reminders"
+        const queue = "queues/bookings"
         async function post(path, data) {
           const response = await fetch(new URL(path, base), {
             method: "POST",

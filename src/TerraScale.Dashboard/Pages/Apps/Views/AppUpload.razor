@@ -51,9 +51,9 @@
         {
             <fieldset class="field-group">
                 <legend class="field-label">Region placement (optional)</legend>
-                <label class="stack-xs">
-                    Primary region for writes
-                    <select class="input" name="primary">
+                <label class="field">
+                    <span class="field-label">Primary region for writes</span>
+                    <select class="select" name="primary">
                         <option value="">Server default</option>
                         @foreach (var region in Model.Regions)
                         {

@@ -6,10 +6,7 @@
         <nav class="ts-tabs" aria-label="App hosting">
             <a class="ts-tab active" aria-current="location" href="@("#" + stacks.PanelId)">
                 Stacks
-                @if (stacks.Error is null)
-                {
-                    <span class="ts-tab-count">@stacks.Items.Count</span>
-                }
+                <StacksTabCount Model="@stacks" />
             </a>
             <a class="ts-tab" href="#wasm-apps">
                 Wasm
@@ -74,7 +71,10 @@
                                     <h3 class="card-title">@app.Name</h3>
                                     <span class="ts-tab-count">@app.Releases.Count @(app.Releases.Count == 1 ? "release" : "releases")</span>
                                 </div>
-                                <a class="ts-app-url mono" href="@app.Url" target="_blank" rel="noopener noreferrer">@app.Url @UiIcons.Svg("ExternalLink", 12)</a>
+                                @if (Uri.TryCreate(app.Url, UriKind.Absolute, out var url) && url.Scheme is "https" or "http")
+                                {
+                                    <a class="ts-app-url mono" href="@url.AbsoluteUri" target="_blank" rel="noopener noreferrer">@app.Url @UiIcons.Svg("ExternalLink", 12)</a>
+                                }
                                 <div class="row">
                                     <span class="muted">Execution regions</span>
                                     @if (app.Releases.FirstOrDefault(release => release.Version == app.Version)?.Placement is { } placement)
@@ -151,19 +151,22 @@
                     </DataTable>
                 </section>
             }
-            <details id="apps-getting-started" class="ts-disclosure" data-preserve-attr="open" open="@(Model.Apps.Count == 0)">
-                <summary class="ts-disclosure-summary">
-                    <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
-                    <span class="card-title">Deploy with the TerraScale CLI</span>
-                    <span class="muted ts-meta-text">ts new · ts dev · ts deploy</span>
-                </summary>
-                <ol class="ts-cli-steps">
-                    <li>Run <code>ts new my-app</code> to scaffold a starter app.</li>
-                    <li>Run <code>cd my-app &amp;&amp; ts dev</code> to preview it locally.</li>
-                    <li>Point the CLI at project <CopyPill Value="@Model.ProjectId" Label="project ID" />.</li>
-                    <li>Run <code>ts deploy --preview</code> or <code>ts deploy</code> (add <code>--regions gru,fra --primary gru</code> on first deploy to pin execution regions), then refresh Apps to see the release.</li>
-                </ol>
-            </details>
+            @if (Model.CanManage)
+            {
+                <details id="apps-getting-started" class="ts-disclosure" data-preserve-attr="open" open="@(Model.Apps.Count == 0)">
+                    <summary class="ts-disclosure-summary">
+                        <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                        <span class="card-title">Deploy with the TerraScale CLI</span>
+                        <span class="muted ts-meta-text">ts new · ts dev · ts deploy</span>
+                    </summary>
+                    <ol class="ts-cli-steps">
+                        <li>Run <code>ts new my-app</code> to scaffold a starter app.</li>
+                        <li>Run <code>cd my-app &amp;&amp; ts dev</code> to preview it locally.</li>
+                        <li>Point the CLI at project <CopyPill Value="@Model.ProjectId" Label="project ID" />.</li>
+                        <li>Run <code>ts deploy --preview</code> or <code>ts deploy</code> (add <code>--regions gru,fra --primary gru</code> on first deploy to pin execution regions), then refresh Apps to see the release.</li>
+                    </ol>
+                </details>
+            }
         }
     </section>
 </div>

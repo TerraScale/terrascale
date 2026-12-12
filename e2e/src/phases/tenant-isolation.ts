@@ -247,6 +247,10 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
       { family: "oauth", method: "PATCH", path: `${pa}/oauth/clients/${clientId}`, json: { name: "iso_b" } },
       { family: "oauth", method: "DELETE", path: `${pa}/oauth/clients/${clientId}` },
       { family: "oauth", method: "POST", path: `${pa}/oauth/clients/${clientId}/rotate-secret`, json: {} },
+      { family: "apps", method: "GET", path: `${pa}/apps` },
+      { family: "stacks", method: "GET", path: `${pa}/stacks` },
+      { family: "queues", method: "POST", path: `${pa}/queues/q/jobs`, json: { key: "iso:1", payload: { ok: true } } },
+      { family: "email", method: "POST", path: `${pa}/email`, json: { key: "iso:1", to: "b@example.com", subject: "Probe", text: "Hi" } },
     ];
     const ownScope: Probe[] = [
       ...ownedById(`${pb}/databases/${ctx.databaseName}`),
@@ -325,5 +329,7 @@ export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<vo
 
     equal(await snapshotA(), before, "tenant A state after tenant B's attempts");
     equal(expectJson(await http.get(`${ca}/documents/${docId}`, { token: aKey }), 200, "A GET iso_secret"), original, "A document body unchanged");
+    const ownStacks = expectJson(await http.get(`${pb}/stacks`, { token: kb }), 503, "B own GET /stacks when compute unconfigured");
+    equal(ownStacks["code"], "compute_unavailable", "own GET /stacks error code");
   });
 }

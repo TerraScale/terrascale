@@ -13,16 +13,24 @@ import { cliDll, serverIdentity } from "../server.ts";
 
 const run = promisify(execFile);
 
-async function buildStarter(name: string): Promise<Buffer> {
-  const root = await mkdtemp(path.join(tmpdir(), "terrascale-e2e-app-"));
-  try {
-    const cwd = path.join(root, name);
-    await run("dotnet", [cliDll, "new", cwd]);
-    await run("dotnet", [cliDll, "build", cwd]);
-    return await readFile(path.join(cwd, "bin", `${name}.wasm`));
-  } finally {
-    await rm(root, { recursive: true, force: true });
+let starterPromise: Promise<Buffer> | undefined;
+
+export function buildStarter(name = "brew"): Promise<Buffer> {
+  if (starterPromise !== undefined) {
+    return starterPromise;
   }
+  starterPromise = (async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "terrascale-e2e-app-"));
+    try {
+      const cwd = path.join(root, name);
+      await run("dotnet", [cliDll, "new", cwd]);
+      await run("dotnet", [cliDll, "build", cwd]);
+      return await readFile(path.join(cwd, "bin", `${name}.wasm`));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  })();
+  return starterPromise;
 }
 
 export async function appsPhase(ctx: Context, step: Step): Promise<void> {

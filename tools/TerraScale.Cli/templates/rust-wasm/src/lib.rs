@@ -10,7 +10,9 @@ struct App;
 struct Request {
     method: String,
     path: String,
+    #[serde(default)]
     action: String,
+    #[serde(default)]
     state: BTreeMap<String, String>,
 }
 
@@ -33,7 +35,7 @@ fn respond(mut request: Request) -> Value {
         .unwrap_or(0)
         .min(LIMIT);
 
-    if request.method == "GET" && request.path == "/api/results" {
+    if matches!(request.method.as_str(), "GET" | "HEAD") && request.path == "/api/results" {
         return json!({
             "status": 200,
             "format": "json",

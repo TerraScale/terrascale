@@ -247,7 +247,20 @@ export class ServerProcess {
         delete env[key];
       }
     }
-    for (const key of ["TS_MASTER_KEY", "TS_MASTER_KEY_FILE", "TS_PEERS", "TS_STRIPE_SECRET_KEY", "TS_BACKUPS_DIR", "TS_PLATFORM_OWNER_EMAIL"]) {
+    for (const key of [
+      "TS_MASTER_KEY",
+      "TS_MASTER_KEY_FILE",
+      "TS_PEERS",
+      "TS_PEERS_FILE",
+      "TS_STRIPE_SECRET_KEY",
+      "TS_BACKUPS_DIR",
+      "TS_PLATFORM_OWNER_EMAIL",
+      "TS_COMPUTE_URL",
+      "TS_COMPUTE_KEY",
+      "TS_PROJECT_MAIL_FILE",
+      "TS_QUEUE_WRITER_NODE",
+      "TS_APPS_CATALOG_NODE",
+    ]) {
       delete env[key];
     }
     Object.assign(env, {

@@ -12,9 +12,10 @@ internal static class Program
         ts login --url URL --project ID
                                       Save a project key locally or use --key-stdin
         ts logout                     Remove the saved profile
-        ts init --image IMAGE         Add terrascale.toml to an existing project
+        ts init [--image IMAGE]       Add terrascale.toml for a Dockerfile or image
         ts validate [--file FILE]     Check terrascale.toml or a Compose file
         ts deploy --file FILE --wait  Deploy a stack and wait for all regions
+        ts deploy --publish HOST/REPO Build and push the Stack web image by digest
         ts stack help                 Manage stacks, releases, regions and health
         ts deploy --regions gru,fra --primary gru
                                       Place a Wasm app with one writer region
@@ -83,6 +84,12 @@ internal static class Program
         }
 
         var command = args[0];
+        if (command is "new" or "dev" or "build" or "deploy" or "list" or "status" or "rollback" or "delete" or "invoke"
+            && (args.AsSpan(1).Contains("--help") || args.AsSpan(1).Contains("-h")))
+        {
+            Console.WriteLine(Help);
+            return 0;
+        }
         if (command == "new")
         {
             return args.Length is 2 or 4 && !args[1].StartsWith('-') && (args.Length == 2 || args[2] == "--template")

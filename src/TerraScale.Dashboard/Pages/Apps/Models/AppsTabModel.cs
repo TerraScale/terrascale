@@ -11,6 +11,7 @@ public sealed record AppsTabModel(
     DashboardError? Error = null)
 {
     public const string Tab = "apps";
+    public const string StacksRoute = "/app/_/tabs/apps/stacks";
     public const string Rollback = "rollback";
     public const string StackRollback = "stack-rollback";
     public const string Deploy = "deploy";

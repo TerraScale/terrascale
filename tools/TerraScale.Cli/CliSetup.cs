@@ -7,7 +7,7 @@ namespace TerraScale.Cli;
 
 internal static class CliSetup
 {
-    private const string InitUsage = "Run ts init --image IMAGE [--name NAME] [--regions gru,fra] [--port 8080] [--health /health/ready].";
+    private const string InitUsage = "Run ts init [--image IMAGE] [--name NAME] [--regions gru,fra] [--port 8080] [--health /health/ready].";
     private const string LoginUsage = "Run ts login --url URL --project ID [--key-stdin].";
 
     internal static async Task<int> RunAsync(string[] args, CancellationToken ct)
@@ -55,11 +55,16 @@ internal static class CliSetup
         {
             return Program.Error("A project manifest already exists. For Compose, use ts validate --file FILE.");
         }
+        var name = options.GetValueOrDefault("--name", new DirectoryInfo(".").Name.ToLowerInvariant());
+        var dockerfile = File.Exists("Dockerfile");
         if (!options.TryGetValue("--image", out var image))
         {
-            return Program.Error(InitUsage);
+            if (!dockerfile)
+            {
+                return Program.Error("Use ts init in a folder with a Dockerfile or specify --image IMAGE.");
+            }
+            image = $"localhost/{name}:dev";
         }
-        var name = options.GetValueOrDefault("--name", new DirectoryInfo(".").Name.ToLowerInvariant());
         var regions = options.GetValueOrDefault("--regions", "gru").Split(',', StringSplitOptions.TrimEntries);
         var health = options.GetValueOrDefault("--health", "/health/ready");
         if (!int.TryParse(options.GetValueOrDefault("--port", "8080"), NumberStyles.None, CultureInfo.InvariantCulture, out var port))
@@ -98,10 +103,13 @@ internal static class CliSetup
         {
             File.Delete(temporary);
         }
-        Console.WriteLine($"Created {file} for {name}. Run ts validate, then ts dev --no-build to test your image locally.");
+        var local = dockerfile && image == $"localhost/{name}:dev";
+        var preview = local ? "ts dev" : "ts dev --no-build";
+        Console.WriteLine($"Created {file} for {name}. Run ts validate, then {preview} to test locally.");
         if (StackRules.Check(spec, true) is not null)
         {
-            Console.WriteLine("Use an immutable image digest before deploying to a production worker.");
+            Console.WriteLine(local ? "Deploy with ts deploy --publish HOST/REPO --wait."
+                : "Use an immutable image digest before deploying to a production worker.");
         }
         return 0;
     }

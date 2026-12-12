@@ -1,0 +1,8 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+<span id="@Model.CountId" class="@(Model.Error is null ? "ts-tab-count" : null)" hidden="@(Model.Error is not null)">@(Model.Error is null ? Model.Items.Count.ToString(CultureInfo.InvariantCulture) : null)</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public StacksPanelModel Model { get; set; } = default!;
+}

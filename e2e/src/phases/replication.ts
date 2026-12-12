@@ -1,7 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { request, type IncomingMessage } from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { createClient, type FetchLike } from "../../../sdk/ts/dist/index.js";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import { ClusterNode } from "../cluster.ts";
@@ -10,6 +12,7 @@ import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http
 import { follow, Mirror } from "../live-wire.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+import { buildStarter } from "./apps.ts";
 import { upgradeToPro } from "./files-billing.ts";
 import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -89,13 +92,23 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     { nodeId: "gru-1", region: "gru", host: "127.0.0.1", internalHttpPort: i1 },
     { nodeId: "fra-1", region: "fra", host: "127.0.0.1", internalHttpPort: i2 },
   ]));
+  const platformProjectId = "00000000000000000000000001";
+  const projectMailDir = path.join(root, "project-mail");
+  fs.mkdirSync(projectMailDir);
+  const projectMailFile = path.join(root, "project-mail.json");
+  fs.writeFileSync(projectMailFile, JSON.stringify([
+    { projectId: platformProjectId, from: "notify@terrascale.test", fromName: "TerraScale Notify", captureDirectory: projectMailDir },
+  ]));
   const sharedEnv = {
     TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
     TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
     TS_REPLICATION_INTERVAL_MS: "250",
+    TS_APPS_DOMAIN: "localhost",
+    TS_APPS_CATALOG_NODE: "gru-1",
     TS_QUEUE_WRITER_NODE: "gru-1",
+    TS_PROJECT_MAIL_FILE: projectMailFile,
     TS_INTERNAL_BIND: "127.0.0.1",
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
@@ -139,6 +152,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   };
   const accountEmail = `repl-${randomBytes(4).toString("hex")}@example.com`;
   let token = "";
+  let platformOwnerToken = "";
   let bookmark = "";
   let dbBase = "";
   const remember = (res: HttpResponse): HttpResponse => {
@@ -180,7 +194,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   });
 
   await step("both regions share one durable job and only one worker can complete it", async () => {
-    const queue = dbBase.slice(0, dbBase.lastIndexOf("/databases/")) + "/queues/orders";
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const queue = projectBase + "/queues/orders";
     const job = { key: "receipt:42", payload: { order: 42, name: "Café" } };
     const create = expectJson(await h2.post(queue + "/jobs", job, { token }), 200, "enqueue on fra-1");
     const id = str(create["id"], "job.id");
@@ -195,11 +210,25 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     expectStatus(await h2.post(resource + "/complete", { receipt: str(lease["receipt"], "receipt") }, { token }), 200, "ack on fra-1");
     const status = expectJson(await h1.get(resource, { token }), 200, "read on gru-1");
     equal(status["status"], "completed", "writer confirmed completion");
+    const reused = expectJson(await h2.post(queue + "/jobs", { key: job.key, payload: { order: 43 } }, { token }), 409, "reused key with different payload");
+    equal(reused["code"], "job_key_reused", "reused key error code");
+    const retryId = str(expectJson(await h1.post(queue + "/jobs", { key: "receipt:43", payload: { order: 43 } }, { token }), 200, "enqueue retry job")["id"], "retry.id");
+    const retryLease = expectJson(await h2.post(queue + "/lease", {}, { token }), 200, "lease retry job");
+    const staleReceipt = str(retryLease["receipt"], "retry.receipt");
+    equal(str(obj(retryLease["job"], "retry.job")["id"], "retry.job.id"), retryId, "leased retry job");
+    const released = expectJson(await h1.post(`${queue}/jobs/${retryId}/release`, { receipt: staleReceipt, delaySeconds: 0 }, { token }), 200, "release retry job");
+    equal(released["status"], "pending", "released job returns to pending");
+    const stale = expectJson(await h2.post(`${queue}/jobs/${retryId}/complete`, { receipt: staleReceipt }, { token }), 409, "stale receipt rejected");
+    equal(stale["code"], "job_conflict", "stale receipt error code");
+    const cancelled = expectJson(await h2.send("POST", `${queue}/jobs/${retryId}/cancel`, { token }), 200, "cancel pending job");
+    equal(cancelled["status"], "cancelled", "cancelled job status");
+    const reserved = expectJson(await h2.post(`${projectBase}/queues/ts-email/jobs`, { key: "direct:1", payload: { ok: true } }, { token }), 400, "reserved ts-email queue rejected");
+    equal(reserved["code"], "invalid_queue", "reserved queue error code");
   });
 
   await step("only authenticated peers can manage platform OAuth clients and see each new secret once", async () => {
     const internal = new HttpClient(str(n1.internalUrl, "gru-1 internal"));
-    const projectId = "00000000000000000000000001";
+    const projectId = platformProjectId;
     const clients = "/internal/projects/platform/oauth/clients";
     const canonical = `/internal/projects/${projectId}/oauth/clients`;
     const other = `/internal${dbBase.slice(0, dbBase.lastIndexOf("/databases/"))}/oauth/clients`;
@@ -212,6 +241,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       email: PLATFORM_OWNER_EMAIL, name: "Platform Owner", password: "platform-owner-password-1234",
     }), 201, "register platform owner");
     const ownerToken = str(registered["token"], "platform owner token");
+    platformOwnerToken = ownerToken;
     expectStatus(await internal.get(clients, { headers }), 404, "unverified platform owner");
     await verifyAccount(PLATFORM_OWNER_EMAIL, ownerToken);
     expectStatus(await internal.post(clients, request, { token: ownerToken }), 401, "owner session cannot replace peer secret");
@@ -705,5 +735,53 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const fraStatus = expectJson(await new HttpClient(str(n2.internalUrl, "fra-1 internal")).get("/internal/replication/status", { headers: peerAuth }), 200, "fra-1 replication status");
     const fraKeys = arr(fraStatus["databases"], "fra status.databases").map((entry, i) => str(obj(entry, `db[${i}]`)["databaseKey"], "databaseKey"));
     ok(!fraKeys.includes(dbKey), "fra-1 replication status never includes gru_only");
+  });
+
+  await step("multi-region Wasm app: deploy via fra-1, reject placement change, cross-node read/invoke, delete via fra-1", async () => {
+    const app = `${dbBase.slice(0, dbBase.lastIndexOf("/databases/"))}/apps/mesh`;
+    const component = (await buildStarter()).toString("base64");
+    const deployed = expectJson(await h2.post(`${app}/deploy`, { component, placement: { regions: ["gru", "fra"], primaryRegion: "gru" } }, { token }), 200, "deploy multi-region app via fra-1");
+    let deleted = false;
+    try {
+      const version = str(deployed["version"], "mesh.version");
+      const origin = new URL(str(deployed["url"], "mesh.url"));
+      const changed = expectJson(await h2.post(`${app}/deploy`, { component, placement: { regions: ["gru"], primaryRegion: "gru" } }, { token }), 409, "reject placement change");
+      equal(changed["code"], "app_placement_changed", "placement change error code");
+      equal(expectJson(await h1.get(app, { token }), 200, "get app on gru-1")["version"], version, "gru-1 app version");
+      equal(expectJson(await h2.get(app, { token }), 200, "get app on fra-1")["version"], version, "fra-1 app version");
+      const invoked = expectJson(await h2.post(`${app}/invoke`, { path: "/api/results", body: "" }, { token }), 200, "invoke app via fra-1");
+      equal([invoked["status"], invoked["body"], invoked["version"]], [404, "Not found", version], "cross-node invoke on primary");
+      const response = await new Promise<IncomingMessage>((resolve, reject) => {
+        request(`${n2.url}/api/results`, { method: "GET", headers: { Host: origin.host }, signal: AbortSignal.timeout(15_000) }, resolve).on("error", reject).end();
+      });
+      const body = await text(response);
+      equal(response.statusCode, 200, `GET /api/results on fra-1: ${body.slice(0, 200)}`);
+      equal([response.headers["x-app-version"], response.headers["x-app-region"], response.headers["x-app-primary-region"]], [version, "fra", "gru"], "fra-1 regional read headers");
+      equal(JSON.parse(body), { coffee: 0, tea: 0, total: 0 }, "fra-1 read payload");
+      expectJson(await h2.delete(app, { token }), 200, "delete app via fra-1");
+      deleted = true;
+      expectStatus(await h1.get(app, { token }), 404, "deleted app gone on gru-1");
+      expectStatus(await h2.get(app, { token }), 404, "deleted app gone on fra-1");
+    } finally {
+      if (!deleted) {
+        await h2.delete(app, { token });
+      }
+    }
+  });
+
+  await step("project email rejects unconfigured projects with 503 and delivers configured capture mail via queue", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const unavailable = expectJson(await h2.post(`${projectBase}/email`, { key: "unconfigured:1", to: "user@example.com", subject: "Hello", text: "Hi" }, { token }), 503, "unconfigured project email returns 503");
+    equal(unavailable["code"], "project_email_unavailable", "unconfigured project email error code");
+    const queued = expectJson(await h2.post(`/projects/${platformProjectId}/email`, { key: "welcome:1", to: "dest@example.com", subject: "Project mail", text: "Delivered via queue" }, { token: platformOwnerToken }), 200, "enqueue configured project email via fra-1");
+    const mailId = str(queued["id"], "mail.id");
+    await eventually("project email captured and completed", 5_000, async () => {
+      const status = expectJson(await h1.get(`/projects/${platformProjectId}/queues/ts-email/jobs/${mailId}`, { token: platformOwnerToken }), 200, "read email job");
+      equal(status["status"], "completed", "email job completed");
+      const files = fs.readdirSync(projectMailDir).filter((file) => file.endsWith(".json")).sort();
+      ok(files.length > 0, "captured project mail file exists");
+      const captured = obj(JSON.parse(fs.readFileSync(path.join(projectMailDir, str(files[0], "captured file")), "utf8")), "captured project mail");
+      equal([captured["to"], captured["subject"], captured["text"]], ["dest@example.com", "Project mail", "Delivered via queue"], "captured project mail contents");
+    }, 100);
   });
 }

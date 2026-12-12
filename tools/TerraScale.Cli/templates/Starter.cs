@@ -9,7 +9,7 @@ public static class App
         var coffee = Math.Clamp(request.Number("coffee"), 0, limit);
         var tea = Math.Clamp(request.Number("tea"), 0, limit - coffee);
 
-        if (request.Method == "GET" && request.Path == "/api/results")
+        if (request.Method is "GET" or "HEAD" && request.Path == "/api/results")
         {
             return Response.Json($$"""{"coffee":{{coffee}},"tea":{{tea}},"total":{{coffee + tea}}}""");
         }

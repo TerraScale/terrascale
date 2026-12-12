@@ -42,8 +42,18 @@ internal static class AppsViewModel
     private static StacksPanelModel StacksOf(ProjectInfo project, ListStacksOutcome outcome) => outcome switch
     {
         StackList stacks => new StacksPanelModel(project.Id, stacks.Items, project.Role is ProjectRoles.Owner or ProjectRoles.Admin),
+        ApiFailure { Code: "compute_unavailable" } failure => new StacksPanelModel(project.Id, [], false, StackError(failure)),
         ApiFailure failure => new StacksPanelModel(project.Id, [], false, DashboardErrorMapper.Map(failure)),
     };
+
+    private static DashboardError StackError(ApiFailure failure)
+    {
+        var mapped = DashboardErrorMapper.Map(failure);
+        return string.IsNullOrWhiteSpace(failure.Message) ? mapped : mapped with { Message = failure.Message };
+    }
+
+    private static string FallbackMessage(ApiFailure failure, string fallback) =>
+        string.IsNullOrWhiteSpace(failure.Message) ? fallback : failure.Message;
 
     internal static async ValueTask<ConsoleCommandOutcome> DeployAsync(
         TerraScaleClient client, string projectId, DashboardForm form, IFormFile? file, CancellationToken cancellationToken)
@@ -151,7 +161,10 @@ internal static class AppsViewModel
             StackInfo stack => new ConsoleApplied(null, DashboardTones.Info,
                 $"{stack.Name} targets {AppsTabModel.ShortVersion(stack.Version)}. Check region status for availability.", "Stack updated"),
             ApiFailure { Code: "stack_conflict" } => new ConsoleInvalid("The Stack changed", "Refresh Apps and review the latest releases before rolling back."),
-            ApiFailure { Code: "stack_capacity" } failure => new ConsoleInvalid("More capacity needed", failure.Message),
+            ApiFailure { Code: "stack_stopping" } failure => new ConsoleInvalid("Stack is shutting down", FallbackMessage(failure, "Wait for shutdown to finish before changing releases.")),
+            ApiFailure { Code: "invalid_stack" } failure => new ConsoleInvalid("Cannot restore this release", FallbackMessage(failure, "Check the release configuration and try again.")),
+            ApiFailure { Code: "stack_capacity" } failure => new ConsoleInvalid("More capacity needed", FallbackMessage(failure, "More compute capacity is needed for this release.")),
+            ApiFailure { Code: "compute_unavailable" } failure => new ConsoleInvalid("Compute unavailable", FallbackMessage(failure, "Dedicated compute is currently unavailable. Check status before retrying.")),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }

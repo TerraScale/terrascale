@@ -15,7 +15,12 @@ async fn main() -> std::io::Result<()> {
         .layer(SetRequestIdLayer::new(request_id, MakeRequestUuid))
         .with_state(region);
 
-    let listener = TcpListener::bind("0.0.0.0:8080").await?;
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .filter(|&port| port != 0)
+        .unwrap_or(8080);
+    let listener = TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port)).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await

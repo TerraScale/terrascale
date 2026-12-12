@@ -2,6 +2,7 @@
 
 @{
     var usage = Stack.Usage;
+    var stopping = Stack.Status == "stopping";
     var active = Stack.Releases.FirstOrDefault(release => release.Version == Stack.ActiveVersion);
 }
 
@@ -18,7 +19,20 @@
             </div>
             @if (Stack.ActiveVersion is not null && Uri.TryCreate(Stack.Url, UriKind.Absolute, out var url) && url.Scheme is "https" or "http")
             {
+                var aliases = FilterAliases(Stack.Aliases);
                 <a class="ts-break" href="@url.AbsoluteUri" target="_blank" rel="noopener noreferrer">@Stack.Url @UiIcons.Svg("ExternalLink", 13)</a>
+                @if (aliases.Count > 0)
+                {
+                    <details id="@($"stack-hosts-{Stack.Name}")" data-preserve-attr="open">
+                        <summary style="cursor: pointer">@aliases.Count more @(aliases.Count == 1 ? "host" : "hosts")</summary>
+                        <div class="stack-xs">
+                            @foreach (var alias in aliases)
+                            {
+                                <a class="ts-break" href="@alias.Href" target="_blank" rel="noopener noreferrer">@alias.Label @UiIcons.Svg("ExternalLink", 13)</a>
+                            }
+                        </div>
+                    </details>
+                }
             }
         </div>
         <div class="stack-xs">
@@ -36,13 +50,13 @@
             @if (Stack.Version != Stack.ActiveVersion)
             {
                 <div class="row">
-                    <span class="muted">Requested</span>
-                    <CopyPill Value="@Stack.Version" Display="@AppsTabModel.ShortVersion(Stack.Version)" Label="requested version" />
+                    <span class="muted">@(stopping ? "Retiring" : "Requested")</span>
+                    <CopyPill Value="@Stack.Version" Display="@AppsTabModel.ShortVersion(Stack.Version)" Label="@(stopping ? "retiring version" : "requested version")" />
                 </div>
             }
         </div>
     </div>
-    <ErrorBanner Message="@Stack.Error" Title="Deployment failed" />
+    <ErrorBanner Message="@Stack.Error" Title="@(stopping ? "Shutdown pending" : "Deployment issue")" Tone="@(stopping ? DashboardTones.Warn : DashboardTones.Danger)" />
     @if (active is not null)
     {
         <div class="row">
@@ -53,13 +67,30 @@
             }
         </div>
     }
-    @if (Stack.Version != Stack.ActiveVersion)
+    @if (stopping)
+    {
+        <span class="field-hint">The public route is closed. Workers are stopping containers and retaining named volumes.</span>
+    }
+    else if (Stack.Version != Stack.ActiveVersion)
     {
         <span class="field-hint">Region readiness below applies to the requested version.</span>
     }
-    @if (Stack.Regions.Count > 1)
+    @if (stopping)
     {
-        <RegionMap Regions="@Regions" Compact="true" ShowPings="false" UseDefaultRegions="false" AriaLabel="@($"Region readiness for {Stack.Name}")" />
+        @foreach (var region in Stack.Regions)
+        {
+            <div class="row">
+                <span class="muted">Region</span>
+                <code>@region.Region</code>
+                <span>@RegionCatalog.Resolve(region.Region).Name</span>
+                <Badge Tone="@StacksPanelModel.Tone(region.Status)" Text="@region.Status" Dot="true" />
+                <span>@region.Desired @(region.Desired == 1 ? "worker" : "workers") awaiting shutdown</span>
+            </div>
+        }
+    }
+    else if (Stack.Regions.Count > 1)
+    {
+        <RegionMap Regions="@Regions" Compact="true" UseDefaultRegions="false" AriaLabel="@($"Region readiness for {Stack.Name}")" />
     }
     else
     {
@@ -91,7 +122,6 @@
                     <th scope="col">Deployment</th>
                 </Header>
                 <Row Context="release">
-                    @{ var isActive = release.Version == Stack.ActiveVersion; }
                     <tr>
                         <td><CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" /></td>
                         <td data-label="Created">@DashboardFormat.Date(release.CreatedAt)</td>
@@ -110,7 +140,8 @@
                             }
                             else
                             {
-                                <Badge Tone="@(isActive ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(isActive ? "Active" : release.Version == Stack.Version ? "Requested" : "Previous")" />
+                                var badge = StacksPanelModel.ReleaseBadge(Stack, release);
+                                <Badge Tone="@badge.Tone" Text="@badge.Text" />
                             }
                         </td>
                     </tr>
@@ -133,6 +164,23 @@
 
     private RegionMap.RegionMapItem[] Regions => [.. Stack.Regions.Select(region => new RegionMap.RegionMapItem(
         region.Region, region.Ready > 0, $"{region.Ready}/{region.Desired} ready", region.Status, StacksPanelModel.Tone(region.Status)))];
+
+    private static List<(string Label, string Href)> FilterAliases(IReadOnlyList<string>? aliases)
+    {
+        var items = new List<(string Label, string Href)>();
+        if (aliases is null)
+        {
+            return items;
+        }
+        foreach (var alias in aliases)
+        {
+            if (Uri.TryCreate(alias, UriKind.Absolute, out var link) && link.Scheme is "https" or "http")
+            {
+                items.Add((alias, link.AbsoluteUri));
+            }
+        }
+        return items;
+    }
 
     private static string Cpu(long milli) => (milli / 1000m).ToString("#,0.###", CultureInfo.InvariantCulture);
 }

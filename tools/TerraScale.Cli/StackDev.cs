@@ -8,11 +8,12 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using TerraScale.Hosting;
 
 namespace TerraScale.Cli;
 
-internal static class StackDev
+internal static partial class StackDev
 {
     private static readonly JsonSerializerOptions ComposeOptions = new(HostingJson.Options)
     {
@@ -26,18 +27,30 @@ internal static class StackDev
     private static readonly string[] ContainerEnvironment =
     [
         "PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMPDIR", "TMP", "XDG_RUNTIME_DIR",
-        "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "BUILDX_BUILDER",
+        "DOCKER_CONTEXT", "DOCKER_HOST", "DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "BUILDX_BUILDER", "BUILDX_CONFIG",
         "SSL_CERT_FILE", "SSL_CERT_DIR", "REGISTRY_AUTH_FILE", "CONTAINERS_REGISTRIES_CONF",
     ];
 
-    public static async Task<int> RunAsync(StackSpec spec, string directory, bool buildOnly,
+    private readonly record struct ResolvedBuild(string Context, string Dockerfile);
+
+    private readonly record struct DockerResult(bool Succeeded, string? Diagnostic);
+
+    private sealed record ComposePlan(string Json, string[] Secrets);
+
+    public static async Task<int> RunAsync(StackSpec spec, StackBuild? build, string directory, bool buildOnly,
         Dictionary<string, string> options, CancellationToken ct)
     {
         var web = spec.Services.Single(service => service.Port is not null);
-        var local = web.Image == $"localhost/{spec.Name}:dev" && File.Exists(Path.Combine(directory, "Dockerfile"));
-        if (buildOnly && !local)
+        var wantsLocalBuild = build is not null || web.Image == $"localhost/{spec.Name}:dev";
+        if (buildOnly && !wantsLocalBuild)
         {
-            return Program.Error($"Use Dockerfile and image localhost/{spec.Name}:dev to build the web service. Build other images separately.");
+            return Program.Error($"Use build or Dockerfile with image localhost/{spec.Name}:dev to build the web service. Build other images separately.");
+        }
+        var shouldBuild = wantsLocalBuild && (buildOnly || !options.ContainsKey("--no-build"));
+        ResolvedBuild resolvedBuild = default;
+        if (shouldBuild && !TryResolveBuild(directory, build, publish: false, out resolvedBuild, out var buildError))
+        {
+            return Program.Error(buildError!);
         }
         if (!int.TryParse(options.GetValueOrDefault("--port", "5080"), NumberStyles.None, CultureInfo.InvariantCulture, out var port)
             || port is < 1 or > 65535)
@@ -53,8 +66,12 @@ internal static class StackDev
         {
             return Program.Error("Use a local readiness URL on the chosen port and scheme, for example https://web.dev.localhost:5080/ready.");
         }
+        if (https && !buildOnly && StackHttps.CheckPort(port) is { } portError)
+        {
+            return Program.Error(portError);
+        }
         var secrets = options.GetValueOrDefault("--secrets-file");
-        if (secrets is not null && !Path.GetRelativePath(directory, Path.GetFullPath(secrets)).StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        if (secrets is not null && !SecretsOutside(directory, secrets))
         {
             return Program.Error("Keep the secret file outside the build directory.");
         }
@@ -73,22 +90,28 @@ internal static class StackDev
             return Program.Error("This Stack is in use or the local development directory is not writable.");
         }
         var targetPort = https ? LocalPort(port) : port;
-        var file = buildOnly ? "" : await RenderAsync(spec, secrets, targetPort, token);
-        if (file is null)
+        var plan = buildOnly ? new ComposePlan("", []) : await RenderAsync(spec, secrets, targetPort, token);
+        if (plan is null)
         {
             return Program.Error("Supply --secrets-file FILE with a private JSON map containing every required secret alias. On Unix set mode 0600.");
         }
         try
         {
-            if (local && !options.ContainsKey("--no-build"))
+            if (shouldBuild)
             {
                 Console.WriteLine($"Building {web.Image}…");
-                if (!await DockerAsync(directory, null, ["buildx", "build", "--load", "--tag", web.Image, "."], token))
+                var built = await DockerAsync(directory, null,
+                    ["buildx", "build", "--load", "--file", resolvedBuild.Dockerfile, "--tag", web.Image, resolvedBuild.Context], token);
+                if (!built.Succeeded)
                 {
+                    if (built.Diagnostic is { } detail)
+                    {
+                        Console.Error.WriteLine(detail);
+                    }
                     return Program.Error("Build failed. Check the Dockerfile and Docker Buildx.");
                 }
             }
-            return buildOnly ? 0 : await ServeAsync(directory, spec, project, file, targetPort, probe, options.ContainsKey("--ready-url"), token);
+            return buildOnly ? 0 : await ServeAsync(directory, spec, project, plan, targetPort, probe, options.ContainsKey("--ready-url"), token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -127,15 +150,20 @@ internal static class StackDev
         return ((IPEndPoint)other.LocalEndpoint).Port;
     }
 
-    private static async Task<int> ServeAsync(string directory, StackSpec spec, string project, string file, int port, Uri probe, bool custom, CancellationToken ct)
+    private static async Task<int> ServeAsync(string directory, StackSpec spec, string project, ComposePlan plan, int port, Uri probe, bool custom, CancellationToken ct)
     {
         string[] compose = ["compose", "--project-name", project, "--file", "-"];
         Console.WriteLine($"Starting {spec.Name} with {spec.Services.Count} service(s) in {spec.Regions[0]}…");
         try
         {
-            if (!await DockerAsync(directory, file, [.. compose, "up", "--detach", "--no-build", "--remove-orphans",
-                "--pull", "missing", "--wait", "--wait-timeout", "120"], ct))
+            var started = await DockerAsync(directory, plan.Json, [.. compose, "up", "--detach", "--no-build", "--remove-orphans",
+                "--pull", "missing", "--wait", "--wait-timeout", "120"], ct, redact: plan.Secrets);
+            if (!started.Succeeded)
             {
+                if (started.Diagnostic is { } detail)
+                {
+                    Console.Error.WriteLine(detail);
+                }
                 return Program.Error("Compose failed. Check that the images are available, Docker is running and the port is free.");
             }
 
@@ -169,11 +197,18 @@ internal static class StackDev
         }
         finally
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var persistent = StackRules.Persistent(spec);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(persistent ? 110 : 45));
             try
             {
-                if (!await DockerAsync(directory, file, [.. compose, "down", "--remove-orphans", "--timeout", "20"], timeout.Token))
+                var stopped = await DockerAsync(directory, plan.Json, [.. compose, "down", "--remove-orphans", "--timeout", persistent ? "90" : "15"],
+                    timeout.Token, redact: plan.Secrets);
+                if (!stopped.Succeeded)
                 {
+                    if (stopped.Diagnostic is { } detail)
+                    {
+                        Console.Error.WriteLine(detail);
+                    }
                     Console.Error.WriteLine($"Check docker compose ls for {project}. Some containers may still be running.");
                 }
             }
@@ -200,15 +235,18 @@ internal static class StackDev
         }
     }
 
-    private static async Task<bool> DockerAsync(string directory, string? input, string[] args, CancellationToken ct)
+    private static async Task<DockerResult> DockerAsync(
+        string directory, string? input, string[] args, CancellationToken ct,
+        bool quiet = false, IReadOnlyCollection<string>? redact = null)
     {
+        var redirected = input is not null || quiet;
         var start = new ProcessStartInfo("docker")
         {
             WorkingDirectory = directory,
             UseShellExecute = false,
             RedirectStandardInput = input is not null,
-            RedirectStandardError = input is not null,
-            RedirectStandardOutput = input is not null,
+            RedirectStandardError = redirected,
+            RedirectStandardOutput = redirected,
         };
         start.Environment.Clear();
         foreach (var key in ContainerEnvironment)
@@ -227,20 +265,39 @@ internal static class StackDev
         ct.ThrowIfCancellationRequested();
         if (!process.Start())
         {
-            return false;
+            return new DockerResult(false, null);
         }
         try
         {
-            if (input is not null)
+            string[]? streams = null;
+            if (redirected)
             {
-                var output = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, ct);
-                var error = process.StandardError.BaseStream.CopyToAsync(Stream.Null, ct);
-                await process.StandardInput.WriteAsync(input.AsMemory(), ct);
-                process.StandardInput.Close();
-                await Task.WhenAll(output, error);
+                var output = TailAsync(process.StandardOutput, ct);
+                var error = TailAsync(process.StandardError, ct);
+                if (input is not null)
+                {
+                    try
+                    {
+                        await process.StandardInput.WriteAsync(input.AsMemory(), ct);
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    finally
+                    {
+                        process.StandardInput.Close();
+                    }
+                }
+                streams = await Task.WhenAll(output, error);
             }
             await process.WaitForExitAsync(ct);
-            return process.ExitCode == 0;
+            if (process.ExitCode == 0)
+            {
+                return new DockerResult(true, null);
+            }
+            var raw = streams is null ? null
+                : !string.IsNullOrWhiteSpace(streams[1]) ? streams[1] : streams[0];
+            return new DockerResult(false, SanitizeDiagnostic(raw, redact, 4096));
         }
         finally
         {
@@ -252,7 +309,238 @@ internal static class StackDev
         }
     }
 
-    private static async Task<string?> RenderAsync(StackSpec spec, string? path, int port, CancellationToken ct)
+    private static async Task<string> TailAsync(StreamReader reader, CancellationToken ct)
+    {
+        const int Limit = 8192;
+        var ring = new char[Limit];
+        var chunk = new char[1024];
+        var total = 0L;
+        var pos = 0;
+        while (await reader.ReadAsync(chunk.AsMemory(), ct) is var read and > 0)
+        {
+            if (read >= Limit)
+            {
+                chunk.AsSpan(read - Limit, Limit).CopyTo(ring);
+                pos = 0;
+            }
+            else
+            {
+                var first = Math.Min(read, Limit - pos);
+                chunk.AsSpan(0, first).CopyTo(ring.AsSpan(pos));
+                if (first < read)
+                {
+                    chunk.AsSpan(first, read - first).CopyTo(ring);
+                }
+                pos = (pos + read) % Limit;
+            }
+            total += read;
+        }
+        if (total == 0)
+        {
+            return "";
+        }
+        if (total <= Limit)
+        {
+            return new string(ring, 0, (int)total);
+        }
+        var result = new char[Limit];
+        var tail = Limit - pos;
+        ring.AsSpan(pos, tail).CopyTo(result);
+        ring.AsSpan(0, pos).CopyTo(result.AsSpan(tail));
+        return new string(result);
+    }
+
+    private static string? SanitizeDiagnostic(string? raw, IReadOnlyCollection<string>? redact, int maxChars)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+        var cleaned = StripControlChars(raw);
+        if (redact is { Count: > 0 })
+        {
+            foreach (var secret in redact.Where(static s => s.Length > 0).OrderByDescending(static s => s.Length))
+            {
+                cleaned = cleaned.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+                var escaped = Escape(secret);
+                if (escaped != secret)
+                {
+                    cleaned = cleaned.Replace(escaped, "[REDACTED]", StringComparison.Ordinal);
+                }
+            }
+        }
+        cleaned = UrlCredentialsPattern().Replace(cleaned, "://[REDACTED]@");
+        cleaned = AuthHeaderPattern().Replace(cleaned, "$1 [REDACTED]");
+        cleaned = cleaned.Trim();
+        if (cleaned.Length == 0)
+        {
+            return null;
+        }
+        return cleaned.Length > maxChars ? cleaned[^maxChars..].TrimStart() : cleaned;
+    }
+
+    private static string StripControlChars(string text)
+    {
+        var builder = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch == '\x1b' && i + 1 < text.Length && text[i + 1] == '[')
+            {
+                i += 2;
+                while (i < text.Length && text[i] is not (>= '@' and <= '~'))
+                {
+                    i++;
+                }
+                continue;
+            }
+            if (ch == '\r')
+            {
+                if (i + 1 < text.Length && text[i + 1] == '\n')
+                {
+                    i++;
+                }
+                builder.Append('\n');
+            }
+            else if (ch is '\n' or '\t' || (ch >= ' ' && ch != '\x7f'))
+            {
+                builder.Append(ch);
+            }
+        }
+        return builder.ToString();
+    }
+
+    private static bool TryResolveBuild(string directory, StackBuild? configured, bool publish, out ResolvedBuild resolved, out string? error)
+    {
+        resolved = default;
+        var target = configured ?? new StackBuild(".", "Dockerfile");
+        var fullRoot = Path.GetFullPath(directory);
+        var fullContext = Path.GetFullPath(Path.Combine(fullRoot, target.Context));
+        var fullDockerfile = Path.GetFullPath(Path.Combine(fullContext, target.Dockerfile));
+        if (!TryResolvePath(fullRoot, out var resolvedRoot)
+            || !TryResolvePath(fullContext, out var resolvedContext)
+            || !TryResolvePath(fullDockerfile, out var resolvedDockerfile)
+            || !IsWithin(fullRoot, fullContext) || !IsWithin(resolvedRoot, resolvedContext)
+            || !IsWithin(fullRoot, fullDockerfile) || !IsWithin(resolvedRoot, resolvedDockerfile))
+        {
+            error = "Build context and Dockerfile must stay inside the project folder.";
+            return false;
+        }
+        if (!Directory.Exists(fullContext))
+        {
+            error = publish
+                ? "--publish requires an existing build context directory inside the project folder."
+                : $"Missing build context directory '{target.Context}'. Check the manifest build context.";
+            return false;
+        }
+        if (!File.Exists(fullDockerfile))
+        {
+            var defaultFile = target.Context == "." && target.Dockerfile == "Dockerfile";
+            error = publish
+                ? (defaultFile ? "--publish requires a Dockerfile beside the manifest."
+                    : $"--publish could not find Dockerfile '{target.Dockerfile}' in build context '{target.Context}'.")
+                : (defaultFile ? "Missing Dockerfile beside the manifest. Add a Dockerfile or use --no-build for a prebuilt local image."
+                    : $"Missing Dockerfile '{target.Dockerfile}' in build context '{target.Context}'. Add the Dockerfile or use --no-build for a prebuilt local image.");
+            return false;
+        }
+        var contextArg = Path.GetRelativePath(fullRoot, fullContext).Replace('\\', '/');
+        var dockerfileArg = Path.GetRelativePath(fullRoot, fullDockerfile).Replace('\\', '/');
+        if (contextArg.StartsWith('-') || dockerfileArg.StartsWith('-'))
+        {
+            error = "Build context and Dockerfile paths cannot start with '-'.";
+            return false;
+        }
+        resolved = new ResolvedBuild(contextArg, dockerfileArg);
+        error = null;
+        return true;
+    }
+
+    private static bool SecretsOutside(string directory, string secrets)
+    {
+        try
+        {
+            var fullDir = Path.GetFullPath(directory);
+            var fullSecrets = Path.GetFullPath(secrets);
+            if (IsWithin(fullDir, fullSecrets))
+            {
+                return false;
+            }
+            if (!TryResolvePath(fullDir, out var resolvedDir) || !TryResolvePath(fullSecrets, out var resolvedSecrets))
+            {
+                return false;
+            }
+            return !IsWithin(resolvedDir, resolvedSecrets);
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryResolvePath(string path, out string resolved, int depth = 0)
+    {
+        var full = Path.GetFullPath(path);
+        if (depth >= 8)
+        {
+            resolved = "";
+            return false;
+        }
+        var root = Path.GetPathRoot(full) ?? "";
+        var current = root;
+        var remainder = full[root.Length..];
+        foreach (var part in remainder.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            FileSystemInfo? target = null;
+            try
+            {
+                if (Directory.Exists(current))
+                {
+                    target = Directory.ResolveLinkTarget(current, returnFinalTarget: true);
+                }
+                else if (File.Exists(current) || new FileInfo(current).LinkTarget is not null)
+                {
+                    target = File.ResolveLinkTarget(current, returnFinalTarget: true);
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                resolved = "";
+                return false;
+            }
+            if (target is not null)
+            {
+                var next = Path.GetFullPath(target.FullName);
+                if (!string.Equals(next, current, StringComparison.Ordinal))
+                {
+                    if (!TryResolvePath(next, out current, depth + 1))
+                    {
+                        resolved = "";
+                        return false;
+                    }
+                }
+            }
+        }
+        resolved = current;
+        return true;
+    }
+
+    private static bool IsWithin(string root, string target)
+    {
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var relative = Path.GetRelativePath(root, target);
+        if (relative == ".")
+        {
+            return true;
+        }
+        return !Path.IsPathRooted(relative)
+            && relative != ".."
+            && !relative.StartsWith(".." + Path.DirectorySeparatorChar, comparison)
+            && !relative.StartsWith(".." + Path.AltDirectorySeparatorChar, comparison);
+    }
+
+    private static async Task<ComposePlan?> RenderAsync(StackSpec spec, string? path, int port, CancellationToken ct)
     {
         var aliases = path is null ? Empty : await LoadAsync(path, ct);
         if (aliases is null)
@@ -261,6 +549,7 @@ internal static class StackDev
         }
         var services = new Dictionary<string, object>(StringComparer.Ordinal);
         var volumes = new Dictionary<string, object>(StringComparer.Ordinal);
+        List<string> secrets = [];
         foreach (var service in spec.Services)
         {
             var env = new Dictionary<string, string>(StringComparer.Ordinal) { ["TS_REGION"] = spec.Regions[0], ["TS_STACK"] = spec.Name };
@@ -274,6 +563,7 @@ internal static class StackDev
                 {
                     return null;
                 }
+                secrets.Add(value);
                 env.Add(key, Escape(value));
             }
             foreach (var mount in service.Volumes ?? [])
@@ -299,7 +589,8 @@ internal static class StackDev
                 security_opt = Policies,
             });
         }
-        return JsonSerializer.Serialize(new { services, volumes, networks = new { @default = new { @internal = true } } }, ComposeOptions);
+        var json = JsonSerializer.Serialize(new { services, volumes, networks = new { @default = new { @internal = true } } }, ComposeOptions);
+        return new ComposePlan(json, [.. secrets]);
     }
 
     private static string Escape(string value) => value.Replace("$", "$$", StringComparison.Ordinal);
@@ -309,16 +600,21 @@ internal static class StackDev
         try
         {
             await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
-            if (file.Length is <= 0 or > 262144 || (!OperatingSystem.IsWindows()
-                && (File.GetUnixFileMode(file.SafeFileHandle) & ~(UnixFileMode.UserRead | UnixFileMode.UserWrite)) != 0))
+            if (!file.CanSeek || file.Length is <= 0 or > 262144 || !CliProfile.PrivateAccess(file))
             {
                 return null;
             }
             return await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(file, ComposeOptions, ct);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
         {
             return null;
         }
     }
+
+    [GeneratedRegex(@"://[^/\s:@]+:[^/\s@]+@", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex UrlCredentialsPattern();
+
+    [GeneratedRegex(@"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex AuthHeaderPattern();
 }

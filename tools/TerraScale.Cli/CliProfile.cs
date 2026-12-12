@@ -201,7 +201,7 @@ internal static class CliProfile
         return file.Create(FileMode.CreateNew, FileSystemRights.FullControl, FileShare.None, 4096, FileOptions.Asynchronous, acl);
     }
 
-    private static bool PrivateAccess(FileStream stream)
+    internal static bool PrivateAccess(FileStream stream)
     {
         if (!OperatingSystem.IsWindows())
         {

@@ -10,25 +10,55 @@ public sealed record StacksPanelModel(
 {
     public string PanelId => "stacks-" + DashboardBusy.Signal(ProjectId);
 
+    public string CountId => "stacks-count-" + DashboardBusy.Signal(ProjectId);
+
     public string PageUrl => DashboardTabs.PageUrl(AppsTabModel.Tab, ProjectId);
 
-    public string RefreshUrl => DashboardUrls.Append(DashboardTabs.FragmentUrl(AppsTabModel.Tab, ProjectId), "progress", "stacks");
+    public string RefreshUrl => DashboardUrls.Append(AppsTabModel.StacksRoute, DashboardTabs.ProjectQuery, ProjectId);
 
     public string RollbackUrl => DashboardTabs.ActionUrl(AppsTabModel.Tab, AppsTabModel.StackRollback, ProjectId);
 
     public bool Deploying => Items.Any(static stack => stack.Status == "deploying");
 
+    public bool Stopping => Items.Any(static stack => stack.Status == "stopping");
+
+    public bool Polling => Deploying || Stopping;
+
+    public string PollStatus => Deploying && Stopping
+        ? "Refreshing regional status every 5 seconds during rollout and shutdown."
+        : Stopping
+            ? "Refreshing regional status every 5 seconds during shutdown."
+            : "Refreshing regional status every 5 seconds during rollout.";
+
     public static string Tone(string status) =>
         status == "ready" ? DashboardTones.Ok :
-        status == "deploying" ? DashboardTones.Info :
+        status is "deploying" or "stopping" ? DashboardTones.Info :
         status == "failed" ? DashboardTones.Danger :
         status == "degraded" ? DashboardTones.Warn : DashboardTones.Muted;
+
+    public static (string Tone, string Text) ReleaseBadge(StackInfo stack, StackRelease release)
+    {
+        ArgumentNullException.ThrowIfNull(stack);
+        ArgumentNullException.ThrowIfNull(release);
+        if (release.Version == stack.ActiveVersion)
+        {
+            return (DashboardTones.Ok, "Active");
+        }
+        if (release.Version == stack.Version)
+        {
+            return stack.Status == "failed" ? (DashboardTones.Danger, "Failed")
+                : stack.Status == "deploying" ? (DashboardTones.Info, "Deploying")
+                : stack.Status == "stopping" ? (DashboardTones.Info, "Retiring")
+                : (DashboardTones.Muted, "Requested");
+        }
+        return (DashboardTones.Muted, "Previous");
+    }
 
     public string? RollbackLabel(StackInfo stack, StackRelease release)
     {
         ArgumentNullException.ThrowIfNull(stack);
         ArgumentNullException.ThrowIfNull(release);
-        if (!CanManage || release.Version == stack.Version)
+        if (!CanManage || stack.Status == "stopping" || release.Version == stack.Version)
         {
             return null;
         }

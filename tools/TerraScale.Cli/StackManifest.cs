@@ -10,7 +10,11 @@ using YamlScalar = YamlDotNet.Core.Events.Scalar;
 
 namespace TerraScale.Cli;
 
-internal readonly union StackManifestResult(StackSpec, HostingError);
+internal sealed record StackBuild(string Context, string Dockerfile);
+
+internal sealed record LoadedStack(StackSpec Spec, StackBuild? Build);
+
+internal readonly union StackManifestResult(LoadedStack, HostingError);
 
 internal static partial class StackManifest
 {
@@ -63,7 +67,7 @@ internal static partial class StackManifest
                 return Invalid("Use one Compose mapping with unique keys, no anchors, aliases, tags or nested documents.");
             }
 
-            return new Reader(true).Read(root, new FileInfo(path).Directory?.Name ?? "");
+            return new Reader(true).Read(root, new FileInfo(path).Directory?.Name.ToLowerInvariant() ?? "");
         }
         catch (TomlException error)
         {

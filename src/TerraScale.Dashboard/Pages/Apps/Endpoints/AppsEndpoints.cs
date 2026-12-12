@@ -2,6 +2,7 @@ using TerraScale.Dashboard.Pages.Apps.Models;
 using TerraScale.Dashboard.Pages.Apps.ViewModels;
 using TerraScale.Dashboard.Pages.Apps.Views;
 using TerraScale.Dashboard.Runtime;
+using TerraScale.Endpoints;
 using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Apps.Endpoints;
@@ -11,9 +12,7 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
     protected override string TabKey => AppsTabModel.Tab;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        DashboardUrls.Query(HttpContext, "progress") == "stacks" && !HttpContext.Request.Query.ContainsKey(DashboardTabs.NavigationQuery)
-            ? RenderStacksAsync(writer, scope, cancellationToken)
-            : RenderAppsAsync(writer, scope, cancellationToken);
+        RenderAppsAsync(writer, scope, cancellationToken);
 
     internal static async ValueTask RenderStacksAsync(DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
     {
@@ -26,6 +25,8 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
         var model = await AppsViewModel.LoadStacksAsync(scope.Client, projectId, cancellationToken);
         await writer.PatchComponentAsync<StacksPanel>(DashboardResponses.Parameters((nameof(StacksPanel.Model), model)),
             "#" + model.PanelId, DatastarPatchMode.Outer, cancellationToken);
+        await writer.PatchComponentAsync<StacksTabCount>(DashboardResponses.Parameters((nameof(StacksTabCount.Model), model)),
+            "#" + model.CountId, DatastarPatchMode.Outer, cancellationToken);
     }
 
     internal static async ValueTask RenderAppsAsync(DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
@@ -38,6 +39,27 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
 
         var model = await AppsViewModel.LoadAsync(scope.Client, projectId, cancellationToken);
         await DashboardResponses.PatchTabAsync<AppsTab>(writer, DashboardResponses.Parameters((nameof(AppsTab.Model), model)), cancellationToken);
+    }
+}
+
+public sealed class StacksPanelEndpoint(DashboardTabScopes scopes) : EndpointWithoutRequest<DatastarResponse>
+{
+    public override void Configure()
+    {
+        Get(AppsTabModel.StacksRoute);
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        return scopes.RespondAsync(
+            HttpContext,
+            AppsTabModel.Tab,
+            scope => ValueTask.FromResult(DatastarResults.Stream((writer, ct) => AppsTabEndpoint.RenderStacksAsync(writer, scope, ct))),
+            cancellationToken);
     }
 }
 
