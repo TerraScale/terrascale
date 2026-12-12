@@ -1,14 +1,45 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 
 namespace TerraScale.Hosting;
 
 public static partial class StackRules
 {
+    public static JsonSerializerOptions StrictJsonOptions { get; } = CreateStrictJsonOptions();
+
     public static bool ValidName(string? value) =>
         value is { Length: >= 1 and <= 32 } && char.IsAsciiLetterLower(value[0]) && value[^1] != '-'
         && value.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
 
     public static bool ValidVersion(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+
+    public static (StackSpec Spec, string Version) Prepare(StackSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        var normalized = Canonical(spec);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(normalized, StrictJsonOptions);
+        return (normalized, Convert.ToHexStringLower(SHA256.HashData(bytes)));
+    }
+
+    private static StackSpec Canonical(StackSpec spec) => spec with
+    {
+        Regions = [.. spec.Regions.Order(StringComparer.Ordinal)],
+        Services = [.. spec.Services.OrderBy(s => s.Name, StringComparer.Ordinal).Select(service => service with
+        {
+            Environment = Sorted(service.Environment),
+            Secrets = Sorted(service.Secrets),
+            DependsOn = [.. (service.DependsOn ?? []).Order(StringComparer.Ordinal)],
+            Volumes = [.. (service.Volumes ?? []).Order(StringComparer.Ordinal)],
+            ReadyPath = service.Port is null ? null : service.ReadyPath ?? "/",
+        })],
+    };
+
+    private static Dictionary<string, string> Sorted(IReadOnlyDictionary<string, string>? input) =>
+        input is null ? [with(StringComparer.Ordinal)]
+            : input.OrderBy(p => p.Key, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal);
 
     public static bool Persistent(StackSpec spec)
     {
@@ -121,6 +152,11 @@ public static partial class StackRules
             {
                 return "Use up to eight named volumes with unique absolute targets such as data:/data.";
             }
+
+            if (target == "/tmp" || target.StartsWith("/tmp/", StringComparison.Ordinal))
+            {
+                return "Do not mount named volumes on /tmp or paths under /tmp; /tmp is reserved for the runtime tmpfs mount.";
+            }
         }
 
         return null;
@@ -133,6 +169,22 @@ public static partial class StackRules
         && (char.IsAsciiLetter(key[0]) || key[0] == '_') && key.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
 
     private static bool ValidText(string? value) => value is { Length: <= 4096 } && !value.Contains('\0');
+
+    private static JsonSerializerOptions CreateStrictJsonOptions()
+    {
+        var options = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            RespectNullableAnnotations = true,
+            RespectRequiredConstructorParameters = true,
+            AllowDuplicateProperties = false,
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+        };
+        options.MakeReadOnly();
+        return options;
+    }
 
     [GeneratedRegex(@"\A(?:[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?/)?(?:[a-z0-9]+(?:[._-]+[a-z0-9]+)*/)*[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[a-f0-9]{64})?\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
     private static partial Regex ImagePattern();

@@ -16,6 +16,8 @@ public sealed record AppDocument(string Id, string UpdatedAt, IReadOnlyDictionar
 public sealed record AppDocuments(string Collection, IReadOnlyList<AppDocument> Rows, bool HasMore);
 public sealed record AppRead(AppDocuments Documents, string DatabaseKey);
 public readonly union AppReadResult(AppRead, HostingError);
+internal readonly record struct AppWritten(string DatabaseKey);
+internal readonly union AppWriteResult(AppWritten, HostingError);
 
 public sealed class AppDocumentStore(DocumentEngine engine, HostingDatabase hosting, AppQuota quota, ResolveAppDatabase? resolve = null)
 {
@@ -95,7 +97,7 @@ public sealed class AppDocumentStore(DocumentEngine engine, HostingDatabase host
             : new AppRead(documents, db);
     }
 
-    internal async ValueTask<HostingResult> WriteAsync(AppKey key, AppDatabase? database, AppWrite write, CancellationToken ct)
+    internal async ValueTask<AppWriteResult> WriteAsync(AppKey key, AppDatabase? database, AppWrite write, CancellationToken ct)
     {
         if (database is null || database.ReadOnly)
         {
@@ -110,7 +112,11 @@ public sealed class AppDocumentStore(DocumentEngine engine, HostingDatabase host
         }
         return await ResolveAsync(key, database.Name, ct) switch
         {
-            AppDatabaseLocation location when location.Id == database.Id => await MutateAsync(key, location.EngineKey, write, ct),
+            AppDatabaseLocation location when location.Id == database.Id => await MutateAsync(key, location.EngineKey, write, ct) switch
+            {
+                HostingSuccess => new AppWritten(location.EngineKey),
+                HostingError error => error,
+            },
             AppDatabaseLocation => Unavailable,
             HostingError error => error,
         };

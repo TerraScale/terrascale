@@ -36,6 +36,7 @@ public sealed record StackInfo(
     IReadOnlyList<StackRelease> Releases,
     StackUsage Usage,
     string? ActiveVersion = null,
-    string? Error = null);
+    string? Error = null,
+    IReadOnlyList<string>? Aliases = null);
 
 public sealed record StackList(IReadOnlyList<StackInfo> Items);

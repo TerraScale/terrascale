@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Hosting;
 using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
@@ -13,6 +14,10 @@ public sealed partial class SystemStore
 
     private readonly union AccountProjectsOutcome(int, SystemConflict, SystemBusy, SystemStorageError);
 
+    private readonly union GuardedAccountProjectsOutcome(int, SystemConflict, SystemBusy, SystemStorageError, HostingError);
+
+    internal readonly union GuardedAccountDeleteOutcome(AccountDeletedResponse, UserNotFound, SystemConflict, SystemBusy, SystemStorageError, HostingError);
+
     public readonly union OwnedProjectIdsOutcome(string[], SystemStorageError);
 
     public async ValueTask<OwnedProjectIdsOutcome> ListOwnedProjectIdsAsync(string userId, CancellationToken cancellationToken)
@@ -24,7 +29,7 @@ public sealed partial class SystemStore
             var found = await engine.QueryAsync(
                 SystemDb,
                 ProjectsCol,
-                new QueryRequest(Where: filter, Select: ["id"], Limit: AccountProjectPageSize, Offset: ids.Count, IncludeTotal: false),
+                new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Select: ["id"], Limit: AccountProjectPageSize, Offset: ids.Count, IncludeTotal: false),
                 cancellationToken);
             switch (found)
             {
@@ -45,7 +50,7 @@ public sealed partial class SystemStore
             }
         }
 
-        return ids.ToArray();
+        return new SystemStorageError("Account owns too many projects to inspect in one request.");
     }
 
     public async ValueTask<PasswordChangeOutcome> ChangePasswordAsync(
@@ -127,6 +132,22 @@ public sealed partial class SystemStore
             SystemStorageError failure => failure,
         };
 
+    internal async ValueTask<GuardedAccountDeleteOutcome> DeleteAccountAsync(
+        string userId,
+        Func<string, CancellationToken, ValueTask<HostingError?>> beforeDeleteAccount,
+        Func<string, CancellationToken, ValueTask<HostingError?>> beforeDeleteProject,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(beforeDeleteAccount);
+        ArgumentNullException.ThrowIfNull(beforeDeleteProject);
+        return await CheckAccountDeletionAsync(userId, cancellationToken) switch
+        {
+            AccountDeletionAllowed => await DeleteAccountDataAsync(userId, beforeDeleteAccount, beforeDeleteProject, cancellationToken),
+            SystemConflict conflict => conflict,
+            SystemStorageError failure => failure,
+        };
+    }
+
     private async ValueTask<AccountDeleteOutcome> DeleteAccountDataAsync(string userId, CancellationToken cancellationToken)
     {
         using var lease = await _ownerProjectGates.AcquireAsync(userId, cancellationToken);
@@ -139,6 +160,38 @@ public sealed partial class SystemStore
             SystemStorageError s => s,
         };
     }
+
+    private async ValueTask<GuardedAccountDeleteOutcome> DeleteAccountDataAsync(
+        string userId,
+        Func<string, CancellationToken, ValueTask<HostingError?>> beforeDeleteAccount,
+        Func<string, CancellationToken, ValueTask<HostingError?>> beforeDeleteProject,
+        CancellationToken cancellationToken)
+    {
+        using var lease = await _ownerProjectGates.AcquireAsync(userId, cancellationToken);
+        if (await beforeDeleteAccount(userId, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var projects = await DeleteOwnedProjectsAsync(userId, beforeDeleteProject, cancellationToken);
+        return projects switch
+        {
+            int deletedProjects => ToGuardedAccountDelete(await DeleteUserDocAsync(userId, deletedProjects, cancellationToken)),
+            SystemConflict conflict => conflict,
+            SystemBusy busy => busy,
+            SystemStorageError s => s,
+            HostingError error => error,
+        };
+    }
+
+    private static GuardedAccountDeleteOutcome ToGuardedAccountDelete(AccountDeleteOutcome outcome) => outcome switch
+    {
+        AccountDeletedResponse response => response,
+        UserNotFound missing => missing,
+        SystemConflict conflict => conflict,
+        SystemBusy busy => busy,
+        SystemStorageError failure => failure,
+    };
 
     private async ValueTask<PasswordChangeOutcome> VerifyAndReplacePasswordAsync(
         StoredDocument userDoc,
@@ -251,12 +304,57 @@ public sealed partial class SystemStore
         return new SystemStorageError("Account owns too many projects to delete in one request.");
     }
 
+    private async ValueTask<GuardedAccountProjectsOutcome> DeleteOwnedProjectsAsync(
+        string userId,
+        Func<string, CancellationToken, ValueTask<HostingError?>> beforeDeleteProject,
+        CancellationToken cancellationToken)
+    {
+        var deleted = 0;
+        for (var page = 0; page < MaxAccountProjectPages; page++)
+        {
+            var listed = await ListOwnedProjectBatchAsync(userId, cancellationToken);
+            if (listed is SystemStorageError listFailure)
+            {
+                return listFailure;
+            }
+
+            var batch = listed is IReadOnlyList<StoredDocument> docs ? docs : [];
+            if (batch.Count == 0)
+            {
+                return deleted;
+            }
+
+            foreach (var project in batch)
+            {
+                var outcome = await DeleteProjectAsync(project.Id, beforeDeleteProject, cancellationToken);
+                if (ToGuardedProjectFailure(outcome) is { } stop)
+                {
+                    return stop;
+                }
+
+                deleted++;
+            }
+        }
+
+        return new SystemStorageError("Account owns too many projects to delete in one request.");
+    }
+
+    private static GuardedAccountProjectsOutcome? ToGuardedProjectFailure(GuardedProjectDeleteOutcome outcome) => outcome switch
+    {
+        bool => null,
+        SystemNotFound => null,
+        SystemConflict conflict => conflict,
+        SystemBusy busy => busy,
+        SystemStorageError s => s,
+        HostingError error => error,
+    };
+
     private async ValueTask<DocumentPageOutcome> ListOwnedProjectBatchAsync(string userId, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)), Limit: AccountProjectPageSize, IncludeTotal: false),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId)), Sort: [new SortSpec("id")], Limit: AccountProjectPageSize, IncludeTotal: false),
             cancellationToken);
         return found switch
         {

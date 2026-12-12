@@ -111,9 +111,11 @@ public sealed partial class AppService(
         };
     }
 
-    private static bool DatabaseAvailable(AppDatabaseLocation location, AppPlacement? placement) =>
-        placement is null || location.Regions is not { Count: > 0 }
-        || placement.Regions.All(r => location.Regions.Contains(r, StringComparer.OrdinalIgnoreCase));
+    private bool DatabaseAvailable(AppDatabaseLocation location, AppPlacement? placement) =>
+        location.Regions is not { Count: > 0 }
+        || (placement is null
+            ? location.Regions.Contains(regions.Region, StringComparer.OrdinalIgnoreCase)
+            : placement.Regions.All(r => location.Regions.Contains(r, StringComparer.OrdinalIgnoreCase)));
 
     public async ValueTask<HostedAppResult> RollbackAsync(AppKey key, RollbackAppRequest request, CancellationToken cancellationToken)
     {
@@ -192,7 +194,7 @@ public sealed partial class AppService(
         {
             return Describe(current);
         }
-        var isNew = release is null;
+        var uploadedLocally = false;
         if (await CheckReleaseAsync(key, version, component, database, plan.Placement, ct) is HostingError invalid)
         {
             return invalid;
@@ -204,16 +206,20 @@ public sealed partial class AppService(
             {
                 return HostingError.Missing();
             }
-            if (await quota.WriteAsync(key, package.Length,
-                token => bundles.PutAsync(key, version, package, token), ct) is HostingError failure)
+            if (current is not null || publishFirst is null)
             {
-                return failure;
+                if (await quota.WriteAsync(key, package.Length,
+                    token => bundles.PutAsync(key, version, package, token), ct) is HostingError failure)
+                {
+                    return failure;
+                }
+                uploadedLocally = true;
             }
             release = new AppRelease(version, time.GetUtcNow(), component.Length, database, plan.Placement);
         }
 
         AppRelease[] next = [release, .. previous.Where(item => item.Version != version).Take(HostingLimits.MaxReleases - 1)];
-        AppRecordResult saved;
+        AppRecordResult saved = HostingError.Storage();
         using (await gates.AcquireAsync(key.Id, CancellationToken.None))
         {
             if (current is not null && await CheckReleaseAsync(key, version, component, database, plan.Placement, CancellationToken.None) is HostingError error)
@@ -222,14 +228,33 @@ public sealed partial class AppService(
             }
             else if (current is null && publishFirst is not null)
             {
-                saved = await publishFirst(key, release, plan.WriterNode, CancellationToken.None);
+                var ran = false;
+                var gated = await quota.WriteAsync(key, package!.Length, async token =>
+                {
+                    ran = true;
+                    var published = await publishFirst(key, release, package, plan.WriterNode, token);
+                    saved = published;
+                    return published switch
+                    {
+                        AppRecord => new HostingSuccess(),
+                        HostingError failure => failure,
+                    };
+                }, CancellationToken.None);
+                if (!ran)
+                {
+                    saved = gated switch
+                    {
+                        HostingSuccess => HostingError.Storage(),
+                        HostingError failure => failure,
+                    };
+                }
             }
             else
             {
                 saved = await catalog.SaveAsync(key, next, current?.UpdatedAt, plan.WriterNode, CancellationToken.None);
             }
         }
-        if (saved is HostingError { Code: not "app_catalog_pending" } && isNew)
+        if (saved is HostingError { Code: not "app_catalog_pending" } && uploadedLocally)
         {
             await RemoveUnpublishedAsync(key, version);
         }

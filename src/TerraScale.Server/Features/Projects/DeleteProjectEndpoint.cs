@@ -29,17 +29,13 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
-            OwnerSessionGranted => await stacks.CheckProjectsAsync([projectId], cancellationToken) switch
-            {
-                bool => await DeleteAsync(projectId, cancellationToken),
-                HostingError error => RequestAuth.ErrorResult(error.Status, error.Code, error.Message),
-            },
+            OwnerSessionGranted => await DeleteAsync(projectId, cancellationToken),
         };
     }
 
     private async ValueTask<IResult> DeleteAsync(string projectId, CancellationToken cancellationToken)
     {
-        var res = await systemStore.DeleteProjectAsync(projectId, cancellationToken);
+        var res = await systemStore.DeleteProjectAsync(projectId, CheckComputeAsync, cancellationToken);
         return res switch
         {
             bool => Results.Json(new DeletedResponse(projectId), ServerJson.Options),
@@ -47,6 +43,14 @@ public sealed class DeleteProjectEndpoint(RequestAuth auth, SystemStore systemSt
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_project_protected", c.Message),
             SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+            HostingError error => RequestAuth.ErrorResult(error.Status, error.Code, error.Message),
         };
     }
+
+    private async ValueTask<HostingError?> CheckComputeAsync(string projectId, CancellationToken cancellationToken) =>
+        await stacks.CheckProjectsAsync([projectId], cancellationToken) switch
+        {
+            bool => null,
+            HostingError error => error,
+        };
 }

@@ -33,6 +33,7 @@ public sealed partial class DeleteMeEndpoint(
     private const string CarriersUnreadable = "the other accounts carrying the account's Stripe customer could not be read from storage";
     private const string CancelUnconfirmed = "Stripe did not confirm that a live subscription of the account ended";
     private const string PlatformOwner = "the account owns the platform";
+    private const string ComputeBlocked = "dedicated compute resources or the compute control plane blocked account deletion";
     private const string DatabaseBusy = "the database was busy";
     private const string DeleteFailed = "the account could not be deleted from storage";
 
@@ -54,25 +55,25 @@ public sealed partial class DeleteMeEndpoint(
     }
 
     public override ValueTask<IResult> HandleAsync(AccountStepUpRequest request, CancellationToken cancellationToken) =>
-        AccountStepUpHttp.WithStepUpAsync(auth, stepUp, timeProvider, HttpContext, request, user => CheckComputeAsync(user, cancellationToken), cancellationToken);
-
-    private async ValueTask<IResult> CheckComputeAsync(AuthenticatedUser user, CancellationToken cancellationToken) =>
-        await stacks.CheckOwnerAsync(systemStore, user.UserId, cancellationToken) switch
-        {
-            bool => await SettleBillingAsync(user, cancellationToken),
-            HostingError error => RequestAuth.ErrorResult(error.Status, error.Code, error.Message),
-        };
+        AccountStepUpHttp.WithStepUpAsync(auth, stepUp, timeProvider, HttpContext, request, user => SettleBillingAsync(user, cancellationToken), cancellationToken);
 
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
         await using var checkoutGate = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
         return await systemStore.CheckAccountDeletionAsync(user.UserId, cancellationToken) switch
         {
-            SystemStore.AccountDeletionAllowed => await ReadBillingAsync(user, cancellationToken),
+            SystemStore.AccountDeletionAllowed => await CheckComputeAsync(user, cancellationToken),
             SystemConflict conflict => ProtectedOwner(user.UserId, conflict),
             SystemStorageError failure => Refuse(user.UserId, DeleteFailed, AccountAccess.StorageFailure(failure)),
         };
     }
+
+    private async ValueTask<IResult> CheckComputeAsync(AuthenticatedUser user, CancellationToken cancellationToken) =>
+        await stacks.CheckOwnerAsync(systemStore, user.UserId, cancellationToken) switch
+        {
+            bool => await ReadBillingAsync(user, cancellationToken),
+            HostingError error => Refuse(user.UserId, ComputeBlocked, RequestAuth.ErrorResult(error.Status, error.Code, error.Message)),
+        };
 
     private async ValueTask<IResult> ReadBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
@@ -258,7 +259,7 @@ public sealed partial class DeleteMeEndpoint(
 
     private async ValueTask<IResult> DeleteAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
-        var deleted = await systemStore.DeleteAccountAsync(user.UserId, cancellationToken);
+        var deleted = await systemStore.DeleteAccountAsync(user.UserId, RecheckOwnerComputeAsync, RecheckProjectComputeAsync, cancellationToken);
         return deleted switch
         {
             AccountDeletedResponse response => Deleted(response),
@@ -266,8 +267,23 @@ public sealed partial class DeleteMeEndpoint(
             SystemConflict conflict => ProtectedOwner(user.UserId, conflict),
             SystemBusy busy => Refuse(user.UserId, DatabaseBusy, RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message)),
             SystemStorageError s => Refuse(user.UserId, DeleteFailed, AccountAccess.StorageFailure(s)),
+            HostingError error => Refuse(user.UserId, ComputeBlocked, RequestAuth.ErrorResult(error.Status, error.Code, error.Message)),
         };
     }
+
+    private async ValueTask<HostingError?> RecheckOwnerComputeAsync(string userId, CancellationToken cancellationToken) =>
+        await stacks.CheckOwnerAsync(systemStore, userId, cancellationToken) switch
+        {
+            bool => null,
+            HostingError error => error,
+        };
+
+    private async ValueTask<HostingError?> RecheckProjectComputeAsync(string projectId, CancellationToken cancellationToken) =>
+        await stacks.CheckProjectsAsync([projectId], cancellationToken, forAccountDeletion: true) switch
+        {
+            bool => null,
+            HostingError error => error,
+        };
 
     private IResult ProtectedOwner(string userId, SystemConflict conflict) =>
         Refuse(userId, PlatformOwner, RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_owner_protected", conflict.Message));

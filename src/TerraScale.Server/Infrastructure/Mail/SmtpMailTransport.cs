@@ -22,6 +22,11 @@ public sealed partial class SmtpMailTransport(
             return new MailRejected($"Recipient {addressProblem}.", ProviderSide: false);
         }
 
+        if (!HasValidDomainLabels(mail.To))
+        {
+            return new MailRejected("Recipient domain is invalid.", ProviderSide: false);
+        }
+
         if (MailHeaders.ValidateText(mail.Subject) is { } subjectProblem)
         {
             return new MailRejected($"Subject {subjectProblem}.", ProviderSide: false);
@@ -38,12 +43,13 @@ public sealed partial class SmtpMailTransport(
     private async ValueTask<MailSendOutcome> DeliverAsync(OutgoingMail mail, CancellationToken cancellationToken)
     {
         var smtp = config.Smtp;
-        using var overallTimeout = new CancellationTokenSource(config.StepTimeout, timeProvider);
+        using var overallTimeout = new CancellationTokenSource(OverallBudget(config.StepTimeout), timeProvider);
         using var stepTimeout = new CancellationTokenSource(config.StepTimeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimeout.Token, stepTimeout.Token);
+        SmtpSession? session = null;
         try
         {
-            await using var session = await SmtpSession.ConnectAsync(
+            session = await SmtpSession.ConnectAsync(
                 smtp.Host,
                 smtp.Port,
                 smtp.ImplicitTls,
@@ -68,6 +74,13 @@ public sealed partial class SmtpMailTransport(
             LogDeliveryFailed(logger, Name, reason);
             return new MailTransientFailure(reason);
         }
+        finally
+        {
+            if (session is not null)
+            {
+                await DisposeQuietlyAsync(session);
+            }
+        }
     }
 
     private async ValueTask<MailSendOutcome> ConverseAsync(SmtpSession session, OutgoingMail mail, CancellationToken cancellationToken)
@@ -78,7 +91,8 @@ public sealed partial class SmtpMailTransport(
             return ClassifyReply("greeting", greeting, providerSide: true);
         }
 
-        var hello = await session.CommandAsync($"EHLO {MailHeaders.DomainOf(config.From)}", cancellationToken);
+        var ehloDomain = EhloDomain(config.From);
+        var hello = await session.CommandAsync($"EHLO {ehloDomain}", cancellationToken);
         if (hello.Code != 250)
         {
             return ClassifyReply("EHLO", hello, providerSide: true);
@@ -100,7 +114,7 @@ public sealed partial class SmtpMailTransport(
             }
 
             await session.UpgradeAsync(cancellationToken);
-            hello = await session.CommandAsync($"EHLO {MailHeaders.DomainOf(config.From)}", cancellationToken);
+            hello = await session.CommandAsync($"EHLO {ehloDomain}", cancellationToken);
             if (hello.Code != 250)
             {
                 return ClassifyReply("EHLO", hello, providerSide: true);
@@ -184,7 +198,19 @@ public sealed partial class SmtpMailTransport(
             return ClassifyReply("DATA", data, providerSide: false, dataStage: true);
         }
 
-        var accepted = await session.SendDataAsync(MailMime.Compose(mail, config, timeProvider.GetUtcNow()), cancellationToken);
+        SmtpReply accepted;
+        try
+        {
+            accepted = await session.SendDataAsync(MailMime.Compose(mail, config, timeProvider.GetUtcNow()), cancellationToken);
+        }
+        catch (Exception failure) when (failure is SocketException or IOException or AuthenticationException or OperationCanceledException)
+        {
+            return new MailAcceptanceUnconfirmed("The SMTP session ended during message submission.");
+        }
+        if (accepted.Code != 250 && accepted.Code is < 400 or >= 600)
+        {
+            return new MailAcceptanceUnconfirmed("The SMTP server did not confirm message submission.");
+        }
         if (accepted.Code != 250)
         {
             return ClassifyReply("DATA", accepted, providerSide: false, dataStage: true);
@@ -232,9 +258,57 @@ public sealed partial class SmtpMailTransport(
         {
             await session.CommandAsync("QUIT", cancellationToken);
         }
-        catch (Exception exception) when (exception is SocketException or IOException or OperationCanceledException)
+        catch (Exception exception) when (exception is SocketException or IOException or AuthenticationException or ObjectDisposedException or OperationCanceledException)
         {
         }
+    }
+
+    private static async ValueTask DisposeQuietlyAsync(SmtpSession session)
+    {
+        try
+        {
+            await session.DisposeAsync();
+        }
+        catch (Exception exception) when (exception is SocketException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+        }
+    }
+
+    private static TimeSpan OverallBudget(TimeSpan stepTimeout)
+    {
+        var triple = stepTimeout.Ticks * 3;
+        var bounded = (stepTimeout.Ticks * 2) + TimeSpan.FromSeconds(15).Ticks;
+        return TimeSpan.FromTicks(Math.Min(triple, bounded));
+    }
+
+    private static string EhloDomain(string address)
+    {
+        var domain = MailHeaders.DomainOf(address);
+        if (MailHeaders.IsAscii(domain))
+        {
+            return domain;
+        }
+
+        try
+        {
+            return new IdnMapping().GetAscii(domain);
+        }
+        catch (Exception exception) when (exception is ArgumentException or PlatformNotSupportedException)
+        {
+            return "localhost";
+        }
+    }
+
+    private static bool HasValidDomainLabels(string address)
+    {
+        var at = address.LastIndexOf('@');
+        if (at <= 0 || at >= address.Length - 1)
+        {
+            return false;
+        }
+
+        var domain = address.AsSpan(at + 1);
+        return !domain.StartsWith('.') && !domain.EndsWith('.') && !domain.Contains("..", StringComparison.Ordinal);
     }
 
     private static string Describe(string stage, SmtpReply reply)

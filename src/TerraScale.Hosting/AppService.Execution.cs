@@ -24,7 +24,7 @@ public sealed partial class AppService
             AppRecord record when regions.Denied(record, request.Method is not ("GET" or "HEAD") || request.IsAdmin
                 || request.Payment is not null || !string.IsNullOrEmpty(request.UserId)) is HostingError denied => denied,
             AppRecord record when expectedVersion is not null && expectedVersion != record.Version => HostingError.Conflict(),
-            AppRecord record => await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, record.Placement, ct) switch
+            AppRecord record => await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, record.Placement, ct, record.WriterNode) switch
             {
                 ApplicationOutput output when request.Payment is not null
                     && output.Reply is not { Status: 200, Format: "text", Body: "accepted" } =>
@@ -43,7 +43,7 @@ public sealed partial class AppService
     }
 
     private async ValueTask<OutputResult> EvaluateAsync(
-        AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, AppPlacement? placement, CancellationToken ct)
+        AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, AppPlacement? placement, CancellationToken ct, string? writerNode = null)
     {
         var input = request with
         {
@@ -60,15 +60,15 @@ public sealed partial class AppService
         };
         return await states.ReadAsync(key, ct) switch
         {
-            AppSnapshot snapshot => await RunAsync(key, version, input, candidate, snapshot, database, "", ct),
+            AppSnapshot snapshot => await RunAsync(key, version, input, candidate, snapshot, database, "", writerNode, ct),
             HostingError error => error,
         };
     }
 
     private async ValueTask<OutputResult> RunAsync(AppKey key, string version, AppRequest input,
-        byte[]? candidate, AppSnapshot snapshot, AppDatabase? database, string dbKey, CancellationToken ct)
+        byte[]? candidate, AppSnapshot snapshot, AppDatabase? database, string dbKey, string? writerNode, CancellationToken ct)
     {
-        var result = await runtime.InvokeAsync(key, version, input with { State = snapshot.State }, candidate, ct);
+        var result = await runtime.InvokeAsync(key, version, input with { State = snapshot.State }, candidate, ct, writerNode);
         return result switch
         {
             AppReply { Partition: null, Query: null, ListUploads: null } reply =>
@@ -82,14 +82,14 @@ public sealed partial class AppService
                     AppFileList list => await RunAsync(key, version, input with
                     {
                         Uploads = file is null ? list : new AppFileList(list.Items.Where(item => item.Id == file.Id).ToArray())
-                    }, candidate, snapshot, database, dbKey, ct),
+                    }, candidate, snapshot, database, dbKey, writerNode, ct),
                     HostingError error => error,
                 },
             AppReply { Query: { } query, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
                 when input.Documents is null && input.Uploads is null => await documents.ReadAsync(key, database, query, ct) switch
                 {
                     AppRead read => await RunAsync(key, version, input with { Documents = read.Documents },
-                        candidate, snapshot, database, read.DatabaseKey, ct),
+                        candidate, snapshot, database, read.DatabaseKey, writerNode, ct),
                     HostingError error => error,
                 },
             AppReply { Partition: { Length: > 0 and <= 96 } partition, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Query: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
@@ -100,7 +100,7 @@ public sealed partial class AppService
                     {
                         Partition = partition,
                         Shared = snapshot.State,
-                    }, candidate, data, database, dbKey, ct),
+                    }, candidate, data, database, dbKey, writerNode, ct),
                     HostingError error => error,
                 },
             AppReply => HostingError.Failed(),
@@ -141,7 +141,7 @@ public sealed partial class AppService
         {
             return await documents.WriteAsync(record.Key, record.Releases[0].Database, write, ct) switch
             {
-                HostingSuccess => execution,
+                AppWritten written => execution with { DatabaseKey = written.DatabaseKey },
                 HostingError error => error,
             };
         }

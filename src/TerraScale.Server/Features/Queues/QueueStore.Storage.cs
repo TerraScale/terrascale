@@ -11,6 +11,8 @@ namespace TerraScale.Server.Features.Queues;
 
 public sealed partial class QueueStore
 {
+    private static readonly IndexDefinition TerminalIndex = new("queue_jobs_terminal", ["terminal_ms"]);
+
     private sealed record Entry(
         QueueJob Job, string ProjectId, string Digest, string? ReceiptHash, JsonElement? Payload, DateTimeOffset UpdatedAt);
     private readonly record struct MissingJob;
@@ -19,13 +21,14 @@ public sealed partial class QueueStore
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
+        authority.EnsureValid();
         var schema = new CreateCollectionRequest(
             Collection,
             CollectionMode.Schema,
             [
                 new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: SystemStore.ProjectsCol, OnDelete: OnDeleteAction.Cascade),
                 new FieldDefinition("queue", FieldType.Text, Required: true, MinLength: 1, MaxLength: 32),
-                new FieldDefinition("status", FieldType.Text, Required: true, AllowedValues: [Pending, Leased, Completed, Cancelled, Failed]),
+                new FieldDefinition("status", FieldType.Text, Required: true, AllowedValues: [Pending, Leased, Completed, Cancelled, Failed, Unconfirmed]),
                 new FieldDefinition("due_ms", FieldType.Whole, Required: true),
                 new FieldDefinition("terminal_ms", FieldType.Whole, Required: true),
                 new FieldDefinition("attempts", FieldType.Whole, Required: true, Min: 0, Max: int.MaxValue),
@@ -37,12 +40,43 @@ public sealed partial class QueueStore
             [
                 new IndexDefinition("queue_jobs_due", ["project_id", "queue", "terminal_ms", "due_ms"]),
                 new IndexDefinition("queue_jobs_retention", ["project_id", "terminal_ms"]),
+                TerminalIndex,
             ]);
         return await engine.CreateCollectionAsync(SystemStore.SystemDb, schema, cancellationToken) switch
         {
-            CollectionDefinition or CollectionAlreadyExists => new StartupReady(),
+            CollectionDefinition => new StartupReady(),
+            CollectionAlreadyExists => await EnsureIndexAsync(TerminalIndex, cancellationToken),
             EngineValidationFailure error => new StartupFailed("Queues", error.Message),
             StorageFailure => new StartupFailed("Queues", "Could not initialize queue storage."),
+        };
+    }
+
+    private async ValueTask<StartupOutcome> EnsureIndexAsync(IndexDefinition index, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, Collection, cancellationToken);
+        var present = existing switch
+        {
+            CollectionDefinition definition => definition.Indexes.Any(candidate => string.Equals(candidate.Name, index.Name, StringComparison.Ordinal)),
+            CollectionNotFound => false,
+            StorageFailure => false,
+        };
+        if (present)
+        {
+            return new StartupReady();
+        }
+
+        return await engine.CreateIndexAsync(
+            SystemStore.SystemDb,
+            Collection,
+            new CreateIndexRequest(index.Name, index.Fields, index.Unique),
+            cancellationToken) switch
+        {
+            CollectionDefinition => new StartupReady(),
+            CollectionNotFound => new StartupFailed("Queues", "Queue collection is missing."),
+            EngineValidationFailure error => new StartupFailed("Queues", error.Message),
+            UniqueConstraintFailure error => new StartupFailed("Queues", error.Detail),
+            ForeignKeyFailure error => new StartupFailed("Queues", error.Detail),
+            StorageFailure => new StartupFailed("Queues", "Could not initialize queue index."),
         };
     }
 
@@ -55,7 +89,7 @@ public sealed partial class QueueStore
             return Conflict();
         }
 
-        return await CheckCapacityAsync(projectId, now, ct) switch
+        return await CheckCapacityAsync(projectId, queue, now, ct) switch
         {
             bool => await ReserveAndInsertAsync(projectId, ownerId, queue, id, request, digest, ct),
             QueueFailure error => error,
@@ -140,7 +174,7 @@ public sealed partial class QueueStore
             CollectionNotFound or PreconditionFailed or ForeignKeyFailure or EngineValidationFailure or StorageFailure => false,
         };
 
-    private async ValueTask<QueueCapacity> CheckCapacityAsync(string projectId, DateTimeOffset now, CancellationToken ct)
+    private async ValueTask<QueueCapacity> CheckCapacityAsync(string projectId, string queue, DateTimeOffset now, CancellationToken ct)
     {
         var query = new QueryRequest(
             Where: new FilterNode(FilterOperator.And, Children:
@@ -151,18 +185,18 @@ public sealed partial class QueueStore
             ]),
             Sort: [new SortSpec("terminal_ms")],
             Select: ["project_id"],
-            Limit: 16,
+            Limit: EnqueuePruneBatch,
             IncludeTotal: false);
 
         return await engine.QueryAsync(SystemStore.SystemDb, Collection, query, ct) switch
         {
-            QueryResponse response => await PruneAndCountAsync(projectId, response.Items, ct),
+            QueryResponse response => await PruneAndCountAsync(projectId, queue, response.Items, ct),
             CollectionNotFound or EngineValidationFailure or StorageFailure => Storage(),
         };
     }
 
     private async ValueTask<QueueCapacity> PruneAndCountAsync(
-        string projectId, IReadOnlyList<StoredDocument> expired, CancellationToken ct)
+        string projectId, string queue, IReadOnlyList<StoredDocument> expired, CancellationToken ct)
     {
         foreach (var document in expired)
         {
@@ -172,10 +206,45 @@ public sealed partial class QueueStore
                 return Storage();
             }
         }
-        return await engine.CountDocumentsAsync(SystemStore.SystemDb, Collection, Project(projectId), ct) switch
+
+        var isMail = string.Equals(queue, ProjectMail.Queue, StringComparison.Ordinal);
+        var activeFilter = isMail
+            ? new FilterNode(FilterOperator.And, Children:
+            [
+                Project(projectId),
+                new FilterNode(FilterOperator.Eq, "queue", Value(ProjectMail.Queue)),
+                new FilterNode(FilterOperator.Eq, "terminal_ms", Value(0L)),
+            ])
+            : new FilterNode(FilterOperator.And, Children:
+            [
+                Project(projectId),
+                new FilterNode(FilterOperator.Eq, "terminal_ms", Value(0L)),
+                new FilterNode(FilterOperator.Neq, "queue", Value(ProjectMail.Queue)),
+            ]);
+
+        var activeLimit = isMail ? MaxPendingEmailsPerProject : MaxJobsPerProject;
+        var activeCheck = await engine.CountDocumentsAsync(SystemStore.SystemDb, Collection, activeFilter, ct) switch
         {
-            long count when count < MaxJobsPerProject => true,
-            long => new QueueFailure(429, "queue_full", "The project has reached its limit of 1000 retained jobs."),
+            long count when count < activeLimit => (QueueCapacity)true,
+            long => new QueueFailure(429, "queue_full", isMail
+                ? $"The project has reached its limit of {MaxPendingEmailsPerProject} active email jobs."
+                : $"The project has reached its limit of {MaxJobsPerProject} active jobs."),
+            CollectionNotFound or EngineValidationFailure or StorageFailure => Storage(),
+        };
+        if (activeCheck is QueueFailure)
+        {
+            return activeCheck;
+        }
+
+        var retainedFilter = new FilterNode(FilterOperator.And, Children:
+        [
+            Project(projectId),
+            new FilterNode(FilterOperator.Gt, "terminal_ms", Value(0L)),
+        ]);
+        return await engine.CountDocumentsAsync(SystemStore.SystemDb, Collection, retainedFilter, ct) switch
+        {
+            long count when count < MaxRetainedTerminalJobsPerProject => true,
+            long => new QueueFailure(429, "queue_full", $"The project has reached its limit of {MaxRetainedTerminalJobsPerProject} retained terminal jobs."),
             CollectionNotFound or EngineValidationFailure or StorageFailure => Storage(),
         };
     }
@@ -202,9 +271,10 @@ public sealed partial class QueueStore
             && payload.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
         if (due < 1 || due > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
             || terminal < 0 || terminal > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()
-            || status is not (Pending or Leased or Completed or Cancelled or Failed)
-            || (status is Completed or Cancelled or Failed) != (terminal > 0)
-            || (status is Leased or Completed or Failed ? attempts == 0 || !ValidHash(receipt) : receipt is not null)
+            || status is not (Pending or Leased or Completed or Cancelled or Failed or Unconfirmed)
+            || (status is Completed or Cancelled or Failed or Unconfirmed) != (terminal > 0)
+            || (status is Leased or Completed or Failed or Unconfirmed ? attempts == 0 || !ValidHash(receipt) : receipt is not null)
+            || status == Unconfirmed && queue != ProjectMail.Queue
             || attempts is < 0 or > int.MaxValue || !ValidHash(digest)
             || hasPayload != (terminal == 0) || bytes is < 0 or > MaxSealedMailBytes || hasPayload != (bytes > 0))
         {

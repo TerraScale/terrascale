@@ -1,6 +1,6 @@
 namespace TerraScale.Hosting;
 
-public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDisposable
+public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles, PullAppRelease? pullRelease = null) : IDisposable
 {
     private const int MaxInvocations = 8;
     private const int MaxLoads = 2;
@@ -14,7 +14,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
     private TaskCompletionSource? _drained;
 
     public async ValueTask<AppReplyResult> InvokeAsync(
-        AppKey key, string version, AppRequest request, byte[]? candidate, CancellationToken ct)
+        AppKey key, string version, AppRequest request, byte[]? candidate, CancellationToken ct, string? writerNode = null)
     {
         ct.ThrowIfCancellationRequested();
         if (!TryEnter())
@@ -24,7 +24,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
 
         try
         {
-            var loaded = await AcquireAsync(key, version, candidate, ct).ConfigureAwait(false);
+            var loaded = await AcquireAsync(key, version, candidate, writerNode, ct).ConfigureAwait(false);
             return loaded switch
             {
                 Entry ready => Invoke(ready, request, ct),
@@ -62,7 +62,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         }
     }
 
-    private async ValueTask<LoadResult> AcquireAsync(AppKey key, string version, byte[]? candidate, CancellationToken ct)
+    private async ValueTask<LoadResult> AcquireAsync(AppKey key, string version, byte[]? candidate, string? writerNode, CancellationToken ct)
     {
         TaskCompletionSource<HostingError?> load;
         while (true)
@@ -103,7 +103,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         HostingError? failure = null;
         try
         {
-            var loaded = await LoadAsync(key, version, candidate, ct).ConfigureAwait(false);
+            var loaded = await LoadAsync(key, version, candidate, writerNode, ct).ConfigureAwait(false);
             failure = loaded switch
             {
                 Entry => null,
@@ -121,7 +121,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         }
     }
 
-    private async ValueTask<LoadResult> LoadAsync(AppKey key, string version, byte[]? candidate, CancellationToken ct)
+    private async ValueTask<LoadResult> LoadAsync(AppKey key, string version, byte[]? candidate, string? writerNode, CancellationToken ct)
     {
         if (candidate is { Length: 0 or > HostingLimits.MaxComponentBytes })
         {
@@ -129,7 +129,7 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
         }
 
         AppBytesResult source = candidate is null
-            ? await bundles.GetAsync(key, version, ct).ConfigureAwait(false)
+            ? await GetBundleAsync(key, version, writerNode, ct).ConfigureAwait(false)
             : candidate.AsSpan().ToArray();
         ct.ThrowIfCancellationRequested();
         WasmCompileResult compiled = source switch
@@ -143,6 +143,17 @@ public sealed class AppRuntime(WasmRuntime runtime, AppBundles bundles) : IDispo
             CompiledApp app => Publish(version, app),
             HostingError error => error,
         };
+    }
+
+    private async ValueTask<AppBytesResult> GetBundleAsync(AppKey key, string version, string? writerNode, CancellationToken ct)
+    {
+        var found = await bundles.GetAsync(key, version, ct).ConfigureAwait(false);
+        if (found is HostingError { Status: 404 } && pullRelease is not null
+            && await pullRelease(key, version, writerNode, ct).ConfigureAwait(false))
+        {
+            return await bundles.GetAsync(key, version, ct).ConfigureAwait(false);
+        }
+        return found;
     }
 
     private Entry Publish(string version, CompiledApp app)

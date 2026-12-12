@@ -15,13 +15,16 @@ public sealed class DispatchQueueEndpoint(PeerAuth auth, PeerDiscovery peers, Qu
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override async ValueTask<IResult> HandleAsync(JobCommand request, CancellationToken cancellationToken) =>
-        auth.Verify(HttpContext) switch
+    public override async ValueTask<IResult> HandleAsync(JobCommand request, CancellationToken cancellationToken)
+    {
+        var fromNode = HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString();
+        return auth.Verify(HttpContext) switch
         {
-            PeerAuthorized when peers.Find(HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString()) is not null =>
-                await dispatcher.ReceiveAsync(request, cancellationToken),
+            PeerAuthorized when peers.Find(fromNode) is not null =>
+                await dispatcher.ReceiveAsync(request, fromNode, cancellationToken),
             PeerAuthorized or PeerUnauthorized or PeerRefused => Results.NotFound(),
         };
+    }
 }
 
 public sealed class EnqueueProjectJobEndpoint(RequestAuth auth, QueueDispatcher dispatcher) : Endpoint<EnqueueJobRequest, IResult>

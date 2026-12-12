@@ -2,10 +2,11 @@ using Microsoft.AspNetCore.Http;
 
 namespace TerraScale.Hosting;
 
-public sealed record AppRegionMember(string Region, string Node);
+public sealed record AppRegionMember(string Region, string Node, bool Reachable = true);
 public sealed record AppPlan(AppPlacement? Placement, string? WriterNode);
 public readonly union AppPlanResult(AppPlan, HostingError);
-public delegate ValueTask<AppRecordResult> PublishFirstRelease(AppKey key, AppRelease release, string? writerNode, CancellationToken ct);
+public delegate ValueTask<AppRecordResult> PublishFirstRelease(AppKey key, AppRelease release, byte[] package, string? writerNode, CancellationToken ct);
+public delegate ValueTask<bool> PullAppRelease(AppKey key, string version, string? writerNode, CancellationToken ct);
 public delegate Task ForwardAppRequest(HttpContext context, AppRecord record);
 
 public sealed class AppRegions(string region, string node, Func<IReadOnlyList<AppRegionMember>> members)
@@ -57,6 +58,8 @@ public sealed class AppRegions(string region, string node, Func<IReadOnlyList<Ap
     public AppPlanResult Resolve(AppRecord? current, AppPlacement? requested) =>
         Route(current, requested) switch
         {
+            AppPlan { Placement: { } placement } when current is null && Region == placement.PrimaryRegion =>
+                Check(placement, Node, true),
             AppPlan plan => Check(plan.Placement, plan.WriterNode, true),
             HostingError error => error,
         };
@@ -64,6 +67,7 @@ public sealed class AppRegions(string region, string node, Func<IReadOnlyList<Ap
     public AppPlanResult Route(AppRecord? current, AppPlacement? requested)
     {
         AppPlacement? placement = current?.Placement;
+        var registry = members();
         if (requested is not null)
         {
             if (requested.Regions is not { Count: > 0 and <= 64 } || string.IsNullOrWhiteSpace(requested.PrimaryRegion))
@@ -92,17 +96,38 @@ public sealed class AppRegions(string region, string node, Func<IReadOnlyList<Ap
         }
         if (placement is null)
         {
-            return new AppPlan(null, null);
+            if (registry.Count <= 1)
+            {
+                return new AppPlan(null, null);
+            }
+            if (current is not null)
+            {
+                return new HostingError(503, "app_placement_required", "Redeploy this application with a region placement before writing in a multi-region cluster.");
+            }
+            var all = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var member in registry)
+            {
+                if (ValidRegion(member.Region))
+                {
+                    all.Add(member.Region);
+                }
+            }
+            if (!ValidRegion(Region) || !all.Contains(Region))
+            {
+                return HostingError.Invalid("Configure a valid primary region for multi-region applications.");
+            }
+            placement = new AppPlacement([.. all], Region);
         }
 
-        var registry = members();
-        if (!Known(placement, registry))
+        var writer = current?.WriterNode;
+        if (current is null)
         {
-            return current is null
-                ? HostingError.Invalid("Select only configured application regions.")
-                : Unavailable(placement);
+            if (!Known(placement, registry))
+            {
+                return HostingError.Invalid("Select only configured application regions.");
+            }
+            writer = FirstWriter(placement, registry);
         }
-        var writer = current?.WriterNode ?? FirstWriter(placement, registry);
         if (!Valid(placement, writer))
         {
             return Unavailable(placement);
@@ -115,16 +140,17 @@ public sealed class AppRegions(string region, string node, Func<IReadOnlyList<Ap
         placement.Regions.All(r => registry.Any(m => m.Region == r));
 
     private static string? FirstWriter(AppPlacement placement, IReadOnlyList<AppRegionMember> registry) =>
-        registry.Where(m => m.Region == placement.PrimaryRegion).Select(m => m.Node).Min(StringComparer.Ordinal);
+        registry.Where(m => m.Region == placement.PrimaryRegion && m.Reachable).Select(m => m.Node).Min(StringComparer.Ordinal);
 
     public bool AcceptsPublication(AppPlacement? placement, string sourceNode)
     {
+        var registry = members();
         if (placement is null)
         {
-            return true;
+            return registry.Count <= 1;
         }
-        var registry = members();
-        return Valid(placement, sourceNode) && Known(placement, registry) && FirstWriter(placement, registry) == sourceNode;
+        return Valid(placement, sourceNode) && Known(placement, registry)
+            && registry.Any(m => m.Region == placement.PrimaryRegion && m.Node == sourceNode);
     }
 
     internal HostingError? Denied(AppRecord record, bool write)
@@ -141,6 +167,10 @@ public sealed class AppRegions(string region, string node, Func<IReadOnlyList<Ap
     {
         if (placement is null)
         {
+            if (write && members().Count > 1)
+            {
+                return new HostingError(503, "app_placement_required", "Redeploy this application with a region placement before writing in a multi-region cluster.");
+            }
             return new AppPlan(placement, writer);
         }
         if (!placement.Regions.Contains(Region, StringComparer.Ordinal))

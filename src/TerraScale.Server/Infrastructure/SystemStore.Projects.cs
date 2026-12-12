@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Hosting;
 using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
@@ -191,6 +192,11 @@ public sealed partial class SystemStore
         return project is not null;
     }
 
+    internal readonly union GuardedProjectDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError, HostingError);
+
+    internal ValueTask<ProjectLookupOutcome> GetProjectUncachedAsync(string projectId, CancellationToken cancellationToken) =>
+        GetProjectSlowAsync(projectId, cancellationToken);
+
     public ValueTask<ProjectLookupOutcome> GetProjectAsync(string projectId, CancellationToken cancellationToken)
     {
         if (TryGetCachedProject(projectId, out var cached))
@@ -239,6 +245,39 @@ public sealed partial class SystemStore
         }
 
         using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+        return await DeleteProjectUnlockedAsync(projectId, cancellationToken);
+    }
+
+    internal async ValueTask<GuardedProjectDeleteOutcome> DeleteProjectAsync(
+        string projectId,
+        Func<string, CancellationToken, ValueTask<HostingError?>> beforeDelete,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(beforeDelete);
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return new SystemConflict("The internal terrascale project cannot be deleted.");
+        }
+
+        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+        if (await beforeDelete(projectId, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
+        var deleted = await DeleteProjectUnlockedAsync(projectId, cancellationToken);
+        return deleted switch
+        {
+            bool done => done,
+            SystemNotFound nf => nf,
+            SystemConflict conflict => conflict,
+            SystemBusy busy => busy,
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ProjectDeleteOutcome> DeleteProjectUnlockedAsync(string projectId, CancellationToken cancellationToken)
+    {
         var databases = await DeleteProjectDatabasesAsync(projectId, cancellationToken);
         return databases switch
         {

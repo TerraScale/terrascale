@@ -226,7 +226,13 @@ public sealed partial class LiveStreamSession
         }
 
         _request.Options.Usage.AddFrame(LiveWire.FrameBytes(DatastarWriter.PatchSignalsEvent, eventId, "signals " + signals));
-        return !sse.IsClosed;
+        if (sse.IsClosed)
+        {
+            return false;
+        }
+
+        _sentWatermark = watermark;
+        return true;
     }
 
     private LiveWatermark?[] Hold(LiveView view, List<int> pending)

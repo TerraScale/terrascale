@@ -83,6 +83,13 @@ public static class LiveCanonical
         return hasher.FinishShort();
     }
 
+    public static string ValueDigest(JsonElement element)
+    {
+        using var hasher = new CanonicalHasher();
+        AppendElement(hasher, element);
+        return hasher.FinishHex();
+    }
+
     public static string QuerySpecKey(LiveQuerySpec spec)
     {
         var element = JsonSerializer.SerializeToElement(spec, EngineJson.Options);
@@ -166,21 +173,13 @@ public static class LiveCanonical
 
     private static void AppendObject(CanonicalHasher hasher, JsonElement element)
     {
-        var properties = new List<JsonProperty>();
+        var properties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var property in element.EnumerateObject())
         {
-            properties.Add(property);
+            properties[property.Name] = property.Value;
         }
 
-        hasher.Tag(ObjectTag);
-        hasher.Int64(properties.Count);
-        properties.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
-        for (var i = 0; i < properties.Count; i++)
-        {
-            var property = properties[i];
-            hasher.Text(property.Name);
-            AppendElement(hasher, property.Value);
-        }
+        AppendFields(hasher, properties);
     }
 
     private ref struct CanonicalHasher
@@ -239,6 +238,13 @@ public static class LiveCanonical
             return Base64Url.EncodeToString(hash[..ShortHashBytes]);
         }
 
+        public string FinishHex()
+        {
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(_buffer!.WrittenSpan, hash);
+            return Convert.ToHexStringLower(hash);
+        }
+
         public string FinishFull()
         {
             Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
@@ -251,9 +257,9 @@ public static class LiveCanonical
             if (_buffer is { } buffer)
             {
                 _buffer = null;
+                buffer.Clear();
                 if (buffer.Capacity <= MaxRetainedBufferCapacity)
                 {
-                    buffer.ResetWrittenCount();
                     _hashBuffer = buffer;
                 }
             }

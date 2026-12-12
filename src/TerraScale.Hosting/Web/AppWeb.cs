@@ -8,6 +8,8 @@ namespace TerraScale.Hosting;
 public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdentity identity, TimeProvider time, AppFiles files,
     AppPayments payments, AppCatalog catalog, AppRegions regions, ForwardAppRequest? forward = null)
 {
+    private const int StreamBusyRetries = 5;
+
     public static bool IsAsset(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -15,17 +17,24 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
             && request.Path.Value is "/apps.css" or "/fonts/Geist-Variable.woff2" or "/vendor/datastar/datastar.js";
     }
 
-    public async Task HandleAsync(HttpContext context, AppKey key)
+    public static void ApplySecurityHeaders(HttpResponse response)
     {
-        ArgumentNullException.ThrowIfNull(context);
-        ArgumentNullException.ThrowIfNull(key);
-        var headers = context.Response.Headers;
+        ArgumentNullException.ThrowIfNull(response);
+        var headers = response.Headers;
         headers.CacheControl = "private, no-store";
         headers.XContentTypeOptions = "nosniff";
         headers.XFrameOptions = "DENY";
         headers["Referrer-Policy"] = "same-origin";
         headers["Cross-Origin-Resource-Policy"] = "same-origin";
         headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+    }
+
+    public async Task HandleAsync(HttpContext context, AppKey key)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(key);
+        ApplySecurityHeaders(context.Response);
+        regions.ApplyHeaders(context.Response, null);
         var input = context.Request;
         var ct = context.RequestAborted;
         var token = input.Cookies[CookieName(input)] ?? "";
@@ -214,8 +223,7 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
                 {
                     return;
                 }
-                subscription.Reader.TryRead(out _);
-                var refreshed = await ExecuteAsync(key, request, token, null, ct);
+                var refreshed = await RefreshStreamAsync(subscription, key, request, token, ct);
                 var page = refreshed switch
                 {
                     AppExecution execution => execution,
@@ -235,4 +243,21 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
                 changed = subscription.Reader.WaitToReadAsync(ct).AsTask();
             }
         }).ExecuteAsync(context);
+
+    private async ValueTask<AppExecutionResult> RefreshStreamAsync(
+        AppSubscription subscription, AppKey key, AppRequest request, string token, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            subscription.Reader.TryRead(out _);
+            var result = await ExecuteAsync(key, request, token, null, ct);
+            if (result is not HostingError { Code: "app_busy" } || attempt >= StreamBusyRetries)
+            {
+                return result;
+            }
+            var baseMs = 25 << attempt;
+            var delay = TimeSpan.FromMilliseconds(baseMs + Random.Shared.Next(baseMs));
+            await Task.Delay(delay, time, ct);
+        }
+    }
 }

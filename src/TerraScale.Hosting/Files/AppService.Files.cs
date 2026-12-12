@@ -8,6 +8,7 @@ public sealed partial class AppService
         using var lease = await gates.AcquireAsync(scope.App.Id, ct);
         return await catalog.GetAsync(scope.App, ct) switch
         {
+            AppRecord current when regions.Denied(current, true) is HostingError denied => denied,
             AppRecord current when version != current.Version => HostingError.Conflict(),
             AppRecord when bytes is null => await files.DeleteAsync(scope, idOrName, ct),
             AppRecord => await AddFileAsync(scope, Guid.NewGuid().ToString("N"), idOrName, bytes, ct),

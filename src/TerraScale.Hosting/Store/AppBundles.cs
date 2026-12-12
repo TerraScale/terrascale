@@ -12,7 +12,7 @@ public sealed class AppBundles(DocumentEngine engine, HostingDatabase database)
     public static string Digest(ReadOnlySpan<byte> component) =>
         Convert.ToHexStringLower(SHA256.HashData(component));
 
-    internal static byte[]? Unpack(byte[] package)
+    public static byte[]? Unpack(byte[] package)
     {
         if (package is not { Length: > 0 and <= HostingLimits.MaxPackageBytes })
         {
@@ -46,7 +46,7 @@ public sealed class AppBundles(DocumentEngine engine, HostingDatabase database)
         }
     }
 
-    internal async ValueTask<HostingResult> PutAsync(AppKey key, string version, byte[] component, CancellationToken cancellationToken)
+    public async ValueTask<HostingResult> PutAsync(AppKey key, string version, byte[] component, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(key);
         if (component is not { Length: > 0 and <= HostingLimits.MaxPackageBytes } || !AppOrigins.IsValidVersion(version))
