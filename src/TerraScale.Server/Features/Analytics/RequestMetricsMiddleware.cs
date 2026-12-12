@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
@@ -14,10 +13,8 @@ public sealed class RequestMetricsMiddleware(
     TimeProvider timeProvider,
     DashboardOptions? dashboard = null)
 {
-    private const int MaxPooledFeatures = 128;
-
-    private readonly ConcurrentStack<CountingResponseBodyFeature> _featurePool = new();
-    private int _featurePoolCount;
+    [ThreadStatic]
+    private static CountingResponseBodyFeature? spareFeature;
 
     public Task InvokeAsync(HttpContext context)
     {
@@ -30,32 +27,16 @@ public sealed class RequestMetricsMiddleware(
         return InvokeMeteredAsync(context, route);
     }
 
-    private CountingResponseBodyFeature RentFeature(IHttpResponseBodyFeature original, HttpResponse response)
+    private static CountingResponseBodyFeature RentFeature(IHttpResponseBodyFeature original, HttpResponse response)
     {
-        if (_featurePool.TryPop(out var feature))
+        if (spareFeature is not { } feature)
         {
-            Interlocked.Decrement(ref _featurePoolCount);
-            feature.Init(original, response);
-            return feature;
+            return new CountingResponseBodyFeature(original, response);
         }
 
-        return new CountingResponseBodyFeature(original, response);
-    }
-
-    private void ReturnFeature(CountingResponseBodyFeature feature)
-    {
-        if (!feature.TryReset())
-        {
-            return;
-        }
-
-        if (Interlocked.Increment(ref _featurePoolCount) <= MaxPooledFeatures)
-        {
-            _featurePool.Push(feature);
-            return;
-        }
-
-        Interlocked.Decrement(ref _featurePoolCount);
+        spareFeature = null;
+        feature.Init(original, response);
+        return feature;
     }
 
     private async Task InvokeMeteredAsync(HttpContext context, ParsedMetricsRoute route)
@@ -95,7 +76,10 @@ public sealed class RequestMetricsMiddleware(
             if (countingFeature is not null && originalBody is not null)
             {
                 context.Features.Set(originalBody);
-                ReturnFeature(countingFeature);
+                if (countingFeature.TryReset())
+                {
+                    spareFeature = countingFeature;
+                }
             }
 
             var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;

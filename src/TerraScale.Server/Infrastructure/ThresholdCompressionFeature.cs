@@ -393,6 +393,12 @@ internal sealed class ThresholdCompressionFeature(
     internal static void AppendVaryAcceptEncoding(IHeaderDictionary headers)
     {
         var vary = headers.Vary;
+        if (vary.Count == 0)
+        {
+            headers.Vary = "Accept-Encoding";
+            return;
+        }
+
         for (var i = 0; i < vary.Count; i++)
         {
             if (vary[i] is { } existing && existing.Contains("Accept-Encoding", StringComparison.OrdinalIgnoreCase))
