@@ -30,6 +30,7 @@ public sealed partial class SystemStore(
     internal const string UsersCol = "users";
     internal const string SessionsCol = "sessions";
     internal const string ProjectsCol = "projects";
+    internal const string ProjectFilePurgesCol = "project_file_purges";
     public const string ApiKeysCol = "api_keys";
     internal const string DatabasesCol = "databases";
     private const string EmailVerifiedField = "email_verified";
@@ -75,6 +76,11 @@ public sealed partial class SystemStore(
             [
                 new IndexDefinition("owner_name", ["owner_id", "name"], Unique: true),
             ]), cancellationToken);
+
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            ProjectFilePurgesCol,
+            CollectionMode.Schema,
+            [new FieldDefinition("project_id", FieldType.Text, Required: true)]), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             ApiKeysCol,

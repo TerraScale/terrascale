@@ -40,8 +40,8 @@ public sealed class ListOAuthClientsEndpoint(RequestAuth auth, AuthStore authSto
         var listed = await authStore.ListOAuthClientsAsync(projectId, page, cancellationToken);
         return listed switch
         {
-            OAuthClientPage clients => Results.Json(
-                new OAuthClientListResponse(clients.Items, CursorPagination.NextCursor(page, clients.Items.Count, clients.Total)),
+            ItemPage<OAuthClientInfo> clients => Results.Json(
+                new OAuthClientListResponse(clients.Items, clients.NextCursor),
                 ServerJson.Options),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

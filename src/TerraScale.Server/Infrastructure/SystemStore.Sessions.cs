@@ -96,7 +96,7 @@ public sealed partial class SystemStore
     private CallerIdentity AdmitSession(CachedSession session) =>
         session.ExpiresAt <= timeProvider.GetUtcNow()
             ? new UnauthorizedCaller("Session expired.")
-            : new AuthenticatedUser(session.UserId, session.Email, session.Name);
+            : new AuthenticatedUser(session.UserId, session.Email, session.Name) { SessionId = session.SessionId };
 
     private static DateTimeOffset? SessionExpiry(StoredDocument sessionDoc) =>
         GetOptionalString(sessionDoc, "expires_at") is { } text
@@ -157,12 +157,18 @@ public sealed partial class SystemStore
             return keepFailure;
         }
 
-        var cut = await authLedger.WriteAsync([authLedger.CutUserCredentials(userId, keep is string keptId ? keptId : null, null)], cancellationToken);
+        var keepSessionId = keep is string keptId ? keptId : null;
+        var cut = await authLedger.WriteAsync([authLedger.CutUserCredentials(userId, keepSessionId, null)], cancellationToken);
         if (cut is { } cutFailure)
         {
             return cutFailure;
         }
 
+        return await DeleteRevokedSessionsAsync(userId, keepSessionId, cancellationToken);
+    }
+
+    internal async ValueTask<SessionsRevokeAllOutcome> DeleteRevokedSessionsAsync(string userId, string? keepSessionId, CancellationToken cancellationToken)
+    {
         var revoked = 0;
         for (var page = 0; page < MaxSessionPages; page++)
         {
@@ -173,7 +179,7 @@ public sealed partial class SystemStore
             }
 
             var targets = listed is IReadOnlyList<StoredDocument> docs
-                ? docs.Where(doc => keepHash is null || !string.Equals(GetOptionalString(doc, "token_hash"), keepHash, StringComparison.Ordinal)).ToArray()
+                ? docs.Where(doc => !string.Equals(doc.Id, keepSessionId, StringComparison.Ordinal)).ToArray()
                 : [];
             if (targets.Length == 0)
             {

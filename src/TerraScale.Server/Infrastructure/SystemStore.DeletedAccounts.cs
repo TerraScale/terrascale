@@ -3,6 +3,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Projects.Members;
+using TerraScale.Server.Features.Tiering;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -87,21 +88,21 @@ public sealed partial class SystemStore
 
     public async ValueTask<DeletedAccountEraseOutcome> EraseDeletedAccountAsync(string userId, CancellationToken cancellationToken)
     {
-        var deleted = await authLedger.IsUserDeletedAsync(userId, cancellationToken);
+        var deleted = await authLedger.UserDeletionAsync(userId, cancellationToken);
         return deleted switch
         {
-            bool recorded when recorded => await EraseRecordedAccountAsync(userId, cancellationToken),
-            bool => false,
+            UserDeletedAt deletion => await EraseRecordedAccountAsync(userId, deletion.At, cancellationToken),
+            UserNotDeleted => false,
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<DeletedAccountEraseOutcome> EraseRecordedAccountAsync(string userId, CancellationToken cancellationToken)
+    private async ValueTask<DeletedAccountEraseOutcome> EraseRecordedAccountAsync(string userId, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
         var user = await LoadUserDocAsync(userId, cancellationToken);
         return user switch
         {
-            StoredDocument doc => await EraseInvitesOwnedThenUserAsync(userId, GetOptionalString(doc, "email"), cancellationToken),
+            StoredDocument doc => await EraseInvitesOwnedThenUserAsync(doc, deletedAt, cancellationToken),
             UserNotFound => await EraseOrphanedOwnedProjectsAsync(userId, cancellationToken),
             SystemStorageError s => s,
         };
@@ -119,9 +120,10 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<DeletedAccountEraseOutcome> EraseInvitesOwnedThenUserAsync(string userId, string? email, CancellationToken cancellationToken)
+    private async ValueTask<DeletedAccountEraseOutcome> EraseInvitesOwnedThenUserAsync(StoredDocument user, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
-        if (email is { Length: > 0 } address && await ErasePendingInvitesAsync(address, cancellationToken) is { } inviteFailure)
+        var userId = user.Id;
+        if (await ErasePendingInvitesAsync(user, deletedAt, cancellationToken) is { } inviteFailure)
         {
             return inviteFailure;
         }
@@ -136,21 +138,26 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<SystemStorageError?> ErasePendingInvitesAsync(string email, CancellationToken cancellationToken)
+    private async ValueTask<SystemStorageError?> ErasePendingInvitesAsync(StoredDocument user, DateTimeOffset? deletedAt, CancellationToken cancellationToken)
     {
-        var filter = new FilterNode(
-            FilterOperator.And,
-            Children:
-            [
-                new FilterNode(FilterOperator.IsNull, "accepted_at", JsonSerializer.SerializeToElement(true, ServerJson.Options)),
-                new FilterNode(
-                    FilterOperator.Or,
-                    Children:
-                    [
-                        new FilterNode(FilterOperator.Eq, "email", ToElement(email)),
-                        new FilterNode(FilterOperator.Eq, "invited_by", ToElement(email)),
-                    ]),
-            ]);
+        var creator = new FilterNode(FilterOperator.Eq, CredentialAuthor.UserField, ToElement(user.Id));
+        var identity = creator;
+        if (ToUserInfo(user) is { EmailVerified: true, Email.Length: > 0 } verified)
+        {
+            var recipient = new FilterNode(FilterOperator.Eq, "email", ToElement(verified.Email));
+            if (deletedAt is { } cutoff)
+            {
+                recipient = new FilterNode(FilterOperator.And, Children:
+                [
+                    recipient,
+                    new FilterNode(FilterOperator.Lte, "created_at", ToElement(SystemDocuments.Timestamp(cutoff))),
+                ]);
+            }
+
+            identity = new FilterNode(FilterOperator.Or, Children: [creator, recipient]);
+        }
+
+        var filter = new FilterNode(FilterOperator.And, Children: [new FilterNode(FilterOperator.IsNull, "accepted_at"), identity]);
         for (var page = 0; page < MaxInvitePurgePages; page++)
         {
             var found = await engine.QueryAsync(
@@ -161,7 +168,7 @@ public sealed partial class SystemStore
             var step = found switch
             {
                 QueryResponse response => await DeleteInviteBatchAsync(response.Items, cancellationToken),
-                CollectionNotFound => (InvitePurgeStep)new InvitePurgeDone(),
+                CollectionNotFound nf => new SystemStorageError(nf.Name),
                 EngineValidationFailure v => new SystemStorageError(v.Message),
                 StorageFailure s => new SystemStorageError(s.Detail),
             };
@@ -181,7 +188,7 @@ public sealed partial class SystemStore
             }
         }
 
-        return null;
+        return new SystemStorageError("Account invitation cleanup exceeded the page limit. Retry the deletion.");
     }
 
     private async ValueTask<InvitePurgeStep> DeleteInviteBatchAsync(IReadOnlyList<StoredDocument> invites, CancellationToken cancellationToken)
@@ -193,7 +200,7 @@ public sealed partial class SystemStore
             {
                 DocumentDeleted => (SystemStorageError?)null,
                 DocumentNotFound => null,
-                CollectionNotFound => null,
+                CollectionNotFound nf => new SystemStorageError(nf.Name),
                 ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
                 StorageFailure s => new SystemStorageError(s.Detail),
             };

@@ -97,7 +97,10 @@ public sealed record DeletedResponse(string Id, bool Deleted = true);
 
 public sealed record DocumentEnvelope(JsonElement Data);
 
-public readonly record struct AuthenticatedUser(string UserId, string Email, string Name);
+public readonly record struct AuthenticatedUser(string UserId, string Email, string Name)
+{
+    internal string SessionId { get; init; } = string.Empty;
+}
 
 [Flags]
 public enum ApiKeyScopes

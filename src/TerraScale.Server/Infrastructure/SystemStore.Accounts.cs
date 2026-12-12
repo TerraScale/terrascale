@@ -100,20 +100,32 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<AccountDeleteOutcome> DeleteAccountAsync(string userId, CancellationToken cancellationToken)
+    internal readonly record struct AccountDeletionAllowed;
+
+    internal readonly union AccountDeletionCheck(AccountDeletionAllowed, SystemConflict, SystemStorageError);
+
+    internal async ValueTask<AccountDeletionCheck> CheckAccountDeletionAsync(string userId, CancellationToken cancellationToken)
     {
         var platform = await engine.GetDocumentAsync(SystemDb, ProjectsCol, PlatformIdentity.ProjectId, cancellationToken: cancellationToken);
         return platform switch
         {
             StoredDocument doc when IsOwnedBy(doc, userId) => new SystemConflict(
                 "The platform owner account cannot be deleted while it owns the internal terrascale project."),
-            StoredDocument => await DeleteAccountDataAsync(userId, cancellationToken),
-            DocumentNotFound => await DeleteAccountDataAsync(userId, cancellationToken),
+            StoredDocument => new AccountDeletionAllowed(),
+            DocumentNotFound => new AccountDeletionAllowed(),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
+
+    public async ValueTask<AccountDeleteOutcome> DeleteAccountAsync(string userId, CancellationToken cancellationToken) =>
+        await CheckAccountDeletionAsync(userId, cancellationToken) switch
+        {
+            AccountDeletionAllowed => await DeleteAccountDataAsync(userId, cancellationToken),
+            SystemConflict conflict => conflict,
+            SystemStorageError failure => failure,
+        };
 
     private async ValueTask<AccountDeleteOutcome> DeleteAccountDataAsync(string userId, CancellationToken cancellationToken)
     {
@@ -256,6 +268,23 @@ public sealed partial class SystemStore
 
     private async ValueTask<AccountDeleteOutcome> DeleteUserDocAsync(string userId, int deletedProjects, CancellationToken cancellationToken)
     {
+        var user = await LoadUserDocAsync(userId, cancellationToken);
+        return user switch
+        {
+            StoredDocument doc => await DeleteUserAndInvitesAsync(doc, deletedProjects, cancellationToken),
+            UserNotFound missing => missing,
+            SystemStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<AccountDeleteOutcome> DeleteUserAndInvitesAsync(StoredDocument user, int deletedProjects, CancellationToken cancellationToken)
+    {
+        if (await ErasePendingInvitesAsync(user, null, cancellationToken) is { } failure)
+        {
+            return failure;
+        }
+
+        var userId = user.Id;
         var deleted = await engine.ExecuteTransactionAsync(
             SystemDb,
             new TransactionRequest(

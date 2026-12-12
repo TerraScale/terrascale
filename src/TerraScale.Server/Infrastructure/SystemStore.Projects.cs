@@ -193,10 +193,20 @@ public sealed partial class SystemStore
         string projectId,
         CancellationToken cancellationToken)
     {
-        var del = await engine.DeleteDocumentAsync(SystemDb, ProjectsCol, projectId, cancellationToken);
+        var del = await engine.ExecuteTransactionAsync(
+            SystemDb,
+            new TransactionRequest(
+            [
+                new TransactionOperation(TransactionOpKind.Delete, ProjectsCol, projectId),
+                new TransactionOperation(TransactionOpKind.Create, ProjectFilePurgesCol,
+                    Data: BuildJson(new Dictionary<string, object?> { ["project_id"] = projectId })),
+            ]),
+            cancellationToken);
         return del switch
         {
-            DocumentDeleted => CompleteProjectDeletion(projectId),
+            TransactionResponse => CompleteProjectDeletion(projectId),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             DocumentNotFound => new SystemNotFound($"Project '{projectId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),

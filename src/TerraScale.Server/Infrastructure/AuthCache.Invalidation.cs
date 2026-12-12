@@ -45,6 +45,7 @@ public sealed partial class AuthCache
         "pending_s3_purges",
         "plans",
         "project_invites",
+        SystemStore.ProjectFilePurgesCol,
         "signing_keys",
         "social_accounts",
         "social_states",
