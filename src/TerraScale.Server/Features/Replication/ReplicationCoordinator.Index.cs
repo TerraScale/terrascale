@@ -59,6 +59,11 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
+        if (filtered.Count == 0 && page.More)
+        {
+            return page with { Rows = [], Generation = page.Rows[^1].Generation, More = false };
+        }
+
         return filtered.Count == page.Rows.Count ? page : page with { Rows = filtered };
     }
 

@@ -111,6 +111,12 @@ public sealed partial class ReplicationCoordinator
             marked++;
         }
 
+        if (_unfinished.CompleteRecovery() is UnfinishedWriteFailed failure)
+        {
+            FailStartup($"the unfinished copy ledger at '{lostAt}' could not finish recovery ({failure.Detail}). Recovery will resume on the next start");
+            return;
+        }
+
         LogLedgerLost(_logger, lostAt, marked);
     }
 
@@ -450,7 +456,7 @@ public sealed partial class ReplicationCoordinator
             ReplicationPullResponse { Exists: true } found => new PeerHolds(peer, new ChangeIndexRow(
                 databaseKey,
                 0,
-                found.Entries.Count > 0 || found.HasMore ? Math.Max(1, found.HighWaterSeq) : 0,
+                Math.Max(found.HighWaterSeq, found.Entries.Count > 0 || found.HasMore ? 1 : 0),
                 found.MaxHlc,
                 found.RestoreEpoch,
                 Cold: false)),

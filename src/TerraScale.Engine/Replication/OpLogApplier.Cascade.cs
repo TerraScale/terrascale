@@ -15,7 +15,7 @@ internal static partial class OpLogApplier
         VALUES (@collection, @docId, @hlc, @origin, 1)
         ON CONFLICT(collection, doc_id) DO UPDATE SET
             deleted = 1,
-            origin_node = CASE WHEN excluded.hlc > hlc THEN excluded.origin_node ELSE origin_node END,
+            origin_node = CASE WHEN (excluded.hlc, excluded.origin_node) > (hlc, origin_node) THEN excluded.origin_node ELSE origin_node END,
             hlc = MAX(hlc, excluded.hlc);
         """;
 

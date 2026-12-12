@@ -52,6 +52,11 @@ public sealed partial class ReplicationCoordinator
         for (var round = 0; round < MaxPullRoundsPerSync; round++)
         {
             var pulled = await _client.PullOpsAsync(peer, databaseKey, since, _config.PullBatchSize, cancellationToken);
+            if (pulled is ReplicationPullResponse page)
+            {
+                highWaterHint = Math.Max(highWaterHint, page.HighWaterSeq);
+            }
+
             var step = pulled switch
             {
                 ReplicationPullResponse response => await ApplyPulledAsync(peer, databaseKey, since, response, cancellationToken),
@@ -61,12 +66,13 @@ public sealed partial class ReplicationCoordinator
 
             if (!step.Continue)
             {
-                if (step.CaughtUp)
+                if (!step.CaughtUp || step.NextSince < highWaterHint)
                 {
-                    _index.NoteCursor(databaseKey, peer.Node, step.NextSince);
+                    return PullResult.Failed;
                 }
 
-                return new PullResult(step.CaughtUp, step.CaughtUp ? step.OriginMaxHlc : -1, step.CaughtUp && step.Authoritative);
+                _index.NoteCursor(databaseKey, peer.Node, step.NextSince);
+                return new PullResult(true, step.OriginMaxHlc, step.Authoritative);
             }
 
             since = step.NextSince;

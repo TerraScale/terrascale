@@ -60,6 +60,13 @@ public sealed partial class DocumentEngine
 
         public void NoteSuperseded(OpLogEntry entry, RemoteOpSuperseded superseded)
         {
+            if (superseded.DisplacedDocument && _announce is { } announce)
+            {
+                Announce(final: false);
+                var invalidation = entry with { Seq = superseded.LocalSeq, Kind = CommittedOpBatch.CollectionInvalidated, DocId = null, Payload = "{}" };
+                announce([invalidation], new HashSet<long> { superseded.LocalSeq });
+            }
+
             if (superseded.ByEarlierDrop)
             {
                 StaleIncarnations ??= new Dictionary<string, int>(StringComparer.Ordinal);

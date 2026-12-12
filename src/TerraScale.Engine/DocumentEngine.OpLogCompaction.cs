@@ -30,7 +30,9 @@ public sealed partial class DocumentEngine
 
     private const string FlushOriginWatermarksSql = """
         INSERT INTO _ts_origin_watermarks (origin_node, max_seq, max_hlc, updated_at)
-        SELECT origin_node, MAX(seq), MAX(hlc), @now FROM _ts_oplog GROUP BY origin_node
+        SELECT origin_node, MAX(seq), MAX(hlc), @now FROM _ts_oplog
+        WHERE seq IN (SELECT value FROM json_each(@seqs))
+        GROUP BY origin_node
         ON CONFLICT(origin_node) DO UPDATE SET
             max_seq = MAX(max_seq, excluded.max_seq),
             max_hlc = MAX(max_hlc, excluded.max_hlc),
@@ -395,7 +397,9 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken)
     {
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var flushed = await SqliteAdapter.ExecuteAsync(conn, tx, FlushOriginWatermarksSql, [("@now", now)], cancellationToken).ConfigureAwait(false);
+        var list = string.Join(',', Array.ConvertAll(seqs, static seq => seq.ToString(CultureInfo.InvariantCulture)));
+        var sequenceJson = $"[{list}]";
+        var flushed = await SqliteAdapter.ExecuteAsync(conn, tx, FlushOriginWatermarksSql, [("@seqs", sequenceJson), ("@now", now)], cancellationToken).ConfigureAwait(false);
         if (flushed is not int)
         {
             return flushed switch
@@ -409,12 +413,11 @@ public sealed partial class DocumentEngine
             };
         }
 
-        var list = string.Join(',', Array.ConvertAll(seqs, static seq => seq.ToString(CultureInfo.InvariantCulture)));
         var deleted = await SqliteAdapter.ReturningAsync(
             conn,
             tx,
             CompactionDeleteSql,
-            CompactionParameters(horizon, cutoff, [("@seqs", $"[{list}]"), ("@node", nodeId)]),
+            CompactionParameters(horizon, cutoff, [("@seqs", sequenceJson), ("@node", nodeId)]),
             static reader => reader.GetInt64(0),
             cancellationToken).ConfigureAwait(false);
         var removed = deleted switch

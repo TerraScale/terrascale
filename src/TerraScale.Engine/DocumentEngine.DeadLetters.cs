@@ -227,6 +227,7 @@ public sealed partial class DocumentEngine
         }
 
         _invalidRedrive[databaseKey] = progress with { Done = !stopped && letters.Count < RedriveChunk };
+        tally.MoreDue |= !stopped && letters.Count == RedriveChunk;
         return applied;
     }
 

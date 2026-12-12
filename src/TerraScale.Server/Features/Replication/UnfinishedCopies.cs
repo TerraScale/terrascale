@@ -29,8 +29,9 @@ public sealed class UnfinishedCopies
 
     public const string UnknownRecord = "";
 
+    private const string RecoveryKey = "";
+
     private const string SchemaSql = """
-        PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS unfinished (db_key TEXT PRIMARY KEY, record_id TEXT NOT NULL) STRICT, WITHOUT ROWID;
         """;
 
@@ -49,9 +50,9 @@ public sealed class UnfinishedCopies
         var existed = File.Exists(path);
         var formatKnown = File.Exists(formatPath);
         _connectionString = new SqliteConnectionStringBuilder { DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = true }.ToString();
-        var failure = Load();
+        var failure = Load(formatKnown, out var recovering);
         Start = failure is null
-            ? existed ? new LedgerOpened(path) : formatKnown ? new LedgerLost(path) : new LedgerCreated(path)
+            ? recovering ? new LedgerLost(path) : existed ? new LedgerOpened(path) : new LedgerCreated(path)
             : formatKnown ? SetAside(path, $"{path}.corrupt-{now.UtcDateTime:yyyyMMdd'T'HHmmss'Z'}", failure) : new LedgerUnusable(path, failure);
         if (!formatKnown && Start is not LedgerUnusable)
         {
@@ -106,16 +107,35 @@ public sealed class UnfinishedCopies
         }
     }
 
-    private string? Load()
+    internal UnfinishedWriteOutcome CompleteRecovery() =>
+        Write("DELETE FROM unfinished WHERE db_key = @key;", RecoveryKey, null);
+
+    private string? Load(bool formatKnown, out bool recovering)
     {
+        recovering = false;
         try
         {
             using var connection = new SqliteConnection(_connectionString);
             connection.Open();
             using (var setup = connection.CreateCommand())
             {
-                setup.CommandText = ConnectionPragmas + SchemaSql;
+                setup.CommandText = ConnectionPragmas + "PRAGMA journal_mode = WAL;";
                 setup.ExecuteNonQuery();
+                using var transaction = connection.BeginTransaction();
+                setup.Transaction = transaction;
+                setup.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'unfinished');";
+                var replacing = formatKnown && setup.ExecuteScalar() is 0L;
+                setup.CommandText = SchemaSql;
+                setup.ExecuteNonQuery();
+                if (replacing)
+                {
+                    setup.CommandText = "INSERT INTO unfinished (db_key, record_id) VALUES (@key, @record);";
+                    setup.Parameters.AddWithValue("@key", RecoveryKey);
+                    setup.Parameters.AddWithValue("@record", UnknownRecord);
+                    setup.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
             }
 
             using var command = connection.CreateCommand();
@@ -123,7 +143,14 @@ public sealed class UnfinishedCopies
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                _keys[reader.GetString(0)] = reader.GetString(1);
+                var key = reader.GetString(0);
+                if (key == RecoveryKey)
+                {
+                    recovering = true;
+                    continue;
+                }
+
+                _keys[key] = reader.GetString(1);
             }
 
             _count = _keys.Count;
@@ -160,7 +187,7 @@ public sealed class UnfinishedCopies
             return new LedgerUnusable(path, $"{detail}; it could not be set aside at '{corruptPath}': {ex.Message.TrimEnd('.')}");
         }
 
-        return Load() is { } again
+        return Load(formatKnown: true, out _) is { } again
             ? new LedgerUnusable(path, $"{detail}; it was set aside at '{corruptPath}' but a new ledger cannot be created: {again}")
             : new LedgerSetAside(path, corruptPath, detail);
     }
