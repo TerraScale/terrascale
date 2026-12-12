@@ -57,6 +57,14 @@ public sealed partial class BackupService
 
         var targetDir = Path.GetDirectoryName(_engine.ResolveDatabasePath(info.DatabaseKey)) ?? _config.WorkDirectory;
         Directory.CreateDirectory(targetDir);
+        var expectedDatabaseId = PlatformIdentity.IsPlatformProject(info.ProjectId)
+            ? null
+            : await FindDatabaseIdAsync(info.ProjectId, info.DatabaseName, cancellationToken);
+        if (!PlatformIdentity.IsPlatformProject(info.ProjectId) && expectedDatabaseId is null)
+        {
+            return new BackupConflict($"Database '{info.DatabaseName}' no longer exists.");
+        }
+
         if (!await _snapshotSlot.WaitAsync(0, cancellationToken))
         {
             return new BackupConflict("A backup or restore is already running on this node.");
@@ -87,7 +95,7 @@ public sealed partial class BackupService
                     new BackupCorrupt($"Backup object is {raw.CompressedBytes} bytes; expected {info.CompressedBytes}."),
                 DecompressedSnapshotInfo raw when info.RawBytes > 0 && raw.RawBytes != info.RawBytes =>
                     new BackupCorrupt($"Backup expands to {raw.RawBytes} bytes; expected {info.RawBytes}."),
-                DecompressedSnapshotInfo raw => await ApplyAsync(info, raw, cancellationToken),
+                DecompressedSnapshotInfo raw => await ApplyAsync(info, raw, expectedDatabaseId, cancellationToken),
                 Storage.SnapshotNotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
                 SnapshotCorrupt corrupt => new BackupCorrupt(corrupt.Reason),
                 StorageError { Code: StorageError.TooLargeCode } =>
@@ -102,8 +110,28 @@ public sealed partial class BackupService
         }
     }
 
-    private async ValueTask<BackupRestoreOutcome> ApplyAsync(BackupInfo info, DecompressedSnapshotInfo raw, CancellationToken cancellationToken)
+    private async ValueTask<BackupRestoreOutcome> ApplyAsync(BackupInfo info, DecompressedSnapshotInfo raw, string? expectedDatabaseId, CancellationToken cancellationToken)
     {
+        if (_system is not null)
+        {
+            await using var lifecycleGate = await _system.AcquireDatabaseLifecycleGateAsync(info.ProjectId, cancellationToken);
+            return await ApplyLockedAsync(info, raw, expectedDatabaseId, cancellationToken);
+        }
+
+        return await ApplyLockedAsync(info, raw, expectedDatabaseId, cancellationToken);
+    }
+
+    private async ValueTask<BackupRestoreOutcome> ApplyLockedAsync(BackupInfo info, DecompressedSnapshotInfo raw, string? expectedDatabaseId, CancellationToken cancellationToken)
+    {
+        if (expectedDatabaseId is not null)
+        {
+            var currentDatabaseId = await FindDatabaseIdAsync(info.ProjectId, info.DatabaseName, cancellationToken);
+            if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
+            {
+                return new BackupConflict("Database was deleted or recreated while the backup was downloading.");
+            }
+        }
+
         var applier = Volatile.Read(ref _restoreApplier);
         var local = await ReadLocalRestoreEpochAsync(info.DatabaseKey, cancellationToken);
         RestoreEpochApplyOutcome committed = local switch

@@ -23,6 +23,9 @@ public sealed partial class SystemStore(
     private readonly KeyedGatePool _ownerProjectGates = new();
     private readonly KeyedGatePool _projectDatabaseGates = new();
 
+    internal ValueTask<GateLease> AcquireDatabaseLifecycleGateAsync(string projectId, CancellationToken cancellationToken) =>
+        _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+
     public void Dispose()
     {
         _ownerProjectGates.Dispose();

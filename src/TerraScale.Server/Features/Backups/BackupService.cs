@@ -39,6 +39,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<BackupService> _logger;
     private readonly TieredStorageService? _tiering;
+    private readonly SystemStore? _system;
     private readonly CleanupTracker _cleanup = new();
     private readonly Lock _subscriptionLock = new();
     private IDisposable? _subscription;
@@ -53,7 +54,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         PlatformEventBus bus,
         TimeProvider timeProvider,
         ILogger<BackupService> logger,
-        TieredStorageService? tiering = null)
+        TieredStorageService? tiering = null,
+        SystemStore? system = null)
     {
         _config = config;
         _store = store;
@@ -64,6 +66,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         _timeProvider = timeProvider;
         _logger = logger;
         _tiering = tiering;
+        _system = system;
         _restoreApplier = DefaultApplyAsync;
     }
 
@@ -318,16 +321,6 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string objectKey,
         UploadedSnapshotInfo info)
     {
-        if (target.DatabaseId is { } expectedDatabaseId)
-        {
-            var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
-            if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
-            {
-                _ = await _storage.Client.DeleteAsync(objectKey, CancellationToken.None);
-                return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
-            }
-        }
-
         var record = new BackupRecord(
             target.BackupId,
             target.ProjectId,
@@ -344,7 +337,38 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             snapshot.MaxHlc,
             _engine.NodeId,
             target.Label);
-        var inserted = await _store.InsertAsync(record, CancellationToken.None);
+
+        BackupInsertOutcome inserted;
+        if (_system is not null)
+        {
+            await using var lifecycleGate = await _system.AcquireDatabaseLifecycleGateAsync(target.ProjectId, CancellationToken.None);
+            if (target.DatabaseId is { } expectedDatabaseId)
+            {
+                var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
+                if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
+                {
+                    _ = await _storage.Client.DeleteAsync(objectKey, CancellationToken.None);
+                    return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
+                }
+            }
+
+            inserted = await _store.InsertAsync(record, CancellationToken.None);
+        }
+        else
+        {
+            if (target.DatabaseId is { } expectedDatabaseId)
+            {
+                var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
+                if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
+                {
+                    _ = await _storage.Client.DeleteAsync(objectKey, CancellationToken.None);
+                    return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
+                }
+            }
+
+            inserted = await _store.InsertAsync(record, CancellationToken.None);
+        }
+
         return inserted switch
         {
             BackupInfo created => Completed(created),
