@@ -316,12 +316,14 @@ public sealed partial class SystemStore
 
     private async ValueTask<DatabaseCreateOutcome> CreateDatabaseFileAsync(DatabaseInfo info, bool createLocalFile, CancellationToken cancellationToken)
     {
+        var dbKey = ProjectDbKey(info.ProjectId, info.Name);
+        _ = await engine.DeleteDocumentAsync(SystemDb, Features.Backups.BackupStore.RestoreEpochsCollection, dbKey, cancellationToken);
         if (!createLocalFile)
         {
             return info;
         }
 
-        var created = await engine.CreateEmptyDatabaseAsync(ProjectDbKey(info.ProjectId, info.Name), cancellationToken);
+        var created = await engine.CreateEmptyDatabaseAsync(dbKey, cancellationToken);
         return created switch
         {
             DbCreatedEmpty => info,
@@ -440,16 +442,17 @@ public sealed partial class SystemStore
         var del = await engine.DeleteDocumentAsync(SystemDb, DatabasesCol, info.Id, cancellationToken);
         return del switch
         {
-            DocumentDeleted => CompleteDatabaseRemoval(info),
-            DocumentNotFound => CompleteDatabaseRemoval(info),
+            DocumentDeleted => await CompleteDatabaseRemovalAsync(info, cancellationToken),
+            DocumentNotFound => await CompleteDatabaseRemovalAsync(info, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
-    private bool CompleteDatabaseRemoval(DatabaseInfo info)
+    private async ValueTask<DatabaseDeleteOutcome> CompleteDatabaseRemovalAsync(DatabaseInfo info, CancellationToken cancellationToken)
     {
+        _ = await engine.DeleteDocumentAsync(SystemDb, Features.Backups.BackupStore.RestoreEpochsCollection, ProjectDbKey(info.ProjectId, info.Name), cancellationToken);
         purgeQueue.EnqueueDatabase(info.ProjectId, info.Name);
         events.Publish(new DatabaseDeletedEvent(info.ProjectId, info.Name, timeProvider.GetUtcNow()));
         return true;

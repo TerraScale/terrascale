@@ -161,6 +161,14 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string projectId, string databaseName, string? trimmedLabel, bool scheduled, CancellationToken cancellationToken)
     {
         var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
+        var databaseId = PlatformIdentity.IsPlatformProject(projectId)
+            ? null
+            : await FindDatabaseIdAsync(projectId, databaseName, cancellationToken);
+        if (!PlatformIdentity.IsPlatformProject(projectId) && databaseId is null)
+        {
+            return new BackupConflict($"Database '{databaseName}' no longer exists.");
+        }
+
         var counted = await CountCompletedAsync(projectId, databaseName, manualOnly: scheduled, cancellationToken);
         BackupCreateOutcome? cap = counted switch
         {
@@ -205,7 +213,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>
                     new BackupTooLarge($"Database snapshot is {snapshot.SizeBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}."),
                 SnapshotExported snapshot => await StreamUploadAndRecordAsync(
-                    new BackupTarget(backupId, projectId, databaseName, databaseKey, trimmedLabel), snapshot, cancellationToken),
+                    new BackupTarget(backupId, projectId, databaseName, databaseKey, databaseId, trimmedLabel), snapshot, cancellationToken),
                 Engine.Replication.SnapshotNotFound => new BackupConflict("Database has no data to back up yet.", EmptyDatabase: true),
                 StorageFailure failure => new BackupStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
             };
@@ -310,6 +318,15 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string objectKey,
         UploadedSnapshotInfo info)
     {
+        if (target.DatabaseId is { } expectedDatabaseId)
+        {
+            var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
+            if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
+            {
+                return await DiscardObjectAsync(objectKey, new BackupConflict("Database was deleted or recreated while the backup was uploading."));
+            }
+        }
+
         var record = new BackupRecord(
             target.BackupId,
             target.ProjectId,
@@ -519,5 +536,6 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string ProjectId,
         string DatabaseName,
         string DatabaseKey,
+        string? DatabaseId,
         string? Label);
 }

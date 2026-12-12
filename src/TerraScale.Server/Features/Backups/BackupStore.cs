@@ -302,6 +302,17 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         };
     }
 
+    public void ClearCachedEpoch(string databaseKey)
+    {
+        if (!Identifiers.IsValidDocumentId(databaseKey))
+        {
+            return;
+        }
+
+        _cachedEpochs.Remove(databaseKey);
+        _ownRestores.Remove(databaseKey);
+    }
+
     public async ValueTask<BackupRecordOutcome> DeleteRestoreEpochAsync(string databaseKey, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDocumentId(databaseKey))

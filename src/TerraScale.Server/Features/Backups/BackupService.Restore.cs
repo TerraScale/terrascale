@@ -207,6 +207,11 @@ public sealed partial class BackupService
 
     private void OnPlatformEvent(PlatformEvent platformEvent)
     {
+        if (platformEvent is Infrastructure.DatabaseDeletedEvent deletedEvent && Identifiers.IsValidName(deletedEvent.DatabaseName))
+        {
+            _store.ClearCachedEpoch(SystemStore.ProjectDbKey(deletedEvent.ProjectId, deletedEvent.DatabaseName));
+        }
+
         Func<CancellationToken, Task>? work = platformEvent switch
         {
             Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseName, deleted.OccurredAt, token),
@@ -280,6 +285,27 @@ public sealed partial class BackupService
         {
             _snapshotSlot.Release();
         }
+    }
+
+    private async ValueTask<string?> FindDatabaseIdAsync(string projectId, string databaseName, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
+                new FilterNode(FilterOperator.Eq, "name", SystemDocuments.ToElement(databaseName)),
+            ]);
+        var queried = await _engine.QueryAsync(
+            SystemStore.SystemDb,
+            SystemStore.DatabasesCol,
+            new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false),
+            cancellationToken);
+        return queried switch
+        {
+            QueryResponse r when r.Items.Count == 1 => r.Items[0].Id,
+            _ => null,
+        };
     }
 
     private async ValueTask<bool> DatabaseExistsInCatalogAsync(string projectId, string databaseName, CancellationToken cancellationToken)
