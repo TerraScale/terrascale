@@ -91,10 +91,9 @@ public sealed partial class DocumentEngine
                 }
             }
 
-            if (tally.Failure is null && tally.Waiters && tally.AppliedEntries.Count > appliedBefore)
+            if (tally.Failure is null && (tally.Waiters || backlog.Parked) && tally.AppliedEntries.Count > appliedBefore)
             {
-                var wake = WakeKeys(tally.AppliedEntries.GetRange(appliedBefore, tally.AppliedEntries.Count - appliedBefore));
-                tally.MoreDue |= await RetryParkedOpsAsync(conn, databaseKey, tally, wake, HoldRetryOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+                tally.MoreDue |= await RetryWokenParkedOpsAsync(conn, databaseKey, tally, backlog, appliedBefore, tombstoneHlc, cancellationToken).ConfigureAwait(false);
             }
 
             if (tally.MoreDue || ContainsDrop(entries))
@@ -311,11 +310,7 @@ public sealed partial class DocumentEngine
             return tally.Failed(keyFailure);
         }
 
-        var key = waitKey switch
-        {
-            string found => found,
-            StorageFailure => string.Empty,
-        };
+        var key = ResolveParkedWaitKey(waitKey switch { string found => found, StorageFailure => string.Empty }, entry, deferred);
         await RegisterBeforeFirstParkAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var parked = await ParkDeferredAsync(conn, null, entry, sourcePeerNode, deferred.Reason, key, cancellationToken).ConfigureAwait(false);
         return parked switch

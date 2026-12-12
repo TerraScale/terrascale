@@ -242,6 +242,10 @@ impl StoreCore {
         self.digest = None;
     }
 
+    pub fn mark_torn(&mut self) {
+        self.torn = true;
+    }
+
     fn hash_of(&self, id: &str) -> &str {
         self.slots.get(id).map_or("", |slot| slot.hash.as_str())
     }

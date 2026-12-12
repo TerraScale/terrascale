@@ -19,18 +19,62 @@ public enum HotState
 
 public sealed record HotDatabaseInfo(string DatabaseKey, long LastAccessTimestamp, long DiskBytes);
 
+internal sealed class WriteClockCell(string databaseKey)
+{
+    private long _lastUtcTicks;
+    private int _seeded;
+
+    public string DatabaseKey { get; } = databaseKey;
+
+    public bool IsSeeded => Volatile.Read(ref _seeded) != 0;
+
+    public bool TryMarkSeeded() => Interlocked.CompareExchange(ref _seeded, 1, 0) == 0;
+
+    public long NextUtcTicks(long wallUtcTicks)
+    {
+        while (true)
+        {
+            var prev = Volatile.Read(ref _lastUtcTicks);
+            var next = wallUtcTicks > prev ? wallUtcTicks : prev + 1;
+            if (Interlocked.CompareExchange(ref _lastUtcTicks, next, prev) == prev)
+            {
+                return next;
+            }
+        }
+    }
+
+    public void ObserveUtcTicks(long utcTicks)
+    {
+        while (true)
+        {
+            var prev = Volatile.Read(ref _lastUtcTicks);
+            if (utcTicks <= prev)
+            {
+                return;
+            }
+
+            if (Interlocked.CompareExchange(ref _lastUtcTicks, utcTicks, prev) == prev)
+            {
+                return;
+            }
+        }
+    }
+}
+
 public sealed class HotDatabaseCache
 {
     public const int DefaultCapacity = 4096;
 
     private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<string, DbLeaseSlot> _slots = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, WriteClockCell> _writeClocks = new(StringComparer.Ordinal);
     private readonly LinkedList<DbLeaseSlot> _lru = new();
     private readonly TimeProvider _timeProvider;
     private readonly bool _isSystemTime;
     private KeyedGatePool? _gates;
     private DbLeaseSlot? _lruHead;
     private DbLeaseSlot? _lastSlot;
+    private WriteClockCell? _lastWriteClock;
     private long _evictions;
 
     public HotDatabaseCache(int capacity, TimeProvider timeProvider, KeyedGatePool? gates = null)
@@ -49,6 +93,19 @@ public sealed class HotDatabaseCache
     public long Evictions => Interlocked.Read(ref _evictions);
 
     public int Count => _slots.Count;
+
+    internal WriteClockCell GetWriteClock(string databaseKey)
+    {
+        var cached = Volatile.Read(ref _lastWriteClock);
+        if (cached is not null && ReferenceEquals(databaseKey, cached.DatabaseKey))
+        {
+            return cached;
+        }
+
+        var cell = _writeClocks.GetOrAdd(databaseKey, static key => new WriteClockCell(key));
+        Volatile.Write(ref _lastWriteClock, cell);
+        return cell;
+    }
 
     public bool IsHot(string databaseKey) =>
         databaseKey is not null && _slots.TryGetValue(databaseKey, out var slot) && slot.State == HotState.Hot;

@@ -259,6 +259,7 @@ internal static partial class OpLogApplier
             schemas);
         return validated switch
         {
+            SchemaValidationError err when IsUnknownSchemaFieldError(err.Message) => new RemoteOpDeferred(entry.OpId, err.Message),
             SchemaValidationError err => Invalid(entry, err.Message),
             CollectionDefinition updated => await CompleteSchemaAsync(
                 entry,
@@ -289,23 +290,8 @@ internal static partial class OpLogApplier
         {
             return staleIncarnation;
         }
-        if (schema.Indexes.Any(i => string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal)))
-        {
-            return await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
-        }
 
-        List<IndexDefinition> nextIndexes = [.. schema.Indexes, payload.Index];
-        var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations),
-            schemas);
-        return validated switch
-        {
-            SchemaValidationError err => Invalid(entry, err.Message),
-            CollectionDefinition updated => await CompleteSchemaAsync(
-                entry,
-                await DocumentEngine.ApplyCreateIndexDdlAsync(conn, tx, updated, payload.Index, now, cancellationToken).ConfigureAwait(false),
-                () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
-        };
+        return await StageIndexCreateVersionedAsync(conn, tx, schemas, schema, entry, payload, now, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageIndexDropAsync(
@@ -326,20 +312,12 @@ internal static partial class OpLogApplier
         {
             return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
-
         if (await IncarnationGateAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false) is { } staleIncarnation)
         {
             return staleIncarnation;
         }
-        var remaining = schema.Indexes.Where(i => !string.Equals(i.Name, payload.IndexName, StringComparison.Ordinal)).ToArray();
-        if (remaining.Length == schema.Indexes.Count)
-        {
-            return await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
-        }
 
-        var updated = schema with { Indexes = remaining };
-        var ddl = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, updated, payload.IndexName, now, cancellationToken).ConfigureAwait(false);
-        return await CompleteAsync(entry, ddl, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
+        return await StageIndexDropVersionedAsync(conn, tx, schema, entry, payload, now, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> StageDocumentWriteAsync(
@@ -519,9 +497,35 @@ internal static partial class OpLogApplier
             : DocumentCodec.PrepareForWrite(schema, id, data, isPartialUpdate: false, existingData: null);
         return prepared switch
         {
+            DocumentValidationError err when IsUnknownSchemaFieldError(err.Message) && HasUnknownValidSchemaField(schema, data) =>
+                new RemoteOpDeferred(entry.OpId, err.Message),
             DocumentValidationError err => Invalid(entry, err.Message),
             PreparedDocument doc => await UpsertSnapshotAsync(conn, tx, schemas, schema, entry, doc, createdAt, updatedAt, now, replayDepth, cancellationToken).ConfigureAwait(false),
         };
+    }
+
+    internal static bool IsUnknownSchemaFieldError(string message) =>
+        message.Contains("Unknown field '", StringComparison.Ordinal)
+        && message.Contains("' on strict Schema collection '", StringComparison.Ordinal);
+
+    private static bool HasUnknownValidSchemaField(CollectionDefinition schema, JsonElement data)
+    {
+        if (schema.Mode != CollectionMode.Schema || data.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+        foreach (var prop in data.EnumerateObject())
+        {
+            if (prop.Name is "id" or "createdAt" or "updatedAt")
+            {
+                continue;
+            }
+            if (!schema.Fields.Any(f => string.Equals(f.Name, prop.Name, StringComparison.Ordinal)))
+            {
+                return Identifiers.IsValidName(prop.Name);
+            }
+        }
+        return false;
     }
 
     private static async ValueTask<ApplyRemoteOpOutcome> DeleteDocumentAsync(

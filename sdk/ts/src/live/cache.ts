@@ -480,6 +480,9 @@ export class LiveQueryCache {
     const existing = this.#entries.get(key);
     if (existing !== undefined) {
       if (!existing.handle.closed && !existing.pool.session.closed) {
+        if (existing.refs === 0) {
+          this.#arm(existing);
+        }
         return existing.subscription;
       }
       this.#dispose(existing);

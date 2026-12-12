@@ -64,7 +64,8 @@ public sealed partial class DocumentEngine
                     using (writer)
                     {
                         var count = payloadsUtf8.Count;
-                        var utcNow = timeProvider.GetUtcNow();
+                        var db = writer.Handle; var state = writer.State;
+                        var utcNow = NextWriteTimestamp(databaseKey, db);
                         var nowMs = utcNow.ToUnixTimeMilliseconds();
                         var preparedBatch = new PreparedDocument[count];
                         for (var k = 0; k < count; k++)
@@ -74,7 +75,6 @@ public sealed partial class DocumentEngine
                             preparedBatch[k] = prepOut is PreparedDocument ready ? ready : default;
                         }
 
-                        var db = writer.Handle; var state = writer.State;
                         if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
 
                         var results = new List<TransactionResultItem>(count);
@@ -187,9 +187,10 @@ public sealed partial class DocumentEngine
 
         var results = new List<TransactionResultItem>(operations.Count);
         var pendingOps = new List<PendingOp>(operations.Count);
-        var utcNow = timeProvider.GetUtcNow(); var nowMs = utcNow.ToUnixTimeMilliseconds();
+        DateTimeOffset utcNow = default;
+        long nowMs = 0;
         Span<byte> nowBuf = stackalloc byte[28];
-        var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+        var nowLen = 0;
         var committed = false;
 
         try
@@ -200,6 +201,10 @@ public sealed partial class DocumentEngine
                 CompiledCollection compiled;
                 if (singleCollection || ReferenceEquals(op.Collection, firstCollection) || string.Equals(op.Collection, firstCollection, StringComparison.Ordinal)) { compiled = firstCompiled!; }
                 else { catalog.TryGetCollection(op.Collection!, out compiled!); }
+
+                utcNow = NextWriteTimestamp(databaseKey, db); nowMs = utcNow.ToUnixTimeMilliseconds();
+                nowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf);
+                var nowUtf8 = nowBuf[..nowLen];
 
                 if (op.Op == TransactionOpKind.Create)
                 {
@@ -231,12 +236,13 @@ public sealed partial class DocumentEngine
                 {
                     TryCompileFastDirectPatch(compiled, op.Data!.Value, out var fastPatch);
                     var updateOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, op.Id!, ref fastPatch, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken);
+                    if (updateOutcome is StoredDocument updatedDoc) { ObserveWriteTimestamp(databaseKey, updatedDoc.UpdatedAt); }
                     if (RecordWriteFromSnapshot(results, pendingOps, OpLogKinds.DocumentUpdate, op, updateOutcome, snapshotUtf8, dataBytes, nowUtf8, Clock.Next()) is { } failedStep) { outcome = failedStep; return true; }
                 }
             }
 
             var singleCollectionUtf8 = singleCollection && firstCompiled is not null ? firstCompiled.NameUtf8 : ReadOnlySpan<byte>.Empty;
-            var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, cancellationToken);
+            var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, singleEpoch, epochs, nowMs, nowBuf[..nowLen], singleCollectionUtf8, cancellationToken);
             if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
             outcome = MapBulkCreateFailure(commitOutcome); return true;
         }
@@ -270,6 +276,7 @@ public sealed partial class DocumentEngine
     private TransactionOutcome? ExecuteBulkCreateRun(
         sqlite3 db,
         RawHandleState? state,
+        string databaseKey,
         CompiledCollection compiled,
         IReadOnlyList<TransactionOperation> operations,
         int startIndex,
@@ -278,7 +285,7 @@ public sealed partial class DocumentEngine
         List<PendingOp> pendingOps,
         CancellationToken cancellationToken)
     {
-        var utcNow = timeProvider.GetUtcNow();
+        var utcNow = NextWriteTimestamp(databaseKey, db);
         var nowMs = utcNow.ToUnixTimeMilliseconds();
         Span<byte> nowBuf = stackalloc byte[28];
         var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];

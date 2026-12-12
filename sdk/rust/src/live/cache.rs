@@ -415,7 +415,11 @@ impl LiveQueryCache {
             Some(true) => {
                 if let Some(entry) = inner.entries.get_mut(&key) {
                     let id = entry.id;
+                    let unretained = entry.refs == 0;
                     let query = typed_view::<T>(entry);
+                    if unretained {
+                        shared.arm(&mut inner, &key);
+                    }
                     return CachedLiveQuery { key, entry_id: id, query, cache: Arc::downgrade(shared) };
                 }
             }

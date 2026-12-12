@@ -38,6 +38,8 @@ public sealed class LiveTrial : ITearTest
 
     public string Id => "live-differ";
 
+    public int MaxConcurrency => 8;
+
     public bool Bug { get; }
 
     public static async Task<LiveTrial> OpenAsync(TearRequest request)
@@ -206,6 +208,205 @@ public sealed class LiveTrial : ITearTest
             ["docs"] = _previous["all"].Rows.Count,
         };
         return EngineHelpers.ToElement(result);
+    }
+
+    public async Task<JsonElement[]> ActRoundAsync(IReadOnlyList<JsonElement> actions)
+    {
+        if (actions.Count == 1)
+        {
+            return [await ActAsync(actions[0]).ConfigureAwait(false)];
+        }
+
+        var reverseIds = _previous["all"].Rows.Select(static r => r.Id).ToArray();
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tasks = new Task<(string Op, string Id, string? Version, string Outcome)>[actions.Count];
+        for (var i = 0; i < actions.Count; i++)
+        {
+            var action = actions[i];
+            tasks[i] = Task.Run(async () =>
+            {
+                await start.Task.ConfigureAwait(false);
+                return await ExecuteConcurrentActionAsync(action, reverseIds).ConfigureAwait(false);
+            });
+        }
+
+        start.SetResult();
+        var outcomes = await Task.WhenAll(tasks).ConfigureAwait(false);
+
+        var conditionalWinners = new Dictionary<(string Id, string Version), int>();
+        for (var i = 0; i < outcomes.Length; i++)
+        {
+            var item = outcomes[i];
+            if (item.Op is "create" or "patch" or "replace" or "delete" or "conditional" && item.Id.Length > 0)
+            {
+                Bump(item.Id);
+            }
+            else if (item.Op == "reverse")
+            {
+                foreach (var rowId in reverseIds)
+                {
+                    Bump(rowId);
+                }
+            }
+
+            if (item.Op == "conditional" && item.Version is not null && item.Outcome == "stored")
+            {
+                var key = (item.Id, item.Version);
+                conditionalWinners[key] = conditionalWinners.TryGetValue(key, out var count) ? count + 1 : 1;
+                if (conditionalWinners[key] > 1)
+                {
+                    throw new AssertFailureException("live-conditional-double-winner", $"multiple conditional writes won for {item.Id} at {item.Version}");
+                }
+            }
+        }
+
+        await EvaluateAsync().ConfigureAwait(false);
+        var docsCount = _previous["all"].Rows.Count;
+        var results = new JsonElement[outcomes.Length];
+        for (var i = 0; i < outcomes.Length; i++)
+        {
+            results[i] = EngineHelpers.ToElement(new JsonObject
+            {
+                ["op"] = outcomes[i].Op,
+                ["id"] = outcomes[i].Id,
+                ["outcome"] = outcomes[i].Outcome,
+                ["docs"] = docsCount,
+            });
+        }
+
+        return results;
+    }
+
+    private async Task<(string Op, string Id, string? Version, string Outcome)> ExecuteConcurrentActionAsync(
+        JsonElement action,
+        string[] reverseIds)
+    {
+        var op = ReadString(action, "op");
+        var id = action.TryGetProperty("id", out var idElement) && idElement.ValueKind == JsonValueKind.String
+            ? idElement.GetString() ?? string.Empty
+            : string.Empty;
+        switch (op)
+        {
+            case "create":
+            {
+                var payload = action.GetProperty("doc");
+                var outcome = await _engine.InsertDocumentAsync(EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, payload, id).ConfigureAwait(false);
+                var status = outcome switch
+                {
+                    StoredDocument => "stored",
+                    UniqueConstraintFailure => "conflict",
+                    CollectionNotFound missing => throw new AssertFailureException("write-outcome", $"create {id}: collection '{missing.Name}' not found"),
+                    DocumentNotFound missing => throw new AssertFailureException("write-outcome", $"create {id}: document '{missing.Id}' not found"),
+                    EngineValidationFailure invalid => throw new AssertFailureException("write-outcome", $"create {id}: {invalid.Message}"),
+                    ForeignKeyFailure foreign => throw new AssertFailureException("write-outcome", $"create {id}: {foreign.Detail}"),
+                    StorageFailure failure => throw new DefectException($"create {id}: storage: {failure.Detail}"),
+                    _ => throw new DefectException($"create {id}: unexpected outcome"),
+                };
+                return (op, id, null, status);
+            }
+
+            case "patch":
+            case "replace":
+            {
+                var outcome = await _engine.UpdateDocumentAsync(
+                    EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, action.GetProperty("doc"), partial: op != "replace").ConfigureAwait(false);
+                var status = outcome switch
+                {
+                    StoredDocument => "stored",
+                    DocumentNotFound => "not-found",
+                    CollectionNotFound missing => throw new AssertFailureException("write-outcome", $"{op} {id}: collection '{missing.Name}' not found"),
+                    EngineValidationFailure invalid => throw new AssertFailureException("write-outcome", $"{op} {id}: {invalid.Message}"),
+                    UniqueConstraintFailure unique => throw new AssertFailureException("write-outcome", $"{op} {id}: {unique.Detail}"),
+                    ForeignKeyFailure foreign => throw new AssertFailureException("write-outcome", $"{op} {id}: {foreign.Detail}"),
+                    StorageFailure failure => throw new DefectException($"{op} {id}: storage: {failure.Detail}"),
+                    _ => throw new DefectException($"{op} {id}: unexpected outcome"),
+                };
+                return (op, id, null, status);
+            }
+
+            case "delete":
+            {
+                var outcome = await _engine.DeleteDocumentAsync(EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id).ConfigureAwait(false);
+                var status = outcome switch
+                {
+                    DocumentDeleted => "deleted",
+                    DocumentNotFound => "not-found",
+                    CollectionNotFound missing => throw new AssertFailureException("delete-outcome", $"delete {id}: collection '{missing.Name}' not found"),
+                    ForeignKeyFailure foreign => throw new AssertFailureException("delete-outcome", $"delete {id}: {foreign.Detail}"),
+                    StorageFailure failure => throw new DefectException($"delete {id}: storage: {failure.Detail}"),
+                    _ => throw new DefectException($"delete {id}: unexpected outcome"),
+                };
+                return (op, id, null, status);
+            }
+
+            case "conditional":
+            {
+                var version = ReadString(action, "version");
+                var partial = action.GetProperty("partial").GetBoolean();
+                var outcome = await _engine.UpdateDocumentConditionalAsync(
+                    EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, action.GetProperty("doc"), partial, version).ConfigureAwait(false);
+                var status = outcome switch
+                {
+                    StoredDocument => "stored",
+                    PreconditionFailed => "precondition-failed",
+                    DocumentNotFound => "not-found",
+                    CollectionNotFound => throw new AssertFailureException("conditional-write", $"missing collection for {id}"),
+                    EngineValidationFailure invalid => throw new AssertFailureException("conditional-write", invalid.Message),
+                    UniqueConstraintFailure unique => throw new AssertFailureException("conditional-write", unique.Detail),
+                    ForeignKeyFailure foreign => throw new AssertFailureException("conditional-write", foreign.Detail),
+                    StorageFailure failure => throw new DefectException(failure.Detail),
+                    _ => throw new DefectException($"conditional {id}: unexpected outcome"),
+                };
+                if (outcome is StoredDocument winner)
+                {
+                    var retry = await _engine.UpdateDocumentConditionalAsync(
+                        EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, id, EngineHelpers.ParseElement("""{"score":99}"""), true, version).ConfigureAwait(false);
+                    if (retry is StoredDocument accepted)
+                    {
+                        throw new AssertFailureException("conditional-retry", $"accepted stale version {version} for {id} after write at {winner.UpdatedAt:O}, retry stored at {accepted.UpdatedAt:O}");
+                    }
+
+                    if (retry is StorageFailure retryStorage)
+                    {
+                        throw new DefectException(retryStorage.Detail);
+                    }
+                }
+
+                return (op, id, version, status);
+            }
+
+            case "reverse":
+            {
+                for (var i = 0; i < reverseIds.Length; i++)
+                {
+                    var rowId = reverseIds[i];
+                    var patch = EngineHelpers.ToElement(new JsonObject { ["score"] = reverseIds.Length - i });
+                    var outcome = await _engine.UpdateDocumentAsync(
+                        EngineHelpers.DatabaseKey, EngineHelpers.CollectionName, rowId, patch, partial: true).ConfigureAwait(false);
+                    if (outcome is StorageFailure failure)
+                    {
+                        throw new DefectException($"reverse {rowId}: {failure.Detail}");
+                    }
+
+                    if (outcome is CollectionNotFound or EngineValidationFailure or UniqueConstraintFailure or ForeignKeyFailure)
+                    {
+                        throw new AssertFailureException("write-outcome", $"reverse {rowId} failed unexpectedly");
+                    }
+                }
+
+                return (op, string.Empty, null, "stored");
+            }
+
+            case "advance":
+            {
+                var ms = action.TryGetProperty("ms", out var msElement) && msElement.TryGetInt64(out var value) ? value : 0;
+                _clock.Advance(ms);
+                return (op, string.Empty, null, "advanced");
+            }
+
+            default:
+                throw new DefectException("unknown live action op '" + op + "'");
+        }
     }
 
     public async Task<JsonElement> SettleAsync()

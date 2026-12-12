@@ -134,6 +134,40 @@ internal static class ReplicationSchema
             updated_at TEXT NOT NULL,
             PRIMARY KEY (consumer, node_id)
         ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS _ts_index_versions (
+            collection TEXT NOT NULL,
+            epoch_hlc INTEGER NOT NULL DEFAULT 0,
+            epoch_origin TEXT NOT NULL DEFAULT '',
+            index_name TEXT NOT NULL,
+            hlc INTEGER NOT NULL,
+            origin_node TEXT NOT NULL,
+            dropped INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (collection, epoch_hlc, epoch_origin, index_name)
+        ) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS _ts_oplog_index_create_version AFTER INSERT ON _ts_oplog
+        WHEN NEW.kind = 'idx_create' AND json_valid(NEW.payload) AND json_type(NEW.payload, '$.index.name') = 'text'
+        BEGIN
+            INSERT INTO _ts_index_versions (collection, epoch_hlc, epoch_origin, index_name, hlc, origin_node, dropped)
+            VALUES (NEW.collection, COALESCE(NEW.epoch_hlc, 0), COALESCE(NEW.epoch_origin, ''), json_extract(NEW.payload, '$.index.name'), NEW.hlc, NEW.origin_node, 0)
+            ON CONFLICT(collection, epoch_hlc, epoch_origin, index_name) DO UPDATE SET
+                hlc = excluded.hlc,
+                origin_node = excluded.origin_node,
+                dropped = excluded.dropped
+            WHERE excluded.hlc > _ts_index_versions.hlc
+               OR (excluded.hlc = _ts_index_versions.hlc AND excluded.origin_node > _ts_index_versions.origin_node);
+        END;
+        CREATE TRIGGER IF NOT EXISTS _ts_oplog_index_drop_version AFTER INSERT ON _ts_oplog
+        WHEN NEW.kind = 'idx_drop' AND json_valid(NEW.payload) AND json_type(NEW.payload, '$.indexName') = 'text'
+        BEGIN
+            INSERT INTO _ts_index_versions (collection, epoch_hlc, epoch_origin, index_name, hlc, origin_node, dropped)
+            VALUES (NEW.collection, COALESCE(NEW.epoch_hlc, 0), COALESCE(NEW.epoch_origin, ''), json_extract(NEW.payload, '$.indexName'), NEW.hlc, NEW.origin_node, 1)
+            ON CONFLICT(collection, epoch_hlc, epoch_origin, index_name) DO UPDATE SET
+                hlc = excluded.hlc,
+                origin_node = excluded.origin_node,
+                dropped = excluded.dropped
+            WHERE excluded.hlc > _ts_index_versions.hlc
+               OR (excluded.hlc = _ts_index_versions.hlc AND excluded.origin_node > _ts_index_versions.origin_node);
+        END;
         """;
 
     public const string UpsertTombstoneSql = """
@@ -226,6 +260,23 @@ internal static class ReplicationSchema
 
     public const string AddCollectionVersionColumnsSql =
         "ALTER TABLE _ts_collections ADD COLUMN hlc INTEGER NOT NULL DEFAULT 0; ALTER TABLE _ts_collections ADD COLUMN origin_node TEXT NOT NULL DEFAULT '';";
+
+    public const string SelectIndexVersionSql = """
+        SELECT hlc, origin_node, dropped FROM _ts_index_versions
+        WHERE collection = @collection AND epoch_hlc = @epochHlc AND epoch_origin = @epochOrigin AND index_name = @indexName
+        LIMIT 1;
+        """;
+
+    public const string UpsertIndexVersionSql = """
+        INSERT INTO _ts_index_versions (collection, epoch_hlc, epoch_origin, index_name, hlc, origin_node, dropped)
+        VALUES (@collection, @epochHlc, @epochOrigin, @indexName, @hlc, @origin, @dropped)
+        ON CONFLICT(collection, epoch_hlc, epoch_origin, index_name) DO UPDATE SET
+            hlc = excluded.hlc,
+            origin_node = excluded.origin_node,
+            dropped = excluded.dropped
+        WHERE excluded.hlc > _ts_index_versions.hlc
+           OR (excluded.hlc = _ts_index_versions.hlc AND excluded.origin_node > _ts_index_versions.origin_node);
+        """;
 
     public const string MaxHlcSql = "SELECT COALESCE(MAX(hlc), 0) FROM _ts_oplog;";
 

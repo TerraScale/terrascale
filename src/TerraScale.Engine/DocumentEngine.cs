@@ -297,7 +297,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         }
 
         await using var tx = opened;
-        var writeOutcome = await InsertInTransactionAsync(conn, tx, compiled, payload, explicitId, cancellationToken).ConfigureAwait(false);
+        var writeOutcome = await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, explicitId, cancellationToken).ConfigureAwait(false);
         return await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentInsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
@@ -341,7 +341,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
-        var writeOutcome = await UpdateInTransactionAsync(conn, tx, slot, catalog, compiled, id, payload, partial, cancellationToken).ConfigureAwait(false);
+        var writeOutcome = await UpdateInTransactionAsync(conn, tx, slot, databaseKey, catalog, compiled, id, payload, partial, cancellationToken).ConfigureAwait(false);
         return await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpdate, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
@@ -383,7 +383,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
-        var writeOutcome = await UpsertInTransactionAsync(conn, tx, slot, catalog, compiled, id, payload, cancellationToken).ConfigureAwait(false);
+        var writeOutcome = await UpsertInTransactionAsync(conn, tx, slot, databaseKey, catalog, compiled, id, payload, cancellationToken).ConfigureAwait(false);
         return await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpsert, writeOutcome, cancellationToken).ConfigureAwait(false);
     }
 
@@ -391,6 +391,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         string id,
@@ -410,7 +411,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
 
         if (!probe.Found)
         {
-            return await InsertInTransactionAsync(conn, tx, compiled, payload, id, cancellationToken).ConfigureAwait(false);
+            return await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, id, cancellationToken).ConfigureAwait(false);
         }
 
         if (!compiled.HasSearchableFields)
@@ -426,15 +427,15 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
                 PreparedDocument prepared when CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul => nul,
                 PreparedDocument prepared => await ExecuteUpdatePreparedAsync(
-                    conn, tx, slot, catalog, compiled, prepared, probe.CreatedAt, existingData: null, knownRowid: probe.Rowid, cancellationToken).ConfigureAwait(false),
+                    conn, tx, slot, databaseKey, catalog, compiled, prepared, probe.CreatedAt, existingData: null, knownRowid: probe.Rowid, cancellationToken).ConfigureAwait(false),
             };
         }
 
         var existingOutcome = await FetchSingleAsync(conn, tx, compiled, id, cancellationToken).ConfigureAwait(false);
         return existingOutcome switch
         {
-            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial: false, existing, cancellationToken).ConfigureAwait(false),
-            DocumentNotFound => await InsertInTransactionAsync(conn, tx, compiled, payload, id, cancellationToken).ConfigureAwait(false),
+            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial: false, existing, cancellationToken, databaseKey).ConfigureAwait(false),
+            DocumentNotFound => await InsertInTransactionAsync(conn, tx, databaseKey, compiled, payload, id, cancellationToken).ConfigureAwait(false),
             StorageFailure f => f,
         };
     }
@@ -564,7 +565,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         var slot = _hot.Peek(databaseKey);
         await using var tx = opened;
         var deleteHlc = Clock.Next();
-        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken).ConfigureAwait(false);
+        var deleteOutcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken, databaseKey: databaseKey).ConfigureAwait(false);
         if (deleteOutcome is DocumentDeleted deleted)
         {
             var commitOutcome = await CommitWithOpLogAsync(conn, tx, databaseKey, [DocumentDeleteOp(compiled.Schema.Name, deleted, deleteHlc)], cancellationToken).ConfigureAwait(false);
@@ -647,7 +648,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 if (runCount >= 2)
                 {
                     var db = SqliteRaw.GetHandle(conn);
-                    var batchFailure = ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), compiled, operations, i, runCount, results, pendingOps, cancellationToken);
+                    var batchFailure = ExecuteBulkCreateRun(db, SqliteAdapter.GetPooledHandleState(db), databaseKey, compiled, operations, i, runCount, results, pendingOps, cancellationToken);
                     if (batchFailure is { } failedBatch)
                     {
                         await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -659,7 +660,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 }
             }
 
-            var stepFailure = await ExecuteTransactionOperationAsync(conn, tx, slot, catalog, compiled, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false);
+            var stepFailure = await ExecuteTransactionOperationAsync(conn, tx, slot, databaseKey, catalog, compiled, op, i, results, pendingOps, cancellationToken).ConfigureAwait(false);
             if (stepFailure is { } failed)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -683,6 +684,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         TransactionOperation op,
@@ -694,16 +696,16 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         return op.Op switch
         {
             TransactionOpKind.Create => op.Data is { } createData
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentInsert, op, await InsertInTransactionAsync(conn, tx, compiled, createData, op.Id, cancellationToken).ConfigureAwait(false), Clock.Next())
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentInsert, op, await InsertInTransactionAsync(conn, tx, databaseKey, compiled, createData, op.Id, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Create) requires data."),
             TransactionOpKind.Update => op is { Id: { } updateId, Data: { } updateData }
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpdate, op, await UpdateInTransactionAsync(conn, tx, slot, catalog, compiled, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false), Clock.Next())
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpdate, op, await UpdateInTransactionAsync(conn, tx, slot, databaseKey, catalog, compiled, updateId, updateData, partial: true, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Update) requires id and data."),
             TransactionOpKind.Upsert => op is { Id: { } upsertId, Data: { } upsertData }
-                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, slot, catalog, compiled, upsertId, upsertData, cancellationToken).ConfigureAwait(false), Clock.Next())
+                ? RecordWrite(results, pendingOps, OpLogKinds.DocumentUpsert, op, await UpsertInTransactionAsync(conn, tx, slot, databaseKey, catalog, compiled, upsertId, upsertData, cancellationToken).ConfigureAwait(false), Clock.Next())
                 : new EngineValidationFailure($"Operation {index} (Upsert) requires id and data."),
             TransactionOpKind.Delete => op.Id is { } deleteId
-                ? await DeleteTransactionStepAsync(conn, tx, slot, catalog, compiled, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
+                ? await DeleteTransactionStepAsync(conn, tx, slot, databaseKey, catalog, compiled, op, deleteId, results, pendingOps, cancellationToken).ConfigureAwait(false)
                 : new EngineValidationFailure($"Operation {index} (Delete) requires id."),
             _ => throw new UnreachableException(),
         };
@@ -734,6 +736,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
+        string databaseKey,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         TransactionOperation op,
@@ -743,7 +746,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         var deleteHlc = Clock.Next();
-        var outcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, deleteId, deleteHlc, cancellationToken).ConfigureAwait(false);
+        var outcome = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, deleteId, deleteHlc, cancellationToken, databaseKey: databaseKey).ConfigureAwait(false);
         return RecordDelete(results, pendingOps, op, outcome, deleteHlc);
     }
 

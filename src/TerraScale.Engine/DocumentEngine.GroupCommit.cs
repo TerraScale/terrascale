@@ -107,11 +107,10 @@ public sealed partial class DocumentEngine
                 {
                     if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { task = ValueTask.FromResult<WriteDocumentOutcome>(new CollectionNotFound(collectionName)); return true; }
                     if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId)) { task = ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$.")); return true; }
-                    var utcNow = timeProvider.GetUtcNow();
-                    var nowMs = utcNow.ToUnixTimeMilliseconds();
+                    var ulidNowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
                     try
                     {
-                        if (DocumentCodec.TryPrepareTypedInsertUtf8(fastCompiled, explicitId, payloadUtf8, timeProvider, out var preparedOutcome, unixTimeMs: nowMs, reuseScratch: true))
+                        if (DocumentCodec.TryPrepareTypedInsertUtf8(fastCompiled, explicitId, payloadUtf8, timeProvider, out var preparedOutcome, unixTimeMs: ulidNowMs, reuseScratch: true))
                         {
                             if (preparedOutcome is DocumentValidationError invalid) { task = ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure(invalid.Message)); return true; }
                             var prepared = preparedOutcome is PreparedDocument ready ? ready : default;
@@ -127,7 +126,7 @@ public sealed partial class DocumentEngine
                                     try
                                     {
                                         var leaderOutcome = InsertPreparedAndCommitOrCoalesceRaw(
-                                            writer.Handle, writer.State, slot, databaseKey, fastCompiled, prepared, utcNow, nowMs,
+                                            writer.Handle, writer.State, slot, databaseKey, fastCompiled, prepared,
                                             epoch, opLogEnabled, ref deferred, out var retryLeaderSlow, out var fatalRollback, cancellationToken);
                                         if (CompleteLeaderOrRetry(writer.Handle, writer.State, slot, databaseKey, opLogEnabled, retryLeaderSlow, fatalRollback, ref faulted, ref deferred))
                                         { task = ValueTask.FromResult(leaderOutcome); return true; }
@@ -445,19 +444,18 @@ public sealed partial class DocumentEngine
         if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId)) { return new EngineValidationFailure("Document id must match ^[a-zA-Z0-9_-]{1,128}$."); }
         if (CheckPayloadText(payload) is { } badText) { return badText; }
 
-        var utcNow = timeProvider.GetUtcNow();
-        var nowMs = utcNow.ToUnixTimeMilliseconds();
-        var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, explicitId, payload, isPartialUpdate: false, existingData: null, timeProvider, unixTimeMs: nowMs);
+        var ulidNowMs = timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+        var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, explicitId, payload, isPartialUpdate: false, existingData: null, timeProvider, unixTimeMs: ulidNowMs);
         if (preparedOutcome is DocumentValidationError invalid) { return new EngineValidationFailure(invalid.Message); }
 
         var prepared = preparedOutcome is PreparedDocument ready ? ready : default;
         if (!prepared.TextValidated && CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul) { return nul; }
-        return InsertPreparedAndCommitOrCoalesceRaw(db, state, slot, databaseKey, compiled, prepared, utcNow, nowMs, epoch, opLogEnabled, ref deferred, out retryLeaderSlow, out fatalRollback, cancellationToken);
+        return InsertPreparedAndCommitOrCoalesceRaw(db, state, slot, databaseKey, compiled, prepared, epoch, opLogEnabled, ref deferred, out retryLeaderSlow, out fatalRollback, cancellationToken);
     }
 
     private WriteDocumentOutcome InsertPreparedAndCommitOrCoalesceRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey, CompiledCollection compiled,
-        PreparedDocument prepared, DateTimeOffset utcNow, long nowMs, CollectionEpoch epoch, bool opLogEnabled,
+        PreparedDocument prepared, CollectionEpoch epoch, bool opLogEnabled,
         ref List<GroupCompletion>? deferred, out bool retryLeaderSlow, out bool fatalRollback, CancellationToken cancellationToken)
     {
         retryLeaderSlow = false; fatalRollback = false;
@@ -467,6 +465,7 @@ public sealed partial class DocumentEngine
         List<GroupCompletion>? batchCommitted = null; List<GroupCompletion>? batchErrors = null; PendingGroupWrite? inFlightItem = null;
         try
         {
+            var utcNow = NextWriteTimestamp(databaseKey, db); var nowMs = utcNow.ToUnixTimeMilliseconds();
             Span<byte> nowBuf = stackalloc byte[28];
             var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
             var writeOutcome = ExecuteInsertPreparedRaw(db, state, compiled, prepared, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken);
@@ -483,7 +482,7 @@ public sealed partial class DocumentEngine
             }
 
             return CoalesceAndCommitLeaderBatchRaw(
-                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, utcNow, nowMs, nowUtf8,
+                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, nowMs, nowUtf8,
                 ref deferred, out batchCommitted, out batchErrors, ref inFlightItem, out committed, out retryLeaderSlow, out fatalRollback, cancellationToken);
         }
         finally { if (!committed) { CleanupUncommittedRaw(db, state, inFlightItem, batchCommitted, batchErrors); } }
@@ -501,11 +500,12 @@ public sealed partial class DocumentEngine
         List<GroupCompletion>? batchCommitted = null; List<GroupCompletion>? batchErrors = null; PendingGroupWrite? inFlightItem = null;
         try
         {
-            var utcNow = timeProvider.GetUtcNow(); var nowMs = utcNow.ToUnixTimeMilliseconds();
+            var utcNow = NextWriteTimestamp(databaseKey, db); var nowMs = utcNow.ToUnixTimeMilliseconds();
             Span<byte> nowBuf = stackalloc byte[28];
             var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
             var writeOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, id, ref fastPatch, utcNow, nowUtf8, out var snapshotUtf8, out var dataBytes, cancellationToken);
             if (writeOutcome is not StoredDocument doc) { return writeOutcome; }
+            ObserveWriteTimestamp(databaseKey, doc.UpdatedAt);
 
             var opOutcome = BuildPendingWriteOp(OpLogKinds.DocumentUpdate, compiled.Schema.Name, doc, snapshotUtf8, dataBytes, nowUtf8);
             if (opOutcome is not PendingOp pendingOp) { return opOutcome switch { EngineValidationFailure tooLarge => tooLarge, PendingOp => new StorageFailure("Unexpected write op state.") }; }
@@ -518,7 +518,7 @@ public sealed partial class DocumentEngine
             }
 
             return CoalesceAndCommitLeaderBatchRaw(
-                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, utcNow, nowMs, nowUtf8,
+                db, state, slot, databaseKey, doc, pendingOp, epoch, compiled.NameUtf8, opLogEnabled, nowMs, nowUtf8,
                 ref deferred, out batchCommitted, out batchErrors, ref inFlightItem, out committed, out retryLeaderSlow, out fatalRollback, cancellationToken);
         }
         finally { if (!committed) { CleanupUncommittedRaw(db, state, inFlightItem, batchCommitted, batchErrors); } }
@@ -527,7 +527,7 @@ public sealed partial class DocumentEngine
     private WriteDocumentOutcome CoalesceAndCommitLeaderBatchRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey,
         StoredDocument leaderDoc, PendingOp leaderOp, CollectionEpoch leaderEpoch, byte[] leaderCollectionUtf8,
-        bool opLogEnabled, DateTimeOffset utcNow, long nowMs, ReadOnlySpan<byte> nowUtf8,
+        bool opLogEnabled, long nowMs, ReadOnlySpan<byte> nowUtf8,
         ref List<GroupCompletion>? deferred, out List<GroupCompletion> batchCommitted, out List<GroupCompletion>? batchErrors,
         ref PendingGroupWrite? inFlightItem, out bool committed, out bool retryLeaderSlow, out bool fatalRollback, CancellationToken cancellationToken)
     {
@@ -537,18 +537,24 @@ public sealed partial class DocumentEngine
         var sameEpoch = true; var sameCollection = true; byte[]? singleCollectionUtf8 = null;
         AddBatchOp(pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, leaderOp, leaderEpoch, leaderCollectionUtf8);
 
+        Span<byte> itemNowBuf = stackalloc byte[28];
+        nowUtf8.CopyTo(itemNowBuf);
+        var lastNowLen = nowUtf8.Length;
+        var lastNowMs = nowMs;
         var drained = 0; var status = DrainedWriteStatus.Ok;
         while (status == DrainedWriteStatus.Ok && drained < MaxGroupCommitBatch - 1 && slot.GroupWrites.TryDequeue(out var next))
         {
             if (!next.TryClaimForExecution()) { continue; }
             inFlightItem = next;
-            status = ExecuteDrainedGroupWrite(db, state, slot, databaseKey, next, opLogEnabled, utcNow, nowUtf8, pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
+            var itemUtcNow = NextWriteTimestamp(databaseKey, db); lastNowMs = itemUtcNow.ToUnixTimeMilliseconds();
+            lastNowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(itemUtcNow, itemNowBuf);
+            status = ExecuteDrainedGroupWrite(db, state, slot, databaseKey, next, opLogEnabled, itemUtcNow, itemNowBuf[..lastNowLen], pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
             inFlightItem = null; drained++;
         }
 
         if (status != DrainedWriteStatus.Ok) { retryLeaderSlow = true; fatalRollback = status == DrainedWriteStatus.FatalStorage; return default; }
 
-        var commitOutcome = CommitGroupOpsRaw(db, state, slot, databaseKey, pendingOps, opEpochs, sameEpoch, sameCollection, singleCollectionUtf8, nowMs, nowUtf8, cancellationToken);
+        var commitOutcome = CommitGroupOpsRaw(db, state, slot, databaseKey, pendingOps, opEpochs, sameEpoch, sameCollection, singleCollectionUtf8, lastNowMs, itemNowBuf[..lastNowLen], cancellationToken);
         if (commitOutcome is int)
         {
             committed = true;
@@ -595,9 +601,9 @@ public sealed partial class DocumentEngine
             var committed = false; var status = DrainedWriteStatus.Ok; PendingGroupWrite? inFlightItem = firstClaimed;
             try
             {
-                var utcNow = timeProvider.GetUtcNow(); var nowMs = utcNow.ToUnixTimeMilliseconds();
-                var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
-                status = ExecuteDrainedGroupWrite(db, state, slot, databaseKey, firstClaimed, opLogEnabled, utcNow, nowUtf8, pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
+                var utcNow = NextWriteTimestamp(databaseKey, db); var nowMs = utcNow.ToUnixTimeMilliseconds();
+                var nowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf);
+                status = ExecuteDrainedGroupWrite(db, state, slot, databaseKey, firstClaimed, opLogEnabled, utcNow, nowBuf[..nowLen], pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
                 inFlightItem = null;
 
                 var count = 1;
@@ -605,7 +611,9 @@ public sealed partial class DocumentEngine
                 {
                     if (!next.TryClaimForExecution()) { continue; }
                     inFlightItem = next;
-                    status = ExecuteDrainedGroupWrite(db, state, slot, databaseKey, next, opLogEnabled, utcNow, nowUtf8, pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
+                    utcNow = NextWriteTimestamp(databaseKey, db); nowMs = utcNow.ToUnixTimeMilliseconds();
+                    nowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf);
+                    status = ExecuteDrainedGroupWrite(db, state, slot, databaseKey, next, opLogEnabled, utcNow, nowBuf[..nowLen], pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
                     inFlightItem = null; count++;
                 }
 
@@ -619,7 +627,7 @@ public sealed partial class DocumentEngine
                     }
                     else
                     {
-                        var commitOutcome = CommitGroupOpsRaw(db, state, slot, databaseKey, pendingOps, opEpochs, sameEpoch, sameCollection, singleCollectionUtf8, nowMs, nowUtf8, CancellationToken.None);
+                        var commitOutcome = CommitGroupOpsRaw(db, state, slot, databaseKey, pendingOps, opEpochs, sameEpoch, sameCollection, singleCollectionUtf8, nowMs, nowBuf[..nowLen], CancellationToken.None);
                         if (commitOutcome is int)
                         {
                             committed = true;
@@ -691,6 +699,7 @@ public sealed partial class DocumentEngine
         { item.AbortClaimedToSlowPath(); return DrainedWriteStatus.Ok; }
 
         var updateOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, docId, ref updateItem.Patch, utcNow, nowUtf8, out var updSnapshotUtf8, out var updDataBytes, CancellationToken.None);
+        if (updateOutcome is StoredDocument updatedDoc) { ObserveWriteTimestamp(databaseKey, updatedDoc.UpdatedAt); }
         return RecordDrainedOutcome(compiled, item, OpLogKinds.DocumentUpdate, updateOutcome, updSnapshotUtf8, updDataBytes, nowUtf8, itemEpoch, pendingOps, opEpochs, ref sameEpoch, ref sameCollection, ref singleCollectionUtf8, batchCommitted, ref batchErrors, ref deferred);
     }
 

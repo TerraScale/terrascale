@@ -250,8 +250,10 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   #error: SdkError | null = null;
   #at: LiveWatermark | null = null;
   #version = 0;
+  #resetEpoch = 0;
   #serverItems: readonly LiveRow<T>[] = EMPTY_ITEMS;
   #serverDirty = false;
+  #torn = false;
   #closed = false;
   #index: LazyIndex<T>;
   #snapshot: LiveSnapshot<T, K>;
@@ -289,6 +291,10 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
 
   get version(): number {
     return this.#version;
+  }
+
+  get resetEpoch(): number {
+    return this.#resetEpoch;
   }
 
   get status(): LiveStatus {
@@ -366,13 +372,16 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     }
     const previousRows = this.#rows;
     const previousHashes = this.#hashes;
-    if (delta['reset'] === true) {
+    const isReset = delta['reset'] === true;
+    if (isReset) {
       this.#rows = new Map();
       this.#hashes = new Map();
       this.#positions = new Map();
       this.#items = [];
       this.#shared = false;
       this.#total = null;
+    } else if (this.#torn) {
+      return this.#resync();
     }
     this.#serverDirty = true;
     this.#version++;
@@ -381,6 +390,10 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     }
     if (!this.#move(delta['mv'])) {
       return this.#resync();
+    }
+    this.#torn = false;
+    if (isReset) {
+      this.#resetEpoch++;
     }
     if (Object.hasOwn(delta, 'total')) {
       const total = delta['total'];
@@ -404,7 +417,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     if (this.#closed) {
       return;
     }
-    if (this.#serverDirty) {
+    if (!this.#torn && this.#serverDirty) {
       this.#serverDirty = false;
       const items = this.#items;
       if (items !== this.#serverItems && !sameItems(items, this.#serverItems)) {
@@ -412,13 +425,16 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       }
       this.#shared = true;
     }
-    const server = this.#serverItems;
-    const folded = this.#overlay.fold(this, server);
     const previous = this.#snapshot;
+    const server = this.#serverItems;
+    const folded = this.#torn
+      ? { items: previous.items, pending: previous.pending }
+      : this.#overlay.fold(this, server);
     const items = sameItems(folded.items, previous.items) ? previous.items : folded.items;
+    const total = this.#torn ? previous.total : this.#total;
     const unchanged =
       items === previous.items &&
-      this.#total === previous.total &&
+      total === previous.total &&
       this.#aggregates === previous.aggregateRows &&
       this.#status === previous.status &&
       this.#error === previous.error &&
@@ -432,7 +448,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     }
     this.#snapshot = createSnapshot<T, K>(
       this.#index,
-      this.#total,
+      total,
       this.#aggregates,
       this.#status,
       this.#error,
@@ -453,6 +469,8 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
 
   #resync(): DeltaOutcome {
     this.#digest = undefined;
+    this.#serverDirty = false;
+    this.#torn = true;
     return 'resync';
   }
 

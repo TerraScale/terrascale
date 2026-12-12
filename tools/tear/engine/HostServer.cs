@@ -17,9 +17,12 @@ public static class HostServer
 
     private sealed class Server(ChunkedChannel channel)
     {
+        private readonly List<(long Id, JsonElement Action)> _roundBatch = [];
         private ITearTest? _trial;
         private string? _nodeName;
         private ulong _nowNs;
+        private ulong _roundNowNs;
+        private int _expectedRoundCalls = 1;
 
         public async Task RunAsync(CancellationToken cancellationToken)
         {
@@ -32,8 +35,12 @@ public static class HostServer
                         continue;
                     }
 
-                    var (frame, stop) = await HandleLineAsync(line).ConfigureAwait(false);
-                    await channel.WriteFrameAsync(frame, cancellationToken).ConfigureAwait(false);
+                    var (frames, stop) = await HandleLineAsync(line).ConfigureAwait(false);
+                    for (var i = 0; i < frames.Count; i++)
+                    {
+                        await channel.WriteFrameAsync(frames[i], cancellationToken).ConfigureAwait(false);
+                    }
+
                     if (stop)
                     {
                         break;
@@ -49,7 +56,7 @@ public static class HostServer
             }
         }
 
-        private async Task<(string Frame, bool Stop)> HandleLineAsync(string line)
+        private async Task<(IReadOnlyList<string> Frames, bool Stop)> HandleLineAsync(string line)
         {
             TearRequest request;
             try
@@ -58,63 +65,81 @@ public static class HostServer
             }
             catch (ProtocolErrorException error) when (error.Id.HasValue)
             {
-                return (Error(error.Id.Value, "protocol", error.Message), _trial is null);
+                return ([Error(error.Id.Value, "protocol", error.Message)], _trial is null);
             }
 
             try
             {
                 if (request.Op == "describe")
                 {
-                    return (Protocol.EncodeOk(request.Id, DescribeResult(), hasResult: true, nodeName: null), false);
+                    return ([Protocol.EncodeOk(request.Id, DescribeResult(), hasResult: true, nodeName: null)], false);
                 }
 
                 if (request.Op == "open")
                 {
-                    return (await OpenAsync(request).ConfigureAwait(false), false);
+                    return ([await OpenAsync(request).ConfigureAwait(false)], false);
                 }
 
                 if (_trial is null)
                 {
-                    return (Error(request.Id, "not-open", request.Op + " outside a trial: a trial starts with open"), true);
+                    return ([Error(request.Id, "not-open", request.Op + " outside a trial: a trial starts with open")], true);
                 }
 
                 return (await HandleTrialAsync(_trial, request).ConfigureAwait(false), false);
             }
             catch (AssertFailureException failure)
             {
-                return (Error(request.Id, "assert", failure.Message, failure.Phase ?? request.Op, failure), false);
+                return ([Error(request.Id, "assert", failure.Message, failure.Phase ?? request.Op, failure)], false);
             }
             catch (ProtocolErrorException error)
             {
-                return (Error(request.Id, "protocol", error.Message, request.Op), false);
+                return ([Error(request.Id, "protocol", error.Message, request.Op)], false);
             }
-            catch (Exception ex) when (ex is DefectException or InvalidOperationException or ArgumentException or JsonException
-                or IOException or UnauthorizedAccessException or OverflowException or FormatException or KeyNotFoundException)
+            catch (Exception ex) when (IsDefect(ex))
             {
-                return (Error(request.Id, "defect", ex.Message, request.Op), false);
+                return ([Error(request.Id, "defect", ex.Message, request.Op)], false);
             }
         }
 
-        private async Task<string> HandleTrialAsync(ITearTest trial, TearRequest request)
+        private async Task<IReadOnlyList<string>> HandleTrialAsync(ITearTest trial, TearRequest request)
         {
             if (request.Node is not null && !string.Equals(request.Node, _nodeName, StringComparison.Ordinal))
             {
-                return Error(request.Id, "unknown-node", "no node '" + request.Node + "' on this host (it holds '" + _nodeName + "')");
+                return [Error(request.Id, "unknown-node", "no node '" + request.Node + "' on this host (it holds '" + _nodeName + "')")];
+            }
+
+            if (request.Op != "act" && _roundBatch.Count > 0)
+            {
+                var got = _roundBatch.Count;
+                var expected = _expectedRoundCalls;
+                _roundBatch.Clear();
+                _expectedRoundCalls = 1;
+                var message = $"a round of {expected} acts got only {got} before {request.Op}";
+                if (request.Op == "close")
+                {
+                    _trial = null;
+                    _nodeName = null;
+                    await trial.DisposeAsync().ConfigureAwait(false);
+                }
+
+                return [Error(request.Id, "protocol", message)];
             }
 
             switch (request.Op)
             {
-                case "act" when request.RuntimeCalls > 1:
-                    return Error(request.Id, "protocol", "host doesn't support concurrent rounds");
                 case "turn" when request.HasDeliver:
-                    return Error(request.Id, "protocol", "a test host takes no messages");
+                    return [Error(request.Id, "protocol", "a test host takes no messages")];
                 case "evict":
-                    return Error(request.Id, "protocol", "a test host's nodes aren't evicted");
+                    return [Error(request.Id, "protocol", "a test host's nodes aren't evicted")];
                 case "close":
                     _trial = null;
                     _nodeName = null;
+                    _roundBatch.Clear();
+                    _expectedRoundCalls = 1;
                     await trial.DisposeAsync().ConfigureAwait(false);
-                    return Ok(request.Id);
+                    return [Ok(request.Id)];
+                case "act":
+                    return await HandleActAsync(trial, request).ConfigureAwait(false);
             }
 
             _nowNs = Math.Max(_nowNs, request.NowNs);
@@ -122,21 +147,115 @@ public static class HostServer
             switch (request.Op)
             {
                 case "choices":
-                    return Ok(request.Id, await trial.ChoicesAsync().ConfigureAwait(false));
-                case "act":
-                    return Ok(request.Id, await trial.ActAsync(request.Action).ConfigureAwait(false));
+                    return [Ok(request.Id, await trial.ChoicesAsync().ConfigureAwait(false))];
                 case "settle":
-                    return Ok(request.Id, await trial.SettleAsync().ConfigureAwait(false));
+                    return [Ok(request.Id, await trial.SettleAsync().ConfigureAwait(false))];
                 case "check":
                     await trial.CheckAsync().ConfigureAwait(false);
-                    return Ok(request.Id);
+                    return [Ok(request.Id)];
                 case "reply":
                 case "turn":
-                    return Ok(request.Id);
+                    return [Ok(request.Id)];
                 default:
-                    return Error(request.Id, "protocol", "unknown op: " + request.Op);
+                    return [Error(request.Id, "protocol", "unknown op: " + request.Op)];
             }
         }
+
+        private async Task<IReadOnlyList<string>> HandleActAsync(ITearTest trial, TearRequest request)
+        {
+            var calls = request.RuntimeCalls;
+            var concurrency = trial.MaxConcurrency;
+            if (calls > 1 && concurrency < 2)
+            {
+                return [Error(request.Id, "protocol", "host doesn't support concurrent rounds")];
+            }
+
+            if (calls > 1 && calls > concurrency)
+            {
+                return [Error(request.Id, "protocol", $"a round of {calls} acts exceeds the test's concurrency: {concurrency}")];
+            }
+
+            if (calls <= 1 && _roundBatch.Count == 0)
+            {
+                _nowNs = Math.Max(_nowNs, request.NowNs);
+                trial.SyncClock(_nowNs);
+                return [Ok(request.Id, await trial.ActAsync(request.Action).ConfigureAwait(false))];
+            }
+
+            if (_roundBatch.Count == 0)
+            {
+                _expectedRoundCalls = (int)calls;
+                _roundNowNs = request.NowNs;
+            }
+            else if (request.NowNs > _roundNowNs)
+            {
+                _roundNowNs = request.NowNs;
+            }
+
+            _roundBatch.Add((request.Id, request.Action));
+            if (_roundBatch.Count < _expectedRoundCalls)
+            {
+                return [];
+            }
+
+            var batch = _roundBatch.ToArray();
+            var roundNowNs = _roundNowNs;
+            _roundBatch.Clear();
+            _expectedRoundCalls = 1;
+
+            _nowNs = Math.Max(_nowNs, roundNowNs);
+            trial.SyncClock(_nowNs);
+
+            var actions = new JsonElement[batch.Length];
+            for (var i = 0; i < batch.Length; i++)
+            {
+                actions[i] = batch[i].Action;
+            }
+
+            try
+            {
+                var results = await trial.ActRoundAsync(actions).ConfigureAwait(false);
+                var frames = new string[batch.Length];
+                for (var i = 0; i < batch.Length; i++)
+                {
+                    frames[i] = Ok(batch[i].Id, i < results.Length ? results[i] : null);
+                }
+
+                return frames;
+            }
+            catch (AssertFailureException failure)
+            {
+                return BatchErrors(batch, "assert", failure.Message, failure.Phase ?? "act", failure);
+            }
+            catch (ProtocolErrorException error)
+            {
+                return BatchErrors(batch, "protocol", error.Message, "act", null);
+            }
+            catch (Exception ex) when (IsDefect(ex))
+            {
+                return BatchErrors(batch, "defect", ex.Message, "act", null);
+            }
+        }
+
+        private string[] BatchErrors(
+            (long Id, JsonElement Action)[] batch,
+            string kind,
+            string message,
+            string phase,
+            AssertFailureException? failure)
+        {
+            var frames = new string[batch.Length];
+            for (var i = 0; i < batch.Length; i++)
+            {
+                frames[i] = Error(batch[i].Id, kind, message, phase, failure);
+            }
+
+            return frames;
+        }
+
+        private static bool IsDefect(Exception ex) =>
+            ex is DefectException or InvalidOperationException or ArgumentException or JsonException
+                or IOException or UnauthorizedAccessException or OverflowException or FormatException or KeyNotFoundException;
 
         private async Task<string> OpenAsync(TearRequest request)
         {
@@ -159,10 +278,16 @@ public static class HostServer
                 case "replication-convergence":
                     trial = await ReplicationTrial.OpenAsync(request).ConfigureAwait(false);
                     break;
+                case "conditional-concurrency":
+                    trial = await ConditionalConcurrencyTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
+                case "replication-chaos":
+                    trial = await ReplicationChaosTrial.OpenAsync(request).ConfigureAwait(false);
+                    break;
                 case null:
-                    return Error(request.Id, "protocol", "the host serves 2 tests: open must name one with 'test'");
+                    return Error(request.Id, "protocol", "the host serves 4 tests: open must name one with 'test'");
                 default:
-                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence)");
+                    return Error(request.Id, "protocol", "no test named '" + request.Test + "' (this host serves: live-differ, replication-convergence, conditional-concurrency, replication-chaos)");
             }
 
             try
@@ -180,6 +305,8 @@ public static class HostServer
             _trial = trial;
             _nodeName = request.Nodes[0];
             _nowNs = request.NowNs;
+            _roundBatch.Clear();
+            _expectedRoundCalls = 1;
             return Ok(request.Id);
         }
 
@@ -198,6 +325,7 @@ public static class HostServer
                     ["id"] = "live-differ",
                     ["description"] = "Live differ equivalence against a real DocumentEngine",
                     ["maxSteps"] = 24,
+                    ["concurrency"] = 8,
                     ["bug"] = "planted-bug",
                     ["hosts"] = new JsonArray("app"),
                 },
@@ -207,6 +335,21 @@ public static class HostServer
                     ["description"] = "Two-node replication convergence against real DocumentEngines",
                     ["maxSteps"] = 32,
                     ["bug"] = "planted-bug",
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "conditional-concurrency",
+                    ["description"] = "Concurrent conditional writes, deletes, patches, and recreates against a real DocumentEngine",
+                    ["maxSteps"] = 24,
+                    ["concurrency"] = 8,
+                    ["hosts"] = new JsonArray("app"),
+                },
+                new JsonObject
+                {
+                    ["id"] = "replication-chaos",
+                    ["description"] = "Three-node replication chaos with schema DDL, partitions, out-of-order delivery, and compaction",
+                    ["maxSteps"] = 40,
                     ["hosts"] = new JsonArray("app"),
                 },
             };

@@ -184,18 +184,21 @@ export class LiveFrames {
 
   #verifyDigest(name: string, entry: Entry, expected: string, reset: boolean): void {
     const store = entry.store;
-    const version = store.version;
+    const resetEpoch = store.resetEpoch;
     const state = store.digestState();
     void verifyDigest(state.total, state.order, state.hashes, expected).then((verdict) => {
       if (verdict === null) {
         this.#verify = false;
         return;
       }
-      if (verdict || this.#core.closed || store.version !== version || this.#core.entries.get(name) !== entry) {
+      if (verdict || this.#core.closed || store.resetEpoch !== resetEpoch || this.#core.entries.get(name) !== entry) {
         return;
       }
       if (reset) {
         this.#verify = false;
+        return;
+      }
+      if (!store.hasSnapshot) {
         return;
       }
       entry.resume = false;

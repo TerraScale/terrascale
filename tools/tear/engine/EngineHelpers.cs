@@ -15,11 +15,15 @@ public interface ITearTest : IAsyncDisposable
 {
     string Id { get; }
 
+    int MaxConcurrency { get; }
+
     void SyncClock(ulong nowNs);
 
     Task<JsonElement> ChoicesAsync();
 
     Task<JsonElement> ActAsync(JsonElement action);
+
+    Task<JsonElement[]> ActRoundAsync(IReadOnlyList<JsonElement> actions);
 
     Task<JsonElement> SettleAsync();
 

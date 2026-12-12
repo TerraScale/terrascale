@@ -212,6 +212,11 @@ public sealed partial class DocumentEngine
             var check = CheckPreconditionOutsideTx(conn, compiled, id, expected, cancellationToken);
             if (check is not StoredDocument existing)
             {
+                if (check is PreconditionFailed failed)
+                {
+                    ObserveWriteTimestamp(databaseKey, failed.CurrentUpdatedAt);
+                }
+
                 return check switch
                 {
                     DocumentNotFound dnf => dnf,
@@ -227,7 +232,7 @@ public sealed partial class DocumentEngine
             }
 
             await using var tx = opened;
-            var written = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken).ConfigureAwait(false);
+            var written = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken, databaseKey).ConfigureAwait(false);
             var committed = await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
             return committed switch
             {
@@ -275,6 +280,7 @@ public sealed partial class DocumentEngine
                 };
             }
 
+            ObserveWriteTimestamp(databaseKey, versionRow.UpdatedAt);
             if (expected is DateTimeOffset want && !MatchesUpdatedAt(versionRow.UpdatedAt, want))
             {
                 return new PreconditionFailed(compiled.Schema.Name, id, versionRow.UpdatedAt);
@@ -287,7 +293,7 @@ public sealed partial class DocumentEngine
 
             await using var tx = opened;
             var deleteHlc = Clock.Next();
-            var deleted = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken, knownRowid: versionRow.Rowid).ConfigureAwait(false);
+            var deleted = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken, knownRowid: versionRow.Rowid, databaseKey: databaseKey).ConfigureAwait(false);
             if (deleted is not DocumentDeleted done)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
@@ -404,7 +410,68 @@ public sealed partial class DocumentEngine
     }
 
     private static bool MatchesUpdatedAt(DateTimeOffset current, DateTimeOffset expected) =>
-        expected.Ticks % TimeSpan.TicksPerMillisecond == 0
-            ? current.ToUnixTimeMilliseconds() == expected.ToUnixTimeMilliseconds()
-            : current == expected;
+        current == expected;
+
+    private DateTimeOffset NextWriteTimestamp(string? databaseKey, sqlite3 db)
+    {
+        var wallTicks = timeProvider.GetUtcNow().UtcTicks;
+        if (databaseKey is null)
+        {
+            return new DateTimeOffset(wallTicks, TimeSpan.Zero);
+        }
+
+        var clock = _hot.GetWriteClock(databaseKey);
+        if (!clock.IsSeeded)
+        {
+            SeedWriteClockFromOpLog(clock, db);
+        }
+
+        return new DateTimeOffset(clock.NextUtcTicks(wallTicks), TimeSpan.Zero);
+    }
+
+    private void ObserveWriteTimestamp(string? databaseKey, DateTimeOffset timestamp)
+    {
+        if (databaseKey is not null)
+        {
+            _hot.GetWriteClock(databaseKey).ObserveUtcTicks(timestamp.UtcTicks);
+        }
+    }
+
+    private static void SeedWriteClockFromOpLog(WriteClockCell clock, sqlite3 db)
+    {
+        if (!clock.TryMarkSeeded())
+        {
+            return;
+        }
+
+        if (SqliteRaw.RentStatement(db, "SELECT created_at FROM _ts_oplog ORDER BY seq DESC LIMIT 1;", out var lease) is not null)
+        {
+            return;
+        }
+
+        var healthy = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                var span = raw.sqlite3_column_blob(stmt, 0);
+                if (!span.IsEmpty)
+                {
+                    clock.ObserveUtcTicks(QueryCompiler.ParseTimestampUtf8(span).UtcTicks);
+                }
+
+                healthy = true;
+            }
+            else if (rc == raw.SQLITE_DONE)
+            {
+                healthy = true;
+            }
+        }
+        finally
+        {
+            lease.Return(healthy);
+        }
+    }
 }

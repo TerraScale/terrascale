@@ -321,4 +321,158 @@ internal static partial class OpLogApplier
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false),
         };
     }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> StageIndexCreateVersionedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        IndexCreatePayload payload,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var version = await ReadIndexVersionAsync(conn, tx, entry, payload.Index.Name, cancellationToken).ConfigureAwait(false);
+        if (version is StorageFailure versionFailure)
+        {
+            return versionFailure;
+        }
+        if (version is DocVersionRecord existing && !IncomingWins(entry, existing))
+        {
+            return await RecordSupersededAsync(conn, tx, entry, existing.Hlc, existing.OriginNode, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var existingIndex = schema.Indexes.FirstOrDefault(i => string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal));
+        if (existingIndex is not null && SameIndexDefinition(existingIndex, payload.Index))
+        {
+            var stamped = await UpsertIndexVersionAsync(conn, tx, entry, payload.Index.Name, dropped: false, cancellationToken).ConfigureAwait(false);
+            return await CompleteAsync(entry, stamped, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
+        }
+
+        List<IndexDefinition> nextIndexes = existingIndex is null
+            ? [.. schema.Indexes, payload.Index]
+            : [.. schema.Indexes.Where(i => !string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal)), payload.Index];
+        var validated = SchemaCompiler.Validate(
+            new CreateCollectionRequest(schema.Name, schema.Mode, schema.Fields, nextIndexes, schema.Relations),
+            schemas);
+        if (validated is SchemaValidationError err)
+        {
+            return IsUnknownSchemaFieldError(err.Message) ? new RemoteOpDeferred(entry.OpId, err.Message) : Invalid(entry, err.Message);
+        }
+
+        var updated = validated switch
+        {
+            CollectionDefinition def => def,
+            SchemaValidationError => schema,
+        };
+        if (existingIndex is not null)
+        {
+            var withoutOld = schema with { Indexes = schema.Indexes.Where(i => !string.Equals(i.Name, payload.Index.Name, StringComparison.Ordinal)).ToArray() };
+            var droppedOld = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, withoutOld, payload.Index.Name, now, cancellationToken).ConfigureAwait(false);
+            if (droppedOld is not int)
+            {
+                return await CompleteAsync(entry, droppedOld, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
+            }
+        }
+
+        return await CompleteSchemaAsync(
+            entry,
+            await DocumentEngine.ApplyCreateIndexDdlAsync(conn, tx, updated, payload.Index, now, cancellationToken).ConfigureAwait(false),
+            async () => await CompleteAsync(
+                entry,
+                await UpsertIndexVersionAsync(conn, tx, entry, payload.Index.Name, dropped: false, cancellationToken).ConfigureAwait(false),
+                () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome> StageIndexDropVersionedAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        IndexDropPayload payload,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var version = await ReadIndexVersionAsync(conn, tx, entry, payload.IndexName, cancellationToken).ConfigureAwait(false);
+        if (version is StorageFailure versionFailure)
+        {
+            return versionFailure;
+        }
+        if (version is DocVersionRecord existing && !IncomingWins(entry, existing))
+        {
+            return await RecordSupersededAsync(conn, tx, entry, existing.Hlc, existing.OriginNode, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        var remaining = schema.Indexes.Where(i => !string.Equals(i.Name, payload.IndexName, StringComparison.Ordinal)).ToArray();
+        if (remaining.Length == schema.Indexes.Count)
+        {
+            var stamped = await UpsertIndexVersionAsync(conn, tx, entry, payload.IndexName, dropped: true, cancellationToken).ConfigureAwait(false);
+            return await CompleteAsync(entry, stamped, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
+        }
+
+        var updated = schema with { Indexes = remaining };
+        var ddl = await DocumentEngine.ApplyDropIndexDdlAsync(conn, tx, updated, payload.IndexName, now, cancellationToken).ConfigureAwait(false);
+        return await CompleteAsync(
+            entry,
+            ddl,
+            async () => await CompleteAsync(
+                entry,
+                await UpsertIndexVersionAsync(conn, tx, entry, payload.IndexName, dropped: true, cancellationToken).ConfigureAwait(false),
+                () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
+    }
+
+    private static bool SameIndexDefinition(IndexDefinition left, IndexDefinition right) =>
+        left.Unique == right.Unique
+        && left.Fields.Count == right.Fields.Count
+        && left.Fields.SequenceEqual(right.Fields, StringComparer.Ordinal);
+
+    private static async ValueTask<DocVersionLookupOutcome> ReadIndexVersionAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        string indexName,
+        CancellationToken cancellationToken)
+    {
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            ReplicationSchema.SelectIndexVersionSql,
+            [
+                ("@collection", entry.Collection),
+                ("@epochHlc", entry.Epoch?.Hlc ?? 0L),
+                ("@epochOrigin", entry.Epoch?.OriginNode ?? string.Empty),
+                ("@indexName", indexName),
+            ],
+            static reader => new DocVersionRecord(reader.GetInt64(0), reader.GetString(1), reader.GetInt64(2) != 0),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<DocVersionRecord> found when found.Count > 0 => found[0],
+            IReadOnlyList<DocVersionRecord> => new DocVersionMissing(),
+            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static ValueTask<SqliteWriteOutcome> UpsertIndexVersionAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        OpLogEntry entry,
+        string indexName,
+        bool dropped,
+        CancellationToken cancellationToken) =>
+        SqliteAdapter.ExecuteAsync(
+            conn,
+            tx,
+            ReplicationSchema.UpsertIndexVersionSql,
+            [
+                ("@collection", entry.Collection),
+                ("@epochHlc", entry.Epoch?.Hlc ?? 0L),
+                ("@epochOrigin", entry.Epoch?.OriginNode ?? string.Empty),
+                ("@indexName", indexName),
+                ("@hlc", entry.Hlc),
+                ("@origin", entry.OriginNode),
+                ("@dropped", dropped ? 1L : 0L),
+            ],
+            cancellationToken);
 }

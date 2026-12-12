@@ -63,7 +63,7 @@ public sealed partial class DocumentEngine
     }
 
     private ValueTask<WriteDocumentOutcome> InsertInTransactionAsync(
-        SqliteConnection conn, SqliteTransaction tx, CompiledCollection compiled,
+        SqliteConnection conn, SqliteTransaction tx, string databaseKey, CompiledCollection compiled,
         JsonElement payload, string? explicitId, CancellationToken cancellationToken)
     {
         if (explicitId is not null && !Identifiers.IsValidDocumentId(explicitId))
@@ -77,16 +77,16 @@ public sealed partial class DocumentEngine
         {
             DocumentValidationError invalid => ValueTask.FromResult<WriteDocumentOutcome>(new EngineValidationFailure(invalid.Message)),
             PreparedDocument prepared when CheckTypedText(compiled.Schema, payload, partial: false, prepared) is { } nul => ValueTask.FromResult<WriteDocumentOutcome>(nul),
-            PreparedDocument prepared => ValueTask.FromResult(ExecuteInsertPrepared(conn, tx, compiled, prepared, cancellationToken)),
+            PreparedDocument prepared => ValueTask.FromResult(ExecuteInsertPrepared(conn, tx, databaseKey, compiled, prepared, cancellationToken)),
         };
     }
 
     private WriteDocumentOutcome ExecuteInsertPrepared(
-        SqliteConnection conn, SqliteTransaction tx, CompiledCollection compiled, PreparedDocument prepared, CancellationToken cancellationToken)
+        SqliteConnection conn, SqliteTransaction tx, string databaseKey, CompiledCollection compiled, PreparedDocument prepared, CancellationToken cancellationToken)
     {
         _ = tx;
         var db = SqliteRaw.GetHandle(conn);
-        var utcNow = timeProvider.GetUtcNow();
+        var utcNow = NextWriteTimestamp(databaseKey, db);
         Span<byte> nowBuf = stackalloc byte[28];
         var nowLen = StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf);
         return ExecuteInsertPreparedRaw(db, SqliteAdapter.GetPooledHandleState(db), compiled, prepared, utcNow, nowBuf[..nowLen], out _, out _, cancellationToken);
@@ -202,7 +202,7 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<WriteDocumentOutcome> UpdateInTransactionAsync(
-        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, string databaseKey, CompiledSchemaCatalog catalog,
         CompiledCollection compiled, string id, JsonElement payload, bool partial, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDocumentId(id)) { return new EngineValidationFailure("Invalid document id."); }
@@ -214,15 +214,19 @@ public sealed partial class DocumentEngine
             var state = SqliteAdapter.GetPooledHandleState(db);
             if (TryCompileFastDirectPatch(compiled, payload, out var fastPatch))
             {
-                var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-                return ExecuteDirectPartialTypedUpdate(db, state, compiled, id, ref fastPatch, now, out _, cancellationToken);
+                var now = QueryCompiler.FormatTimestamp(NextWriteTimestamp(databaseKey, db));
+                var directOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, id, ref fastPatch, now, out _, cancellationToken);
+                if (directOutcome is StoredDocument updatedDoc) { ObserveWriteTimestamp(databaseKey, updatedDoc.UpdatedAt); }
+                return directOutcome;
             }
             if (CompileBulkPatch(compiled, payload) is CompiledBulkPatch compiledPatch
                 && !compiledPatch.TouchesExtras && (!compiledPatch.TouchesSearchable || !compiled.HasSearchableFields)
                 && CheckPatchedTypedText(compiled, compiledPatch) is null)
             {
-                var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-                return ExecuteDirectPartialTypedUpdate(db, state, compiled, id, compiledPatch, now, out _, cancellationToken);
+                var now = QueryCompiler.FormatTimestamp(NextWriteTimestamp(databaseKey, db));
+                var directOutcome = ExecuteDirectPartialTypedUpdate(db, state, compiled, id, compiledPatch, now, out _, cancellationToken);
+                if (directOutcome is StoredDocument updatedDoc) { ObserveWriteTimestamp(databaseKey, updatedDoc.UpdatedAt); }
+                return directOutcome;
             }
         }
 
@@ -231,28 +235,30 @@ public sealed partial class DocumentEngine
         {
             DocumentNotFound nf => nf,
             StorageFailure f => f,
-            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken).ConfigureAwait(false),
+            StoredDocument existing => await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken, databaseKey).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<WriteDocumentOutcome> ExecuteUpdateWithExistingAsync(
         SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
-        CompiledCollection compiled, string id, JsonElement payload, bool partial, StoredDocument existing, CancellationToken cancellationToken)
+        CompiledCollection compiled, string id, JsonElement payload, bool partial, StoredDocument existing, CancellationToken cancellationToken, string? databaseKey = null)
     {
+        var key = databaseKey ?? slot?.DatabaseKey;
+        ObserveWriteTimestamp(key, existing.UpdatedAt);
         if (CheckPayloadText(payload) is { } badText) { return badText; }
-        if (partial && compiled.Schema.Mode != CollectionMode.Schemaless) { return await ExecutePartialTypedUpdateAsync(conn, tx, slot, catalog, compiled, id, payload, existing, cancellationToken).ConfigureAwait(false); }
+        if (partial && compiled.Schema.Mode != CollectionMode.Schemaless) { return await ExecutePartialTypedUpdateAsync(conn, tx, slot, key, catalog, compiled, id, payload, existing, cancellationToken).ConfigureAwait(false); }
 
         var preparedOutcome = DocumentCodec.PrepareForWrite(compiled, id, payload, partial, existing.Data, timeProvider);
         return preparedOutcome switch
         {
             DocumentValidationError invalid => new EngineValidationFailure(invalid.Message),
             PreparedDocument prepared when CheckTypedText(compiled.Schema, payload, partial, prepared) is { } nul => nul,
-            PreparedDocument prepared => await ExecuteUpdatePreparedAsync(conn, tx, slot, catalog, compiled, prepared, existing.CreatedAt, existing.Data, knownRowid: null, cancellationToken).ConfigureAwait(false),
+            PreparedDocument prepared => await ExecuteUpdatePreparedAsync(conn, tx, slot, key, catalog, compiled, prepared, existing.CreatedAt, existing.Data, knownRowid: null, cancellationToken).ConfigureAwait(false),
         };
     }
 
     private async ValueTask<WriteDocumentOutcome> ExecutePartialTypedUpdateAsync(
-        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, string? databaseKey, CompiledSchemaCatalog catalog,
         CompiledCollection compiled, string id, JsonElement payload, StoredDocument existing, CancellationToken cancellationToken)
     {
         if (payload.ValueKind != JsonValueKind.Object) { return new EngineValidationFailure("Document payload must be a JSON object."); }
@@ -305,14 +311,14 @@ public sealed partial class DocumentEngine
             }
         }
 
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+        var db = SqliteRaw.GetHandle(conn);
+        var now = QueryCompiler.FormatTimestamp(NextWriteTimestamp(databaseKey, db));
         var setSql = new StringBuilder("_updated_at = ").Append(QueryCompiler.NextUpdatedAtSql("?2"));
         var paramIndex = 3;
         for (var i = 0; i < compiledPatch.TypedColumns.Count; i++) { setSql.Append(", ").Append(compiledPatch.TypedColumns[i].QuotedColumn).Append(" = ?").Append(paramIndex++); }
         if (compiledPatch.TouchesExtras) { setSql.Append(", _extra = ?").Append(paramIndex); }
 
         var sql = $"UPDATE {compiled.QuotedTable} SET {setSql} WHERE id = ?1 RETURNING {compiled.ReturningColumns}, rowid;";
-        var db = SqliteRaw.GetHandle(conn);
         if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr) { return MapWriteError(prepErr); }
 
         StoredDocument? stored;
@@ -333,6 +339,7 @@ public sealed partial class DocumentEngine
         finally { lease.Return(healthy); }
 
         if (stored is null) { return new StorageFailure("Document update did not return the stored row."); }
+        ObserveWriteTimestamp(databaseKey, stored.UpdatedAt);
 
         if (updateFts && rowid != 0)
         {
@@ -346,7 +353,7 @@ public sealed partial class DocumentEngine
     }
 
     private async ValueTask<WriteDocumentOutcome> ExecuteUpdatePreparedAsync(
-        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
+        SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, string? databaseKey, CompiledSchemaCatalog catalog,
         CompiledCollection compiled, PreparedDocument prepared, DateTimeOffset existingCreatedAt,
         IReadOnlyDictionary<string, JsonElement>? existingData, long? knownRowid, CancellationToken cancellationToken)
     {
@@ -357,8 +364,8 @@ public sealed partial class DocumentEngine
         var updateFts = compiled.HasSearchableFields
             && (existingData is null || !string.Equals(DocumentCodec.ComputeSearchText(compiled, existingData), prepared.SearchText, StringComparison.Ordinal));
 
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
         var db = SqliteRaw.GetHandle(conn);
+        var now = QueryCompiler.FormatTimestamp(NextWriteTimestamp(databaseKey, db));
         if (SqliteRaw.RentStatement(db, compiled.UpdateReturningPositionalSql, out var lease) is { } prepErr) { return MapWriteError(prepErr); }
 
         StoredDocument? stored;
@@ -377,6 +384,7 @@ public sealed partial class DocumentEngine
         finally { lease.Return(healthy); }
 
         if (stored is null) { return new StorageFailure("Document update did not return the stored row."); }
+        ObserveWriteTimestamp(databaseKey, stored.UpdatedAt);
 
         if (updateFts && rowid != 0)
         {
@@ -611,10 +619,11 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<DeleteDocumentOutcome> DeleteInTransactionAsync(
         SqliteConnection conn, SqliteTransaction tx, DbLeaseSlot? slot, CompiledSchemaCatalog catalog,
-        CompiledCollection compiled, string id, long deleteHlc, CancellationToken cancellationToken, long? knownRowid = null)
+        CompiledCollection compiled, string id, long deleteHlc, CancellationToken cancellationToken, long? knownRowid = null, string? databaseKey = null)
     {
         if (!Identifiers.IsValidDocumentId(id)) { return new DocumentNotFound(compiled.Schema.Name, id); }
 
+        var key = databaseKey ?? slot?.DatabaseKey;
         var needReinstate = false;
         if (compiled.HasUniqueGroups)
         {
@@ -625,9 +634,14 @@ public sealed partial class DocumentEngine
             }
         }
 
-        if (!compiled.HasCascadeChildren && !needReinstate && !compiled.HasRefFields) { return DeleteFastRaw(conn, compiled, id, knownRowid, cancellationToken); }
-
         var db = SqliteRaw.GetHandle(conn);
+        if (!compiled.HasCascadeChildren && !needReinstate && !compiled.HasRefFields)
+        {
+            var fastOutcome = DeleteFastRaw(conn, compiled, id, knownRowid, cancellationToken);
+            if (fastOutcome is DocumentDeleted) { _ = NextWriteTimestamp(key, db); }
+            return fastOutcome;
+        }
+
         long liveRowid;
         if (knownRowid is { } providedRowid) { liveRowid = providedRowid; }
         else
@@ -672,9 +686,10 @@ public sealed partial class DocumentEngine
         if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, liveRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
         if (ExecuteDeleteByIdRaw(db, compiled, id, out _) is { } deleteErr) { return MapDeleteError(deleteErr); }
 
+        var deletedAt = NextWriteTimestamp(key, db);
         if (releasedRow is { Groups.Count: > 0 } previous)
         {
-            var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+            var now = QueryCompiler.FormatTimestamp(deletedAt);
             var reinstated = await OpLogApplier.ReinstateReleasedAsync(conn, tx, catalog.Schemas, compiled.Schema, previous, id, now, cancellationToken).ConfigureAwait(false);
             if (reinstated is StorageFailure reinstateFailure) { return reinstateFailure; }
         }

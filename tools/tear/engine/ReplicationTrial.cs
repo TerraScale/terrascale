@@ -25,6 +25,8 @@ public sealed class ReplicationTrial : ITearTest
 
     public string Id => "replication-convergence";
 
+    public int MaxConcurrency => 1;
+
     public bool Bug { get; }
 
     private sealed class NodeState(
@@ -142,6 +144,16 @@ public sealed class ReplicationTrial : ITearTest
         }
 
         return EngineHelpers.ToElement(result);
+    }
+
+    public async Task<JsonElement[]> ActRoundAsync(IReadOnlyList<JsonElement> actions)
+    {
+        if (actions.Count != 1)
+        {
+            throw new ProtocolErrorException("host doesn't support concurrent rounds", null);
+        }
+
+        return [await ActAsync(actions[0]).ConfigureAwait(false)];
     }
 
     public async Task<JsonElement> SettleAsync()

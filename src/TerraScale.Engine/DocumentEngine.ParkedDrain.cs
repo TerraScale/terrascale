@@ -354,4 +354,64 @@ public sealed partial class DocumentEngine
             BumpTombstoneEpoch(payload.DatabaseKey);
         }
     }
+
+    private static string ResolveParkedWaitKey(string key, OpLogEntry entry, RemoteOpDeferred deferred) =>
+        key.Length == 0 && IsDocumentKind(entry.Kind) && OpLogApplier.IsUnknownSchemaFieldError(deferred.Reason)
+            ? CollectionWaitKey(entry.Collection)
+            : key;
+
+    private async ValueTask<bool> RetryWokenParkedOpsAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        RemoteBatchTally tally,
+        RetryBacklog backlog,
+        int appliedBefore,
+        long tombstoneHlc,
+        CancellationToken cancellationToken)
+    {
+        var applied = tally.AppliedEntries.GetRange(appliedBefore, tally.AppliedEntries.Count - appliedBefore);
+        var schemaWoke = false;
+        if (backlog.Parked)
+        {
+            HashSet<string>? schemaCollections = null;
+            for (var i = 0; i < applied.Count; i++)
+            {
+                if (applied[i].Kind is OpLogKinds.CollectionAddField or OpLogKinds.CollectionCreate or OpLogKinds.CollectionDropField)
+                {
+                    (schemaCollections ??= new HashSet<string>(StringComparer.Ordinal)).Add(applied[i].Collection);
+                }
+            }
+
+            if (schemaCollections is not null)
+            {
+                var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
+                foreach (var collection in schemaCollections)
+                {
+                    var woken = await SqliteAdapter.ExecuteAsync(
+                        conn,
+                        null,
+                        "UPDATE _ts_deferred_ops SET next_attempt_at = @now WHERE collection = @collection AND wait_key = '';",
+                        [("@now", now), ("@collection", collection)],
+                        cancellationToken).ConfigureAwait(false);
+                    if (MapReplicationWriteFailure(woken) is { } failure)
+                    {
+                        tally.NoteRetryFailure(failure);
+                        return false;
+                    }
+                    if (woken is int rows && rows > 0)
+                    {
+                        schemaWoke = true;
+                    }
+                }
+            }
+        }
+
+        if (!tally.Waiters && !schemaWoke)
+        {
+            return false;
+        }
+
+        var wake = WakeKeys(applied);
+        return await RetryParkedOpsAsync(conn, databaseKey, tally, wake, HoldRetryOps, tombstoneHlc, cancellationToken).ConfigureAwait(false);
+    }
 }

@@ -366,7 +366,7 @@ internal static partial class QueryCompiler
     }
 
     internal static string NextUpdatedAtSql(string now) =>
-        $"CASE WHEN _updated_at < substr({now}, 1, 23) THEN {now} ELSE strftime('%Y-%m-%dT%H:%M:%f0000Z', substr(_updated_at, 1, 23), '+0.001 seconds') END";
+        $"CASE WHEN _updated_at < {now} THEN {now} ELSE strftime('%Y-%m-%dT%H:%M:%f0000Z', substr(_updated_at, 1, 23), '+0.001 seconds') END";
 
     public static string FormatTimestamp(DateTimeOffset value) =>
         string.Create(28, value.UtcDateTime, static (span, dt) =>

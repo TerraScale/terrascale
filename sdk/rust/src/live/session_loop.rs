@@ -195,15 +195,17 @@ impl SessionInner {
                 resync.push(name.0.into_owned());
                 continue;
             }
-            entry.resume = true;
-            entry.store.set_status(LiveStatus::Live, None);
-            entry.store.needs_publish = true;
             let unchecked = !self.verify || entry.store.kind == LiveQueryKind::Aggregate;
             let mismatch = !unchecked && expected.is_some_and(|expected| entry.store.compute_digest() != expected);
             if mismatch && !reset {
+                entry.store.mark_torn();
+                entry.store.needs_publish = false;
                 resync.push(name.0.into_owned());
                 continue;
             }
+            entry.resume = true;
+            entry.store.set_status(LiveStatus::Live, None);
+            entry.store.needs_publish = true;
             disable_verify |= mismatch;
             entry.store.set_position(&position);
             applied.insert(name.0.into_owned());
