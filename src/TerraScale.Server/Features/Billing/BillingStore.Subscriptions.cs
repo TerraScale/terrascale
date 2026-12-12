@@ -9,7 +9,8 @@ public sealed record AccountBilling(
     SubscriptionInfo Subscription,
     PlanInfo Effective,
     bool BlocksCheckout,
-    IReadOnlyList<LiveSubscription> LiveSubscriptions);
+    IReadOnlyList<LiveSubscription> LiveSubscriptions,
+    bool SharedCustomer = false);
 
 public readonly union AccountBillingOutcome(AccountBilling, BillingNotFound, BillingStorageError);
 
@@ -55,11 +56,26 @@ public sealed partial class BillingStore
             : await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return account switch
         {
-            StoredDocument doc => await ToAccountBillingAsync(userId, doc, cancellationToken),
+            StoredDocument doc => await CustomerAccessAsync(await ToAccountBillingAsync(userId, doc, cancellationToken), cancellationToken),
             BillingNotFound nf => nf,
             BillingStorageError s => s,
         };
     }
+
+    private async ValueTask<AccountBillingOutcome> CustomerAccessAsync(AccountBillingOutcome billing, CancellationToken cancellationToken) =>
+        billing switch
+        {
+            AccountBilling { Subscription: { StripeCustomerId: { Length: > 0 } customerId } info } account =>
+                (await CustomerCarriersAsync(info.UserId, customerId, cancellationToken)) switch
+                {
+                    CustomerSoleCarrier => account,
+                    CustomerShared => account with { Subscription = info with { StripeCustomerId = null }, SharedCustomer = true },
+                    BillingStorageError s => s,
+                },
+            AccountBilling account => account,
+            BillingNotFound nf => nf,
+            BillingStorageError s => s,
+        };
 
     public async ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken)
     {
@@ -149,7 +165,7 @@ public sealed partial class BillingStore
         new(
             shown with { StripeCustomerId = CustomerOf(sources, derived.All), UserId = userId },
             effective,
-            derived.All.Any(static state => state.Plan is not null && BlocksCheckout(MapStripeStatus(state.Status))),
+            derived.All.Any(static state => (state.Plan is not null || state.Status is not null) && BlocksCheckout(MapStripeStatus(state.Status))),
             [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(sources.Account)))]);
 
     private static SubscriptionInfo Show(string userId, StoredDocument? account, SubscriptionState state, PlanInfo plan) =>
@@ -385,11 +401,10 @@ public sealed partial class BillingStore
         var latest = statusRows.FirstOrDefault();
         var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
         var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
+        var checkoutCanActivate = latest is null or { EventType: BridgedEvent, Status: IncompleteStatus, PlanId: null };
         var status = final
             ? CanceledStatus
-            : latest is { } current
-                ? current.Status
-                : rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : null;
+            : checkoutCanActivate && rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : latest?.Status;
         return new SubscriptionState(
             subscriptionId,
             status,

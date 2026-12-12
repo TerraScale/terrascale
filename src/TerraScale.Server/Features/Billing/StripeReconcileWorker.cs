@@ -28,6 +28,7 @@ public sealed partial class StripeReconcileWorker(
     private readonly Dictionary<string, DateTimeOffset> _unattributedLogged = new(StringComparer.Ordinal);
     private DateTimeOffset? _windowEnd;
     private DateTimeOffset? _sharedLogged;
+    private bool _resumeOldest;
     private long _sequence;
     private long _lastAsk;
     private int _haltingFailures;
@@ -250,6 +251,7 @@ public sealed partial class StripeReconcileWorker(
 
     private void Requeue(PendingOwner owner)
     {
+        _resumeOldest = true;
         var again = owner with { Sequence = ++_sequence };
         _pending[owner.UserId] = again;
         _queue.Add(again);
@@ -268,13 +270,15 @@ public sealed partial class StripeReconcileWorker(
     private async ValueTask<PassOutcome> DrainAsync(long started, CancellationToken cancellationToken)
     {
         var state = new PassState(default, [], null);
-        while (_queue.Min is { } next)
+        while (_queue.Min is { } first)
         {
             if (timeProvider.GetElapsedTime(started) >= PassBudget)
             {
                 return new PassDeferred(state.Tally);
             }
 
+            var next = _resumeOldest ? _pending.Values.MinBy(static owner => owner.Sequence) ?? first : first;
+            _resumeOldest = false;
             _queue.Remove(next);
             _pending.Remove(next.UserId);
             state = Advance(state, next, await GuardedOwnerStepAsync(next, cancellationToken));

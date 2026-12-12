@@ -101,10 +101,8 @@ public sealed class CreateCheckoutEndpoint(
         var billing = await billingStore.GetAccountBillingAsync(user.UserId, provision: true, cancellationToken);
         return billing switch
         {
-            AccountBilling account when CheckoutGate.SubscriptionBlocks(account) => RequestAuth.ErrorResult(
-                StatusCodes.Status409Conflict,
-                CheckoutGate.SubscriptionExists,
-                "This account already has a Stripe subscription that is active, in trial, unpaid, paused or waiting for its first payment. Use the billing portal to pay or change plans."),
+            AccountBilling { SharedCustomer: true } => CheckoutGate.SharedCustomerError(),
+            AccountBilling account when CheckoutGate.SubscriptionBlocks(account) => ExistingSubscription(),
             AccountBilling account => await EnsureCustomerAsync(user, request, plan, priceId, account.Subscription, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
@@ -140,11 +138,10 @@ public sealed class CreateCheckoutEndpoint(
         var stored = await billingStore.SetStripeCustomerIdAsync(user.UserId, customer.CustomerId, customer.ReplacedCustomerId, cancellationToken);
         return stored switch
         {
-            CustomerLinked => await CreateSessionAsync(user.UserId, request, plan, priceId, customer.CustomerId, cancellationToken),
-            CustomerCarriedElsewhere shared => RequestAuth.ErrorResult(
-                StatusCodes.Status409Conflict,
-                "billing_customer_shared",
-                $"Stripe customer '{shared.CustomerId}' already belongs to another account, so checkout cannot use it for this one."),
+            CustomerLinked linked when linked.Subscription.StripeCustomerId == customer.CustomerId =>
+                await CreateSessionAsync(user.UserId, request, plan, priceId, customer.CustomerId, cancellationToken),
+            CustomerLinked => CheckoutGate.SharedCustomerError(),
+            CustomerCarriedElsewhere => CheckoutGate.SharedCustomerError(),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -168,11 +165,19 @@ public sealed class CreateCheckoutEndpoint(
             cancellationToken);
         return session switch
         {
+            StripeSubscriptionExists => ExistingSubscription(),
+            CustomerShared => CheckoutGate.SharedCustomerError(),
             CheckoutSessionOpened opened => await RecordSessionAsync(userId, customerId, opened, cancellationToken),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };
     }
+
+    private static IResult ExistingSubscription() =>
+        RequestAuth.ErrorResult(
+            StatusCodes.Status409Conflict,
+            CheckoutGate.SubscriptionExists,
+            "This account already has a Stripe subscription that is active, in trial, unpaid, paused or waiting for its first payment. Use the billing portal to pay or change plans.");
 
     private async ValueTask<IResult> RecordSessionAsync(string userId, string customerId, CheckoutSessionOpened opened, CancellationToken cancellationToken)
     {

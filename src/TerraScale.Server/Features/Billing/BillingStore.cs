@@ -137,14 +137,8 @@ public sealed partial class BillingStore(
         return lookup;
     }
 
-    public async ValueTask<SubscriptionOutcome> GetOrCreateSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
-        ToSubscriptionOutcome(await GetAccountBillingAsync(userId, provision: true, cancellationToken));
-
     public async ValueTask<SubscriptionOutcome> GetSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
-        ToSubscriptionOutcome(await GetAccountBillingAsync(userId, provision: false, cancellationToken));
-
-    private static SubscriptionOutcome ToSubscriptionOutcome(AccountBillingOutcome billing) =>
-        billing switch
+        (await GetAccountBillingAsync(userId, provision: false, cancellationToken)) switch
         {
             AccountBilling account => account.Subscription,
             BillingNotFound nf => nf,
