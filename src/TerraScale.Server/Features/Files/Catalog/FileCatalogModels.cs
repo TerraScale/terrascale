@@ -57,7 +57,8 @@ public sealed record CommitObjectInput(
     uint? Crc32C,
     bool StoredRemotely,
     bool CreateOnly,
-    string? CustomMetaJson = null);
+    string? CustomMetaJson = null,
+    long MinimumReplacedBytes = 0);
 
 [SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Domain term for an object-storage record.")]
 public sealed record CommitObjectResult(
@@ -179,6 +180,7 @@ public readonly union CatalogBucketDeleteOutcome(
 
 public readonly union CatalogObjectCommitOutcome(
     CommitObjectResult,
+    FileCatalogConflict,
     FileCatalogPreconditionFailed,
     FileCatalogNotFound,
     FileCatalogStorageError);

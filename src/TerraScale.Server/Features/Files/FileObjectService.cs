@@ -135,6 +135,7 @@ public readonly record struct FileBlobIoFailure(string Message);
 public readonly union FileUploadOutcome(
     FileObjectRecord,
     FileBlobTooLarge,
+    FileCatalogConflict,
     FileBlobPreconditionFailed,
     FileBlobInvalidKey,
     FileBlobNotFound,
@@ -289,6 +290,7 @@ public sealed partial class FileObjectService : IDisposable
         long? declaredLength,
         long maxBytes,
         bool createOnly,
+        long replacementBytes,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
@@ -340,7 +342,8 @@ public sealed partial class FileObjectService : IDisposable
                 storageKey,
                 contentType,
                 put,
-                createOnly),
+                createOnly,
+                replacementBytes),
             StorageError { Code: StorageError.TooLargeCode } => new FileBlobTooLarge(maxBytes),
             StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
             StorageError err => LogAndFailWrite(bucket.Name, key, $"{err.Code}: {err.Detail}"),
@@ -474,7 +477,8 @@ public sealed partial class FileObjectService : IDisposable
         string storageKey,
         string contentType,
         ObjectPutResult put,
-        bool createOnly)
+        bool createOnly,
+        long replacementBytes)
     {
         var shaBytes = Convert.FromHexString(put.Sha256);
         var etag = $"\"{put.Sha256}\"";
@@ -492,12 +496,14 @@ public sealed partial class FileObjectService : IDisposable
             etag,
             put.Crc32C,
             IsRemoteEnabled,
-            createOnly);
+            createOnly,
+            MinimumReplacedBytes: Math.Min(replacementBytes, put.SizeBytes));
 
         var committed = await _catalog.CommitObjectAsync(input, isFreshBlob: true, CancellationToken.None);
         return committed switch
         {
             CommitObjectResult res => FinishCommit(res),
+            FileCatalogConflict conflict => await CleanupAndReturnAsync(storageKey, blobId, conflict),
             FileCatalogPreconditionFailed => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobPreconditionFailed(key)),
             FileCatalogNotFound nf => await CleanupAndReturnAsync(storageKey, blobId, new FileBlobNotFound(nf.Message)),
             FileCatalogStorageError err => await CleanupAndFailCommitAsync(bucket.Name, key, storageKey, blobId, err.Message),

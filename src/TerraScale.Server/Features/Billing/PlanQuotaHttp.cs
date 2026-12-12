@@ -3,15 +3,37 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public static class PlanQuotaHttp
+public static partial class PlanQuotaHttp
 {
-    public static IResult Exceeded(PlanLimitExceeded exceeded) =>
-        RequestAuth.ErrorResult(
-            StatusCodes.Status402PaymentRequired,
+    public static IResult Exceeded(PlanLimitExceeded exceeded)
+    {
+        var denied = LimitDenied(exceeded);
+        return RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message);
+    }
+
+    internal static AccessDenied? QuotaDenial(QuotaCheckOutcome quota, string projectId, ILogger logger) =>
+        quota switch
+        {
+            QuotaAvailable => null,
+            PlanLimitExceeded exceeded => LimitDenied(exceeded),
+            BillingStorageError failure => LogQuotaFailure(logger, projectId, failure),
+        };
+
+    private static AccessDenied LimitDenied(PlanLimitExceeded exceeded) =>
+        new(StatusCodes.Status402PaymentRequired, new ApiError(
             "plan_limit_exceeded",
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"The '{exceeded.PlanSlug}' plan allows {exceeded.Limit} {exceeded.Resource}; {exceeded.Used} already in use. Upgrade your plan to continue."));
+                $"The '{exceeded.PlanSlug}' plan allows {exceeded.Limit} {exceeded.Resource}; {exceeded.Used} already in use. Upgrade your plan to continue.")));
+
+    private static AccessDenied? LogQuotaFailure(ILogger logger, string projectId, BillingStorageError failure)
+    {
+        LogQuotaLookupFailed(logger, projectId, failure.Message);
+        return null;
+    }
+
+    [LoggerMessage(EventId = 7609, Level = LogLevel.Warning, Message = "Quota check for project {ProjectId} failed open: {Reason}")]
+    private static partial void LogQuotaLookupFailed(ILogger logger, string projectId, string reason);
 
     public static IResult StorageFailure(BillingStorageError failure) =>
         RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", failure.Message);

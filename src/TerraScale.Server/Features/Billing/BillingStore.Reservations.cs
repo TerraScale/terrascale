@@ -5,28 +5,26 @@ namespace TerraScale.Server.Features.Billing;
 public sealed class StorageReservation : IDisposable
 {
     private BillingStore? _store;
-    private readonly string? _ownerId;
+    private readonly string _ownerId;
 
-    public StorageReservation(long bytes)
-    {
-        Bytes = bytes;
-    }
-
-    internal StorageReservation(BillingStore store, string ownerId, long bytes)
+    internal StorageReservation(BillingStore store, string ownerId, long bytes, long replacementBytes)
     {
         _store = store;
         _ownerId = ownerId;
         Bytes = bytes;
+        ReplacementBytes = replacementBytes;
     }
 
     public long Bytes { get; }
 
+    internal long ReplacementBytes { get; }
+
     public void Dispose()
     {
         var store = Interlocked.Exchange(ref _store, null);
-        if (store is not null && _ownerId is not null)
+        if (store is not null)
         {
-            store.Release(_ownerId, Bytes);
+            store.Release(_ownerId, Bytes - ReplacementBytes);
         }
     }
 }
@@ -49,6 +47,7 @@ public sealed partial class BillingStore : IDisposable
     private readonly KeyedGatePool _customerGates = new();
     private readonly KeyedGatePool _accountGates = new();
     private readonly Lock _reservationLock = new();
+    private readonly HashSet<string> _pendingStorageReads = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _reservedBytes = new(StringComparer.Ordinal);
 
     public void Dispose()
@@ -76,23 +75,19 @@ public sealed partial class BillingStore : IDisposable
         }
     }
 
-    public ValueTask<StorageReservationOutcome> ReserveStorageAsync(
+    public async ValueTask<StorageReservationOutcome> ReserveStorageAsync(
         string ownerId,
         long bytes,
         long releasedBytes,
         CancellationToken cancellationToken)
     {
-        if (bytes < 0 || releasedBytes < 0)
+        var outcome = await ReserveUploadStorageAsync(ownerId, bytes, bytes, bytes, releasedBytes, cancellationToken);
+        return outcome switch
         {
-            return ValueTask.FromResult<StorageReservationOutcome>(new BillingStorageError("Storage reservations must not be negative."));
-        }
-
-        if (TryReserveStorageFast(ownerId, bytes, releasedBytes, out var fastOutcome))
-        {
-            return ValueTask.FromResult(fastOutcome);
-        }
-
-        return ReserveStorageSlowAsync(ownerId, bytes, releasedBytes, cancellationToken);
+            UploadStorageReservation granted => granted.Reservation,
+            PlanLimitExceeded exceeded => exceeded,
+            BillingStorageError error => error,
+        };
     }
 
     public ValueTask<UploadStorageReservationOutcome> ReserveUploadStorageAsync(
@@ -114,33 +109,6 @@ public sealed partial class BillingStore : IDisposable
         }
 
         return ReserveUploadStorageSlowAsync(ownerId, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, cancellationToken);
-    }
-
-    private bool TryReserveStorageFast(
-        string ownerId,
-        long bytes,
-        long releasedBytes,
-        out StorageReservationOutcome outcome)
-    {
-        if (!_cache.TryGetEffectivePlan(ownerId, out var plan)
-            || !_cache.TryGetOwnerStorage(ownerId, out var ownerStorage))
-        {
-            outcome = default;
-            return false;
-        }
-
-        lock (_reservationLock)
-        {
-            if (!fileCatalog.TryGetCachedProjectsBytes(ownerStorage.ProjectIds, out var objectBytes))
-            {
-                outcome = default;
-                return false;
-            }
-
-            var usedBytes = objectBytes + ownerStorage.DatabaseBytes + ownerStorage.BackupBytes;
-            outcome = ReserveLocked(ownerId, plan, bytes, releasedBytes, usedBytes);
-            return true;
-        }
     }
 
     private bool TryReserveUploadFast(
@@ -172,22 +140,6 @@ public sealed partial class BillingStore : IDisposable
         }
     }
 
-    private async ValueTask<StorageReservationOutcome> ReserveStorageSlowAsync(
-        string ownerId,
-        long bytes,
-        long releasedBytes,
-        CancellationToken cancellationToken)
-    {
-        await using var lease = await _storageGates.AcquireAsync(ownerId, cancellationToken);
-        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
-        return plan switch
-        {
-            PlanInfo info => Reserve(ownerId, info, bytes, releasedBytes, await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken)),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
-            BillingStorageError s => s,
-        };
-    }
-
     private async ValueTask<UploadStorageReservationOutcome> ReserveUploadStorageSlowAsync(
         string ownerId,
         long? declaredBytes,
@@ -196,49 +148,54 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         CancellationToken cancellationToken)
     {
-        await using var lease = await _storageGates.AcquireAsync(ownerId, cancellationToken);
         var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
         return plan switch
         {
-            PlanInfo info => ReserveForUpload(
+            PlanInfo info => await WithMeasuredStorageAsync<UploadStorageReservationOutcome>(
                 ownerId,
-                info,
-                declaredBytes,
-                maxObjectBytes,
-                chunkSliceBytes,
-                releasedBytes,
-                await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken)),
+                storage => storage switch
+                {
+                    StorageBreakdownBytes used => ReserveForUploadLocked(ownerId, info, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total),
+                    BillingStorageError s => s,
+                },
+                cancellationToken),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
     }
 
-    private UploadStorageReservationOutcome ReserveForUpload(
+    private async ValueTask<T> WithMeasuredStorageAsync<T>(
         string ownerId,
-        PlanInfo plan,
-        long? declaredBytes,
-        long maxObjectBytes,
-        long chunkSliceBytes,
-        long releasedBytes,
-        StorageSumOutcome storage) =>
-        storage switch
-        {
-            StorageBreakdownBytes used => ReserveForUpload(ownerId, plan, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total),
-            BillingStorageError s => s,
-        };
-
-    private UploadStorageReservationOutcome ReserveForUpload(
-        string ownerId,
-        PlanInfo plan,
-        long? declaredBytes,
-        long maxObjectBytes,
-        long chunkSliceBytes,
-        long releasedBytes,
-        long usedBytes)
+        Func<StorageSumOutcome, T> applyLocked,
+        CancellationToken cancellationToken)
     {
-        lock (_reservationLock)
+        await using var lease = await _storageGates.AcquireAsync(ownerId, cancellationToken);
+        try
         {
-            return ReserveForUploadLocked(ownerId, plan, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, usedBytes);
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (_reservationLock)
+                {
+                    _pendingStorageReads.Add(ownerId);
+                }
+
+                var storage = await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken);
+                lock (_reservationLock)
+                {
+                    if (_pendingStorageReads.Remove(ownerId) || storage is BillingStorageError)
+                    {
+                        return applyLocked(storage);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            lock (_reservationLock)
+            {
+                _pendingStorageReads.Remove(ownerId);
+            }
         }
     }
 
@@ -255,56 +212,30 @@ public sealed partial class BillingStore : IDisposable
         var inUse = usedBytes + reserved;
         var effectiveUsed = Math.Max(0L, inUse - releasedBytes);
         var remaining = Math.Max(0L, plan.Limits.MaxStorageBytes - effectiveUsed);
-        if (declaredBytes is { } declared && declared > remaining)
-        {
-            return new PlanLimitExceeded(StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse + declared);
-        }
-
-        var reserveBytes = declaredBytes ?? Math.Min(remaining, Math.Min(maxObjectBytes, chunkSliceBytes));
-        var projected = effectiveUsed + reserveBytes;
-        if (projected > plan.Limits.MaxStorageBytes)
+        var reserveBytes = declaredBytes ?? Math.Min(remaining, Math.Min(maxObjectBytes, Math.Max(chunkSliceBytes, releasedBytes)));
+        if (effectiveUsed > plan.Limits.MaxStorageBytes || reserveBytes > remaining)
         {
             return new PlanLimitExceeded(StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse);
         }
 
-        _reservedBytes[ownerId] = reserved + reserveBytes;
-        var reservation = new StorageReservation(this, ownerId, reserveBytes);
+        var replacementBytes = Math.Min(releasedBytes, reserveBytes);
+        var growth = reserveBytes - replacementBytes;
+        if (growth > 0)
+        {
+            _reservedBytes[ownerId] = reserved + growth;
+            _cache.InvalidateStorageQuota(ownerId);
+        }
+
+        var reservation = new StorageReservation(this, ownerId, reserveBytes, replacementBytes);
         return new UploadStorageReservation(reservation, StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse);
-    }
-
-    private StorageReservationOutcome Reserve(string ownerId, PlanInfo plan, long bytes, long releasedBytes, StorageSumOutcome storage) =>
-        storage switch
-        {
-            StorageBreakdownBytes used => Reserve(ownerId, plan, bytes, releasedBytes, used.Total),
-            BillingStorageError s => s,
-        };
-
-    private StorageReservationOutcome Reserve(string ownerId, PlanInfo plan, long bytes, long releasedBytes, long usedBytes)
-    {
-        lock (_reservationLock)
-        {
-            return ReserveLocked(ownerId, plan, bytes, releasedBytes, usedBytes);
-        }
-    }
-
-    private StorageReservationOutcome ReserveLocked(string ownerId, PlanInfo plan, long bytes, long releasedBytes, long usedBytes)
-    {
-        var reserved = _reservedBytes.GetValueOrDefault(ownerId);
-        var inUse = usedBytes + reserved;
-        var projected = Math.Max(0L, inUse - releasedBytes) + bytes;
-        if (projected > plan.Limits.MaxStorageBytes)
-        {
-            return new PlanLimitExceeded(StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse);
-        }
-
-        _reservedBytes[ownerId] = reserved + bytes;
-        return new StorageReservation(this, ownerId, bytes);
     }
 
     internal void Release(string ownerId, long bytes)
     {
         lock (_reservationLock)
         {
+            _pendingStorageReads.Remove(ownerId);
+            _cache.InvalidateStorageQuota(ownerId);
             var remaining = _reservedBytes.GetValueOrDefault(ownerId) - bytes;
             if (remaining > 0)
             {

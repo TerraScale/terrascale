@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -12,7 +13,12 @@ public readonly record struct AuthorizedDocumentRead(ProjectInfo Project, Databa
 
 public readonly union DatabaseReadAccessOutcome(AuthorizedDocumentRead, AccessDenied);
 
-public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, EdgeReadToken edgeReadToken)
+public sealed class DatabaseAccess(
+    RequestAuth auth,
+    SystemStore systemStore,
+    EdgeReadToken edgeReadToken,
+    BillingStore billing,
+    ILogger<DatabaseAccess> logger)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
     private const int MaxCachedReadTokens = 16_384;
@@ -261,26 +267,23 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
         };
     }
 
-    private ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseForProjectAsync(
+    private async ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseForProjectAsync(
         HttpContext context,
         ProjectInfo project,
         string databaseName,
         CancellationToken cancellationToken)
     {
-        if (TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
+        var quota = await billing.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, cancellationToken);
+        if (PlanQuotaHttp.QuotaDenial(quota, project.Id, logger) is { } denied)
         {
-            return ValueTask.FromResult<DatabaseReadAccessOutcome>(StampEdgeRead(context, project, stashed));
+            return DenyNoStore(context, denied);
         }
 
-        return ResolveEdgeReadDatabaseForProjectSlowAsync(context, project, databaseName, cancellationToken);
-    }
+        if (TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
+        {
+            return StampEdgeRead(context, project, stashed);
+        }
 
-    private async ValueTask<DatabaseReadAccessOutcome> ResolveEdgeReadDatabaseForProjectSlowAsync(
-        HttpContext context,
-        ProjectInfo project,
-        string databaseName,
-        CancellationToken cancellationToken)
-    {
         var lookup = await systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
         return lookup switch
         {

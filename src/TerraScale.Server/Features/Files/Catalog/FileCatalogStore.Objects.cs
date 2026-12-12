@@ -101,7 +101,8 @@ public sealed partial class FileCatalogStore
                 string? existingStorageKey = null;
                 long existingCreatedAtMs = nowMs;
                 long existingSizeBytes = 0;
-                if (_bucketsByName.TryGetValue((resolvedProjectId, resolvedBucketName), out var bucketState)
+                if (input.MinimumReplacedBytes == 0
+                    && _bucketsByName.TryGetValue((resolvedProjectId, resolvedBucketName), out var bucketState)
                     && bucketState.ObjectsComplete)
                 {
                     if (_objectsByBucketId.TryGetValue((input.BucketId, input.Key), out var cachedExisting))
@@ -142,6 +143,12 @@ public sealed partial class FileCatalogStore
                 {
                     await tx.RollbackAsync(ct);
                     return new FileCatalogPreconditionFailed($"Object '{input.Key}' already exists.");
+                }
+
+                if (existingSizeBytes < input.MinimumReplacedBytes)
+                {
+                    await tx.RollbackAsync(ct);
+                    return new FileCatalogConflict("The object changed during upload. Retry the upload to recalculate available storage.");
                 }
 
                 var objectId = existingId ?? Ulid.NewUlid(now).ToString();

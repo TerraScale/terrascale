@@ -13,7 +13,7 @@ public sealed class GetProjectUsageEndpoint(RequestAuth auth, BillingStore billi
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Get project usage");
-        Description("Returns a project's plan, resource counts and usage for the current billing period. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Returns a project's plan, resource counts and usage. Monthly requests count toward this project's limit for the current UTC calendar month (yyyy-MM). The storage limit is shared across the owner's projects. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ProjectUsageResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

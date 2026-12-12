@@ -35,6 +35,7 @@ public sealed class PutObjectEndpoint(
         Produces<ObjectInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status412PreconditionFailed);
         Produces<ApiError>(StatusCodes.Status413PayloadTooLarge);
     }
@@ -154,11 +155,13 @@ public sealed class PutObjectEndpoint(
                 HttpContext.Request.ContentLength,
                 security.MaxObjectBytes,
                 target.CreateOnly,
+                replacementBytes: 0L,
                 cancellationToken);
             return uploaded switch
             {
                 FileObjectRecord rec => Uploaded(target, rec.ToObjectInfo()),
                 FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
+                FileCatalogConflict conflict => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
                 FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
                 FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
                 FileBlobNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Key),
@@ -209,6 +212,7 @@ public sealed class PutObjectEndpoint(
                 HttpContext.Request.ContentLength,
                 cap,
                 target.CreateOnly,
+                reservation.ReplacementBytes,
                 cancellationToken);
             return uploaded switch
             {
@@ -216,6 +220,7 @@ public sealed class PutObjectEndpoint(
                 FileBlobTooLarge when !isChunked && cap < security.MaxObjectBytes =>
                     PlanQuotaHttp.Exceeded(new PlanLimitExceeded(window.Resource, window.PlanSlug, window.Limit, window.Limit)),
                 FileBlobTooLarge => TooLarge(security.MaxObjectBytes),
+                FileCatalogConflict conflict => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", conflict.Message),
                 FileBlobPreconditionFailed failed => PreconditionFailed(failed.Key),
                 FileBlobInvalidKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", invalid.Message),
                 FileBlobNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Key),
