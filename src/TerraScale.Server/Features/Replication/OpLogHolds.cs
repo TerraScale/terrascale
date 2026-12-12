@@ -90,7 +90,6 @@ public sealed class OpLogHolds
 
             advanced = previous.ReportedAt == default || previous.Seq != seq || previous.RestoreEpoch != restoreEpoch;
             peers[peerNode] = new Hold(seq, restoreEpoch, now);
-            _forgotten.Remove(databaseKey);
             _dirty.Add((databaseKey, peerNode));
         }
 
@@ -197,13 +196,24 @@ public sealed class OpLogHolds
             return new OpLogHoldsFlushed(0, 0);
         }
 
-        var written = await WriteAsync(rows, forgotten, cancellationToken).ConfigureAwait(false);
-        if (written is OpLogHoldsFlushFailed)
+        var committed = false;
+        try
         {
-            Requeue(rows, forgotten);
+            var written = await WriteAsync(rows, forgotten, cancellationToken).ConfigureAwait(false);
+            committed = written switch
+            {
+                OpLogHoldsFlushed => true,
+                OpLogHoldsFlushFailed => false,
+            };
+            return written;
         }
-
-        return written;
+        finally
+        {
+            if (!committed)
+            {
+                Requeue(rows, forgotten);
+            }
+        }
     }
 
     private void Requeue(List<(string DatabaseKey, string PeerNode, Hold Hold)> rows, List<string> forgotten)
@@ -218,13 +228,7 @@ public sealed class OpLogHolds
                 }
             }
 
-            foreach (var databaseKey in forgotten)
-            {
-                if (!_holds.ContainsKey(databaseKey))
-                {
-                    _forgotten.Add(databaseKey);
-                }
-            }
+            _forgotten.UnionWith(forgotten);
         }
     }
 

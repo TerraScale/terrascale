@@ -339,6 +339,12 @@ public sealed partial class ReplicationCoordinator
                 }
             }
 
+            if (page.More && page.Rows.Count == 0)
+            {
+                _discovery.RecordLocalIssue(peer.Node, "Change index page has no continuation row.");
+                return;
+            }
+
             for (var i = 0; i < page.Rows.Count; i++)
             {
                 var row = page.Rows[i];
@@ -351,9 +357,10 @@ public sealed partial class ReplicationCoordinator
                 NoteRemoteRow(peer.Node, row);
             }
 
+            var previous = since;
             since = page.More ? page.Rows[^1].Generation : Math.Max(page.Rows.Count > 0 ? page.Rows[^1].Generation : since, page.Generation);
             _index.SetPeerMark(peer.Node, incarnation, since);
-            if (!page.More)
+            if (!page.More && (page.Rows.Count > 0 || since <= previous || since >= remote.Generation))
             {
                 break;
             }
