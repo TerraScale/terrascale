@@ -21,7 +21,7 @@ public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWitho
         var plans = await billingStore.ListPlansAsync(cancellationToken);
         return plans switch
         {
-            IReadOnlyList<PlanInfo> items => Results.Json(new PlanListResponse(items), ServerJson.Options),
+            IReadOnlyList<PlanInfo> items => Results.Json(new PlanListResponse(items.Where(static plan => plan.Slug != "scale").ToArray()), ServerJson.Options),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

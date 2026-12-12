@@ -666,7 +666,7 @@ internal static partial class SdkDotnetSnippets
         }
 
         var checkout = await session.Billing.CreateCheckoutAsync(
-            "scale",
+            "hobby",
             new Uri("https://example.com/billing/success"),
             new Uri("https://example.com/billing/cancel"));
 

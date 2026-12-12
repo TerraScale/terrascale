@@ -23,6 +23,8 @@ export const serverLimits = {
   authRateLimitPerMinute: 100,
   maxObjectBytes: 1_048_576,
   stripeWebhookSecret: "whsec_terrascale_e2e_webhook_secret",
+  stripeHobbyPriceId: "price_terrascale_e2e_hobby",
+  stripeEnterprisePriceId: "price_terrascale_e2e_enterprise",
   stripeProPriceId: "price_terrascale_e2e_pro",
 } as const;
 
@@ -259,6 +261,8 @@ export class ServerProcess {
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),
       TS_MAX_OBJECT_BYTES: String(serverLimits.maxObjectBytes),
       TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+      TS_STRIPE_PRICE_HOBBY: serverLimits.stripeHobbyPriceId,
+      TS_STRIPE_PRICE_ENTERPRISE: serverLimits.stripeEnterprisePriceId,
       TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
       TS_S3_LOCAL_DIR: this.s3Dir,
       TS_TIERED_ENABLED: serverFeatures.tieredEnabled,

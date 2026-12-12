@@ -1,3 +1,4 @@
+import { upgradeToPro } from "./phases/files-billing.ts";
 import { randomUUID } from "node:crypto";
 import { equal, field, str } from "./assert.ts";
 import { expectJson, type HttpClient } from "./http.ts";
@@ -28,11 +29,15 @@ export async function createKey(http: HttpClient, tenant: Pick<Tenant, "userToke
   return { id: str(field(body, "key.id", name), `${name}.id`), secret: str(body["secret"], `${name}.secret`) };
 }
 
-export async function createTenant(http: HttpClient, prefix: string, database: string): Promise<Tenant> {
+export async function createTenant(http: HttpClient, prefix: string, database: string, team = false): Promise<Tenant> {
   const email = `${prefix}-${randomUUID().slice(0, 8)}@example.com`;
   const password = "correct-horse-battery-staple";
   const registered = expectJson(await http.post("/auth/register", { email, password, name: prefix }), 201, `register ${prefix}`);
   const userToken = str(registered["token"], `${prefix}.token`);
+  if (team) {
+    expectJson(await http.post("/projects", { name: "personal" }, { token: userToken }), 201, "personal project");
+    await upgradeToPro(http, str(field(registered, "user.id", prefix), "owner"));
+  }
   const project = expectJson(await http.post("/projects", { name: prefix }, { token: userToken }), 201, `POST /projects ${prefix}`);
   const projectId = str(project["id"], `${prefix}.project.id`);
   const key = await createKey(http, { userToken, projectId }, `${prefix}-key`);

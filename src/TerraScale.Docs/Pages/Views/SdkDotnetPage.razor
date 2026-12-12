@@ -192,7 +192,7 @@
 <CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S45" Id="sdk-dotnet-code-45" />
 <p><code>GetAccountUsageAsync</code> (<code>GET /billing/usage</code>, session token only) sums every project the user owns and reports the effective plan's limits. A request over a quota fails with <code>PlanLimitExceeded</code> (<code>402 plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
 <p>When checkout is blocked, <code>CreateCheckoutAsync</code> returns <code>Forbidden</code> with <code>ApiErrorCodes.EmailUnverified</code> (<code>403 email_unverified</code>) until the account's email is verified, or <code>Conflict</code> with <code>ApiErrorCodes.SubscriptionExists</code> (<code>409 subscription_exists</code>) when the account already has a subscription; manage that one through <code>CreatePortalSessionAsync</code>.</p>
-<p>Plans are <code>free</code> ($0), <code>pro</code> ($29/mo) and <code>scale</code> ($99/mo). See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
+<p>Plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
 <CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S46" Id="sdk-dotnet-code-46" />
 <p><code>AnalyticsRange</code> has <code>LastHour</code> (<code>1h</code>), <code>LastDay</code> (<code>24h</code>), <code>LastWeek</code> (<code>7d</code>) and <code>LastMonth</code> (<code>30d</code>).</p>

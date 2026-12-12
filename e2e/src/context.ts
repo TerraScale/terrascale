@@ -1,3 +1,4 @@
+import { upgradeToPro } from "./phases/files-billing.ts";
 import { randomUUID } from "node:crypto";
 import { equal, field, obj, str } from "./assert.ts";
 import type { CloudflarePurgeCapture } from "./cf-purge.ts";
@@ -79,7 +80,10 @@ export class Context {
 
   async ensureProjects(): Promise<{ a: Project; b: Project }> {
     this.projectA ??= await this.createProject("project_a");
-    this.projectB ??= await this.createProject("project_b");
+    if (this.projectB === undefined) {
+      await upgradeToPro(this.http, (await this.ensureSession()).userId);
+      this.projectB = await this.createProject("project_b");
+    }
     return { a: this.projectA, b: this.projectB };
   }
 

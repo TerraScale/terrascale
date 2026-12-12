@@ -31,7 +31,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
 
   await step("invite viewer, reject wrong account, accept and list shared project", async () => {
     const seen = new Set<string>();
-    owner = await createTenant(http, "team_owner", "teamdb");
+    owner = await createTenant(http, "team_owner", "teamdb", true);
     const verifyToken = linkToken(await waitForMail(ctx.mailDir, owner.email, "Verify", seen), "/verify-email");
     expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: owner.userToken }), 200, "verify team owner email");
     const verifiedKey = await createKey(http, owner, "team_owner-verified-key");

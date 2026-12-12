@@ -6,6 +6,7 @@ public sealed record TeamTabModel(
     string ProjectId,
     string CurrentUserId,
     string CallerRole,
+    bool IsPersonal,
     IReadOnlyList<ProjectMemberInfo> Members,
     IReadOnlyList<ProjectInviteInfo> Invites,
     DashboardError? MembersError,

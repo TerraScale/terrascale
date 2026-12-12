@@ -141,7 +141,7 @@
 <p><code>Evict</code> moves an idle database to object storage (<code>StorageTierCold</code>) and <code>Hydrate</code> brings it back (<code>StorageTierHot</code>). The next request hydrates a cold database automatically. A node without object storage answers <code>tiering_disabled</code>, which is never retryable.</p>
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <CodeSnippet Language="Go" Code="@SdkGoSnippets.Billing" Id="sdk-go-code-billing" />
-<p>The plans are <code>free</code> ($0), <code>pro</code> ($29/mo) and <code>scale</code> ($99/mo). <code>Checkout</code> and <code>Portal</code> return hosted URLs to redirect the user to. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+<p>The plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). <code>Checkout</code> and <code>Portal</code> return hosted URLs to redirect the user to. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
 <CodeSnippet Language="Go" Code="@SdkGoSnippets.Analytics" Id="sdk-go-code-analytics" />
 <p>Ranges are <code>AnalyticsRange1h</code>, <code>AnalyticsRange24h</code>, <code>AnalyticsRange7d</code> and <code>AnalyticsRange30d</code>. Pass <code>""</code> as the project to use the API key's project.</p>

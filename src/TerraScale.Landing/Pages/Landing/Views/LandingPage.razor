@@ -477,8 +477,8 @@
             <div class="ts-wrap">
                 <div class="ts-section-head ts-section-head--row">
                     <div>
-                        <h2 id="pricing-h">Simple, transparent monthly plans</h2>
-                        <p>Plans and limits below are loaded live from the TerraScale billing API.</p>
+                        <h2 id="pricing-h">One Personal Project, free on every plan</h2>
+                        <p>Your Personal Project stays private. Upgrade to create separate projects for your team.</p>
                     </div>
                     <a href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)" class="ts-link">Start building free →</a>
                 </div>
@@ -487,7 +487,7 @@
                     @foreach (var plan in Model.Plans)
                     {
                         var isPopular = string.Equals(plan.Slug, "pro", StringComparison.OrdinalIgnoreCase);
-                        <article class="@(isPopular ? "ts-card ts-card--plan ts-span-4 is-featured" : "ts-card ts-card--plan ts-span-4")" data-plan="@plan.Slug">
+                        <article class="@(isPopular ? "ts-card ts-card--plan ts-span-3 is-featured" : "ts-card ts-card--plan ts-span-3")" data-plan="@plan.Slug">
                             <h3>
                                 @plan.Name
                                 @if (isPopular)
@@ -498,13 +498,29 @@
                             <div class="ts-price">
                                 <span class="t-stat">@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</span>
                             </div>
-                            <a class="@(isPopular ? "ts-btn ts-btn--primary" : "ts-btn ts-btn--secondary")" href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
+                            @if (plan.Slug == "enterprise")
+                            {
+                                <a class="ts-btn ts-btn--secondary" href="@DashboardUrls.Support">Contact sales</a>
+                            }
+                            else
+                            {
+                                <a class="@(isPopular ? "ts-btn ts-btn--primary" : "ts-btn ts-btn--secondary")" href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
+                            }
                             <ul class="ts-checks">
-                                <li>@LandingPageModel.Limit(plan.Limits.MaxProjects, "project", "projects")</li>
+                                <li>1 owner-only Personal Project</li>
+                                @if (plan.Limits.MaxProjects > 1)
+                                {
+                                    <li>@(plan.Limits.MaxProjects - 1) team projects · @plan.Limits.MaxMembersPerProject seats each</li>
+                                }
+                                @if (plan.Slug == "enterprise")
+                                {
+                                    <li>@DashboardFormat.UsageRates(plan)</li>
+                                    <li>Dedicated regions, SLA and invoice billing</li>
+                                }
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
                                 <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
-                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month")</li>
+                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month per project")</li>
                             </ul>
                         </article>
                     }
@@ -545,7 +561,7 @@
                 <div class="ts-section-head--split">
                     <div>
                         <h2 id="close-h">Ready to build on TerraScale?</h2>
-                        <p class="t-lead ts-muted">Create a free account with 3 projects, live queries, files, and auth in under a minute.</p>
+                        <p class="t-lead ts-muted">Start with a free Personal Project, live queries, files and auth.</p>
                     </div>
                     <a href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)" class="ts-btn ts-btn--primary">
                         @(Model.SignedIn ? "Open console" : "Get started")

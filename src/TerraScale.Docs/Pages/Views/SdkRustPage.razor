@@ -137,7 +137,7 @@
 <p><code>tier</code> is <code>"hot"</code> or <code>"cold"</code>. Cold databases hydrate transparently on the next request; call <code>hydrate</code> to warm one up ahead of traffic. <code>evict</code> fails with <code>tiering_disabled</code> when the node has no object storage configured, and that code is never retryable.</p>
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <CodeSnippet Language="Rust" Code="@SdkRustSnippets.Billing" Id="sdk-rust-code-billing" />
-<p>The plans are <code>free</code> ($0), <code>pro</code> ($29/mo) and <code>scale</code> ($99/mo). <code>checkout(plan, success_url, cancel_url, opts)</code> and <code>portal(return_url, opts)</code> return hosted URLs to redirect the user to. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+<p>The plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). <code>checkout(plan, success_url, cancel_url, opts)</code> and <code>portal(return_url, opts)</code> return hosted URLs to redirect the user to. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
 <CodeSnippet Language="Rust" Code="@SdkRustSnippets.Analytics" Id="sdk-rust-code-analytics" />
 <p>Ranges are <code>AnalyticsRange::Hour</code>, <code>Day</code>, <code>Week</code> and <code>Month</code>. Pass <code>None</code> as the project to use the API key's project.</p>

@@ -105,6 +105,8 @@ public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTim
 {
     public string? Role { get; init; }
 
+    public bool IsPersonal { get; init; }
+
     public bool IsPlatform { get; init; }
 }
 

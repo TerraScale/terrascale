@@ -42,18 +42,22 @@ public sealed class CreateProjectEndpoint(RequestAuth auth, FeatureGateStore fea
         }
 
         using var gate = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
-        var quota = await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken);
-        return quota switch
+        return await billingStore.PersonalProjectAsync(ownerId, cancellationToken) switch
         {
-            QuotaAvailable => await CreateForOwnerAsync(ownerId, name, cancellationToken),
-            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
-            BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
+            BillingNotFound => await CreateForOwnerAsync(ownerId, name, true, cancellationToken),
+            string => await billingStore.CheckProjectQuotaAsync(ownerId, cancellationToken) switch
+            {
+                QuotaAvailable => await CreateForOwnerAsync(ownerId, name, false, cancellationToken),
+                PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+                BillingStorageError error => PlanQuotaHttp.StorageFailure(error),
+            },
+            BillingStorageError error => PlanQuotaHttp.StorageFailure(error),
         };
     }
 
-    private async ValueTask<IResult> CreateForOwnerAsync(string ownerId, string name, CancellationToken cancellationToken)
+    private async ValueTask<IResult> CreateForOwnerAsync(string ownerId, string name, bool personal, CancellationToken cancellationToken)
     {
-        var res = await systemStore.CreateProjectAsync(ownerId, name, cancellationToken);
+        var res = await systemStore.CreateProjectAsync(ownerId, name, personal, cancellationToken);
         return res switch
         {
             ProjectInfo p => Results.Json(p, ServerJson.Options, statusCode: StatusCodes.Status201Created),

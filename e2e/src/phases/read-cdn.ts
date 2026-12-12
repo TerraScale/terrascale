@@ -88,7 +88,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
   });
 
   await step("SDK read token exchange, canonical GET CDN headers, X-TS-Edge-Auth, 304 ETag, bookmark bypass and fail-closed auth", async () => {
-    tenant = await createTenant(http, "cdn", db);
+    tenant = await createTenant(http, "cdn", db, true);
     const token = tenant.key;
     const otherProject = expectJson(await http.post("/projects", { name: "cdn_other" }, { token: tenant.userToken }), 201, "POST other project");
     const otherProjectId = str(otherProject["id"], "otherProject.id");

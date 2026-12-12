@@ -41,12 +41,19 @@ public sealed record StripeConfig(string SecretKey, string WebhookSecret, string
 
     public bool HasWebhookSecret => WebhookSecret.Length > 0;
 
-    public bool PriceIdsValid => IsValidPriceId(ProPriceId) && IsValidPriceId(ScalePriceId);
+    public string HobbyPriceId { get; init; } = string.Empty;
+
+    public string EnterprisePriceId { get; init; } = string.Empty;
+
+    private string[] ConfiguredPrices => [.. new[] { ProPriceId, HobbyPriceId, EnterprisePriceId, ScalePriceId }.Where(static id => id.Length > 0)];
+
+    public bool PriceIdsValid => IsValidPriceId(ProPriceId) && ConfiguredPrices.All(IsValidPriceId)
+        && ConfiguredPrices.Distinct(StringComparer.Ordinal).Count() == ConfiguredPrices.Length;
 
     public bool IsConfigured => HasSecretKey && HasWebhookSecret && PriceIdsValid;
 
     public bool IsPartial =>
-        !IsConfigured && (HasSecretKey || HasWebhookSecret || ProPriceId.Length > 0 || ScalePriceId.Length > 0);
+        !IsConfigured && (HasSecretKey || HasWebhookSecret || ConfiguredPrices.Length > 0);
 
     public IReadOnlyList<string> MissingPieces()
     {
@@ -66,9 +73,9 @@ public sealed record StripeConfig(string SecretKey, string WebhookSecret, string
             missing.Add("TS_STRIPE_PRICE_PRO (a Stripe price_ id)");
         }
 
-        if (!IsValidPriceId(ScalePriceId))
+        if (!PriceIdsValid)
         {
-            missing.Add("TS_STRIPE_PRICE_SCALE (a Stripe price_ id)");
+            missing.Add("distinct valid Stripe price_ IDs for configured plans");
         }
 
         return missing;
@@ -204,6 +211,8 @@ public sealed record ServerConfig(
             ReadSecret(["TS_STRIPE_PRICE_PRO", "STRIPE_PRICE_PRO"], ["TS_STRIPE_PRICE_PRO_FILE", "STRIPE_PRICE_PRO_FILE"], allowEmpty: true),
             ReadSecret(["TS_STRIPE_PRICE_SCALE", "STRIPE_PRICE_SCALE"], ["TS_STRIPE_PRICE_SCALE_FILE", "STRIPE_PRICE_SCALE_FILE"], allowEmpty: true))
         {
+            HobbyPriceId = ReadSecret(["TS_STRIPE_PRICE_HOBBY", "STRIPE_PRICE_HOBBY"], ["TS_STRIPE_PRICE_HOBBY_FILE", "STRIPE_PRICE_HOBBY_FILE"], allowEmpty: true),
+            EnterprisePriceId = ReadSecret(["TS_STRIPE_PRICE_ENTERPRISE", "STRIPE_PRICE_ENTERPRISE"], ["TS_STRIPE_PRICE_ENTERPRISE_FILE", "STRIPE_PRICE_ENTERPRISE_FILE"], allowEmpty: true),
             ApiBase = Environment.GetEnvironmentVariable("TS_STRIPE_API_BASE") is { Length: > 0 } apiBase
                 ? ValidateStripeApiBase(apiBase.Trim().TrimEnd('/'))
                 : StripeConfig.DefaultApiBase,

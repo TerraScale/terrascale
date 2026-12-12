@@ -67,17 +67,18 @@ internal static class AuthAndBillingSnippets
           "items": [
             {
               "id": "01JF...",
-              "slug": "scale",
-              "name": "Scale",
-              "monthlyPriceCents": 9900,
+              "slug": "hobby",
+              "name": "Hobby",
+              "monthlyPriceCents": 300,
               "currency": "usd",
               "stripePriceId": "price_...",
               "limits": {
-                "maxProjects": 100,
-                "maxDatabasesPerProject": 100,
-                "maxBucketsPerProject": 100,
-                "maxStorageBytes": 536870912000,
-                "maxMonthlyRequests": 50000000
+                "maxProjects": 4,
+                "maxDatabasesPerProject": 10,
+                "maxBucketsPerProject": 10,
+                "maxStorageBytes": 10737418240,
+                "maxMonthlyRequests": 2000000,
+                "maxMembersPerProject": 3
               }
             }
           ]

@@ -1,4 +1,4 @@
-<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="The Free plan includes 3 projects and the full platform.">
+<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="Start with a free, owner-only Personal Project, 5 GiB of storage and 1 million requests a month.">
     <SocialButtons Options="@Model.Options" Next="@Model.Next" />
     <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
         <ErrorBanner Error="@Model.Error" />

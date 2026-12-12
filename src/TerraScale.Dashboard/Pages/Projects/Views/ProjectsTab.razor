@@ -26,7 +26,7 @@
     }
     else
     {
-        <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Every project owns its databases, files, keys and billing. Create a project or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
+        <SectionHeader Title="Projects" Kicker="Workspace" Subtitle="Projects have separate databases, files and keys. Billing is shared across your account. Create a project or bootstrap a relational + schemaless demo through the TerraScale SDK." Id="projects-header" />
     }
 
     <ErrorBanner Error="@Model.Error" Id="projects-error" />
@@ -61,6 +61,10 @@
                         <div class="ts-media">
                             <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
                             <div class="stack-sm">
+                                @if (project.IsPersonal)
+                                {
+                                    <Badge Tone="@DashboardTones.Info" Text="Personal Project" Title="Only the owner can access this project" />
+                                }
                                 @if (project.IsPlatform)
                                 {
                                     <span class="row">
@@ -125,7 +129,7 @@
             <div class="card-header">
                 <div>
                     <h3 class="card-title">Create project</h3>
-                    <p class="card-sub">Lowercase letters, digits and underscores. TerraScale assigns the project ID.</p>
+                    <p class="card-sub">Your first project is personal and stays owner-only. Paid plans add separate team projects. Use lowercase letters, digits and underscores.</p>
                 </div>
             </div>
             <form action="@Model.ActionUrl("create")" method="post" class="inline-form" id="projects-create-form" data-indicator="@Model.CreateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">

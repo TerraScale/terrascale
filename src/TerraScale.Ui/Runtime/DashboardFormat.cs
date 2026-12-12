@@ -43,6 +43,14 @@ public static class DashboardFormat
 
     public static string Percent(double ratio) => ratio.ToString("0.#%", CultureInfo.InvariantCulture);
 
+    public static string UsageRates(TerraScale.Sdk.BillingPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        return plan is { PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage }
+            ? string.Create(CultureInfo.InvariantCulture, $"+ ${requests / 100m:0.00} per million requests and ${storage / 100m:0.00} per GiB-month")
+            : "Plus metered usage";
+    }
+
     public static string MonthlyPrice(long cents, string currency)
     {
         var symbol = string.Equals(currency, "usd", StringComparison.OrdinalIgnoreCase) ? "$" : $"{currency.ToUpperInvariant()} ";

@@ -10,7 +10,8 @@ import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http
 import { follow, Mirror } from "../live-wire.ts";
 import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
-import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
+import { upgradeToPro } from "./files-billing.ts";
+import { serverLimits, PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { SseStream } from "../sse.ts";
 
 const peerHeader = "x-terrascale-peer-secret";
@@ -89,6 +90,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     { nodeId: "fra-1", region: "fra", host: "127.0.0.1", internalHttpPort: i2 },
   ]));
   const sharedEnv = {
+    TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
+    TS_STRIPE_PRICE_PRO: serverLimits.stripeProPriceId,
     TS_MASTER_KEY_FILE: writeSecret("master_key", masterKey),
     TS_PEER_SECRET_FILE: writeSecret("peer_secret", peerSecret),
     TS_REPLICATION_INTERVAL_MS: "250",
@@ -156,6 +159,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const reg = remember(await h1.post("/auth/register", { email: accountEmail, password: "correct-horse-battery-staple", name: "Repl" }));
     token = str(expectJson(reg, 201, "register on gru-1")["token"], "token");
     await verifyAccount(accountEmail, token);
+    expectJson(await h1.post("/projects", { name: "personal" }, { token }), 201, "personal project");
+    await upgradeToPro(h1, str(obj(expectJson(reg, 201, "registered")["user"], "user")["id"], "owner"));
     const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
     dbBase = `/projects/${projectId}/databases/main`;
     expectJson(remember(await h1.post(`/projects/${projectId}/databases`, { name: "main" }, { token })), 201, "POST main");

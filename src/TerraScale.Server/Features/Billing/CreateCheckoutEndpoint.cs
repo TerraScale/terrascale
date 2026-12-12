@@ -80,7 +80,9 @@ public sealed class CreateCheckoutEndpoint(
         var plan = await billingStore.GetPlanBySlugAsync(request.PlanSlug.Trim(), cancellationToken);
         return plan switch
         {
-            PlanInfo { StripePriceId: { Length: > 0 } priceId } info => await LoadSubscriptionAsync(user, request, info, priceId, cancellationToken),
+            PlanInfo { Slug: "scale" or "enterprise" } => RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest, "plan_not_purchasable", "This plan is unavailable through self-service checkout."),
+            PlanInfo info when info.Slug == "hobby" || info.StripePriceId is { Length: > 0 } => await LoadSubscriptionAsync(user, request, info, cancellationToken),
             PlanInfo info => RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,
                 "plan_not_purchasable",
@@ -94,7 +96,6 @@ public sealed class CreateCheckoutEndpoint(
         AuthenticatedUser user,
         CreateCheckoutRequest request,
         PlanInfo plan,
-        string priceId,
         CancellationToken cancellationToken)
     {
         await using var lease = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
@@ -105,7 +106,7 @@ public sealed class CreateCheckoutEndpoint(
                 StatusCodes.Status409Conflict,
                 CheckoutGate.SubscriptionExists,
                 "This account already has a Stripe subscription that is active, in trial, unpaid, paused or waiting for its first payment. Use the billing portal to pay or change plans."),
-            AccountBilling account => await EnsureCustomerAsync(user, request, plan, priceId, account.Subscription, cancellationToken),
+            AccountBilling account => await EnsureCustomerAsync(user, request, plan, account.Subscription, cancellationToken),
             BillingNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "user_not_found", nf.Message),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
@@ -115,7 +116,6 @@ public sealed class CreateCheckoutEndpoint(
         AuthenticatedUser user,
         CreateCheckoutRequest request,
         PlanInfo plan,
-        string priceId,
         SubscriptionInfo subscription,
         CancellationToken cancellationToken)
     {
@@ -123,7 +123,7 @@ public sealed class CreateCheckoutEndpoint(
         var customer = await stripe.EnsureCustomerAsync(user.Email, name, user.UserId, subscription.StripeCustomerId, cancellationToken);
         return customer switch
         {
-            StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, priceId, ready, cancellationToken),
+            StripeCustomerReady ready => await PersistCustomerAsync(user, request, plan, ready, cancellationToken),
             StripeNotConfigured nc => RequestAuth.ErrorResult(StatusCodes.Status503ServiceUnavailable, "billing_not_configured", nc.Message),
             StripeApiFailure f => RequestAuth.ErrorResult(StatusCodes.Status502BadGateway, "stripe_error", f.Message),
         };
@@ -133,14 +133,13 @@ public sealed class CreateCheckoutEndpoint(
         AuthenticatedUser user,
         CreateCheckoutRequest request,
         PlanInfo plan,
-        string priceId,
         StripeCustomerReady customer,
         CancellationToken cancellationToken)
     {
         var stored = await billingStore.SetStripeCustomerIdAsync(user.UserId, customer.CustomerId, customer.ReplacedCustomerId, cancellationToken);
         return stored switch
         {
-            CustomerLinked => await CreateSessionAsync(user.UserId, request, plan, priceId, customer.CustomerId, cancellationToken),
+            CustomerLinked => await CreateSessionAsync(user.UserId, request, plan, customer.CustomerId, cancellationToken),
             CustomerCarriedElsewhere shared => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "billing_customer_shared",
@@ -154,15 +153,13 @@ public sealed class CreateCheckoutEndpoint(
         string userId,
         CreateCheckoutRequest request,
         PlanInfo plan,
-        string priceId,
         string customerId,
         CancellationToken cancellationToken)
     {
         var session = await stripe.CreateCheckoutSessionAsync(
             customerId,
             userId,
-            plan.Slug,
-            priceId,
+            plan,
             request.SuccessUrl,
             request.CancelUrl,
             cancellationToken);

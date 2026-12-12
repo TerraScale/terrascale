@@ -10,7 +10,7 @@ public sealed partial class SystemStore
 {
     private const int ProjectDatabasePageSize = 500;
 
-    public async ValueTask<ProjectCreateOutcome> CreateProjectAsync(string ownerId, string name, CancellationToken cancellationToken)
+    public async ValueTask<ProjectCreateOutcome> CreateProjectAsync(string ownerId, string name, bool personal, CancellationToken cancellationToken)
     {
         var trimmed = name.Trim();
         if (!Identifiers.IsValidName(trimmed))
@@ -20,6 +20,7 @@ public sealed partial class SystemStore
         var payload = BuildJson(new Dictionary<string, object?>
         {
             ["owner_id"] = ownerId,
+            ["personal_owner"] = personal ? ownerId : null,
             ["name"] = trimmed,
         });
         var inserted = await engine.InsertDocumentAsync(SystemDb, ProjectsCol, payload, cancellationToken: cancellationToken);

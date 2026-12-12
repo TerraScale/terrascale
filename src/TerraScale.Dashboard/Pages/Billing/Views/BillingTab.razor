@@ -80,6 +80,10 @@
                     <dd class="mono">@(Model.Account is { } a3 ? Of(a3.ProjectsCount, a3.Limits.MaxProjects) : "—")</dd>
                 </div>
             </dl>
+            @if (Model.Account?.EstimatedMonthlyCostCents is { } estimate)
+            {
+                <p>Estimated monthly cost <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including requests so far and a full month at current storage. Final usage is invoiced separately.</p>
+            }
             <span class="field-hint" id="billing-live-label">Shared projects run on their owner's plan limits.</span>
         </div>
     </section>
@@ -136,7 +140,7 @@
                     <StatCard Label="API keys" Value="@DashboardFormat.Count(usage.ApiKeysCount)" Subtitle="Active project keys" Icon="KeyRound" Tone="@DashboardTones.Info" Id="billing-usage-keys" />
                     @if (usage.Limits.MaxMembersPerProject is { } seats)
                     {
-                        <StatCard Label="Team seats" Value="@($"{BillingRoutes.Limit(seats, Count)} per project")" Subtitle="Members plus pending invites, owner not counted" Icon="Users" Tone="@DashboardTones.Info" Id="billing-usage-members" />
+                        <StatCard Label="Team seats" Value="@(seats == 0 ? "Owner only" : $"{BillingRoutes.Limit(seats, Count)} per project")" Subtitle="Members plus pending invites, owner not counted" Icon="Users" Tone="@DashboardTones.Info" Id="billing-usage-members" />
                     }
                 </div>
             }
@@ -167,19 +171,30 @@
                         <strong>@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</strong>
                     </div>
                     <ul class="ts-plan-features">
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxProjects, Count) projects</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>1 owner-only Personal Project</li>
+                        @if (plan.Limits.MaxProjects > 1)
+                        {
+                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxProjects - 1) team projects</li>
+                        }
+                        @if (plan.Slug == "enterprise")
+                        {
+                            <li>@DashboardFormat.UsageRates(plan)</li>
+                        }
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
-                        @if (plan.Limits.MaxMembersPerProject is { } seats)
+                        @if (plan.Limits.MaxMembersPerProject is > 0 and var seats)
                         {
-                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(seats, Count) team members per project</li>
+                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@seats seats per team project</li>
                         }
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month per project</li>
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>Multi-region replication, live queries &amp; webhooks</li>
                     </ul>
                     @switch (card.Action)
                     {
+                        case BillingPlanAction.Sales:
+                            <a class="btn btn-secondary btn-block" href="@DashboardUrls.Support">@card.Label</a>
+                            break;
                         case BillingPlanAction.Checkout:
                             <form method="post" action="@Model.CheckoutUrl" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
                                 <input type="hidden" name="planSlug" value="@plan.Slug" />
@@ -210,8 +225,8 @@
         </div>
         <article class="ts-plan-enterprise">
             <div class="stack-sm">
-                <strong class="card-title">Enterprise &amp; custom limits</strong>
-                <span class="muted">Dedicated regions, custom storage allowances, SLA commitments and invoice billing.</span>
+                <strong class="card-title">Enterprise service agreement</strong>
+                <span class="muted">Dedicated regions, custom limits, SLA commitments and invoice billing. Usage is billed separately from the monthly fee.</span>
             </div>
             <a class="btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
         </article>
@@ -258,7 +273,7 @@
         : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
         : $"Renews {DashboardFormat.Date(end)}";
 
-    private string Price(string slug) => Model.PlanOf(slug) is { } plan ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency) : "$0";
+    private string Price(string slug) => Model.PlanOf(slug) is { } plan ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency) : slug == "scale" ? "$99/mo" : "Unavailable";
 
     private string OverMessage(AccountUsage account)
     {

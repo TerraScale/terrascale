@@ -25,6 +25,16 @@ public sealed partial class BillingStore
 
     private readonly union IdListOutcome(string[], BillingStorageError);
 
+    public readonly union PersonalProjectOutcome(string, BillingNotFound, BillingStorageError);
+
+    public async ValueTask<PersonalProjectOutcome> PersonalProjectAsync(string ownerId, CancellationToken cancellationToken) =>
+        await ListAllDocsAsync(ProjectsCol, Eq("personal_owner", ownerId), ["id"], cancellationToken) switch
+        {
+            IReadOnlyList<StoredDocument> { Count: > 0 } docs => docs[0].Id,
+            IReadOnlyList<StoredDocument> => new BillingNotFound("No Personal Project."),
+            BillingStorageError error => error,
+        };
+
     public async ValueTask<QuotaCheckOutcome> CheckProjectQuotaAsync(string ownerId, CancellationToken cancellationToken)
     {
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
@@ -94,7 +104,12 @@ public sealed partial class BillingStore
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
-            PlanInfo info => Evaluate(MembersResource, info, info.Limits.MaxMembersPerProject, seatsInUse),
+            PlanInfo info => await PersonalProjectAsync(ownerId, cancellationToken) switch
+            {
+                string id when id == projectId => new PlanLimitExceeded(MembersResource, info.Slug, 0, seatsInUse),
+                string or BillingNotFound => Evaluate(MembersResource, info, info.Limits.MaxMembersPerProject, seatsInUse),
+                BillingStorageError error => error,
+            },
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };

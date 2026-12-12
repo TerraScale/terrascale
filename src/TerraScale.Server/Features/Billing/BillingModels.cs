@@ -17,7 +17,12 @@ public sealed record PlanInfo(
     long MonthlyPriceCents,
     string Currency,
     string? StripePriceId,
-    PlanLimits Limits);
+    PlanLimits Limits)
+{
+    public int? PerMillionRequestsCents => Slug == "enterprise" ? 75 : null;
+
+    public int? PerGiBMonthCents => Slug == "enterprise" ? 80 : null;
+}
 
 public sealed record PlanListResponse(IReadOnlyList<PlanInfo> Items);
 
@@ -103,7 +108,10 @@ public sealed record AccountUsageResponse(
     long StorageBytes,
     long MonthlyRequests,
     PlanLimits Limits,
-    IReadOnlyList<ProjectUsageResponse> Items);
+    IReadOnlyList<ProjectUsageResponse> Items)
+{
+    public long? EstimatedMonthlyCostCents { get; init; }
+}
 
 public sealed record InvoiceReview(string InvoiceId, bool LiveMode, long Total, long AmountPaid, string? Currency);
 

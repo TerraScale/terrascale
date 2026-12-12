@@ -591,7 +591,7 @@ internal static partial class SdkTypeScriptSnippets
 
         const checkout = unwrap(
           await ts.billing.checkout({
-            planSlug: 'scale',
+            planSlug: 'hobby',
             successUrl: 'https://example.com/billing/success',
             cancelUrl: 'https://example.com/billing/cancel'
           })

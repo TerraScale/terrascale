@@ -43,6 +43,8 @@ public sealed record CreateProjectRequest(string Name);
 public sealed record ProjectInfo(string Id, string Name, string OwnerId, DateTimeOffset CreatedAt, string? Role = null)
 {
     public bool IsPlatform { get; init; }
+
+    public bool IsPersonal { get; init; }
 }
 
 public sealed record ProjectListResponse(IReadOnlyList<ProjectInfo> Items, string? NextCursor = null);

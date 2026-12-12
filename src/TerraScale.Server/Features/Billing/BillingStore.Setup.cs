@@ -126,6 +126,9 @@ public sealed partial class BillingStore : IServerInitializer
             ]), cancellationToken);
         await EnsureFieldAsync(UsageRequestsCol, new FieldDefinition(AppliedBatchField, FieldType.Text), cancellationToken);
 
+        await EnsureFieldAsync(ProjectsCol, new FieldDefinition("personal_owner", FieldType.Text), cancellationToken);
+        await EnsureIndexAsync(ProjectsCol, new CreateIndexRequest("personal_project", ["personal_owner"], Unique: true), cancellationToken);
+
         var seeds = DefaultPlans();
         for (var i = 0; i < seeds.Length; i++)
         {
@@ -133,9 +136,13 @@ public sealed partial class BillingStore : IServerInitializer
         }
     }
 
+    internal const long HobbyPriceCents = 300;
+
     private PlanSeed[] DefaultPlans() =>
     [
-        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(3, 3, 3, 1_073_741_824L, 100_000L, DefaultMaxMembers(FreePlanSlug))),
+        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(1, 5, 5, 5_368_709_120L, 1_000_000L, 0)),
+        new PlanSeed("hobby", "Hobby", HobbyPriceCents, NullIfEmpty(config.Stripe.HobbyPriceId), new PlanLimits(4, 10, 10, 10_737_418_240L, 2_000_000L, 3)),
+        new PlanSeed("enterprise", "Enterprise", 99_900, NullIfEmpty(config.Stripe.EnterprisePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L, 100)),
         new PlanSeed("pro", "Pro", 2900, NullIfEmpty(config.Stripe.ProPriceId), new PlanLimits(20, 20, 20, 53_687_091_200L, 5_000_000L, DefaultMaxMembers("pro"))),
         new PlanSeed("scale", "Scale", 9900, NullIfEmpty(config.Stripe.ScalePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L, DefaultMaxMembers("scale"))),
     ];
@@ -143,7 +150,8 @@ public sealed partial class BillingStore : IServerInitializer
     private static int DefaultMaxMembers(string slug) => slug switch
     {
         "pro" => 15,
-        "scale" => 100,
+        FreePlanSlug => 0,
+        "enterprise" or "scale" => 100,
         _ => 3,
     };
 

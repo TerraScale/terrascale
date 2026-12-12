@@ -78,6 +78,11 @@ public sealed class InviteProjectMemberEndpoint(
             }
         }
 
+        if (granted.Project.IsPersonal)
+        {
+            return PlanQuotaHttp.PersonalProject();
+        }
+
         var role = ProjectRoles.ParseAssignable(request.Role);
         if (role == ProjectRole.None)
         {

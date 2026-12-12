@@ -9,6 +9,7 @@ public enum BillingPlanAction
     None,
     Checkout,
     Portal,
+    Sales,
 }
 
 public sealed record BillingPlanCard(
@@ -88,6 +89,11 @@ public sealed record BillingTabModel(
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.None, "Your plan", null);
         }
 
+        if (plan.Slug == "enterprise")
+        {
+            return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Sales, "Contact sales", null);
+        }
+
         if (HasLiveSubscription)
         {
             var portal = subscribed ? (PaymentPending ? "Finish payment in Stripe" : "Update payment method in Stripe")
@@ -103,7 +109,7 @@ public sealed record BillingTabModel(
 
         var label = $"Upgrade to {plan.Name}";
         return !StripeEnabled ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, BillingRoutes.StripeMissing)
-            : plan.StripePriceId is not { Length: > 0 } ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Stripe checkout is not configured for this plan yet.")
+            : plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Stripe checkout is not configured for this plan yet.")
             : !EmailVerified ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Verify your email address before upgrading so receipts and payment alerts reach you.", AccountUrl)
             : new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, null);
     }

@@ -14,7 +14,7 @@
             </div>
         </div>
         <div class="row">
-            @if (Model.CanManage)
+            @if (Model.CanManage && !Model.IsPersonal)
             {
                 <a class="btn btn-primary btn-sm" href="#team-invites">@UiIcons.Svg("UserPlus", 14) Invite teammate</a>
             }
@@ -22,9 +22,13 @@
         </div>
     </section>
 
+    @if (Model.IsPersonal)
+    {
+        <p class="alert">Your Personal Project stays owner-only on every plan. To invite teammates, create a separate project on a paid plan.</p>
+    }
     <nav class="ts-tabs" aria-label="Team sections">
         <a class="ts-tab active" href="#team-members" aria-current="location">Members <span class="ts-tab-count">@Model.Members.Count</span></a>
-        @if (Model.CanManage)
+        @if (Model.CanManage && !Model.IsPersonal)
         {
             <a class="ts-tab" href="#team-invites">Invitations <span class="ts-tab-count">@Model.Invites.Count</span></a>
         }
@@ -134,7 +138,7 @@
         </DataTable>
     </section>
 
-    @if (Model.CanManage)
+    @if (Model.CanManage && !Model.IsPersonal)
     {
         <section class="card stack" id="team-invites">
             <SectionHeader Title="Invite teammates" Kicker="Invites" Subtitle="Invites are bound to an email address and expire after 7 days. The invite link is shown once; share it with the invitee." />

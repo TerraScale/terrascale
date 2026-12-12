@@ -168,8 +168,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
     public async ValueTask<CreateCheckoutSessionOutcome> CreateCheckoutSessionAsync(
         string customerId,
         string userId,
-        string planSlug,
-        string stripePriceId,
+        PlanInfo plan,
         string successUrl,
         string cancelUrl,
         CancellationToken cancellationToken)
@@ -177,6 +176,21 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         if (_client is not { } client)
         {
             return new StripeNotConfigured("Stripe billing is not configured.");
+        }
+
+        ArgumentNullException.ThrowIfNull(plan);
+        var metadata = BuildMetadata(userId, plan.Slug);
+        var line = new CheckoutSessionLineItemOptions { Quantity = 1, Price = plan.StripePriceId };
+        if (plan is { Slug: "hobby", StripePriceId: null })
+        {
+            metadata["inlinePlan"] = "hobby";
+            line.PriceData = new()
+            {
+                Currency = plan.Currency,
+                UnitAmount = plan.MonthlyPriceCents,
+                Recurring = new() { Interval = "month" },
+                ProductData = new() { Name = $"TerraScale {plan.Name}" },
+            };
         }
 
         var options = new CheckoutSessionCreateOptions
@@ -189,12 +203,12 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
             ClientReferenceId = userId,
             SuccessUrl = successUrl,
             CancelUrl = cancelUrl,
-            LineItems = [new CheckoutSessionLineItemOptions { Price = stripePriceId, Quantity = 1 }],
-            Metadata = BuildMetadata(userId, planSlug),
-            SubscriptionData = new CheckoutSubscriptionDataOptions { Metadata = BuildMetadata(userId, planSlug) },
+            LineItems = [line],
+            Metadata = metadata,
+            SubscriptionData = new CheckoutSubscriptionDataOptions { Metadata = metadata },
         };
         var service = new CheckoutSessionService(client);
-        var requestOptions = new RequestOptions { IdempotencyKey = CheckoutIdempotencyKey(customerId, userId, stripePriceId, successUrl, cancelUrl) };
+        var requestOptions = new RequestOptions { IdempotencyKey = CheckoutIdempotencyKey(customerId, userId, plan.StripePriceId ?? $"{plan.Slug}-{plan.MonthlyPriceCents}", successUrl, cancelUrl) };
         CheckoutSession? session;
         try
         {
@@ -456,14 +470,18 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
 
     private static VerifiedStripeEvent FromSubscription(VerifiedStripeEvent bare, Subscription subscription)
     {
-        var firstItem = subscription.Items is { Data: [{ } item, ..] } ? item : null;
+        var firstItem = subscription.Items?.Data?.FirstOrDefault(static item => item.Price?.Recurring?.UsageType != "metered")
+            ?? subscription.Items?.Data?.FirstOrDefault();
+        var inlineHobby = Metadata(subscription.Metadata, "inlinePlan") == "hobby"
+            && Metadata(subscription.Metadata, PlanSlugMetadataKey) == "hobby"
+            && firstItem is { Quantity: 1, Price: { Currency: "usd", UnitAmount: BillingStore.HobbyPriceCents, Recurring: { Interval: "month", IntervalCount: 1 } } };
         return bare with
         {
             CustomerId = NonEmpty(subscription.CustomerId),
             SubscriptionId = NonEmpty(subscription.Id),
             UserId = Metadata(subscription.Metadata, UserIdMetadataKey),
             PlanSlug = Metadata(subscription.Metadata, PlanSlugMetadataKey),
-            PriceId = firstItem is { Price: { } price } ? NonEmpty(price.Id) : null,
+            PriceId = !inlineHobby && firstItem is { Price: { } price } ? NonEmpty(price.Id) : null,
             Status = NonEmpty(subscription.Status),
             CurrentPeriodEnd = firstItem is { } periodItem ? ToUtcOffset(periodItem.CurrentPeriodEnd) : null,
             CancelAtPeriodEnd = subscription.CancelAtPeriodEnd,

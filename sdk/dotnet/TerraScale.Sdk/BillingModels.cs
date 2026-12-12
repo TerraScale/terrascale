@@ -17,7 +17,12 @@ public sealed record BillingPlan(
     long MonthlyPriceCents,
     string Currency,
     string? StripePriceId,
-    PlanLimits Limits);
+    PlanLimits Limits)
+{
+    public int? PerMillionRequestsCents { get; init; }
+
+    public int? PerGiBMonthCents { get; init; }
+}
 
 public sealed record BillingSubscription(
     string Id,
@@ -79,4 +84,7 @@ public sealed record AccountUsage(
     long StorageBytes,
     long MonthlyRequests,
     PlanLimits Limits,
-    IReadOnlyList<ProjectUsage> Items);
+    IReadOnlyList<ProjectUsage> Items)
+{
+    public long? EstimatedMonthlyCostCents { get; init; }
+}

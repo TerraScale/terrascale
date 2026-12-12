@@ -224,7 +224,7 @@
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S39" Id="sdk-typescript-code-39" />
 <p><code>getAccountUsage()</code> (<code>GET /billing/usage</code>, session token only) sums every project you own: counts, database, backup and object bytes, and the limits of your effective plan. A request over a quota fails with <code>402 plan_limit_exceeded</code> (category <code>plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
-<p>Plans are <code>free</code> ($0), <code>pro</code> ($29/mo) and <code>scale</code> ($99/mo). See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
+<p>Plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
 <CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S40" Id="sdk-typescript-code-40" />
 <p><code>range</code> is <code>'1h'</code> (default), <code>'24h'</code>, <code>'7d'</code> or <code>'30d'</code>. With an API key, omit <code>projectId</code> to use the short <code>/analytics</code>, <code>/metrics/summary</code> and <code>/usage</code> routes (<code>ts.analytics.getAnalytics({ range: '24h' })</code>, <code>ts.analytics.getMetricsSummary()</code>, <code>ts.billing.usage()</code>).</p>

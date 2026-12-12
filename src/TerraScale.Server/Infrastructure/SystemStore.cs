@@ -470,6 +470,7 @@ public sealed partial class SystemStore(
         new(doc.Id, GetString(doc, "name"), GetString(doc, "owner_id"), doc.CreatedAt)
         {
             IsPlatform = PlatformIdentity.IsPlatformProject(doc.Id),
+            IsPersonal = doc.Data.TryGetValue("personal_owner", out var owner) && owner.ValueKind == JsonValueKind.String,
         };
 
     private static ApiKeyInfo ToApiKeyInfo(StoredDocument doc) =>

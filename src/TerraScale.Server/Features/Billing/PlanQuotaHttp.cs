@@ -5,6 +5,12 @@ namespace TerraScale.Server.Features.Billing;
 
 public static class PlanQuotaHttp
 {
+    public static IResult PersonalProject() =>
+        RequestAuth.ErrorResult(
+            StatusCodes.Status402PaymentRequired,
+            "plan_limit_exceeded",
+            "Personal Projects are owner-only. Create a separate project on a paid plan to invite teammates.");
+
     public static IResult Exceeded(PlanLimitExceeded exceeded) =>
         RequestAuth.ErrorResult(
             StatusCodes.Status402PaymentRequired,

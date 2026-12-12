@@ -84,9 +84,24 @@ public sealed partial class BillingStore
                 items.Sum(static item => item.StorageBytes) + ReservedBytes(userId),
                 items.Sum(static item => item.MonthlyRequests),
                 account.Effective.Limits,
-                items),
+                items)
+            {
+                EstimatedMonthlyCostCents = EstimateMonthlyCost(account.Effective, items),
+            },
             BillingStorageError s => s,
         };
+    }
+
+    private static long? EstimateMonthlyCost(PlanInfo plan, List<ProjectUsageResponse> items)
+    {
+        if (plan is not { PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage })
+        {
+            return null;
+        }
+
+        var usage = items.Sum(item => item.MonthlyRequests * (decimal)requests / 1_000_000m
+            + item.StorageBytes * (decimal)storage / 1_073_741_824m);
+        return plan.MonthlyPriceCents + (long)decimal.Round(usage, 0, MidpointRounding.AwayFromZero);
     }
 
     private async ValueTask<ProjectUsagesOutcome> BuildProjectUsagesAsync(
@@ -113,6 +128,18 @@ public sealed partial class BillingStore
             return requests is BillingStorageError requestFailure ? requestFailure : new BillingStorageError("Request count failed.");
         }
 
+        var personal = await PersonalProjectAsync(account.Subscription.UserId, cancellationToken);
+        var personalId = personal switch
+        {
+            string id => id,
+            BillingNotFound => null,
+            BillingStorageError => null,
+        };
+        if (personal is BillingStorageError error)
+        {
+            return error;
+        }
+
         var items = new List<ProjectUsageResponse>(projectIds.Length);
         foreach (var projectId in projectIds)
         {
@@ -127,7 +154,7 @@ public sealed partial class BillingStore
                 project.TotalBytes,
                 ToInt(keyCounts.GetValueOrDefault(projectId)),
                 requestCounts.GetValueOrDefault(projectId),
-                account.Effective.Limits,
+                personalId == projectId ? account.Effective.Limits with { MaxMembersPerProject = 0 } : account.Effective.Limits,
                 account.Subscription.Status,
                 account.Effective.Slug,
                 project.Files.TotalBytes,

@@ -16,13 +16,19 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(auditCursor);
+        var projectTask = sdk.Projects.GetProjectAsync(projectId, cancellationToken);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
         var auditTask = sdk.Projects.ListAuditLogsAsync(
             projectId,
             new PageOptions(TeamRoutes.AuditPageSize, auditCursor.Length > 0 ? auditCursor : null),
             action.Length > 0 ? action : null,
             cancellationToken);
-        await Task.WhenAll(membersTask, auditTask);
+        await Task.WhenAll(membersTask, auditTask, projectTask);
+        var personal = await projectTask switch
+        {
+            ProjectInfo project => project.IsPersonal,
+            ApiFailure => false,
+        };
         var (members, invites, membersError) = MembersOf(await membersTask);
         var (audit, nextCursor, auditError) = AuditOf(await auditTask);
         var callerRole = members.FirstOrDefault(member => string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))?.Role ?? string.Empty;
@@ -30,6 +36,7 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             projectId,
             currentUserId,
             callerRole,
+            personal,
             members,
             invites,
             membersError,

@@ -26,7 +26,7 @@ const stripeEvent = (type: string, object: JsonObject, createdOffset = 0): strin
     data: { object },
   });
 
-const subscriptionEvent = (type: string, userId: string, customer: string, subscription: string, status: string, createdOffset = 0): string => {
+const subscriptionEvent = (type: string, userId: string, customer: string, subscription: string, status: string, createdOffset = 0, priceId: string = serverLimits.stripeProPriceId): string => {
   const now = Math.floor(Date.now() / 1000);
   return stripeEvent(type, {
     id: subscription,
@@ -35,12 +35,16 @@ const subscriptionEvent = (type: string, userId: string, customer: string, subsc
     status,
     cancel_at_period_end: false,
     metadata: { userId },
-    items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400, price: { id: serverLimits.stripeProPriceId, object: "price" } }] },
+    items: { object: "list", data: [{ id: `si_${randomUUID().replaceAll("-", "").slice(0, 14)}`, object: "subscription_item", current_period_start: now, current_period_end: now + 30 * 86_400, price: { id: priceId, object: "price" } }] },
   }, createdOffset);
 };
 
 const subscriptionCreated = (userId: string, customer: string, subscription: string): string =>
   subscriptionEvent("customer.subscription.created", userId, customer, subscription, "active");
+
+export async function upgradeToPro(http: HttpClient, userId: string): Promise<void> {
+  await postStripe(http, subscriptionCreated(userId, `cus_${randomUUID().replaceAll("-", "")}`, subscriptionId()), "activate team projects");
+}
 
 export const invoiceEvent = (type: string, userId: string, customer: string, subscription: string, createdOffset = 0): string =>
   stripeEvent(type, {
@@ -165,10 +169,27 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
 
   await step("billing: Free plan hard cap (402) and Stripe webhook activation guard", async () => {
     const user = await registerFresh(http, "billing");
-    for (const name of ["q1", "q2", "q3"]) {
-      expectJson(await http.post("/projects", { name }, { token: user.token }), 201, `POST project ${name}`);
+    const plans = arr(expectJson(await http.get("/billing/plans"), 200, "public plans")["items"], "plans");
+    equal(plans.map((item) => [obj(item, "plan")["slug"], obj(item, "plan")["monthlyPriceCents"]]), [["free", 0], ["hobby", 300], ["pro", 2900], ["enterprise", 99900]], "public catalog");
+    equal(expectJson(await http.post("/projects", { name: "q1" }, { token: user.token }), 201, "first project")["isPersonal"], true, "first project is personal");
+    equal(expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 402, "second project")["code"], "plan_limit_exceeded", "402 code");
+    const customer = `cus_${randomUUID().replaceAll("-", "")}`;
+    const sub = subscriptionId();
+    const paidOwner = await registerFresh(http, "metered");
+    await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId), "activate Hobby");
+    equal(expectJson(await http.get("/billing/subscription", { token: paidOwner.token }), 200, "Hobby")["planSlug"], "hobby", "Hobby price mapping");
+    const verified = linkToken(await waitForMail(ctx.mailDir, paidOwner.email, "Verify", new Set<string>()), "/verify-email");
+    const session = { token: paidOwner.token };
+    expectJson(await http.post("/auth/verify-email", { token: verified }, session), 200, "verify Hobby owner");
+    expectJson(await http.post("/projects", { name: "personal" }, session), 201, "Hobby personal project");
+    const team = str(expectJson(await http.post("/projects", { name: "shared" }, session), 201, "Hobby team project")["id"], "team.id");
+    for (let seat = 1; seat <= 4; seat++) {
+      const email = `hobby-${randomUUID()}@example.com`;
+      expectJson(await http.post(`/projects/${team}/members/invite`, { email, role: "viewer" }, session), seat <= 3 ? 201 : 402, `Hobby seat ${seat}`);
     }
-    equal(expectJson(await http.post("/projects", { name: "q4" }, { token: user.token }), 402, "fourth project")["code"], "plan_limit_exceeded", "402 code");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1, serverLimits.stripeEnterprisePriceId), "activate Enterprise");
+    const usage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Enterprise usage");
+    equal([usage["effectivePlanSlug"], usage["estimatedMonthlyCostCents"]], ["enterprise", 99900], "Enterprise base before usage");
     const forged = checkoutPayload(user.id, "paid");
     const badSig = await http.send("POST", "/billing/webhook", {
       body: forged,
@@ -184,7 +205,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const receipts = await Promise.all([http.send("POST", "/billing/webhook", delivery), http.send("POST", "/billing/webhook", delivery)]);
     equal(receipts.map((r) => expectJson(r, 200, "paid webhook")["duplicate"]).sort(), [false, true], "only one concurrent delivery applies");
     equal(expectJson(await http.get("/billing/subscription", { token: user.token }), 200, "sub after paid")["planSlug"], "pro", "upgrades to pro");
-    expectJson(await http.post("/projects", { name: "q4" }, { token: user.token }), 201, "fourth project after pro upgrade");
+    expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 201, "second project after pro upgrade");
   });
 
   await step("billing: metered requests reach monthly usage through the flush worker", async () => {
@@ -207,12 +228,24 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const owner = await registerFresh(http, "seats");
     const checkout = { planSlug: "pro", successUrl: `${http.baseUrl}/app/billing`, cancelUrl: `${http.baseUrl}/app/billing` };
     equal(expectJson(await http.post("/billing/checkout", checkout, { token: owner.token }), 403, "checkout unverified")["code"], "email_unverified", "checkout guard");
-    const project = str(expectJson(await http.post("/projects", { name: "seats" }, { token: owner.token }), 201, "seats project")["id"], "seats.id");
+    let project = str(expectJson(await http.post("/projects", { name: "personal" }, { token: owner.token }), 201, "seats project")["id"], "seats.id");
     const invite = (email: string) => http.post(`/projects/${project}/members/invite`, { email, role: "member" }, { token: owner.token });
     const invited = ["a", "b", "c"].map((name) => `seat-${name}-${randomUUID().slice(0, 8)}@example.com`);
     equal(expectJson(await invite(invited[0] ?? ""), 403, "invite unverified")["code"], "email_unverified", "invite guard");
     const verifyToken = linkToken(await waitForMail(ctx.mailDir, owner.email, "Verify", seen), "/verify-email");
     expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: owner.token }), 200, "verify seats owner email");
+    equal(expectJson(await invite(invited[0] ?? ""), 402, "personal invite")["code"], "plan_limit_exceeded", "personal project has no seats");
+    const free = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary free");
+    equal([free["planSlug"], free["subscriptionStatus"], free["mfaEnabled"], free["ownedProjects"], free["sharedProjects"]], ["free", "active", false, 1, 0], "free summary");
+    const customer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+    const subscription = `sub_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
+    await postStripe(http, subscriptionCreated(owner.id, customer, subscription), "subscription.created webhook");
+    billingLink(await waitForMail(ctx.mailDir, owner.email, "Pro plan is active", seen), http.baseUrl);
+    const pro = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary pro");
+    equal([pro["planSlug"], pro["planName"], pro["subscriptionStatus"], pro["cancelAtPeriodEnd"]], ["pro", "Pro", "active", false], "pro summary");
+    ok(typeof pro["currentPeriodEnd"] === "string", "pro currentPeriodEnd");
+    expectStatus(await invite(invited[0] ?? ""), 402, "Personal Project stays private on Pro");
+    project = str(expectJson(await http.post("/projects", { name: "seats" }, { token: owner.token }), 201, "team project")["id"], "team.id");
     for (const email of invited) {
       expectJson(await invite(email), 201, `invite ${email}`);
     }
@@ -226,16 +259,6 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     );
     ok(inviteMail.html.includes("Accept project invitation"), `${inviteMail.subject}: html includes CTA`);
     const extra = `seat-d-${randomUUID().slice(0, 8)}@example.com`;
-    equal(expectJson(await invite(extra), 402, "fourth seat on free")["code"], "plan_limit_exceeded", "seat cap code");
-    const free = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary free");
-    equal([free["planSlug"], free["subscriptionStatus"], free["mfaEnabled"], free["ownedProjects"], free["sharedProjects"]], ["free", "active", false, 1, 0], "free summary");
-    const customer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
-    const subscription = `sub_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
-    await postStripe(http, subscriptionCreated(owner.id, customer, subscription), "subscription.created webhook");
-    billingLink(await waitForMail(ctx.mailDir, owner.email, "Pro plan is active", seen), http.baseUrl);
-    const pro = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary pro");
-    equal([pro["planSlug"], pro["planName"], pro["subscriptionStatus"], pro["cancelAtPeriodEnd"]], ["pro", "Pro", "active", false], "pro summary");
-    ok(typeof pro["currentPeriodEnd"] === "string", "pro currentPeriodEnd");
     expectJson(await invite(extra), 201, "fourth seat after pro upgrade");
     await postStripe(http, paymentFailed(owner.id, customer, subscription), "invoice.payment_failed webhook");
     await postStripe(http, subscriptionEvent("customer.subscription.updated", owner.id, customer, subscription, "past_due"), "subscription.updated past_due webhook");
