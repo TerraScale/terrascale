@@ -56,7 +56,7 @@ public sealed record CommitObjectInput(
     string ETag,
     uint? Crc32C,
     bool StoredRemotely,
-    bool CreateOnly,
+    ObjectWriteConditions Conditions,
     string? CustomMetaJson = null);
 
 [SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Domain term for an object-storage record.")]
@@ -84,8 +84,8 @@ public sealed record FileObjectListPage(
     public ObjectPage ToObjectPage() =>
         new(Items.Select(static item => item.ToObjectInfo()).ToArray(), NextCursor);
 
-    public ObjectListResponse ToObjectListResponse() =>
-        new(Items.Select(static item => item.ToObjectInfo()).ToArray(), NextCursor);
+    public ObjectListResponse ToObjectListResponse(bool includePrefixes) =>
+        new(Items.Select(static item => item.ToObjectInfo()).ToArray(), NextCursor, includePrefixes ? CommonPrefixes : null);
 }
 
 public sealed record FileBucketListPage(
@@ -194,6 +194,7 @@ public readonly union CatalogObjectPageOutcome(
 
 public readonly union CatalogObjectDeleteOutcome(
     DeletedObjectResult,
+    FileCatalogPreconditionFailed,
     FileCatalogNotFound,
     FileCatalogStorageError);
 

@@ -91,7 +91,10 @@ public sealed record ObjectInfo(
     string Sha256,
     DateTimeOffset UpdatedAt);
 
-public sealed record ObjectListResponse(IReadOnlyList<ObjectInfo> Items, string? NextCursor = null);
+public sealed record ObjectListResponse(
+    IReadOnlyList<ObjectInfo> Items,
+    string? NextCursor = null,
+    IReadOnlyList<string>? CommonPrefixes = null);
 
 public sealed record DeletedResponse(string Id, bool Deleted = true);
 

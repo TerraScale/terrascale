@@ -106,6 +106,11 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
                 }
             }
 
+            if (size < declaredLength)
+            {
+                return StorageError.Io("Source stream ended before its declared length.");
+            }
+
             if (size == bufferLimit)
             {
                 return await PutLargeStreamAsync(key, path, metaPath, content, rented.AsMemory(0, size), options, cancellationToken)
@@ -184,6 +189,11 @@ internal sealed partial class LocalDiskBackend : ObjectBackend
 
                     RandomAccess.Write(handle, chunk, size);
                     size += read;
+                }
+
+                if (options.ContentLength is { } declared && size < declared)
+                {
+                    return StorageError.Io("Source stream ended before its declared length.");
                 }
 
                 RandomAccess.FlushToDisk(handle);

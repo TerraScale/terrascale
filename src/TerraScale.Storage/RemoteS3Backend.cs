@@ -220,12 +220,18 @@ internal sealed class RemoteS3Backend : ObjectBackend, IDisposable
             }
 
             var head = ExtractHead(key, response);
-            if (options.Range is { } expectedRange
-                && (response.StatusCode != HttpStatusCode.PartialContent
-                    || head.ContentRange is not { } contentRange
-                    || contentRange.Start != expectedRange.Start))
+            var validResponse = options.Range is { } requested
+                ? response.StatusCode == HttpStatusCode.PartialContent
+                    && head.ContentRange is { } actual
+                    && actual.Start == requested.Start
+                    && actual.End == Math.Min(requested.End ?? long.MaxValue, actual.TotalLength - 1)
+                    && head.SizeBytes == actual.End - actual.Start + 1
+                : response.StatusCode == HttpStatusCode.OK
+                    && !response.Content.Headers.Contains("Content-Range")
+                    && response.Content.Headers.ContentLength.HasValue;
+            if (!validResponse)
             {
-                return StorageError.MalformedResponse((int)response.StatusCode, "Object storage did not honor the requested byte range.");
+                return StorageError.MalformedResponse((int)response.StatusCode, "Object storage returned an invalid length or byte range.");
             }
 
             if (options.MaxBytes is { } maxBytes && head.SizeBytes > maxBytes)

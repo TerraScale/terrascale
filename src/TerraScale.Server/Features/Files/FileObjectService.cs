@@ -288,27 +288,12 @@ public sealed partial class FileObjectService : IDisposable
         string contentType,
         long? declaredLength,
         long maxBytes,
-        bool createOnly,
+        ObjectWriteConditions conditions,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         ArgumentNullException.ThrowIfNull(bucket);
         ArgumentNullException.ThrowIfNull(body);
-
-        if (createOnly)
-        {
-            var existing = await _catalog.GetObjectAsync(bucket.Id, key, cancellationToken);
-            var precheckFailure = existing switch
-            {
-                FileObjectRecord => (FileUploadOutcome?)new FileBlobPreconditionFailed(key),
-                FileCatalogNotFound => null,
-                FileCatalogStorageError err => new FileBlobIoFailure(err.Message),
-            };
-            if (precheckFailure is { } failed)
-            {
-                return failed;
-            }
-        }
 
         var blobId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
         var storageKey = $"blobs/{projectId}/{blobId}";
@@ -340,7 +325,7 @@ public sealed partial class FileObjectService : IDisposable
                 storageKey,
                 contentType,
                 put,
-                createOnly),
+                conditions),
             StorageError { Code: StorageError.TooLargeCode } => new FileBlobTooLarge(maxBytes),
             StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
             StorageError err => LogAndFailWrite(bucket.Name, key, $"{err.Code}: {err.Detail}"),
@@ -372,7 +357,9 @@ public sealed partial class FileObjectService : IDisposable
         {
             ObjectStreamReader reader => BuildDownloadStream(obj, range, reader),
             ObjectNotFound => new FileBlobNotFound(obj.Key),
-            ObjectRangeNotSatisfiable r => new FileBlobRangeNotSatisfiable(r.TotalLength),
+            ObjectRangeNotSatisfiable when range is { } requested && requested.Start >= obj.SizeBytes =>
+                new FileBlobRangeNotSatisfiable(obj.SizeBytes),
+            ObjectRangeNotSatisfiable => new FileBlobIoFailure("Storage rejected a range valid in the catalog."),
             ObjectNotModified => new FileBlobIoFailure("Unexpected not-modified response from storage backend."),
             ObjectPreconditionFailed => new FileBlobIoFailure("Unexpected precondition-failed response from storage backend."),
             StorageError { Code: StorageError.InvalidKeyCode } err => new FileBlobInvalidKey(err.Detail),
@@ -474,7 +461,7 @@ public sealed partial class FileObjectService : IDisposable
         string storageKey,
         string contentType,
         ObjectPutResult put,
-        bool createOnly)
+        ObjectWriteConditions conditions)
     {
         var shaBytes = Convert.FromHexString(put.Sha256);
         var etag = $"\"{put.Sha256}\"";
@@ -492,7 +479,7 @@ public sealed partial class FileObjectService : IDisposable
             etag,
             put.Crc32C,
             IsRemoteEnabled,
-            createOnly);
+            conditions);
 
         var committed = await _catalog.CommitObjectAsync(input, isFreshBlob: true, CancellationToken.None);
         return committed switch
@@ -591,6 +578,11 @@ public sealed partial class FileObjectService : IDisposable
                 return new FileBlobNotFound(obj.Key);
             }
 
+            if (info.Length != obj.SizeBytes)
+            {
+                return new FileBlobIoFailure("Stored object length differs from the catalog.");
+            }
+
             return BuildLocalFileDownload(fullPath, info.Length, range);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
@@ -669,8 +661,15 @@ public sealed partial class FileObjectService : IDisposable
         return FileDownloadStream.ForLocalFile(localPath, 0, totalLength, totalLength, null, isPartial: false);
     }
 
-    private FileDownloadStream BuildDownloadStream(FileObjectRecord obj, ByteRange? range, ObjectStreamReader reader)
+    private FileStreamReadOutcome BuildDownloadStream(FileObjectRecord obj, ByteRange? range, ObjectStreamReader reader)
     {
+        var storedLength = reader.Head.ContentRange?.TotalLength ?? reader.Head.SizeBytes;
+        if (storedLength != obj.SizeBytes)
+        {
+            reader.Dispose();
+            return new FileBlobIoFailure("Stored object length differs from the catalog.");
+        }
+
         Stream stream = reader.Content;
         if (IsRemoteEnabled
             && range is null

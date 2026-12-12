@@ -12,6 +12,14 @@ public enum PreconditionEvaluation
     PreconditionFailed,
 }
 
+public readonly record struct ObjectWriteConditions(
+    StringValues IfMatch,
+    StringValues IfNoneMatch,
+    DateTimeOffset? IfUnmodifiedSince)
+{
+    public bool HasConditions => IfMatch.Count > 0 || IfNoneMatch.Count > 0 || IfUnmodifiedSince.HasValue;
+}
+
 public static class ObjectHttp
 {
     public const string Sha256Header = "X-TerraScale-Sha256";
@@ -50,7 +58,7 @@ public static class ObjectHttp
         var ifMatch = request.Headers.IfMatch;
         if (ifMatch.Count > 0)
         {
-            if (!MatchesStrongEntityTag(ifMatch, info.Sha256))
+            if (!MatchesEntityTag(ifMatch, info.Sha256, strong: true))
             {
                 return PreconditionEvaluation.PreconditionFailed;
             }
@@ -64,7 +72,7 @@ public static class ObjectHttp
         var ifNoneMatch = request.Headers.IfNoneMatch;
         if (ifNoneMatch.Count > 0)
         {
-            if (MatchesWeakEntityTag(ifNoneMatch, info.Sha256))
+            if (MatchesEntityTag(ifNoneMatch, info.Sha256, strong: false))
             {
                 return PreconditionEvaluation.NotModified;
             }
@@ -120,40 +128,39 @@ public static class ObjectHttp
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(info);
-        return MatchesWeakEntityTag(request.Headers.IfNoneMatch, info.Sha256);
+        return MatchesEntityTag(request.Headers.IfNoneMatch, info.Sha256, strong: false);
     }
 
-    public static bool IsCreateOnly(HttpRequest request)
+    public static ObjectWriteConditions WriteConditions(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        foreach (var value in request.Headers.IfNoneMatch)
+        var headers = request.Headers;
+        return new ObjectWriteConditions(
+            headers.IfMatch,
+            headers.IfNoneMatch,
+            TryParseHttpDate(headers.IfUnmodifiedSince, out var date) ? date : null);
+    }
+
+    public static bool FailsWritePrecondition(ObjectWriteConditions conditions, string? sha256, DateTimeOffset updatedAt)
+    {
+        if (sha256 is null)
         {
-            if (value is not null && value.Split(',', StringSplitOptions.TrimEntries).Contains("*", StringComparer.Ordinal))
+            return conditions.IfMatch.Count > 0;
+        }
+
+        if (conditions.IfMatch.Count > 0)
+        {
+            if (!MatchesEntityTag(conditions.IfMatch, sha256, strong: true))
             {
                 return true;
             }
         }
-
-        return false;
-    }
-
-    public static bool FailsWritePrecondition(HttpRequest request, ObjectInfo? existing)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        var ifMatch = request.Headers.IfMatch;
-        if (ifMatch.Count > 0)
-        {
-            return existing is null || !MatchesStrongEntityTag(ifMatch, existing.Sha256);
-        }
-
-        if (existing is not null
-            && TryParseHttpDate(request.Headers.IfUnmodifiedSince, out var unmodifiedSince)
-            && TruncateSeconds(existing.UpdatedAt) > unmodifiedSince)
+        else if (conditions.IfUnmodifiedSince is { } unmodifiedSince && TruncateSeconds(updatedAt) > unmodifiedSince)
         {
             return true;
         }
 
-        return false;
+        return MatchesEntityTag(conditions.IfNoneMatch, sha256, strong: false);
     }
 
     public static bool IsInlineSafe(string contentType)
@@ -184,60 +191,30 @@ public static class ObjectHttp
         && values.Count == 1
         && string.Equals(values[0], InlineDisposition, StringComparison.OrdinalIgnoreCase);
 
-    private static bool MatchesStrongEntityTag(StringValues values, string current)
-    {
-        foreach (var value in values)
-        {
-            if (value is null)
-            {
-                continue;
-            }
-
-            foreach (var candidate in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                if (candidate == "*")
-                {
-                    return true;
-                }
-
-                if (candidate.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (candidate.Length >= 2
-                    && candidate[0] == '"'
-                    && candidate[^1] == '"'
-                    && string.Equals(candidate[1..^1], current, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool MatchesWeakEntityTag(StringValues values, string current)
+    private static bool MatchesEntityTag(StringValues values, string current, bool strong)
     {
         if (values.Count == 0)
         {
             return false;
         }
 
-        foreach (var value in values)
+        var raw = values.ToString();
+        if (!strong && string.Equals(raw, current, StringComparison.Ordinal))
         {
-            if (value is null)
-            {
-                continue;
-            }
+            return true;
+        }
 
-            foreach (var candidate in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        if (!EntityTagHeaderValue.TryParseStrictList([raw], out var candidates))
+        {
+            return false;
+        }
+
+        var tag = new EntityTagHeaderValue($"\"{current}\"");
+        foreach (var candidate in candidates)
+        {
+            if (candidate.Equals(EntityTagHeaderValue.Any) || candidate.Compare(tag, strong))
             {
-                if (candidate == "*" || string.Equals(Opaque(candidate), current, StringComparison.Ordinal))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -266,11 +243,5 @@ public static class ObjectHttp
     {
         var utc = value.ToUniversalTime();
         return new DateTimeOffset(utc.Ticks - (utc.Ticks % TimeSpan.TicksPerSecond), TimeSpan.Zero);
-    }
-
-    private static string Opaque(string candidate)
-    {
-        var tag = candidate.StartsWith("W/", StringComparison.Ordinal) ? candidate[2..] : candidate;
-        return tag.Length >= 2 && tag[0] == '"' && tag[^1] == '"' ? tag[1..^1] : tag;
     }
 }

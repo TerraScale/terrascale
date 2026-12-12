@@ -171,6 +171,8 @@ internal sealed partial class S3MultipartTransfer
         string uploadId,
         List<MultipartPartUploaded> parts,
         long expectedSizeBytes,
+        string expectedSha256,
+        ObjectPutOptions options,
         CancellationToken cancellationToken)
     {
         var entries = new (int PartNumber, string ETag, string? Crc32CBase64)[parts.Count];
@@ -201,7 +203,7 @@ internal sealed partial class S3MultipartTransfer
         {
             var error = await S3HttpTransport.ReadErrorAsync(response, cancellationToken).ConfigureAwait(false);
             if (IsNoSuchUpload(error)
-                && await TryRecoverCompletedETagAsync(objectKey, parts.Count, expectedSizeBytes, cancellationToken)
+                && await TryRecoverCompletedETagAsync(objectKey, expectedSizeBytes, expectedSha256, options, cancellationToken)
                     .ConfigureAwait(false) is { } recoveredETag)
             {
                 return new MultipartCompleted(recoveredETag);
@@ -235,28 +237,56 @@ internal sealed partial class S3MultipartTransfer
         var etag = S3XmlCodec.ReadTopLevelValue(body, "ETag") is { Length: > 0 } bodyETag
             ? bodyETag
             : S3HttpTransport.ReadETag(response);
-        return new MultipartCompleted(etag);
+        return string.IsNullOrWhiteSpace(etag)
+            ? StorageError.MalformedResponse((int)response.StatusCode, "CompleteMultipartUpload returned no ETag.")
+            : new MultipartCompleted(etag);
     }
 
     private async ValueTask<string?> TryRecoverCompletedETagAsync(
         string objectKey,
-        int partCount,
         long expectedSizeBytes,
+        string expectedSha256,
+        ObjectPutOptions options,
         CancellationToken cancellationToken)
     {
         using var exchange = await _transport.SendWithRetryAsync(
-            () => _transport.CreateRequest(HttpMethod.Head, objectKey),
+            () => _transport.CreateRequest(HttpMethod.Get, objectKey),
             SigV4Signer.EmptyPayloadSha256,
             cancellationToken).ConfigureAwait(false);
         var response = exchange.Response;
-        if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength != expectedSizeBytes)
+        var etag = S3HttpTransport.ReadETag(response);
+        if (response.StatusCode != HttpStatusCode.OK
+            || string.IsNullOrWhiteSpace(etag)
+            || response.Content.Headers.Contains("Content-Range")
+            || response.Content.Headers.ContentLength != expectedSizeBytes
+            || !MediaTypeHeaderValue.Parse(options.ContentType).Equals(response.Content.Headers.ContentType))
         {
             return null;
         }
 
-        var etag = S3HttpTransport.ReadETag(response);
-        var suffix = string.Create(CultureInfo.InvariantCulture, $"-{partCount}");
-        return etag.Trim('"').EndsWith(suffix, StringComparison.Ordinal) ? etag : null;
+        var metadata = S3HttpTransport.ExtractMetadata(response);
+        if (metadata.Count != (options.Metadata?.Count ?? 0))
+        {
+            return null;
+        }
+
+        if (options.Metadata is { } expected)
+        {
+            foreach (var (name, value) in expected)
+            {
+                if (!metadata.TryGetValue(name, out var actual) || !string.Equals(value, actual, StringComparison.Ordinal))
+                {
+                    return null;
+                }
+            }
+        }
+
+        var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        await using var hashed = new HashingReadStream(stream, expectedSizeBytes, leaveOpen: true);
+        await hashed.CopyToAsync(Stream.Null, StorageStreams.BufferBytes, cancellationToken).ConfigureAwait(false);
+        return hashed.BytesRead == expectedSizeBytes && string.Equals(hashed.HashHex(), expectedSha256, StringComparison.Ordinal)
+            ? etag
+            : null;
     }
 
     private async ValueTask AbortQuietlyAsync(string objectKey, string uploadId)
