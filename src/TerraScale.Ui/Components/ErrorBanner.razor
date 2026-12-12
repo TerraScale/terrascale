@@ -25,6 +25,10 @@ else if (Message is { Length: > 0 })
             }
             <span>@Message</span>
         </div>
+        @if (RetryUrl is { Length: > 0 })
+        {
+            <a class="btn btn-secondary btn-sm" href="@RetryUrl">Retry</a>
+        }
     </div>
 }
 

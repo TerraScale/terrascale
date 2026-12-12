@@ -109,6 +109,7 @@ public sealed record BillingTabModel(
 
         var label = $"Upgrade to {plan.Name}";
         return !StripeEnabled ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, BillingRoutes.StripeMissing)
+            : Subscription?.CheckoutBlocked == true ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, Subscription.CheckoutBlockedReason ?? "Billing checkout is currently unavailable for this account.")
             : plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Stripe checkout is not configured for this plan yet.")
             : !EmailVerified ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Verify your email address before upgrading so receipts and payment alerts reach you.", AccountUrl)
             : new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, null);
