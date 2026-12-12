@@ -222,11 +222,11 @@ internal static partial class SdkGoSnippets
             Email:    "ada@example.com",
             Password: "correct-horse-battery",
             Name:     "Ada",
-        }, nil)
+        }, &terrascale.SessionOptions{PersistToken: terrascale.Bool(true)})
         if err != nil {
             return err
         }
-        fmt.Println(registered.User.ID, accounts.Token() == registered.Token)
+        fmt.Println(registered.User.ID)
 
         project, err := accounts.Projects().Create(ctx, "blog")
         if err != nil {
@@ -236,7 +236,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(key.Secret)
+        fmt.Println(key.Key.ID)
 
         if _, err := accounts.Projects().CreateDatabase(ctx, project.ID, "main"); err != nil {
             return err
@@ -287,33 +287,11 @@ internal static partial class SdkGoSnippets
         for _, s := range sessions {
             fmt.Println(s.ID, s.Current, s.CreatedAt, s.ExpiresAt)
         }
-        if _, err := auth.RevokeSession(ctx, "01JFSESSION"); err != nil {
-            return err
-        }
-
-        setup, err := auth.SetupMfa(ctx)
-        if err != nil {
-            return err
-        }
-        fmt.Println(setup.OtpauthURI, len(setup.RecoveryCodes))
-        if _, err := auth.ConfirmMfa(ctx, "123456"); err != nil {
-            return err
-        }
-
-        start, err := auth.SocialStartURL(terrascale.SocialGitHub, "/dashboard")
-        if err != nil {
-            return err
-        }
-        fmt.Println(start)
-
-        if _, err := auth.LogoutAll(ctx, nil); err != nil {
-            return err
-        }
         """;
 
     public const string ProjectsKeys = """
         projects := session.Projects()
-        if _, err := projects.Update(ctx, projectID, terrascale.UpdateProjectRequest{Name: "blog-prod"}); err != nil {
+        if _, err := projects.Update(ctx, projectID, terrascale.UpdateProjectRequest{Name: "blog_prod"}); err != nil {
             return err
         }
 
@@ -329,7 +307,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(rotated.Secret)
+        fmt.Println(rotated.Key.ID)
 
         keys, err := projects.ListKeys(ctx, projectID, nil)
         if err != nil {
@@ -363,7 +341,6 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(invite.AcceptURL)
 
         joined, err := grace.Projects().AcceptInvite(ctx, invite.Token)
         if err != nil {
@@ -371,16 +348,12 @@ internal static partial class SdkGoSnippets
         }
         fmt.Println(joined.Role)
 
-        team, err := projects.ListMembers(ctx, projectID)
+        invitee, err := grace.Auth().Me(ctx)
         if err != nil {
             return err
         }
-        for _, m := range team.Members {
-            if m.Role == terrascale.ProjectRoleViewer {
-                if _, err := projects.UpdateMemberRole(ctx, projectID, m.UserID, terrascale.ProjectRoleMember); err != nil {
-                    return err
-                }
-            }
+        if _, err := projects.UpdateMemberRole(ctx, joined.ProjectID, invitee.ID, terrascale.ProjectRoleMember); err != nil {
+            return err
         }
 
         audit, err := projects.ListAuditLogs(ctx, projectID, &terrascale.ListAuditLogsOptions{Limit: terrascale.Int(20), Action: "member.invited"})
@@ -396,7 +369,7 @@ internal static partial class SdkGoSnippets
             Field("email", terrascale.Text().Required().Unique())
 
         var postsDef = terrascale.DefineCollection("posts", terrascale.ModeHybrid).
-            Field("title", terrascale.Text().Required().MaxLength(200)).
+            Field("title", terrascale.Text().Required().Searchable().MaxLength(200)).
             Field("views", terrascale.Whole().Default("0").Min(0)).
             Field("published", terrascale.BoolField().Default("false")).
             Field("status", terrascale.Text().AllowedValues("draft", "review", "live")).

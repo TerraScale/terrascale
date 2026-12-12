@@ -1,4 +1,4 @@
-<div id="@DocsNav.SearchResultsId" class="docs-search-results" role="region" aria-label="Search results">
+<div id="@DocsNav.SearchResultsId" class="docs-search-results" role="region" aria-label="Search results" aria-live="polite" style="display: none" data-query="@Query" data-show="@($"!${DocsNav.SearchFailedSignal} && ${DocsNav.QuerySignal}.trim().length > 0 && ${DocsNav.QuerySignal}.trim() === el.dataset.query")">
     @if (HasQuery)
     {
         @if (Hits.Count == 0)

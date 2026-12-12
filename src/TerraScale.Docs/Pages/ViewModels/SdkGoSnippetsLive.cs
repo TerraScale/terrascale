@@ -220,7 +220,12 @@ internal static partial class SdkGoSnippets
             return err
         }
         fmt.Println(len(listing))
-        if _, err := avatars.Delete(ctx, "ada.png"); err != nil {
+        guarded := terrascale.WithRequestOptions(ctx, terrascale.RequestOptions{
+            Headers: http.Header{"If-Match": {fmt.Sprintf(`"%s"`, info.SHA256)}},
+        })
+        if _, err := avatars.Delete(guarded, info.Key); terrascale.ErrorCode(err) == terrascale.CodePreconditionFailed {
+            fmt.Println("content changed, kept the current object")
+        } else if err != nil {
             return err
         }
         """;
@@ -339,21 +344,28 @@ internal static partial class SdkGoSnippets
         }
         fmt.Println(sub.PlanSlug, sub.Status, sub.CurrentPeriodEnd)
 
-        checkout, err := billing.Checkout(ctx, terrascale.CheckoutRequest{
-            PlanSlug:   "pro",
-            SuccessURL: "https://app.example.com/billing/done",
-            CancelURL:  "https://app.example.com/billing",
-        })
-        if err != nil {
-            return err
+        const billingURL = "https://terrascale.tech/app/billing"
+        var redirectURL string
+        if manageExistingSubscription {
+            portal, err := billing.Portal(ctx, terrascale.BillingPortalRequest{ReturnURL: billingURL})
+            if err != nil {
+                return err
+            }
+            redirectURL = portal.URL
+        } else {
+            checkout, err := billing.Checkout(ctx, terrascale.CheckoutRequest{
+                PlanSlug:   "pro",
+                SuccessURL: billingURL + "?checkout=success",
+                CancelURL:  billingURL + "?checkout=canceled",
+            })
+            if err != nil {
+                return err
+            }
+            redirectURL = checkout.URL
         }
-        fmt.Println(checkout.URL)
-
-        portal, err := billing.Portal(ctx, terrascale.BillingPortalRequest{ReturnURL: "https://app.example.com/billing"})
-        if err != nil {
-            return err
+        if redirectURL == "" {
+            return fmt.Errorf("missing billing redirect URL")
         }
-        fmt.Println(portal.URL)
 
         account, err := billing.GetAccountUsage(ctx)
         if err != nil {
@@ -397,7 +409,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(created.ID, created.Secret)
+        fmt.Println(created.ID)
 
         delivery, err := hooks.Test(ctx, created.ID)
         if err != nil {
@@ -421,7 +433,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(rotated.Secret, rotated.PreviousSecretExpiresAt)
+        fmt.Println(rotated.PreviousSecretExpiresAt)
 
         if _, err := hooks.Update(ctx, created.ID, terrascale.UpdateWebhookRequest{Enabled: terrascale.Bool(false)}); err != nil {
             return err
@@ -458,12 +470,13 @@ internal static partial class SdkGoSnippets
         app, err := oauth.Create(ctx, projectID, terrascale.CreateOAuthClientRequest{
             Name:         "Dashboard",
             RedirectURIs: []string{"https://app.example.com/callback"},
-            Scopes:       terrascale.Ptr("openid profile email"),
+            Scopes:       terrascale.Ptr("openid profile email offline_access"),
+            IsPublic:     terrascale.Bool(false),
         })
         if err != nil {
             return err
         }
-        fmt.Println(app.Client.ClientID, app.ClientSecret)
+        fmt.Println(app.Client.ClientID)
 
         tokens, err := oauth.ExchangeCode(ctx, terrascale.ExchangeCodeRequest{
             ClientID:     app.Client.ClientID,
@@ -481,6 +494,9 @@ internal static partial class SdkGoSnippets
         }
         fmt.Println(me.Sub, tokens.ExpiresIn)
 
+        if tokens.RefreshToken == "" {
+            return nil
+        }
         refreshed, err := oauth.RefreshToken(ctx, terrascale.RefreshTokenRequest{
             ClientID:     app.Client.ClientID,
             ClientSecret: app.ClientSecret,
@@ -489,7 +505,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(refreshed.AccessToken != "")
+        fmt.Println(refreshed.ExpiresIn)
         """;
 
     public const string Bookmarks = """

@@ -7,7 +7,6 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory loggerFactory)
 {
-    private const int MaxSearchQueryLength = 128;
     private const int MaxSearchTerms = 6;
     private const int HeadingScore = 80;
 
@@ -89,9 +88,9 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
         }
 
         var trimmed = rawQuery.Trim();
-        if (trimmed.Length > MaxSearchQueryLength)
+        if (trimmed.Length > DocsNav.SearchLimit)
         {
-            trimmed = trimmed[..MaxSearchQueryLength];
+            trimmed = trimmed[..DocsNav.SearchLimit];
         }
 
         var unique = new List<string>(MaxSearchTerms);
