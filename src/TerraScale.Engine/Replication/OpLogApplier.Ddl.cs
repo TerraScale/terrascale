@@ -82,7 +82,7 @@ internal static partial class OpLogApplier
             return recreated;
         }
 
-        var ddl = await DocumentEngine.ApplyDropCollectionDdlAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false);
+        var ddl = await DocumentEngine.ApplyDropCollectionDdlAsync(conn, tx, schemas, entry.Collection, cancellationToken).ConfigureAwait(false);
         return await CompleteAsync(entry, ddl, () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false);
     }
 

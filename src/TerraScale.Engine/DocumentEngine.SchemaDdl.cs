@@ -276,9 +276,27 @@ public sealed partial class DocumentEngine
     internal static ValueTask<SqliteWriteOutcome> ApplyDropCollectionDdlAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> existing,
         string collectionName,
-        CancellationToken cancellationToken) =>
-        RunWriteStepsAsync(
+        CancellationToken cancellationToken)
+    {
+        foreach (var other in existing.Values)
+        {
+            if (other.Name == collectionName)
+            {
+                continue;
+            }
+            for (var i = 0; i < other.Fields.Count; i++)
+            {
+                var field = other.Fields[i];
+                if (field.Type == FieldType.Ref && field.RefCollection == collectionName)
+                {
+                    return ValueTask.FromResult<SqliteWriteOutcome>(new SqliteForeignKeyViolation($"Collection '{collectionName}' is referenced by '{other.Name}.{field.Name}'; remove that reference before dropping it."));
+                }
+            }
+        }
+
+        return RunWriteStepsAsync(
             [
                 () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropTableSql(collectionName), [], cancellationToken),
                 () => SqliteAdapter.ExecuteAsync(conn, tx, SchemaCompiler.BuildDropFtsSql(collectionName), [], cancellationToken),
@@ -291,6 +309,7 @@ public sealed partial class DocumentEngine
                 () => OpLogWriter.ClearDocVersionsAsync(conn, tx, collectionName, cancellationToken),
             ],
             0);
+    }
 
     internal static async ValueTask<SqliteWriteOutcome> RunWriteStepsAsync(
         IReadOnlyList<Func<ValueTask<SqliteWriteOutcome>>> steps,

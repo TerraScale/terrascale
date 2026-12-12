@@ -11,8 +11,6 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine.Schema;
 
-internal readonly record struct CascadeChildEdge(string ChildCollection, string SelectChildrenSql);
-
 internal readonly struct SimpleScalarValue(byte kind, long intValue, double doubleValue, JsonElement jsonValue = default)
 {
     public const byte NullKind = 0;
@@ -183,14 +181,16 @@ internal sealed class CompiledCollection
     public string SearchNoWhereZeroOffsetPositionalSql { get; }
     public string? ExportSelectSqlExpr { get; }
     public bool ExportHasExtraColumn { get; }
-    public IReadOnlyList<CascadeChildEdge> CascadeChildren { get; }
-    public bool HasCascadeChildren => CascadeChildren.Count > 0;
+    public IReadOnlyList<DeleteChildEdge> DeleteChildren { get; }
+    public bool HasDeleteChildren => DeleteChildren.Count > 0;
+    public bool HasCascadeChildren { get; }
 
-    public CompiledCollection(CollectionDefinition schema, IReadOnlyList<CascadeChildEdge> cascadeChildren)
+    public CompiledCollection(CollectionDefinition schema, IReadOnlyList<DeleteChildEdge> deleteChildren)
     {
         Schema = schema;
         NameUtf8 = Encoding.UTF8.GetBytes(schema.Name);
-        CascadeChildren = cascadeChildren;
+        DeleteChildren = deleteChildren;
+        HasCascadeChildren = deleteChildren.Any(static edge => edge.Cascade);
         QuotedTable = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         QuotedFtsTable = Identifiers.Quote(Identifiers.FtsTable(schema.Name));
 
@@ -747,12 +747,16 @@ internal sealed class CompiledCollection
     }
 }
 
-internal sealed class CompiledSchemaCatalog(Dictionary<string, CollectionDefinition> schemas, Dictionary<string, CompiledCollection> collections)
+internal sealed class CompiledSchemaCatalog(
+    Dictionary<string, CollectionDefinition> schemas,
+    Dictionary<string, CompiledCollection> collections,
+    Dictionary<string, List<DeleteChildEdge>> deleteChildren)
 {
     private CompiledCollection? _lastCollection = collections.Count == 1 ? GetSingle(collections) : null;
 
     public Dictionary<string, CollectionDefinition> Schemas { get; } = schemas;
     public Dictionary<string, CompiledCollection> Collections { get; } = collections;
+    public Dictionary<string, List<DeleteChildEdge>> DeleteChildren { get; } = deleteChildren;
 
     public bool TryGetCollection(string name, [NotNullWhen(true)] out CompiledCollection? collection)
     {
@@ -773,25 +777,13 @@ internal sealed class CompiledSchemaCatalog(Dictionary<string, CollectionDefinit
 
     public static CompiledSchemaCatalog Build(Dictionary<string, CollectionDefinition> schemas)
     {
-        var cascades = new Dictionary<string, List<CascadeChildEdge>>(StringComparer.Ordinal);
-        foreach (var child in schemas.Values)
-        {
-            for (var i = 0; i < child.Fields.Count; i++)
-            {
-                var field = child.Fields[i];
-                if (field.Type != FieldType.Ref || field.OnDelete != OnDeleteAction.Cascade || field.RefCollection is not { } parentName) { continue; }
-                if (!cascades.TryGetValue(parentName, out var list)) { list = []; cascades[parentName] = list; }
-                var childTable = Identifiers.Quote(Identifiers.CollectionTable(child.Name));
-                var childColumn = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
-                list.Add(new CascadeChildEdge(child.Name, $"SELECT id FROM {childTable} WHERE {childColumn} = @parent;"));
-            }
-        }
+        var children = DeleteChildEdge.Build(schemas);
         var compiled = new Dictionary<string, CompiledCollection>(schemas.Count, StringComparer.Ordinal);
         foreach (var kvp in schemas)
         {
-            IReadOnlyList<CascadeChildEdge> edges = cascades.TryGetValue(kvp.Key, out var list) ? list : [];
+            IReadOnlyList<DeleteChildEdge> edges = children.TryGetValue(kvp.Key, out var list) ? list : [];
             compiled[kvp.Key] = new CompiledCollection(kvp.Value, edges);
         }
-        return new CompiledSchemaCatalog(schemas, compiled);
+        return new CompiledSchemaCatalog(schemas, compiled, children);
     }
 }

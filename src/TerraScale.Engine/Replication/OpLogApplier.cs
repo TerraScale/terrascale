@@ -159,7 +159,7 @@ internal static partial class OpLogApplier
         }
         if (entry.Kind == OpLogKinds.DocumentDelete)
         {
-            return await StageDocumentDeleteAsync(conn, tx, schemas, entry, history, now, cancellationToken).ConfigureAwait(false);
+            return await StageDocumentDeleteAsync(conn, tx, catalog, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
         return await StageDocumentWriteAsync(conn, tx, catalog, entry, history, now, cancellationToken).ConfigureAwait(false);
     }
@@ -428,7 +428,7 @@ internal static partial class OpLogApplier
     private static async ValueTask<ApplyRemoteOpOutcome> StageDocumentDeleteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         OpLogEntry entry,
         CollectionHistory history,
         string now,
@@ -438,7 +438,7 @@ internal static partial class OpLogApplier
         {
             return Invalid(entry, "Document op requires a valid document id.");
         }
-        if (!schemas.TryGetValue(entry.Collection, out var schema))
+        if (!catalog.Schemas.TryGetValue(entry.Collection, out var schema))
         {
             return await StageMissingCollectionAsync(conn, tx, entry, history, now, cancellationToken).ConfigureAwait(false);
         }
@@ -453,7 +453,7 @@ internal static partial class OpLogApplier
             DocumentDeletePayload payload when !string.Equals(payload.Id, docId, StringComparison.Ordinal) =>
                 Invalid(entry, "Delete payload id does not match op document id."),
             DocumentDeletePayload => await StageVersionedAsync(
-                conn, tx, entry, docId, () => DeleteDocumentAsync(conn, tx, schemas, schema, entry, docId, now, cancellationToken), now, cancellationToken).ConfigureAwait(false),
+                conn, tx, entry, docId, () => DeleteDocumentAsync(conn, tx, catalog, schema, entry, docId, now, cancellationToken), now, cancellationToken).ConfigureAwait(false),
         };
     }
 
@@ -531,19 +531,18 @@ internal static partial class OpLogApplier
     private static async ValueTask<ApplyRemoteOpOutcome> DeleteDocumentAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         CollectionDefinition schema,
         OpLogEntry entry,
         string docId,
         string now,
         CancellationToken cancellationToken)
     {
-        if (await ArbitrateRestrictAsync(conn, tx, schemas, schema, entry, docId, now, cancellationToken).ConfigureAwait(false) is { } arbitrated)
+        if (await ArbitrateRestrictAsync(conn, tx, catalog, schema, entry, docId, now, cancellationToken).ConfigureAwait(false) is { } arbitrated)
         {
             return arbitrated;
         }
 
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
         var captured = HasUniqueGroups(schema)
             ? await ReadDisplacedAsync(conn, tx, schema, docId, cancellationToken).ConfigureAwait(false)
             : new DisplacedRow(docId, []);
@@ -554,9 +553,7 @@ internal static partial class OpLogApplier
 
         var deleted = await DocumentEngine.RunWriteStepsAsync(
             [
-                () => CleanCascadedChildrenAsync(conn, tx, schemas, schema.Name, docId, entry.Hlc, entry.OriginNode, cancellationToken),
-                () => FtsIndex.RemoveAsync(conn, tx, schema.Name, docId, cancellationToken),
-                () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", docId)], cancellationToken),
+                () => DeleteReplicatedRowAsync(conn, tx, catalog.DeleteChildren, schema.Name, docId, entry.Hlc, entry.OriginNode, cancellationToken),
                 () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, docId, entry.Hlc, entry.OriginNode, deleted: true, cancellationToken),
             ],
             0).ConfigureAwait(false);
@@ -564,7 +561,7 @@ internal static partial class OpLogApplier
             entry,
             deleted,
             async () => (captured is DisplacedRow { Groups.Count: > 0 } previous
-                ? await ReinstateReleasedAsync(conn, tx, schemas, schema, previous, docId, now, cancellationToken).ConfigureAwait(false)
+                ? await ReinstateReleasedAsync(conn, tx, catalog.Schemas, schema, previous, docId, now, cancellationToken).ConfigureAwait(false)
                 : new RowsReinstated(0)) switch
             {
                 StorageFailure failure => failure,

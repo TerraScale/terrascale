@@ -621,25 +621,9 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName);
         }
 
-        foreach (var other in existing.Values)
-        {
-            if (other.Name == collectionName)
-            {
-                continue;
-            }
-            for (var i = 0; i < other.Fields.Count; i++)
-            {
-                var field = other.Fields[i];
-                if (field.Type == FieldType.Ref && field.RefCollection == collectionName)
-                {
-                    return new ForeignKeyFailure($"Collection '{collectionName}' is referenced by '{other.Name}.{field.Name}'; remove that reference before dropping it.");
-                }
-            }
-        }
-
         await using var tx = conn.BeginTransaction();
 
-        var ddl = await ApplyDropCollectionDdlAsync(conn, tx, collectionName, cancellationToken).ConfigureAwait(false);
+        var ddl = await ApplyDropCollectionDdlAsync(conn, tx, existing, collectionName, cancellationToken).ConfigureAwait(false);
         if (MapDropCollectionError(ddl) is { } ddlErr)
         {
             await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);

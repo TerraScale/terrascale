@@ -635,7 +635,7 @@ public sealed partial class DocumentEngine
         }
 
         var db = SqliteRaw.GetHandle(conn);
-        if (!compiled.HasCascadeChildren && !needReinstate && !compiled.HasRefFields)
+        if (!compiled.HasDeleteChildren && !needReinstate && !compiled.HasRefFields)
         {
             var fastOutcome = DeleteFastRaw(conn, compiled, id, knownRowid, cancellationToken);
             if (fastOutcome is DocumentDeleted) { _ = NextWriteTimestamp(key, db); }
@@ -681,11 +681,17 @@ public sealed partial class DocumentEngine
             }
         }
 
-        var cascadeOutcome = await OpLogApplier.CleanCascadedChildrenAsync(conn, tx, catalog, compiled, id, deleteHlc, nodeId, cancellationToken).ConfigureAwait(false);
-        if (MapDeleteFailure(cascadeOutcome) is { } cascadeFailure) { return cascadeFailure; }
+        FtsIndex.PendingRefresh? refresh = null;
+        if (compiled.HasDeleteChildren)
+        {
+            refresh = new FtsIndex.PendingRefresh();
+            var children = await OpLogApplier.PrepareDeleteAsync(conn, tx, catalog.DeleteChildren, compiled.Schema.Name, id, deleteHlc, nodeId, refresh, cancellationToken).ConfigureAwait(false);
+            if (MapDeleteFailure(children) is { } failure) { return failure; }
+        }
         if (compiled.HasSearchableFields && ExecuteFtsDeleteRaw(db, compiled, liveRowid) is { } ftsErr) { return MapDeleteError(ftsErr); }
         if (ExecuteDeleteByIdRaw(db, compiled, id, out _) is { } deleteErr) { return MapDeleteError(deleteErr); }
 
+        if (refresh is not null && MapDeleteFailure(await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false)) is { } refreshFailure) { return refreshFailure; }
         var deletedAt = NextWriteTimestamp(key, db);
         if (releasedRow is { Groups.Count: > 0 } previous)
         {
