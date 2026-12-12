@@ -23,6 +23,10 @@
                             @if (linked is not null)
                             {
                                 <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Linked" />
+                                @if (!social.AvailableProviders.Contains(provider, StringComparer.Ordinal))
+                                {
+                                    <Badge Tone="@DashboardTones.Warn" Text="Sign-in unavailable" />
+                                }
                             }
                             else
                             {
@@ -36,14 +40,14 @@
                     </div>
                     @if (linked is not null)
                     {
-                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"You will no longer be able to sign in with {label}. Your password and other linked providers keep working.", $"Unlink {label}?", "Unlink")">
+                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"This removes the current {label} connection. Signing in again with a matching verified email can reconnect it.", $"Unlink {label}?", "Unlink")">
                             <input type="hidden" name="provider" value="@provider" />
                             <SubmitButton Busy="@Model.UnlinkBusy(provider)" Class="btn btn-secondary btn-sm">Unlink</SubmitButton>
                         </form>
                     }
                     else
                     {
-                        <a class="btn btn-secondary btn-sm" href="@ConnectedAccountsPanelModel.LinkUrl(provider)">Link @label</a>
+                        <a class="btn btn-secondary btn-sm" href="@Model.LinkUrl(provider)">Link @label</a>
                     }
                 </li>
             }

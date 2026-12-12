@@ -48,6 +48,11 @@ public sealed class LoginSubmitEndpoint(DashboardSdkFactory sdk, DashboardOption
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var next = AuthRequest.NextFrom(HttpContext, form);
         var email = form["email"];
+        if (form["step"] == "prepare")
+        {
+            return AuthRenderer.Login(new LoginPageModel(options, next, email));
+        }
+
         var password = form.Raw("password");
         var outcome = await AuthViewModel.LoginAsync(sdk.Anonymous(HttpContext), email, password, next, cancellationToken);
         return outcome switch
@@ -60,8 +65,7 @@ public sealed class LoginSubmitEndpoint(DashboardSdkFactory sdk, DashboardOption
 
     private IResult RequireMfa(AuthMfaRequired challenge)
     {
-        DashboardCookies.SetMfaChallenge(HttpContext, challenge.ChallengeToken);
-        return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.LoginMfa, challenge.Next));
+        return AuthRenderer.SeeOther(AuthRequest.BeginMfa(HttpContext, challenge.ChallengeToken, challenge.Next));
     }
 
     private IResult Complete(AuthSignedIn signedIn)

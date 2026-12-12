@@ -38,16 +38,16 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var next = AuthRequest.NextFrom(HttpContext, form);
-        if (DashboardCookies.Read(HttpContext, DashboardCookies.MfaChallenge) is not { } challengeToken)
+        if (AuthRequest.ReadMfa(HttpContext, next) is not { } challenge)
         {
             return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next));
         }
 
         var outcome = await AuthViewModel.CompleteMfaAsync(
             sdk.Anonymous(HttpContext),
-            challengeToken,
+            challenge.ChallengeToken,
             form["code"].Trim(),
-            next,
+            challenge.Next,
             cancellationToken);
         return outcome switch
         {
@@ -59,14 +59,14 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
 
     private IResult Complete(AuthSignedIn signedIn)
     {
-        DashboardCookies.ClearMfaChallenge(HttpContext);
+        AuthRequest.ClearMfa(HttpContext);
         DashboardSession.SignIn(HttpContext, signedIn.Token);
         return AuthRenderer.SeeOther(signedIn.Next);
     }
 
     private IResult Expired(MfaChallengeExpired expired, string next)
     {
-        DashboardCookies.ClearMfaChallenge(HttpContext);
+        AuthRequest.ClearMfa(HttpContext);
         return AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, expired.Error));
     }
 }

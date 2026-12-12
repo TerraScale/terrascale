@@ -48,6 +48,9 @@ public static class DashboardCookies
                 && options.PublicUri.AbsoluteUri.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
     }
 
+    public static CookieOptions MfaOptions(HttpContext context) =>
+        Options(context, MfaChallengeLifetime, httpOnly: true, DashboardUrls.LoginMfa);
+
     private static CookieOptions Options(HttpContext context, TimeSpan? maxAge, bool httpOnly, string path = "/") =>
         new()
         {

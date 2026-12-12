@@ -78,8 +78,7 @@ public sealed class LoginPasskeyVerifyEndpoint(DashboardSdkFactory sdk) : Endpoi
 
     private IResult RequireMfa(string challengeToken, string next)
     {
-        DashboardCookies.SetMfaChallenge(HttpContext, challengeToken);
-        return Results.Json(new DashboardPasskeyRedirectResponse(DashboardUrls.WithNext(DashboardUrls.LoginMfa, next)));
+        return Results.Json(new DashboardPasskeyRedirectResponse(AuthRequest.BeginMfa(HttpContext, challengeToken, next)));
     }
 
     private static IResult Fail(ApiFailure failure)

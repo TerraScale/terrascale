@@ -16,6 +16,8 @@ public sealed record RenamePasskeyInput(string PasskeyId, string Name);
 
 public readonly record struct AccountMutated(string Title, string Message, string? ResetFormId = null, bool CloseMfaSetup = false);
 
+public readonly record struct AccountIdentityUpdated(UserInfo Info, string Title, string Message, string? ResetFormId = null);
+
 public readonly record struct AccountRedirected(string Destination, bool SignOut = false);
 
 public readonly record struct AccountMfaSetupOpened(MfaSetupModalModel Modal);
@@ -34,6 +36,7 @@ public readonly record struct AccountDownloadReady(string Json, string FileName)
 
 public readonly union AccountCommandOutcome(
     AccountMutated,
+    AccountIdentityUpdated,
     AccountRedirected,
     AccountMfaSetupOpened,
     AccountMfaRecoveryOpened,
