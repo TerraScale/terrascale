@@ -315,6 +315,9 @@ func (c *LiveQueryCache) acquire(key, collection string, open func(*LiveSession)
 	var deferred []func()
 	if e := c.entries[key]; e != nil {
 		if c.alive(e) {
+			if e.refs == 0 {
+				c.armLocked(e)
+			}
 			c.mu.Unlock()
 			return e.sub
 		}
@@ -340,6 +343,9 @@ func (c *LiveQueryCache) acquire(key, collection string, open func(*LiveSession)
 	}
 	if e := c.entries[key]; e != nil {
 		if c.alive(e) {
+			if e.refs == 0 {
+				c.armLocked(e)
+			}
 			c.mu.Unlock()
 			handle.Close()
 			c.collect(pool)

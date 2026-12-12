@@ -188,4 +188,38 @@ describe('LiveQueryCache', () => {
     cache.close();
     expect(cache.isClosed).toBe(true);
   });
+
+  test('schedule + reconnect + schedule does not leak a duplicate debounce timer', async () => {
+    const client = pendingClient();
+    const session = client.db.live({ debounceMs: 15, autoResync: false });
+    session.query('posts', { limit: 1 });
+    session.reconnect();
+    session.query('posts', { limit: 2 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(client.opens()).toBe(2);
+    session.close();
+  });
+
+  test('session.close aborts and resolves in-flight mutations', async () => {
+    let aborted = false;
+    const db = createClient({
+      url: 'http://sdk.invalid',
+      apiKey: 'k',
+      fetch: (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            aborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    }).db('p', 'd');
+    const session = db.live({ debounceMs: 0, autoResync: false });
+    const mutation = session.mutate.insert('posts', { title: 'hi' });
+    session.close();
+    const [written, settled] = await Promise.all([mutation.written, mutation.settled]);
+    expect(aborted).toBe(true);
+    expect(written.ok).toBe(false);
+    expect(settled.ok).toBe(false);
+    expect(mutation.status).toBe('failed');
+  });
 });

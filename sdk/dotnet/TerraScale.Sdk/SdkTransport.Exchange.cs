@@ -146,7 +146,7 @@ internal sealed partial class SdkTransport
                 if (pinnedOrigin is not null && dbKey is not null && regionHints is not null && (int)response.StatusCode >= 500)
                 {
                     regionHints.Evict(dbKey, pinnedOrigin);
-                    if (call.Replayable && !pinFallback)
+                    if (call.Idempotent && call.Replayable && !pinFallback)
                     {
                         pinFallback = true;
                         response.Dispose();
@@ -186,7 +186,7 @@ internal sealed partial class SdkTransport
             {
                 response?.Dispose();
                 var timedOut = deadline.TimedOut;
-                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
+                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Idempotent && call.Replayable, ref pinFallback))
                 {
                     if (deadline.TryRearm())
                     {
@@ -203,6 +203,11 @@ internal sealed partial class SdkTransport
                     ? $"{target} {deadline.Describe()}."
                     : string.Create(CultureInfo.InvariantCulture, $"{target} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s).");
                 return new RequestTimedOut(message, !call.Idempotent);
+            }
+            catch (OperationCanceledException)
+            {
+                response?.Dispose();
+                throw;
             }
             catch (HttpRequestException ex) when (NeverSent(ex) && response is null)
             {
@@ -223,7 +228,7 @@ internal sealed partial class SdkTransport
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
                 response?.Dispose();
-                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
+                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Idempotent && call.Replayable, ref pinFallback))
                 {
                     if (deadline.TryRearm())
                     {

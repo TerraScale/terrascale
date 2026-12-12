@@ -116,3 +116,11 @@ async fn export_rejects_limit_out_of_range_before_sending() {
     }
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn empty_filename_star_falls_back_to_filename_or_none() {
+    use crate::files::content_disposition_file_name;
+    assert_eq!(content_disposition_file_name("attachment; filename*=UTF-8''"), None);
+    assert_eq!(content_disposition_file_name("attachment; filename*=UTF-8''; filename=\"fallback.ndjson\""), Some(String::from("fallback.ndjson")));
+    assert_eq!(content_disposition_file_name("attachment; filename*=UTF-8''hello%20world.json"), Some(String::from("hello world.json")));
+}

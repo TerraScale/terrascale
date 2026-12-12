@@ -392,7 +392,9 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
         }
         return;
       }
-      controllerRef.current = null;
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
       let repeated = false;
       if (result.ok) {
         const next = result.data.nextCursor;
@@ -450,17 +452,24 @@ export function useQuery(target: LiveHookTarget, query?: UseQueryInput, options?
     if (!enabled || cache === null) {
       return undefined;
     }
+    let active = true;
     let scheduled = false;
-    return cache.onInvalidate(name, () => {
-      if (scheduled) {
+    const unsubscribe = cache.onInvalidate(name, () => {
+      if (scheduled || !active) {
         return;
       }
       scheduled = true;
       queueMicrotask(() => {
         scheduled = false;
-        void execute('replace');
+        if (active) {
+          void execute('replace');
+        }
       });
     });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, [cache, name, enabled, execute]);
 
   useEffect(() => {

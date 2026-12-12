@@ -427,9 +427,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     }
     const previous = this.#snapshot;
     const server = this.#serverItems;
-    const folded = this.#torn
-      ? { items: previous.items, pending: previous.pending }
-      : this.#overlay.fold(this, server);
+    const folded = this.#overlay.fold(this, server);
     const items = sameItems(folded.items, previous.items) ? previous.items : folded.items;
     const total = this.#torn ? previous.total : this.#total;
     const unchanged =

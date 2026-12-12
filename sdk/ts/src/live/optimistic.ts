@@ -241,9 +241,14 @@ export class OptimisticLayer implements OverlaySource, LiveMutations {
     this.#closed = true;
     const pending = this.#pending;
     this.#pending = [];
+    const failed = fail(error);
     for (const mutation of pending) {
       if (!this.#mirrors.has(mutation) && (mutation.status === 'pending' || mutation.status === 'written')) {
-        mutation.finish('failed', fail(error));
+        if (mutation.result === null) {
+          mutation.resolveWritten(failed);
+          mutation.controller.abort();
+        }
+        mutation.finish('failed', failed);
       }
     }
     this.#mirrors.clear();

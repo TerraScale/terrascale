@@ -88,7 +88,8 @@ public static class WebhookSignature
         ArgumentNullException.ThrowIfNull(timeProvider);
         var window = tolerance ?? DefaultTolerance;
         var current = (now ?? timeProvider.GetUtcNow()).ToUnixTimeSeconds();
-        if (window > TimeSpan.Zero && Math.Abs(current - signedAt) > (long)window.TotalSeconds)
+        var delta = current >= signedAt ? (ulong)(current - signedAt) : (ulong)(signedAt - current);
+        if (window > TimeSpan.Zero && delta > (ulong)(long)window.TotalSeconds)
         {
             return new WebhookSignatureRejected(
                 WebhookSignatureRejections.TimestampOutOfTolerance,

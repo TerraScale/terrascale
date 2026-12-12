@@ -130,7 +130,9 @@ func (s *LiveSession) loop(ctx context.Context, cancel context.CancelFunc) {
 		s.unlockAndDispatch()
 		out := s.consume(ctx, attemptCtx, attemptCancel, resp, resyncs)
 		s.mu.Lock()
-		s.sid = ""
+		if ctx.Err() == nil {
+			s.sid = ""
+		}
 		s.mu.Unlock()
 		resp.Body.Close()
 		attemptCancel()
@@ -241,9 +243,11 @@ func (s *LiveSession) consume(ctx, attemptCtx context.Context, attemptCancel con
 	}
 	if errors.Is(pumpErr, errSSEOverflow) {
 		s.mu.Lock()
-		for _, e := range s.entries {
-			e.resume = false
-			e.store.Invalidate()
+		if ctx.Err() == nil {
+			for _, e := range s.entries {
+				e.resume = false
+				e.store.Invalidate()
+			}
 		}
 		s.mu.Unlock()
 		return liveOutcome{kind: liveOutcomeEnded, err: liveEventTooLargeError(parser.limit()), verified: verified, applied: applied, tooLarge: true}
@@ -331,20 +335,26 @@ func (s *LiveSession) applyLocked(head *liveFrameHead, queries []liveFrameQuery)
 		if e == nil || e.invalid != nil {
 			continue
 		}
+		verify := s.cfg.verify && e.store.Kind() != LiveKindAggregate
 		pos := head.position(q.name)
-		outcome, digest := liveApplyWire(e.store, q.raw, q.wire, pos)
-		if outcome == liveDeltaResync {
+		outcome := liveApplyWire(e.store, q.raw, q.wire, pos, verify, e.diverged)
+		switch outcome {
+		case liveDeltaResync:
 			e.live = false
 			resync = append(resync, e)
 			continue
+		case liveDeltaDigest:
+			e.live = false
+			e.diverged = true
+			e.failed = nil
+			e.store.SetStatus(LiveStatusReconnecting, liveDigestError(e.store.Name()))
+			e.touched = true
+			resync = append(resync, e)
+			continue
 		}
+		e.diverged = false
 		e.touched = true
 		e.failed = nil
-		if !s.checkLocked(e, digest) {
-			e.live = false
-			resync = append(resync, e)
-			continue
-		}
 		e.live = true
 		e.resume = true
 		e.store.SetStatus(LiveStatusLive, nil)
@@ -367,16 +377,6 @@ func (s *LiveSession) refreshTouchedLocked() {
 	}
 }
 
-func (s *LiveSession) checkLocked(e *liveEntry, digest string) bool {
-	if !s.cfg.verify || e.store.Kind() == LiveKindAggregate || digest == "" || e.store.verifyDigest(digest) {
-		e.diverged = false
-		return true
-	}
-	e.diverged = true
-	e.store.SetStatus(LiveStatusReconnecting, liveDigestError(e.store.Name()))
-	return false
-}
-
 func (s *LiveSession) divergedLocked() bool {
 	for _, e := range s.entries {
 		if e.diverged {
@@ -393,16 +393,19 @@ func (s *LiveSession) storeFor(name string) *liveStore {
 	return nil
 }
 
-func liveApplyWire(store *liveStore, raw json.RawMessage, w *deltaWire, at *LiveWatermark) (liveDeltaOutcome, string) {
+func liveApplyWire(store *liveStore, raw json.RawMessage, w *deltaWire, at *LiveWatermark, verify, diverged bool) liveDeltaOutcome {
 	if store.Closed() {
-		return liveDeltaApplied, ""
+		return liveDeltaApplied
 	}
 	if w == nil {
 		var ok bool
 		if w, ok = decodeDeltaWire(raw); !ok {
 			store.Invalidate()
-			return liveDeltaResync, ""
+			return liveDeltaResync
 		}
 	}
-	return store.applyWire(w, at), string(w.D)
+	if diverged && verify && w.D == "" && !bool(w.Reset) {
+		return liveDeltaResync
+	}
+	return store.applyWire(w, at, verify)
 }

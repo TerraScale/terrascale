@@ -136,6 +136,9 @@ impl SseParser {
     }
 
     pub fn flush(&mut self, events: &mut Vec<ServerSentEvent>) {
+        if self.overflowed {
+            return;
+        }
         if !self.started {
             self.started = true;
             if self.buffer.starts_with(BOM) {
@@ -168,6 +171,9 @@ impl SseParser {
                 }
             }
             self.line(bytes.get(start..end).unwrap_or_default(), events);
+            if self.overflowed {
+                return;
+            }
             start = next;
             from = next;
         }

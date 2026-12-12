@@ -282,6 +282,11 @@ internal sealed partial class LiveRowsCore
         PendingMutation pending;
         lock (Gate)
         {
+            if (IsClosedLocked)
+            {
+                content?.Dispose();
+                return new MutationRejected(id, new TransportFailure("The live query is closed.") { Code = LiveErrorCodes.Closed });
+            }
             pending = _overlay.Add(id, change);
         }
         PublishAndNotify();
@@ -334,6 +339,10 @@ internal sealed partial class LiveRowsCore
     {
         lock (Gate)
         {
+            if (IsClosedLocked)
+            {
+                return new MutationTimedOut(pending.Id, accepted.Bookmark);
+            }
             _overlay.Accept(pending, accepted, HealthyLocked ? Position : null);
         }
         PublishAndNotify();

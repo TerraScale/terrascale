@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::bookmark::{BookmarkTracker, AFFINITY_HEADER, BOOKMARK_HEADER};
-use crate::error::{ErrorKind, SdkError, SdkResult};
+use crate::error::{ErrorKind, SdkError, SdkResult, CONNECTION_FAILED};
 use crate::handler::{contained, Backend, HttpHandler, HttpRequest, HttpResponse, Reply};
 use crate::http_error::{http_error, parse_json_body};
 use crate::models::{Page, PageEnvelope};
@@ -307,6 +307,7 @@ impl Transport {
         let primary_auth = headers.get(AUTHORIZATION).cloned();
         let use_read_token = call.use_read_token && !auth_overridden && !headers.contains_key(BOOKMARK_HEADER);
         let inferred_project = is_inferred_project_path(&call.path);
+        let read_token_epoch = self.read_tokens.epoch();
         let payload = match call.body {
             Body::None => Payload::Empty,
             Body::Json(bytes) => {
@@ -336,6 +337,7 @@ impl Transport {
             use_read_token,
             project_id: call.project_id,
             inferred_project,
+            read_token_epoch,
         })
     }
 
@@ -387,7 +389,7 @@ impl Transport {
         let code = response.status().as_u16();
         if !prepared.auth_overridden && (200..400).contains(&code) {
             if let Some(raw) = response.headers().get(READ_TOKEN_HEADER).and_then(|v| v.to_str().ok()) {
-                self.read_tokens.observe(raw, prepared.inferred_project);
+                self.read_tokens.observe_for_epoch(raw, prepared.inferred_project, prepared.read_token_epoch);
             }
         }
         Ok(response)
@@ -483,7 +485,9 @@ impl Transport {
             if let (Some(origin), Some(db_key)) = (pinned_origin.as_deref(), prepared.db_key.as_deref()) {
                 if is_pin_fallback_error(&error) {
                     self.shared.region_hints.evict(db_key, origin);
-                    if prepared.replayable() && !pin_fallback {
+                    let safe_fallback = plan.idempotent || error.code == CONNECTION_FAILED;
+                    let within_deadline = plan.deadline.is_none_or(|deadline| Instant::now() < deadline);
+                    if prepared.replayable() && !pin_fallback && safe_fallback && within_deadline {
                         pin_fallback = true;
                         continue;
                     }
@@ -595,6 +599,7 @@ struct Prepared {
     use_read_token: bool,
     project_id: Option<String>,
     inferred_project: bool,
+    read_token_epoch: u64,
 }
 
 impl Prepared {

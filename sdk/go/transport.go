@@ -508,7 +508,7 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 		}
 		if ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure) {
 			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
-			if replay && !pinFallback {
+			if replay && !pinFallback && (idem || failure.unreached) {
 				pinFallback = true
 				attempt--
 				continue

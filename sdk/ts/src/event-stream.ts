@@ -121,6 +121,9 @@ export async function* readEventStream(
   signal.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
+      if (signal.aborted) {
+        return ABORTED;
+      }
       if (idleMs !== null) {
         lastActivityAt = Date.now();
         reading = true;
