@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using TerraScale.Engine.Schema;
@@ -302,7 +303,8 @@ internal static class SchemaCompiler
 
         var parsed = field.Type switch
         {
-            FieldType.Text => (CoerceDefaultOutcome)new DefaultLiteral(raw),
+            FieldType.Text when raw.Contains('\0') => (CoerceDefaultOutcome)new SchemaValidationError($"Field '{field.Name}' defaultValue contains a NUL character."),
+            FieldType.Text => new DefaultLiteral(raw),
             FieldType.Whole => long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var whole)
                 ? new DefaultLiteral(whole)
                 : new SchemaValidationError($"Field '{field.Name}' defaultValue must be an integer."),
@@ -315,6 +317,10 @@ internal static class SchemaCompiler
                 : new SchemaValidationError($"Field '{field.Name}' defaultValue must be an ISO-8601 date-time string."),
             FieldType.Json => EngineJson.ParseElement(raw) switch
             {
+                JsonElement { ValueKind: JsonValueKind.Null } when field.Required => new SchemaValidationError($"Required field '{field.Name}' cannot have a null defaultValue."),
+                JsonElement { ValueKind: JsonValueKind.Null } => new DefaultLiteral(null),
+                JsonElement value when DocumentEngine.HasUnpairedSurrogateEscape(JsonMarshal.GetRawUtf8Value(value)) => new SchemaValidationError($"Field '{field.Name}' defaultValue contains an unpaired surrogate escape."),
+                JsonElement value when !DocumentCodec.AllNumbersFinite(value, 0) => new SchemaValidationError($"Field '{field.Name}' defaultValue contains a non-finite number."),
                 JsonElement => new DefaultLiteral(raw),
                 JsonParseFailed => new SchemaValidationError($"Field '{field.Name}' defaultValue must be valid JSON."),
             },
@@ -395,7 +401,7 @@ internal static class SchemaCompiler
         var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
         var idxName = Identifiers.Quote(Identifiers.UniqueFieldIndexName(collectionName, field.Name));
         var col = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
-        return $"CREATE UNIQUE INDEX IF NOT EXISTS {idxName} ON {table} ({col});";
+        return $"CREATE UNIQUE INDEX {idxName} ON {table} ({col});";
     }
 
     public static string BuildHybridBackfillTypeCheckSql(string collectionName, FieldDefinition field)
@@ -410,7 +416,13 @@ internal static class SchemaCompiler
             FieldType.Json => "'text', 'integer', 'real', 'true', 'false', 'object', 'array'",
             _ => throw new UnreachableException(),
         };
-        return $"SELECT COUNT(*) FROM {table} WHERE json_type(_extra, @path) IS NOT NULL AND json_type(_extra, @path) NOT IN ('null', {allowed});";
+        var storageCheck = field.Type switch
+        {
+            FieldType.Whole => " OR typeof(json_extract(_extra, @path)) NOT IN ('null', 'integer')",
+            FieldType.Text or FieldType.Ref => " OR instr(json_extract(_extra, @path), char(0)) > 0",
+            _ => string.Empty,
+        };
+        return $"SELECT COUNT(*) FROM {table} WHERE json_type(_extra, @path) NOT IN ('null', {allowed}){storageCheck};";
     }
 
     public static string BuildHybridBackfillSql(string collectionName, FieldDefinition field)
@@ -418,7 +430,8 @@ internal static class SchemaCompiler
         var table = Identifiers.Quote(Identifiers.CollectionTable(collectionName));
         var col = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
         var source = field.Type == FieldType.Json ? "(_extra -> @path)" : "json_extract(_extra, @path)";
-        return $"UPDATE {table} SET {col} = CASE WHEN json_type(_extra, @path) = 'null' THEN {col} ELSE {source} END, _extra = json_remove(_extra, @path) WHERE json_type(_extra, @path) IS NOT NULL;";
+        var nullValue = field.Required ? col : "NULL";
+        return $"UPDATE {table} SET {col} = CASE WHEN json_type(_extra, @path) = 'null' THEN {nullValue} ELSE {source} END, _extra = json_remove(_extra, @path) WHERE json_type(_extra, @path) IS NOT NULL;";
     }
 
     public static BuildDdlOutcome BuildCreateIndexSql(CollectionDefinition schema, IndexDefinition index)
@@ -448,7 +461,7 @@ internal static class SchemaCompiler
         var cols = !index.Unique && !hasId
             ? $"{string.Join(", ", expressions)}, id"
             : string.Join(", ", expressions);
-        return new DdlSql($"CREATE {unique}INDEX IF NOT EXISTS {idxName} ON {table} ({cols});");
+        return new DdlSql($"CREATE {unique}INDEX {idxName} ON {table} ({cols});");
     }
 
     public static string BuildDropIndexSql(string collectionName, string indexName)
@@ -669,9 +682,9 @@ internal static class SchemaCompiler
             }
             for (var i = 0; i < allowed.Count; i++)
             {
-                if (allowed[i] is null)
+                if (allowed[i] is null || allowed[i].Contains('\0'))
                 {
-                    return new SchemaValidationError($"Field '{field.Name}' allowedValues must not contain null.");
+                    return new SchemaValidationError($"Field '{field.Name}' allowedValues must not contain null or a NUL character.");
                 }
             }
         }

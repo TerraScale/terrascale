@@ -79,7 +79,7 @@ internal static partial class DefaultIndexes
     [GeneratedRegex(@"json_extract\(\s*_extra\s*,\s*'\$\.([A-Za-z][A-Za-z0-9_]*)", RegexOptions.CultureInvariant)]
     private static partial Regex ExtraPathRegex();
 
-    private static HashSet<string> ExtraRoots(string sql)
+    internal static HashSet<string> ExtraRoots(string sql)
     {
         var roots = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match match in ExtraPathRegex().Matches(sql))
