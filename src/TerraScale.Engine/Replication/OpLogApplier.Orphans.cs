@@ -148,7 +148,7 @@ internal static partial class OpLogApplier
         string now,
         CancellationToken cancellationToken)
     {
-        var parentNewer = parent.Hlc > entry.Hlc;
+        var parentNewer = !IncomingWins(entry, parent);
         var hlc = parentNewer ? parent.Hlc : entry.Hlc;
         var origin = parentNewer ? parent.OriginNode : entry.OriginNode;
         if (entry.DocId is { } docId)

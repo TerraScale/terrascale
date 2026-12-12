@@ -104,6 +104,8 @@ public sealed record CommittedOpBatch(
     string DatabaseKey,
     IReadOnlyList<OpLogEntry> Entries)
 {
+    internal const string CollectionInvalidated = "collection_invalidated";
+
     public IReadOnlySet<long> SeqsChangingOtherRows { get; init; } = FrozenSet<long>.Empty;
 
     public long RestoreEpoch { get; init; }
@@ -212,6 +214,8 @@ public readonly record struct RemoteOpDuplicate(string OpId);
 public readonly record struct RemoteOpSuperseded(string OpId, long LocalSeq, long ExistingHlc, string ExistingOrigin)
 {
     public bool ByEarlierDrop { get; init; }
+
+    internal bool DisplacedDocument { get; init; }
 }
 
 public readonly record struct RemoteOpDeferred(string OpId, string Reason)

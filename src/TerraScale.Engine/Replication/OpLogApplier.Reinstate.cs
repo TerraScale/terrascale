@@ -7,7 +7,7 @@ namespace TerraScale.Engine.Replication;
 
 internal sealed record DisplacedGroup(IReadOnlyList<string> Fields, IReadOnlyList<object?> Values);
 
-internal sealed record DisplacedRow(string Id, IReadOnlyList<DisplacedGroup> Groups);
+internal sealed record DisplacedRow(string Id, IReadOnlyList<DisplacedGroup> Groups, bool Exists = false);
 
 internal readonly union DisplacedReadOutcome(DisplacedRow, StorageFailure);
 
@@ -122,7 +122,7 @@ internal static partial class OpLogApplier
             cancellationToken).ConfigureAwait(false);
         return rows switch
         {
-            IReadOnlyList<object?[]> found when found.Count > 0 => new DisplacedRow(rowId, ToGroups(groups, found[0])),
+            IReadOnlyList<object?[]> found when found.Count > 0 => new DisplacedRow(rowId, ToGroups(groups, found[0]), Exists: true),
             IReadOnlyList<object?[]> => new DisplacedRow(rowId, []),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

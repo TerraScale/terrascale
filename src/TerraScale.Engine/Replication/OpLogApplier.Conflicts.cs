@@ -18,8 +18,6 @@ internal readonly union UniqueResolution(UniqueRowEvicted, UniqueIncomingLost, R
 
 internal static partial class OpLogApplier
 {
-    private const int MaxUniqueEvictionsPerOp = 8;
-
     private sealed record SnapshotRow(
         string Table,
         IReadOnlyList<string> Columns,
@@ -58,7 +56,8 @@ internal static partial class OpLogApplier
         var row = BuildSnapshotRow(schema, prepared, createdAt, updatedAt);
         var resolving = false;
         List<DisplacedRow>? displaced = null;
-        var previous = HasUniqueGroups(schema)
+        var uniqueGroupCount = UniqueGroupCount(schema);
+        var previous = uniqueGroupCount > 0
             ? await ReadDisplacedAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false)
             : new DisplacedRow(prepared.Id, []);
         if (previous is StorageFailure previousFailure)
@@ -69,14 +68,14 @@ internal static partial class OpLogApplier
         var previousRow = previous switch
         {
             DisplacedRow captured => captured,
-            StorageFailure => null,
+            StorageFailure => null!,
         };
         for (var attempt = 0; ; attempt++)
         {
             var written = await SqliteAdapter.ExecuteAsync(conn, tx, row.UpsertSql, row.Parameters, cancellationToken).ConfigureAwait(false);
             var collided = written switch
             {
-                SqliteUniqueViolation => attempt < MaxUniqueEvictionsPerOp,
+                SqliteUniqueViolation => attempt < uniqueGroupCount,
                 int => false,
                 SqliteForeignKeyViolation => false,
                 SqliteConstraintViolation => false,
@@ -117,25 +116,16 @@ internal static partial class OpLogApplier
                     continue;
                 }
 
-                var rolledBack = await RollbackResolveAsync(conn, tx, entry, cancellationToken).ConfigureAwait(false);
+                var rolledBack = await FinishResolveAsync(conn, tx, entry, keepChanges: false, cancellationToken).ConfigureAwait(false);
                 if (rolledBack is { } rollbackFailure)
                 {
                     return rollbackFailure;
                 }
 
-                if (resolution is UniqueIncomingLost && replayDepth == 0)
-                {
-                    var markedLost = await MarkDisplacedUniquesAsync(conn, tx, slot: null, cancellationToken).ConfigureAwait(false);
-                    if (MapSavepointFailure(entry, markedLost) is { } markLostFailure)
-                    {
-                        return markLostFailure;
-                    }
-                }
-
                 return resolution switch
                 {
                     UniqueIncomingLost lost when replayDepth > 0 => new RemoteOpSuperseded(entry.OpId, entry.Seq, lost.WinnerHlc, lost.WinnerOrigin),
-                    UniqueIncomingLost lost => await RecordSupersededAsync(conn, tx, entry, lost.WinnerHlc, lost.WinnerOrigin, now, cancellationToken).ConfigureAwait(false),
+                    UniqueIncomingLost lost => await DisplaceIncomingAsync(conn, tx, schemas, schema, entry, previousRow, lost, now, cancellationToken).ConfigureAwait(false),
                     RemoteOpDeferred deferred => deferred,
                     RemoteOpInvalid invalid => invalid,
                     StorageFailure failure => failure,
@@ -145,10 +135,10 @@ internal static partial class OpLogApplier
 
             if (resolving)
             {
-                var released = await SqliteAdapter.ExecuteAsync(conn, tx, "RELEASE SAVEPOINT ts_unique_resolve;", [], cancellationToken).ConfigureAwait(false);
-                if (MapSavepointFailure(entry, released) is { } releaseFailure)
+                var failure = await FinishResolveAsync(conn, tx, entry, written is int, cancellationToken).ConfigureAwait(false);
+                if (failure is { } savepointFailure)
                 {
-                    return releaseFailure;
+                    return savepointFailure;
                 }
             }
 
@@ -167,19 +157,76 @@ internal static partial class OpLogApplier
         }
     }
 
-    private static async ValueTask<ApplyRemoteOpOutcome?> RollbackResolveAsync(
+    private static async ValueTask<ApplyRemoteOpOutcome> DisplaceIncomingAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        OpLogEntry entry,
+        DisplacedRow previous,
+        UniqueIncomingLost winner,
+        string now,
+        CancellationToken cancellationToken)
+    {
+        var marked = await MarkDisplacedUniquesAsync(conn, tx, slot: null, cancellationToken).ConfigureAwait(false);
+        if (MapSavepointFailure(entry, marked) is { } markFailure)
+        {
+            return markFailure;
+        }
+
+        if (previous.Exists)
+        {
+            var opened = await SqliteAdapter.ExecuteAsync(conn, tx, "SAVEPOINT ts_unique_resolve;", [], cancellationToken).ConfigureAwait(false);
+            if (MapSavepointFailure(entry, opened) is { } openFailure)
+            {
+                return openFailure;
+            }
+
+            var removed = await EvictLosingRowAsync(
+                conn, tx, schemas, schema, winner.WinnerHlc, winner.WinnerOrigin, previous.Id,
+                new DocVersionRecord(entry.Hlc, entry.OriginNode), cancellationToken).ConfigureAwait(false);
+            var closed = await FinishResolveAsync(conn, tx, entry, removed is int, cancellationToken).ConfigureAwait(false);
+            if (closed is { } closeFailure)
+            {
+                return closeFailure;
+            }
+
+            if (MapSavepointFailure(entry, removed) is { } removalFailure)
+            {
+                return removalFailure;
+            }
+
+            if (await ReinstateReleasedAsync(conn, tx, schemas, schema, previous, previous.Id, now, cancellationToken).ConfigureAwait(false) is StorageFailure replayFailure)
+            {
+                return replayFailure;
+            }
+        }
+        else
+        {
+            var version = await OpLogWriter.UpsertDocVersionAsync(
+                conn, tx, schema.Name, previous.Id, entry.Hlc, entry.OriginNode, deleted: true, cancellationToken).ConfigureAwait(false);
+            if (MapSavepointFailure(entry, version) is { } versionFailure)
+            {
+                return versionFailure;
+            }
+        }
+
+        var outcome = await RecordSupersededAsync(conn, tx, entry, winner.WinnerHlc, winner.WinnerOrigin, now, cancellationToken).ConfigureAwait(false);
+        return outcome is RemoteOpSuperseded superseded ? superseded with { DisplacedDocument = previous.Exists } : outcome;
+    }
+
+    private static async ValueTask<ApplyRemoteOpOutcome?> FinishResolveAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         OpLogEntry entry,
+        bool keepChanges,
         CancellationToken cancellationToken)
     {
-        var rolledBack = await SqliteAdapter.ExecuteAsync(
-            conn,
-            tx,
-            "ROLLBACK TO SAVEPOINT ts_unique_resolve; RELEASE SAVEPOINT ts_unique_resolve;",
-            [],
-            cancellationToken).ConfigureAwait(false);
-        return MapSavepointFailure(entry, rolledBack);
+        var sql = keepChanges
+            ? "RELEASE SAVEPOINT ts_unique_resolve;"
+            : "ROLLBACK TO SAVEPOINT ts_unique_resolve; RELEASE SAVEPOINT ts_unique_resolve;";
+        var closed = await SqliteAdapter.ExecuteAsync(conn, tx, sql, [], cancellationToken).ConfigureAwait(false);
+        return MapSavepointFailure(entry, closed);
     }
 
     private static ApplyRemoteOpOutcome? MapSavepointFailure(OpLogEntry entry, SqliteWriteOutcome outcome) => outcome switch
