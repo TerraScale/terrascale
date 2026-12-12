@@ -1,0 +1,196 @@
+using Microsoft.AspNetCore.Http;
+using TerraScale.Endpoints.Datastar;
+using TerraScale.Endpoints.Razor;
+using TerraScale.Ui.Components.Apps;
+
+namespace TerraScale.Hosting;
+
+public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdentity identity, TimeProvider time, AppFiles files, AppPayments payments)
+{
+    public static bool IsAsset(HttpRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+            && request.Path.Value is "/apps.css" or "/fonts/Geist-Variable.woff2" or "/vendor/datastar/datastar.js";
+    }
+
+    public async Task HandleAsync(HttpContext context, AppKey key)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(key);
+        var headers = context.Response.Headers;
+        headers.CacheControl = "private, no-store";
+        headers.XContentTypeOptions = "nosniff";
+        headers.XFrameOptions = "DENY";
+        headers["Referrer-Policy"] = "same-origin";
+        headers["Cross-Origin-Resource-Policy"] = "same-origin";
+        headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self'; font-src 'self'; media-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
+        var input = context.Request;
+        var ct = context.RequestAborted;
+        var token = input.Cookies[CookieName(input)] ?? "";
+        if (input.Path.StartsWithSegments("/_auth", StringComparison.Ordinal))
+        {
+            await AccountAsync(context, key, token, ct);
+            return;
+        }
+
+        if (input.Path.StartsWithSegments("/_pay", StringComparison.Ordinal))
+        {
+            await PaymentAsync(context, key, token, ct);
+            return;
+        }
+
+        if (input.Path == "/_files")
+        {
+            await FilesAsync(context, key, token, ct);
+            return;
+        }
+
+        var request = await AppRequestReader.ReadAsync(input, ct);
+        await (request switch
+        {
+            AppRequest parsed => DispatchAsync(context, key, parsed, token, ct),
+            HostingError error => ErrorAsync(context, error),
+        });
+    }
+
+    private async Task DispatchAsync(HttpContext context, AppKey key, AppRequest request, string token, CancellationToken ct)
+    {
+        var input = context.Request;
+        var live = input.Path == "/_events";
+        var pageUrl = live || request.Action.Length != 0
+            ? input.Query["page"].LastOrDefault() ?? "/"
+            : input.Path.ToUriComponent() + input.QueryString;
+        using var subscription = live ? changes.Subscribe(key) : null;
+        if (live && subscription is null)
+        {
+            await ErrorAsync(context, HostingError.Busy());
+            return;
+        }
+
+        var expected = request.Action.Length != 0 ? input.Query["version"].LastOrDefault() : null;
+        var result = await ExecuteAsync(key, request, token, expected, ct);
+        await (result switch
+        {
+            AppExecution { Reply.Page.Live: true } page when subscription is not null =>
+                StreamAsync(context, subscription, page, pageUrl, key, request, token),
+            AppExecution when live => ErrorAsync(context, HostingError.Missing()),
+            AppExecution execution => SendAsync(context, execution, pageUrl, request.Action.Length != 0),
+            HostingError error => ErrorAsync(context, error),
+        });
+    }
+
+    private async ValueTask<AppExecutionResult> ExecuteAsync(
+        AppKey key, AppRequest request, string token, string? expected, CancellationToken ct) =>
+        await identity.ResolveAsync(key, token, ct) switch
+        {
+            AppUser user => await apps.ExecuteAsync(key, request with { UserId = user.Id }, expected, ct),
+            HostingError error => error,
+        };
+
+    private static Task SendAsync(HttpContext context, AppExecution execution, string url, bool action)
+    {
+        var reply = execution.Reply;
+        context.Response.Headers["X-App-Version"] = execution.Version;
+        if (execution.File is { } file)
+        {
+            context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
+            return reply.Attachment is { Play: true }
+                ? Results.File(file.Bytes, AppFiles.MediaType(file.Name), enableRangeProcessing: true).ExecuteAsync(context)
+                : Results.File(file.Bytes, "application/octet-stream", file.Name).ExecuteAsync(context);
+        }
+        if (reply.Filename is { } name)
+        {
+            context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
+            var type = Path.GetExtension(name) switch
+            {
+                ".csv" => "text/csv",
+                ".tsv" => "text/tab-separated-values",
+                ".ics" => "text/calendar",
+                ".json" => "application/json",
+                _ => "text/plain",
+            };
+            return Results.File(System.Text.Encoding.UTF8.GetBytes(reply.Body!), type + "; charset=utf-8", name).ExecuteAsync(context);
+        }
+        if (reply.Page is null)
+        {
+            return Results.Text(reply.Body, reply.Format == "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8",
+                statusCode: reply.Status).ExecuteAsync(context);
+        }
+
+        if (!action && reply.Status == 401 && HttpMethods.IsGet(context.Request.Method)
+            && context.Request.Headers["Sec-Fetch-Mode"] == "navigate" && AppValidation.IsPageUrl(url))
+        {
+            var language = reply.Page.Language == "pt-BR" ? "&lang=pt-BR" : "";
+            return ReturnAsync(context, $"/_auth/login?page={Uri.EscapeDataString(url)}{language}");
+        }
+
+        var parameters = Parameters(execution, url);
+        if (action && context.Request.Headers["Datastar-Request"] == "true")
+        {
+            return DatastarResults.Patch<AppContent>(parameters, "#ts-content").ExecuteAsync(context);
+        }
+        return RazorResults.Page<AppPageView>(parameters, reply.Status).ExecuteAsync(context);
+    }
+
+    private static Dictionary<string, object?> Parameters(AppExecution execution, string url) =>
+        new(StringComparer.Ordinal)
+        {
+            [nameof(AppContent.Page)] = execution.Reply.Page,
+            [nameof(AppContent.PageUrl)] = url,
+            [nameof(AppContent.Version)] = execution.Version,
+        };
+
+    private static Task ErrorAsync(HttpContext context, HostingError error) =>
+        Results.Json(new { code = error.Code, message = error.Message, requestId = context.TraceIdentifier },
+            HostingJson.Options, statusCode: error.Status).ExecuteAsync(context);
+
+    private Task StreamAsync(
+        HttpContext context, AppSubscription subscription, AppExecution first, string url, AppKey key, AppRequest request, string token) =>
+        DatastarResults.Stream(async (writer, ct) =>
+        {
+            subscription.StateId = first.StateId;
+            subscription.DatabaseKey = first.DatabaseKey;
+            await writer.PatchComponentAsync<AppContent>(Parameters(first, url), "#ts-content", cancellationToken: ct);
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(20), time);
+            var heartbeat = timer.WaitForNextTickAsync(ct).AsTask();
+            var changed = subscription.Reader.WaitToReadAsync(ct).AsTask();
+            while (!ct.IsCancellationRequested)
+            {
+                var completed = await Task.WhenAny(heartbeat, changed);
+                if (completed == heartbeat)
+                {
+                    if (!await heartbeat)
+                    {
+                        return;
+                    }
+                    await writer.HeartbeatAsync(ct);
+                    heartbeat = timer.WaitForNextTickAsync(ct).AsTask();
+                    continue;
+                }
+                if (!await changed)
+                {
+                    return;
+                }
+                subscription.Reader.TryRead(out _);
+                var refreshed = await ExecuteAsync(key, request, token, null, ct);
+                var page = refreshed switch
+                {
+                    AppExecution execution => execution,
+                    HostingError => null,
+                };
+                if (page?.Reply.Page is null)
+                {
+                    return;
+                }
+                subscription.StateId = page.StateId;
+                subscription.DatabaseKey = page.DatabaseKey;
+                await writer.PatchComponentAsync<AppContent>(Parameters(page, url), "#ts-content", cancellationToken: ct);
+                if (!page.Reply.Page.Live)
+                {
+                    return;
+                }
+                changed = subscription.Reader.WaitToReadAsync(ct).AsTask();
+            }
+        }).ExecuteAsync(context);
+}

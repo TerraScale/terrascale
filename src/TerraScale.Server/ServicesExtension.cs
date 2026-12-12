@@ -19,6 +19,7 @@ using TerraScale.Server.Features.Discovery;
 using TerraScale.Server.Features.Files;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Health;
+using TerraScale.Server.Features.Hosting;
 using TerraScale.Server.Features.Live;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Projects.Members;
@@ -47,7 +48,8 @@ public static class ServicesExtension
             builder.WebHost.UseStaticWebAssets();
             builder.WebHost.UseUrls([.. config.ListenUrls]);
             builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes);
-            builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = RequestBodyLimits.UploadBytes(security.MaxObjectBytes));
+            builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit =
+                Math.Max(Hosting.HostingLimits.MaxComponentBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
             return builder;
         }
@@ -426,6 +428,7 @@ public static class ServicesExtension
             app.UseTerraScaleRequestIdentity(() => Ulid.NewUlid(timeProvider.GetUtcNow()).ToString(), null);
             app.UseMiddleware<CrashBarrier>();
             app.UseMiddleware<ShutdownDrainMiddleware>();
+            app.UseHostedApps();
             if (app.Services.GetRequiredService<TelemetryConfig>().IsEnabled)
             {
                 app.UseMiddleware<TelemetryScopeMiddleware>();

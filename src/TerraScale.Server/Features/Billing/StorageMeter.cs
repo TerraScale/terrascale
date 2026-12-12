@@ -1,8 +1,11 @@
 using System.Buffers;
+using System.Buffers.Text;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Hosting;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
@@ -67,12 +70,18 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         };
     }
 
-    public async ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken)
+    public ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken) =>
+        MeasureDatabasesAsync(projectIds, null, cancellationToken);
+
+    internal async ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(
+        IReadOnlyList<string> projectIds,
+        List<string>? databaseKeys,
+        CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, DatabaseStorage>(StringComparer.Ordinal);
         foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
         {
-            var failure = await MeasureChunkAsync(chunk, result, cancellationToken);
+            var failure = await MeasureChunkAsync(chunk, result, databaseKeys, cancellationToken);
             if (failure is { } failed)
             {
                 return failed;
@@ -85,6 +94,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
     private async ValueTask<BillingStorageError?> MeasureChunkAsync(
         string[] chunk,
         Dictionary<string, DatabaseStorage> result,
+        List<string>? databaseKeys,
         CancellationToken cancellationToken)
     {
         var inProjects = new FilterNode(FilterOperator.In, "project_id", Element(writer =>
@@ -135,11 +145,83 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         {
             var projectId = SystemDocuments.ReadRequiredString(database, "project_id");
             var key = SystemStore.ResolveEngineKey(projectId, SystemDocuments.ReadRequiredString(database, "name"));
+            databaseKeys?.Add(key);
             var local = DatabaseFileBytes(engine.ResolveDatabasePath(key));
             var current = result.GetValueOrDefault(projectId) ?? DatabaseStorage.Empty;
             result[projectId] = local > 0
                 ? current with { DatabaseCount = current.DatabaseCount + 1, HotBytes = current.HotBytes + local }
                 : current with { DatabaseCount = current.DatabaseCount + 1, ColdBytes = current.ColdBytes + cold.GetValueOrDefault(key) };
+        }
+
+        return await AddHostingBytesAsync(HostingSchema.Releases, "component", inProjects, result, cancellationToken)
+            ?? await AddHostingBytesAsync(HostingSchema.Payments, "payment", inProjects, result, cancellationToken)
+            ?? await AddHostingBytesAsync(HostingSchema.State, "state", inProjects, result, cancellationToken);
+    }
+
+    private async ValueTask<BillingStorageError?> AddHostingBytesAsync(
+        string collection,
+        string field,
+        FilterNode inProjects,
+        Dictionary<string, DatabaseStorage> result,
+        CancellationToken cancellationToken)
+    {
+        var request = new QueryRequest(Where: inProjects, Sort: [new SortSpec("id")], Select: ["project_id", field], Limit: 4, IncludeTotal: false);
+        string? cursor = null;
+        do
+        {
+            var page = await engine.QueryAsync(Db, collection, request with { Cursor = cursor }, cancellationToken);
+            cursor = null;
+            BillingStorageError? failure = page switch
+            {
+                QueryResponse response => AddHostingPage(response, field, result, out cursor),
+                CollectionNotFound => null,
+                EngineValidationFailure or StorageFailure => new BillingStorageError("Application storage could not be measured."),
+            };
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+        while (cursor is not null);
+
+        return null;
+    }
+
+    private static BillingStorageError? AddHostingPage(
+        QueryResponse page,
+        string field,
+        Dictionary<string, DatabaseStorage> result,
+        out string? cursor)
+    {
+        cursor = page.NextCursor;
+        foreach (var document in page.Items)
+        {
+            var projectId = SystemDocuments.ReadRequiredString(document, "project_id");
+            if (!result.TryGetValue(projectId, out var current)
+                || !document.Id.StartsWith(projectId + "_", StringComparison.Ordinal)
+                || !document.Data.TryGetValue(field, out var value))
+            {
+                return new BillingStorageError("Application storage could not be measured.");
+            }
+
+            int bytes;
+            if (field == "component")
+            {
+                if (value.ValueKind != JsonValueKind.String || !Base64.IsValid(value.GetString(), out bytes) || bytes == 0)
+                {
+                    return new BillingStorageError("Application storage could not be measured.");
+                }
+            }
+            else if (value.ValueKind == JsonValueKind.Object)
+            {
+                bytes = JsonMarshal.GetRawUtf8Value(value).Length;
+            }
+            else
+            {
+                return new BillingStorageError("Application storage could not be measured.");
+            }
+
+            result[projectId] = current with { HotBytes = current.HotBytes + bytes };
         }
 
         return null;

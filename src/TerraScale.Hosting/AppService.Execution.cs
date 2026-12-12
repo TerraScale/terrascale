@@ -1,0 +1,156 @@
+namespace TerraScale.Hosting;
+
+public sealed record AppExecution(AppReply Reply, string Version, string StateId, string DatabaseKey, AppFileBody? File = null);
+public readonly union AppExecutionResult(AppExecution, HostingError);
+
+public sealed partial class AppService
+{
+    private sealed record ApplicationOutput(AppReply Reply, AppSnapshot Snapshot, string Partition, string DatabaseKey, string UserId, string InvocationId);
+    private readonly union OutputResult(ApplicationOutput, HostingError);
+
+    public async ValueTask<AppExecutionResult> ExecuteAsync(
+        AppKey key, AppRequest request, string? expectedVersion, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(request);
+        if (!AppOrigins.IsValidName(key.Name))
+        {
+            return InvalidName;
+        }
+
+        using var lease = request.Method == "POST" ? await gates.AcquireAsync(key.Id, ct) : null;
+        return await catalog.GetAsync(key, ct) switch
+        {
+            AppRecord record when expectedVersion is not null && expectedVersion != record.Version => HostingError.Conflict(),
+            AppRecord record => await EvaluateAsync(key, record.Version, request, null, record.Releases[0].Database, ct) switch
+            {
+                ApplicationOutput output when request.Payment is not null
+                    && output.Reply is not { Status: 200, Format: "text", Body: "accepted" } =>
+                    new HostingError(409, "payment_pending", "The application must confirm this receipt."),
+                ApplicationOutput { Reply.Body: null } when request.IsAdmin =>
+                    HostingError.Invalid("An invoked function must return text or JSON."),
+                ApplicationOutput output => AppValidation.Validate(output.Reply, request.Method) switch
+                {
+                    HostingSuccess => await CommitAsync(record, output, ct),
+                    HostingError => HostingError.Failed(),
+                },
+                HostingError error => error,
+            },
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<OutputResult> EvaluateAsync(
+        AppKey key, string version, AppRequest request, byte[]? candidate, AppDatabase? database, CancellationToken ct)
+    {
+        var input = request with
+        {
+            UnixTime = time.GetUtcNow().ToUnixTimeSeconds(),
+            InvocationId = request.Method == "POST" ? Guid.NewGuid().ToString("N") : "",
+            Partition = "",
+            Shared = null,
+            HasDatabase = database is not null,
+            Documents = null,
+            Uploads = null,
+            PaymentMode = merchants.For(key)?.Mode ?? "",
+        };
+        return await states.ReadAsync(key, ct) switch
+        {
+            AppSnapshot snapshot => await RunAsync(key, version, input, candidate, snapshot, database, "", ct),
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<OutputResult> RunAsync(AppKey key, string version, AppRequest input,
+        byte[]? candidate, AppSnapshot snapshot, AppDatabase? database, string dbKey, CancellationToken ct)
+    {
+        var result = await runtime.InvokeAsync(key, version, input with { State = snapshot.State }, candidate, ct);
+        return result switch
+        {
+            AppReply { Partition: null, Query: null, ListUploads: null } reply =>
+                new ApplicationOutput(reply, snapshot, input.Partition, dbKey, input.UserId, input.InvocationId),
+            AppReply { Partition: null, Query: null, ListUploads: { } folder, Status: 200, Body: null, Page: null, Write: null,
+                State: null, Format: null, Attachment: var file, SaveFile: null, Filename: null }
+                when input.Uploads is null && input.Documents is null && AppValidation.IsField(folder) && AppFiles.IsId(input.UserId)
+                    && (file is null || !file.Play && file.Folder == folder && AppFiles.IsId(file.Owner) && AppFiles.IsId(file.Id)) =>
+                await files.ListAsync(new AppFileScope(key, file?.Owner ?? input.UserId, AppFiles.UploadPrefix + folder), ct) switch
+                {
+                    AppFileList list => await RunAsync(key, version, input with
+                    {
+                        Uploads = file is null ? list : new AppFileList(list.Items.Where(item => item.Id == file.Id).ToArray())
+                    }, candidate, snapshot, database, dbKey, ct),
+                    HostingError error => error,
+                },
+            AppReply { Query: { } query, Partition: null, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
+                when input.Documents is null && input.Uploads is null => await documents.ReadAsync(key, database, query, ct) switch
+                {
+                    AppRead read => await RunAsync(key, version, input with { Documents = read.Documents },
+                        candidate, snapshot, database, read.DatabaseKey, ct),
+                    HostingError error => error,
+                },
+            AppReply { Partition: { Length: > 0 and <= 96 } partition, ListUploads: null, Filename: null, Attachment: null, SaveFile: null, Write: null, Query: null, Body: null, State: null, Page: null, Format: null, Status: 200 }
+                when input.Documents is null && input.Uploads is null && input.Partition.Length == 0 && partition.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') =>
+                await states.ReadAsync(key, partition, ct) switch
+                {
+                    AppSnapshot data => await RunAsync(key, version, input with
+                    {
+                        Partition = partition,
+                        Shared = snapshot.State,
+                    }, candidate, data, database, dbKey, ct),
+                    HostingError error => error,
+                },
+            AppReply => HostingError.Failed(),
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<AppExecutionResult> CommitAsync(
+        AppRecord record, ApplicationOutput output, CancellationToken ct)
+    {
+        var (reply, snapshot, partition, dbKey, userId, invocationId) = output;
+        var execution = new AppExecution(reply with { State = null, Write = null, SaveFile = null }, record.Version,
+            AppStateStore.StateId(record.Key, partition), dbKey);
+        if (reply.SaveFile is { } save)
+        {
+            if (!AppFiles.IsId(userId) || !AppFiles.IsId(invocationId))
+            {
+                return new HostingError(401, "sign_in_required", "Sign in to save an export.");
+            }
+            var scope = new AppFileScope(record.Key, userId, save.Folder);
+            return await AddFileAsync(scope, invocationId, save.Name, System.Text.Encoding.UTF8.GetBytes(save.Contents), ct) switch
+            {
+                HostingSuccess => execution,
+                HostingError error => error,
+            };
+        }
+        if (reply.Attachment is { } file)
+        {
+            var scope = new AppFileScope(record.Key, file.Owner, AppFiles.UploadPrefix + file.Folder);
+            return await files.ReadAsync(scope, file.Id, ct) switch
+            {
+                AppFileBody data when !file.Play || AppFiles.MediaType(data.Name) is not null => execution with { File = data },
+                AppFileBody => HostingError.Invalid("Use a supported media file."),
+                HostingError error => error,
+            };
+        }
+        if (reply.Write is { } write)
+        {
+            return await documents.WriteAsync(record.Key, record.Releases[0].Database, write, ct) switch
+            {
+                HostingSuccess => execution,
+                HostingError error => error,
+            };
+        }
+        if (reply.State is null)
+        {
+            return execution;
+        }
+
+        return await quota.WriteAsync(record.Key, AppQuota.Growth(snapshot, reply.State),
+            token => states.WriteAsync(record.Key, partition, reply.State, snapshot.UpdatedAt, token), ct) switch
+        {
+            HostingSuccess => execution,
+            HostingError error => error,
+        };
+    }
+}

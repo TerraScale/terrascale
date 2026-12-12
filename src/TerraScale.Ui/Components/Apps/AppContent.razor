@@ -1,0 +1,68 @@
+@{
+    var sidebar = Page.Children.FirstOrDefault() is { Kind: "sidebar", Children.Count: > 1 } panel ? panel : null;
+    var encoded = Uri.EscapeDataString(PageUrl);
+}
+<main id="ts-content" class="ts-content @(sidebar != null ? "ts-workspace" : null)" data-version="@Version">
+    @if (sidebar?.Children is { } sections)
+    {
+        <header class="ts-appbar">
+            <div class="ts-appbar-inner">
+                <a class="ts-brand" href="/">@(Page.Brand ?? Page.Title)</a>
+                <strong>@sidebar.Text</strong>
+                <AppNodes Version="@Version" Nodes="@(sections.Take(1).ToArray())" EncodedPage="@encoded" IdPrefix="ts-account" />
+            </div>
+        </header>
+        <aside class="ts-menu">
+            <input type="checkbox" class="ts-menu-toggle" id="ts-menu-toggle" aria-controls="ts-sections" />
+            <label for="ts-menu-toggle">
+                <span aria-hidden="true">@UiIcons.Svg("Menu", 18)</span>
+                @(Page.Language == "pt-BR" ? "Navegação" : "Menu")
+                <span aria-hidden="true">@UiIcons.Svg("ChevronDown", 17)</span>
+            </label>
+            <div class="ts-sections" id="ts-sections">
+                @for (var i = 1; i < sections.Count; i++)
+                {
+                    var group = sections[i];
+                    <div class="ts-section">
+                        <h2>@group.Text</h2>
+                        <AppNodes Version="@Version" Nodes="@(new[] { group })" EncodedPage="@encoded" IdPrefix="@($"ts-menu-{i}")" />
+                    </div>
+                }
+            </div>
+        </aside>
+        <div class="ts-stage ts-stack">
+            @Intro()
+            <AppNodes Version="@Version" Nodes="@(Page.Children.Skip(1).ToArray())" EncodedPage="@encoded" />
+        </div>
+    }
+    else
+    {
+        @if (Page.Brand is { Length: > 0 })
+        {
+            <header class="ts-header">
+                <a class="ts-brand" href="/">@Page.Brand</a>
+            </header>
+        }
+        @Intro()
+        <AppNodes Version="@Version" Nodes="@Page.Children" EncodedPage="@encoded" />
+    }
+</main>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppPage Page { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string PageUrl { get; set; } = "/";
+
+    [Parameter, EditorRequired]
+    public string Version { get; set; } = string.Empty;
+
+    private RenderFragment Intro() => @<div class="ts-intro">
+        <h1>@Page.Title</h1>
+        @if (Page.Description is { Length: > 0 })
+        {
+            <p>@Page.Description</p>
+        }
+    </div>;
+}

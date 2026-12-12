@@ -1,0 +1,63 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@{
+    var access = Current?.Releases.FirstOrDefault(release => release.Version == Current.Version)?.Database;
+    var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, AppsTabModel.UploadId(Current?.Name));
+    var confirmation = ConsoleActions.ConfirmSubmit(Model.DeployUrl, Current == null
+        ? "This component will start serving at a new public address with the database access you selected."
+        : $"The new component will replace {AppsTabModel.ShortVersion(Current.Version)} immediately and keep your app data.",
+        Current == null ? "Deploy a new app?" : $"Deploy to {Current.Name}?", "Deploy", danger: false);
+}
+
+<details class="card">
+    <summary class="card-title" style="cursor: pointer">@(Current == null ? "Deploy a new app" : "Deploy a release")</summary>
+    <form id="@AppsTabModel.UploadId(Current?.Name)" method="post" action="@Model.DeployUrl" class="stack"
+          enctype="multipart/form-data" data-indicator="@busy" data-on:submit__prevent="@confirmation">
+        @if (Current is null)
+        {
+            <input type="hidden" name="mode" value="create" />
+            <label class="stack-xs">
+                App name
+                <input class="input mono" name="app" placeholder="my-app" required maxlength="32" autocomplete="off" spellcheck="false" />
+                <span class="field-hint">Start with a lowercase letter. Use lowercase letters, numbers and hyphens.</span>
+            </label>
+        }
+        else
+        {
+            <input type="hidden" name="mode" value="update" />
+            <input type="hidden" name="app" value="@Current.Name" />
+            <input type="hidden" name="expectedVersion" value="@Current.Version" />
+        }
+        <label class="stack-xs">
+            Wasm component
+            <input type="file" name="component" accept=".wasm,application/wasm" required />
+            <span class="field-hint">Run <code>ts build</code> and choose its .wasm file. Up to 4 MiB before compression and 1 MiB after.</span>
+        </label>
+        <div class="row">
+            <label class="stack-xs">
+                Project database (optional)
+                <input class="input mono" name="database" value="@access?.Name" autocomplete="off" spellcheck="false" />
+            </label>
+            <label class="stack-xs">
+                Database access
+                <select class="input" name="access">
+                    <option value="none" selected="@(access == null)">No access</option>
+                    <option value="read" selected="@(access?.ReadOnly == true)">Read only</option>
+                    <option value="write" selected="@(access?.ReadOnly == false)">Read and write</option>
+                </select>
+            </label>
+        </div>
+        <span class="field-hint">Database access covers every collection in the selected database. Only deploy code you trust.</span>
+        <div>
+            <SubmitButton Busy="@busy" Class="btn btn-primary btn-sm">Deploy</SubmitButton>
+        </div>
+    </form>
+</details>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppsTabModel Model { get; set; } = default!;
+
+    [Parameter]
+    public HostedAppInfo? Current { get; set; }
+}

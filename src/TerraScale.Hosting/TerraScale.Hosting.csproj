@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../TerraScale.Engine/TerraScale.Engine.csproj" />
+    <ProjectReference Include="../TerraScale.Ui/TerraScale.Ui.csproj" />
+    <PackageReference Include="Geralt" />
+    <PackageReference Include="Wasmtime" />
+  </ItemGroup>
+</Project>

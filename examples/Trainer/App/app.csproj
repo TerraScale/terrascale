@@ -1,0 +1,6 @@
+<Project Sdk="NetWasm.Sdk/0.16.1">
+  <Import Project="../../../sdk/apps/App.props" />
+  <ItemGroup>
+    <Compile Include="../../../sdk/apps/*.cs" Link="TerraScale/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

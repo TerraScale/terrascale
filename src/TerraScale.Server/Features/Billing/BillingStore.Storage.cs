@@ -4,6 +4,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
+using TerraScale.Hosting;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
@@ -25,8 +26,6 @@ public sealed partial class BillingStore
     private readonly union StorageSumOutcome(StorageBreakdownBytes, BillingStorageError);
 
     private readonly union GroupedTotalsOutcome(Dictionary<string, long>, BillingStorageError);
-
-    private readonly union ColdBytesOutcome(Dictionary<string, long>, BillingStorageError);
 
     private sealed class BillingStorageCache : IDisposable
     {
@@ -292,7 +291,10 @@ public sealed partial class BillingStore
                     else if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal)
                         || string.Equals(collection, DatabasesCol, StringComparison.Ordinal)
                         || string.Equals(collection, BackupStore.BackupsCollection, StringComparison.Ordinal)
-                        || string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal))
+                        || string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal)
+                        || string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
+                        || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
+                        || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal))
                     {
                         clearStorage = true;
                     }
@@ -464,33 +466,26 @@ public sealed partial class BillingStore
         long epoch,
         CancellationToken cancellationToken)
     {
-        long databaseBytes = 0;
-        long backupBytes = 0;
         var databaseKeys = new List<string>();
-        foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
+        var measured = await storageMeter.MeasureDatabasesAsync(projectIds, databaseKeys, cancellationToken);
+        return measured switch
         {
-            var inProjects = new FilterNode(FilterOperator.In, "project_id", StringArray(chunk));
-            var databases = await SumDatabaseBytesAsync(inProjects, databaseKeys, cancellationToken);
-            if (databases is BillingStorageError databaseFailure)
-            {
-                return databaseFailure;
-            }
+            IReadOnlyDictionary<string, DatabaseStorage> projects => CacheOwnerStorage(ownerId, projectIds, projects, databaseKeys, epoch),
+            BillingStorageError failure => failure,
+        };
+    }
 
-            var backups = await SumFieldAsync(
-                BackupStore.BackupsCollection,
-                new FilterNode(FilterOperator.And, Children: [inProjects, Eq("status", BackupStatus.Completed)]),
-                "compressed_bytes",
-                cancellationToken);
-            if (backups is BillingStorageError backupFailure)
-            {
-                return backupFailure;
-            }
-
-            databaseBytes += databases is long d ? d : 0;
-            backupBytes += backups is long b ? b : 0;
-        }
-
-        var computed = new CachedOwnerStorage(projectIds, databaseBytes, backupBytes);
+    private CachedOwnerStorage CacheOwnerStorage(
+        string ownerId,
+        string[] projectIds,
+        IReadOnlyDictionary<string, DatabaseStorage> projects,
+        List<string> databaseKeys,
+        long epoch)
+    {
+        var computed = new CachedOwnerStorage(
+            projectIds,
+            projects.Values.Sum(static storage => storage.DatabaseBytes),
+            projects.Values.Sum(static storage => storage.BackupBytes));
         _cache.SetOwnerStorage(ownerId, computed, databaseKeys, epoch);
         return computed;
     }
@@ -526,68 +521,6 @@ public sealed partial class BillingStore
                 storage.BackupBytes),
             FileCatalogStorageError error => new BillingStorageError(error.Message),
         };
-    }
-
-    private async ValueTask<CountOutcome> SumDatabaseBytesAsync(
-        FilterNode inProjects,
-        List<string> collectedKeys,
-        CancellationToken cancellationToken)
-    {
-        var databases = await ListAllDocsAsync(DatabasesCol, inProjects, ["project_id", "name"], cancellationToken);
-        if (databases is not IReadOnlyList<StoredDocument> databaseDocs)
-        {
-            return databases is BillingStorageError failure ? failure : 0L;
-        }
-
-        var cold = await ColdDatabaseBytesAsync(inProjects, cancellationToken);
-        if (cold is not Dictionary<string, long> coldBytes)
-        {
-            return cold is BillingStorageError coldFailure ? coldFailure : 0L;
-        }
-
-        long total = 0;
-        for (var i = 0; i < databaseDocs.Count; i++)
-        {
-            var key = SystemStore.ResolveEngineKey(
-                RequiredString(databaseDocs[i].Data, "project_id"),
-                RequiredString(databaseDocs[i].Data, "name"));
-            collectedKeys.Add(key);
-            var local = StorageMeter.DatabaseFileBytes(engine.ResolveDatabasePath(key));
-            total += local > 0 ? local : coldBytes.GetValueOrDefault(key);
-        }
-
-        return total;
-    }
-
-    private async ValueTask<ColdBytesOutcome> ColdDatabaseBytesAsync(FilterNode inProjects, CancellationToken cancellationToken)
-    {
-        var states = await ListAllDocsAsync(
-            TieredStorageStore.Collection,
-            new FilterNode(FilterOperator.And, Children: [inProjects, Eq("tier", StorageTier.Cold)]),
-            ["database_key", "raw_bytes", "compressed_bytes"],
-            cancellationToken,
-            missingIsEmpty: true);
-        return states switch
-        {
-            IReadOnlyList<StoredDocument> docs => DeduplicateColdBytes(docs),
-            BillingStorageError s => s,
-        };
-    }
-
-    private static Dictionary<string, long> DeduplicateColdBytes(IReadOnlyList<StoredDocument> docs)
-    {
-        var result = new Dictionary<string, long>(StringComparer.Ordinal);
-        for (var i = 0; i < docs.Count; i++)
-        {
-            var key = RequiredString(docs[i].Data, "database_key");
-            var bytes = OptionalLong(docs[i].Data, "raw_bytes") ?? OptionalLong(docs[i].Data, "compressed_bytes") ?? 0L;
-            if (!result.TryGetValue(key, out var existing) || bytes > existing)
-            {
-                result[key] = bytes;
-            }
-        }
-
-        return result;
     }
 
     private async ValueTask<GroupedTotalsOutcome> SumByProjectAsync(

@@ -51,6 +51,10 @@ public static class AuditActions
     public const string ProjectUpdated = "project.updated";
     public const string FeatureSet = "feature.set";
     public const string FeatureDeleted = "feature.deleted";
+    public const string AppDeployed = "app.deployed";
+    public const string AppInvoked = "app.invoked";
+    public const string AppRolledBack = "app.rolled_back";
+    public const string AppDeleted = "app.deleted";
     public const string DatabaseCreated = "database.created";
     public const string DatabaseDeleted = "database.deleted";
     public const string DatabaseEvicted = "database.evicted";
@@ -83,6 +87,7 @@ public static class AuditTargets
     public const string Invite = "invite";
     public const string Project = "project";
     public const string Feature = "feature";
+    public const string App = "app";
     public const string Database = "database";
     public const string Backup = "backup";
     public const string Webhook = "webhook";

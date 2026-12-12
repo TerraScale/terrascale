@@ -5,6 +5,7 @@ COPY Directory.Build.props Directory.Packages.props global.json NuGet.config Ter
 COPY src/TerraScale.Server/TerraScale.Server.csproj src/TerraScale.Server/
 COPY src/TerraScale.Endpoints/TerraScale.Endpoints.csproj src/TerraScale.Endpoints/
 COPY src/TerraScale.Endpoints.Generators/TerraScale.Endpoints.Generators.csproj src/TerraScale.Endpoints.Generators/
+COPY src/TerraScale.Hosting/TerraScale.Hosting.csproj src/TerraScale.Hosting/
 COPY src/TerraScale.Engine/TerraScale.Engine.csproj src/TerraScale.Engine/
 COPY src/TerraScale.Storage/TerraScale.Storage.csproj src/TerraScale.Storage/
 COPY src/TerraScale.Ui/TerraScale.Ui.csproj src/TerraScale.Ui/
@@ -29,6 +30,8 @@ RUN rid="$(cat /tmp/rid)" \
     && test -f /out/terrascale.dll \
     && test -f /out/libe_sqlite3.so \
     && test -f /out/libsodium.so \
+    && test -f /out/libwasmtime.so \
+    && test -f /out/wwwroot/apps.css \
     && test -d /out/wwwroot \
     && mkdir -p /data
 

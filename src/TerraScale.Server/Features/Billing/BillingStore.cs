@@ -242,11 +242,6 @@ public sealed partial class BillingStore(
                     OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)))
             : null;
 
-    private static string RequiredString(IReadOnlyDictionary<string, JsonElement> data, string field) =>
-        data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.String && element.GetString() is { } value
-            ? value
-            : throw new UnreachableException($"Missing string field '{field}'.");
-
     private static string? OptionalString(IReadOnlyDictionary<string, JsonElement> data, string field) =>
         data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.String ? element.GetString() : null;
 

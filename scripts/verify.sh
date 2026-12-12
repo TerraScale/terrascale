@@ -25,7 +25,7 @@ step() {
 }
 
 roots=()
-for root in src sdk e2e scripts .github Makefile Dockerfile .dockerignore; do
+for root in src sdk tools ts examples/Trainer/App e2e scripts .github Makefile Dockerfile .dockerignore; do
   if [[ -e "$root" ]]; then
     roots+=("$root")
   fi
@@ -80,7 +80,7 @@ for file in "${files[@]}"; do
     *.razor)
       hits="$(grep -nF '@*' "$file" || true)"
       ;;
-    *.sh)
+    ts|*.sh)
       hits="$(awk 'FNR > 1 && /^[[:space:]]*#/ { print FNR ":" $0 }' "$file")"
       ;;
   esac
@@ -119,7 +119,7 @@ echo "ok"
 
 max_lines=800
 source_roots=()
-for root in src sdk; do
+for root in src sdk tools examples/Trainer/App; do
   if [[ -d "$root" ]]; then
     source_roots+=("$root")
   fi
@@ -236,6 +236,21 @@ if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
     echo "verify: TerraScale.Sdk .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
     exit 1
   fi
+  rm -rf "$pack_dir"
+  trap - EXIT
+  echo "ok"
+fi
+
+if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
+  step "app CLI pack check"
+  pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-app-check.XXXXXX")"
+  trap 'rm -rf "$pack_dir"' EXIT
+  version="0.1.0-verify.$(date +%s).$$"
+  dotnet pack tools/TerraScale.Cli/TerraScale.Cli.csproj -c Release -o "$pack_dir" --no-build -p:PackageVersion="$version"
+  dotnet tool install --tool-path "$pack_dir/bin" TerraScale.Cli --version "$version" --add-source "$pack_dir"
+  "$pack_dir/bin/ts" new "$pack_dir/demo"
+  test -s "$pack_dir/demo/TerraScale/application.wit"
+  test -s "$pack_dir/demo/TerraScale/Storage.cs"
   rm -rf "$pack_dir"
   trap - EXIT
   echo "ok"

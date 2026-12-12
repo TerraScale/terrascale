@@ -1,3 +1,4 @@
+using TerraScale.Server.Features.Hosting;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Server;
@@ -25,6 +26,7 @@ builder.Services
     .AddTerraScaleProjects()
     .AddTerraScaleAuth()
     .AddTerraScaleBilling()
+    .AddHostedApps(config)
     .AddTerraScaleObjectStorage()
     .AddTerraScalePlatformEvents()
     .AddTerraScaleBackups()

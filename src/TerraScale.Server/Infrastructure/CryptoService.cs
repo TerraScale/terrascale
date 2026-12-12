@@ -3,7 +3,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Unicode;
-using Geralt;
+using TerraScale.Hosting;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -17,90 +17,50 @@ public readonly union PasswordHashOutcome(string, PasswordWorkBusy);
 
 public readonly union PasswordVerifyOutcome(bool, PasswordWorkBusy);
 
-public sealed class CryptoService(ServerConfig config) : IDisposable
+public sealed class CryptoService(ServerConfig config, PasswordHasher passwordHasher) : IDisposable
 {
     public const string TokenHashContext = "terrascale:token-hash:v1";
     public const string SecretEncryptionContext = "terrascale:secret-enc:v1";
     public const string ConsentSigningContext = "terrascale:oauth-consent:v1";
 
-    private const int ArgonIterations = 3;
-    private const int ArgonMemoryBytes = 64 * 1024 * 1024;
-    private const string ArgonPrefix = "$argon2id$";
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int PkceChallengeLength = 43;
     private const int MinPkceVerifierLength = 43;
     private const int MaxPkceVerifierLength = 128;
-    private const string DummyPassword = "terrascale-timing-equalizer";
 
-    private static readonly TimeSpan PasswordGateWait = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan PasswordBusyRetryAfter = TimeSpan.FromSeconds(2);
 
-    private readonly SemaphoreSlim _passwordGate = new(Math.Clamp(Environment.ProcessorCount, 2, 8));
-    private readonly Lazy<string> _dummyHash = new(() => ComputeHash(DummyPassword), LazyThreadSafetyMode.ExecutionAndPublication);
-
+    private readonly bool _ownsPasswordHasher;
     private readonly byte[] _tokenHashKey = DeriveSubkey(config.MasterKey, TokenHashContext);
     private readonly byte[] _secretEncryptionKey = DeriveSubkey(config.MasterKey, SecretEncryptionContext);
     private readonly byte[] _consentSigningKey = DeriveSubkey(config.MasterKey, ConsentSigningContext);
 
-    public async ValueTask<PasswordHashOutcome> HashPasswordAsync(string password, CancellationToken cancellationToken)
+    public CryptoService(ServerConfig config) : this(config, new PasswordHasher())
     {
-        if (!await _passwordGate.WaitAsync(PasswordGateWait, cancellationToken))
-        {
-            return new PasswordWorkBusy(PasswordBusyRetryAfter);
-        }
-
-        try
-        {
-            return ComputeHash(password);
-        }
-        finally
-        {
-            _passwordGate.Release();
-        }
+        _ownsPasswordHasher = true;
     }
 
-    public async ValueTask<PasswordVerifyOutcome> VerifyPasswordAsync(string hash, string password, CancellationToken cancellationToken)
-    {
-        if (!await _passwordGate.WaitAsync(PasswordGateWait, cancellationToken))
+    public async ValueTask<PasswordHashOutcome> HashPasswordAsync(string password, CancellationToken cancellationToken) =>
+        await passwordHasher.HashAsync(password, cancellationToken) switch
         {
-            return new PasswordWorkBusy(PasswordBusyRetryAfter);
-        }
+            string hash => hash,
+            HostingError => new PasswordWorkBusy(PasswordBusyRetryAfter),
+        };
 
-        try
+    public async ValueTask<PasswordVerifyOutcome> VerifyPasswordAsync(string hash, string password, CancellationToken cancellationToken) =>
+        await passwordHasher.VerifyAsync(hash, password, cancellationToken) switch
         {
-            if (!IsWellFormedHash(hash) || password.Length == 0)
-            {
-                VerifyCore(_dummyHash.Value, password.Length == 0 ? DummyPassword : password);
-                return false;
-            }
+            bool verified => verified,
+            HostingError => new PasswordWorkBusy(PasswordBusyRetryAfter),
+        };
 
-            return VerifyCore(hash, password);
-        }
-        finally
+    public void Dispose()
+    {
+        if (_ownsPasswordHasher)
         {
-            _passwordGate.Release();
+            passwordHasher.Dispose();
         }
-    }
-
-    public void Dispose() => _passwordGate.Dispose();
-
-    private static string ComputeHash(string password)
-    {
-        Span<char> hash = stackalloc char[Argon2id.HashSize];
-        Argon2id.ComputeHash(hash, Encoding.UTF8.GetBytes(password), ArgonIterations, ArgonMemoryBytes);
-        return new string(hash.TrimEnd('\0'));
-    }
-
-    private static bool IsWellFormedHash(string hash) =>
-        hash.Length is > 0 and <= Argon2id.HashSize && hash.StartsWith(ArgonPrefix, StringComparison.Ordinal);
-
-    private static bool VerifyCore(string hash, string password)
-    {
-        Span<char> padded = stackalloc char[Argon2id.HashSize];
-        padded.Clear();
-        hash.CopyTo(padded);
-        return Argon2id.VerifyHash(padded, Encoding.UTF8.GetBytes(password));
     }
 
     public string GenerateSecretToken(string prefix)

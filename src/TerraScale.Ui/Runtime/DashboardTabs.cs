@@ -38,6 +38,7 @@ public static class DashboardTabs
         new("projects", "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false),
         new("databases", "Databases & Schema", WorkspaceSection, "Database", "Schema-full, hybrid and schemaless collections with relations and indexes.", true),
         new("explorer", "Document Explorer", WorkspaceSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
+        new("apps", "Apps", WorkspaceSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
         new("files", "Files", WorkspaceSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
         new("keys", "API Keys & OAuth", WorkspaceSection, "KeyRound", "Project API keys and OAuth applications.", true),
         new("auth", "Auth", WorkspaceSection, "ShieldCheck", "Manage feature gates and tenant overrides.", true, Live: false),

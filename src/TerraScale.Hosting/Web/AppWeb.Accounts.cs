@@ -1,0 +1,141 @@
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
+using TerraScale.Endpoints.Razor;
+using TerraScale.Ui.Components.Apps;
+
+namespace TerraScale.Hosting;
+
+public sealed partial class AppWeb
+{
+    private static string CookieName(HttpRequest request) => request.IsHttps ? "__Host-ts-app" : "ts-local-app";
+
+    private async Task AccountAsync(HttpContext context, AppKey key, string token, CancellationToken ct)
+    {
+        var request = context.Request;
+        var mode = request.Path.Value is { Length: >= 7 } path ? path[7..] : "";
+        if (mode is not ("login" or "register" or "logout"))
+        {
+            await ErrorAsync(context, HostingError.Missing());
+            return;
+        }
+
+        var url = request.Query["page"].ToString();
+        if (!AppValidation.IsPageUrl(url) || !RedirectHttpResult.IsLocalUrl(url))
+        {
+            url = "/";
+        }
+
+        var app = await apps.GetAsync(key, ct);
+        await (app switch
+        {
+            HostedAppInfo => ServeAccountAsync(context, key, token, mode, url, ct),
+            HostingError error => ErrorAsync(context, error),
+        });
+    }
+
+    private async Task ServeAccountAsync(
+        HttpContext context, AppKey key, string token, string mode, string url, CancellationToken ct)
+    {
+        var input = context.Request;
+        if (HttpMethods.IsGet(input.Method))
+        {
+            await (await identity.ResolveAsync(key, token, ct) switch
+            {
+                AppUser { Id.Length: 0 } when mode == "logout" => ReturnAsync(context, url),
+                AppUser user => RenderAccountAsync(context, key, mode, url, user.Email),
+                HostingError error => ErrorAsync(context, error),
+            });
+            return;
+        }
+
+        if (!HttpMethods.IsPost(input.Method) || !AppRequestReader.AllowsPost(input, api: false))
+        {
+            await ErrorAsync(context, new HostingError(403, "origin_denied", "Use the sign-in form on this application."));
+            return;
+        }
+
+        var cookie = new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = input.IsHttps,
+            SameSite = SameSiteMode.Lax,
+            Path = "/",
+            MaxAge = TimeSpan.FromDays(AppIdentity.LifetimeDays),
+        };
+        if (mode == "logout")
+        {
+            var loggedOut = await identity.LogoutAsync(key, token, ct);
+            await (loggedOut switch
+            {
+                HostingSuccess => SetCookieAsync(context, cookie, null, url),
+                HostingError error => ErrorAsync(context, error),
+            });
+            return;
+        }
+
+        if (input.ContentLength is null or < 1 or > 4096
+            || input.ContentType?.Split(';', 2)[0].Trim() != "application/x-www-form-urlencoded")
+        {
+            await ErrorAsync(context, HostingError.Invalid("Use the application sign-in form."));
+            return;
+        }
+
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        var body = await AppRequestReader.ReadPostAsync(input, fields, form: true, ct);
+        var email = fields.GetValueOrDefault("email", "");
+        var login = body switch
+        {
+            string => await identity.LoginAsync(key, email, fields.GetValueOrDefault("password", ""), mode == "register", ct),
+            HostingError error => (AppLoginResult)error,
+        };
+        fields.Clear();
+        await (login switch
+        {
+            AppLogin success => SetCookieAsync(context, cookie, success.Token, url),
+            HostingError error => RenderAccountAsync(context, key, mode, url, email, error),
+        });
+    }
+
+    private static Task RenderAccountAsync(
+        HttpContext context, AppKey key, string mode, string url, string email, HostingError? error = null)
+    {
+        var language = context.Request.Query["lang"] == "pt-BR" ? "pt-BR" : "en";
+        var message = (language, error?.Status) switch
+        {
+            ("pt-BR", 401) => "Não foi possível entrar. Confira seu e-mail e sua senha.",
+            ("pt-BR", 400) => "Use um e-mail válido e uma senha de 12 a 256 caracteres. Evite sequências simples.",
+            ("pt-BR", not null) => "Não foi possível concluir a operação. Tente novamente.",
+            _ => error?.Message,
+        };
+        return RazorResults.Page<AppAccount>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [nameof(AppAccount.AppName)] = key.Name,
+            [nameof(AppAccount.Mode)] = mode,
+            [nameof(AppAccount.Email)] = email,
+            [nameof(AppAccount.PageUrl)] = url,
+            [nameof(AppAccount.Error)] = message,
+            [nameof(AppAccount.Language)] = language,
+        }, error?.Status ?? StatusCodes.Status200OK).ExecuteAsync(context);
+    }
+
+    private static Task SetCookieAsync(HttpContext context, CookieOptions options, string? token, string url)
+    {
+        var name = CookieName(context.Request);
+        if (token is null)
+        {
+            context.Response.Cookies.Delete(name, options);
+        }
+        else
+        {
+            context.Response.Cookies.Append(name, token, options);
+        }
+        return ReturnAsync(context, url);
+    }
+
+    private static Task ReturnAsync(HttpContext context, string url)
+    {
+        context.Response.StatusCode = StatusCodes.Status303SeeOther;
+        context.Response.Headers.Location = url;
+        return Task.CompletedTask;
+    }
+}

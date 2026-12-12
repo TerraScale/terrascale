@@ -1,0 +1,299 @@
+using System.Buffers;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+
+namespace TerraScale.Hosting;
+
+public sealed record AppUser(string Id, string Email)
+{
+    public override string ToString() => nameof(AppUser);
+}
+
+public sealed record AppLogin(AppUser User, string Token)
+{
+    public override string ToString() => nameof(AppLogin);
+}
+
+public readonly union AppLoginResult(AppLogin, HostingError);
+public readonly union AppUserResult(AppUser, HostingError);
+
+public sealed class AppIdentity(DocumentEngine engine, HostingDatabase database, PasswordHasher hasher, TimeProvider time)
+{
+    public const int LifetimeDays = 7;
+    private const int MaxSessions = 5;
+    private static readonly AppUser Anonymous = new("", "");
+    private static readonly HostingError Rejected = new(401, "invalid_credentials", "Could not sign in with those credentials.");
+    private static readonly SearchValues<char> Hex = SearchValues.Create("0123456789abcdef");
+    private static readonly SearchValues<char> LocalCharacters = SearchValues.Create(
+        "abcdefghijklmnopqrstuvwxyz0123456789.!#$%&'*+/=?^_`{|}~-");
+
+    private sealed record Session(byte[] Digest, DateTimeOffset ExpiresAt);
+    private sealed record Account(string Id, AppUser User, string PasswordHash, Session[] Sessions, DateTimeOffset UpdatedAt)
+    {
+        public override string ToString() => nameof(Account);
+    }
+
+    private readonly record struct NoAccount;
+    private readonly union AccountResult(Account, NoAccount, HostingError);
+
+    public async ValueTask<AppLoginResult> LoginAsync(AppKey key, string email, string password, bool register, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!ValidKey(key))
+        {
+            return HostingError.Invalid("Invalid application key.");
+        }
+
+        if (NormalizeEmail(email) is not { } normalized)
+        {
+            return Rejected;
+        }
+
+        var id = AccountId(key, normalized);
+        if (register)
+        {
+            if (!ValidPassword(password, normalized))
+            {
+                return HostingError.Invalid("Use 12 to 256 characters. Avoid your email, repeated characters and simple sequences.");
+            }
+
+            return await hasher.HashAsync(password, ct) switch
+            {
+                string hash => await RegisterAsync(key, id, normalized, hash, ct),
+                HostingError error => error,
+            };
+        }
+
+        if (password is not { Length: > 0 and <= 256 })
+        {
+            return Rejected;
+        }
+
+        return await ReadAsync(key, id, ct) switch
+        {
+            Account account => await VerifyAsync(account, password, ct),
+            NoAccount => await VerifyAsync(null, password, ct),
+            HostingError error => error,
+        };
+    }
+
+    public ValueTask<AppUserResult> ResolveAsync(AppKey key, string token, CancellationToken ct) =>
+        SessionAsync(key, token, revoke: false, ct);
+
+    public async ValueTask<HostingResult> LogoutAsync(AppKey key, string token, CancellationToken ct) =>
+        await SessionAsync(key, token, revoke: true, ct) switch
+        {
+            AppUser => new HostingSuccess(),
+            HostingError error => error,
+        };
+
+    private async ValueTask<AppLoginResult> RegisterAsync(AppKey key, string id, string email, string hash, CancellationToken ct)
+    {
+        var user = new AppUser(RandomNumberGenerator.GetHexString(32, lowercase: true), email);
+        var login = Issue(id, user, time.GetUtcNow(), out var session);
+        var payload = JsonSerializer.SerializeToElement(new
+        {
+            project_id = key.ProjectId,
+            app_id = key.Id,
+            user_id = user.Id,
+            email,
+            password_hash = hash,
+            sessions = new[] { session },
+        }, HostingJson.Options);
+
+        return await engine.InsertDocumentAsync(database.DatabaseKey, HostingSchema.Users, payload, id, ct) switch
+        {
+            StoredDocument => login,
+            UniqueConstraintFailure => Rejected,
+            ForeignKeyFailure => HostingError.Missing(),
+            CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
+        };
+    }
+
+    private async ValueTask<AppLoginResult> VerifyAsync(Account? account, string password, CancellationToken ct) =>
+        await hasher.VerifyAsync(account?.PasswordHash ?? string.Empty, password, ct) switch
+        {
+            true when account is not null => await SignInAsync(account, ct),
+            bool => Rejected,
+            HostingError error => error,
+        };
+
+    private async ValueTask<AppLoginResult> SignInAsync(Account account, CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        var login = Issue(account.Id, account.User, now, out var session);
+        var active = account.Sessions.Where(item => item.ExpiresAt > now).TakeLast(MaxSessions - 1);
+        return await SaveSessionsAsync(account, [.. active, session], ct) switch
+        {
+            HostingSuccess => login,
+            HostingError error => error,
+        };
+    }
+
+    private static AppLogin Issue(string id, AppUser user, DateTimeOffset now, out Session session)
+    {
+        var token = $"{id}.{RandomNumberGenerator.GetHexString(64, lowercase: true)}";
+        session = new Session(Digest(token), now.AddDays(LifetimeDays));
+        return new AppLogin(user, token);
+    }
+
+    private async ValueTask<AppUserResult> SessionAsync(AppKey key, string token, bool revoke, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!ValidKey(key))
+        {
+            return HostingError.Invalid("Invalid application key.");
+        }
+
+        if (token is not { Length: 129 } || token[64] != '.'
+            || token.AsSpan(0, 64).ContainsAnyExcept(Hex) || token.AsSpan(65).ContainsAnyExcept(Hex))
+        {
+            return Anonymous;
+        }
+
+        return await ReadAsync(key, token[..64], ct) switch
+        {
+            Account account => await CheckSessionAsync(account, Digest(token), revoke, ct),
+            NoAccount => Anonymous,
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<AppUserResult> CheckSessionAsync(Account account, byte[] digest, bool revoke, CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        var matched = false;
+        foreach (var item in account.Sessions)
+        {
+            matched |= CryptographicOperations.FixedTimeEquals(item.Digest, digest) && item.ExpiresAt > now;
+        }
+
+        if (!matched || !revoke)
+        {
+            return matched ? account.User : Anonymous;
+        }
+
+        var remaining = account.Sessions.Where(item =>
+            item.ExpiresAt > now && !CryptographicOperations.FixedTimeEquals(item.Digest, digest)).ToArray();
+        return await SaveSessionsAsync(account, remaining, ct) switch
+        {
+            HostingSuccess => Anonymous,
+            HostingError error => error,
+        };
+    }
+
+    private async ValueTask<HostingResult> SaveSessionsAsync(Account account, Session[] sessions, CancellationToken ct) =>
+        await engine.UpdateDocumentConditionalAsync(
+            database.DatabaseKey,
+            HostingSchema.Users,
+            account.Id,
+            JsonSerializer.SerializeToElement(new { sessions }, HostingJson.Options),
+            partial: true,
+            account.UpdatedAt.ToString("O", CultureInfo.InvariantCulture),
+            ct) switch
+        {
+            StoredDocument => new HostingSuccess(),
+            PreconditionFailed or DocumentNotFound => HostingError.Conflict(),
+            ForeignKeyFailure or UniqueConstraintFailure or CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
+        };
+
+    private async ValueTask<AccountResult> ReadAsync(AppKey key, string id, CancellationToken ct) =>
+        await engine.GetDocumentAsync(database.DatabaseKey, HostingSchema.Users, id, cancellationToken: ct) switch
+        {
+            StoredDocument document => ReadAccount(key, document),
+            DocumentNotFound => new NoAccount(),
+            CollectionNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
+        };
+
+    private static AccountResult ReadAccount(AppKey key, StoredDocument document)
+    {
+        var data = document.Data;
+        if (Text(data, "project_id") != key.ProjectId || Text(data, "app_id") != key.Id)
+        {
+            return new NoAccount();
+        }
+
+        if (Text(data, "user_id") is not { Length: 32 } userId || userId.AsSpan().ContainsAnyExcept(Hex)
+            || Text(data, "email") is not { } email || NormalizeEmail(email) != email || AccountId(key, email) != document.Id
+            || Text(data, "password_hash") is not { Length: > 0 } hash || document.UpdatedAt == default
+            || !data.TryGetValue("sessions", out var json) || json.ValueKind != JsonValueKind.Array
+            || json.GetArrayLength() > MaxSessions)
+        {
+            return HostingError.Storage();
+        }
+
+        try
+        {
+            var sessions = json.Deserialize<Session[]>(HostingJson.Options);
+            if (sessions is null || sessions.Any(static item => item?.Digest is not { Length: 32 } || item.ExpiresAt == default))
+            {
+                return HostingError.Storage();
+            }
+
+            return new Account(document.Id, new AppUser(userId, email), hash, sessions, document.UpdatedAt);
+        }
+        catch (JsonException)
+        {
+            return HostingError.Storage();
+        }
+    }
+
+    private static string? Text(IReadOnlyDictionary<string, JsonElement> data, string field) =>
+        data.TryGetValue(field, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool ValidKey(AppKey key) =>
+        Identifiers.IsValidDocumentId(key.ProjectId) && AppOrigins.IsValidName(key.Name) && Identifiers.IsValidDocumentId(key.Id);
+
+    private static string AccountId(AppKey key, string email) => Convert.ToHexStringLower(Digest($"{key.Id}:{email}"));
+
+    private static byte[] Digest(string value) => SHA256.HashData(Encoding.UTF8.GetBytes(value));
+
+    private static bool ValidPassword(string? password, string email)
+    {
+        if (password is not { Length: >= 12 and <= 256 } || string.IsNullOrWhiteSpace(password)
+            || password.Equals(email, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var step = password[1] - password[0];
+        if (step is < -1 or > 1)
+        {
+            return true;
+        }
+
+        for (var i = 2; i < password.Length; i++)
+        {
+            if (password[i] - password[i - 1] != step)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string? NormalizeEmail(string? email)
+    {
+        var value = email?.Trim().ToLowerInvariant();
+        if (value is not { Length: <= 254 })
+        {
+            return null;
+        }
+
+        var at = value.IndexOf('@', StringComparison.Ordinal);
+        if (at is < 1 or > 64 || value[0] == '.' || value[at - 1] == '.' || value.Contains("..", StringComparison.Ordinal)
+            || value.AsSpan(0, at).ContainsAnyExcept(LocalCharacters))
+        {
+            return null;
+        }
+
+        var domain = value[(at + 1)..];
+        return domain.Contains('.') && !domain.EndsWith('.') && !domain.Any(char.IsWhiteSpace)
+            && AppOrigins.IsValidDomain(domain) ? value : null;
+    }
+}

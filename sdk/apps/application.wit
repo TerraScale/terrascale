@@ -1,0 +1,29 @@
+package terrascale:apps;
+
+world application {
+    import wasi:cli/environment@0.3.2;
+    import wasi:random/random@0.3.2;
+    import wasi:clocks/monotonic-clock@0.3.2;
+
+    export handle: func(request: string) -> string;
+}
+
+package wasi:cli@0.3.2 {
+    interface environment {
+        get-environment: func() -> list<tuple<string, string>>;
+    }
+}
+
+package wasi:random@0.3.2 {
+    interface random {
+        get-random-u64: func() -> u64;
+        get-random-bytes: func(max-len: u64) -> list<u8>;
+    }
+}
+
+package wasi:clocks@0.3.2 {
+    interface monotonic-clock {
+        type mark = u64;
+        now: func() -> mark;
+    }
+}

@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { apiSurfacePhase } from "./src/phases/api-surface.ts";
+import { appsPhase } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { enginePhase } from "./src/phases/engine.ts";
@@ -22,6 +23,7 @@ const phases = {
   platform_dogfood: platformDogfoodPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
+  apps: appsPhase,
   read_cdn: readCdnPhase,
   live: livePhase,
   files_billing: filesBillingPhase,

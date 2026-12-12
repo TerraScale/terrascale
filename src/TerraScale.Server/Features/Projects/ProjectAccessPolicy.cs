@@ -25,6 +25,7 @@ public static class ProjectAccessPolicy
     private const string Backups = Database + "/backups";
     private const string Webhook = "/webhooks/{webhookId}";
     private const string Bucket = "/buckets/{bucket}";
+    private const string App = "/apps/{app}";
 
     private const ProjectRole Viewer = ProjectRole.Viewer;
     private const ProjectRole Member = ProjectRole.Member;
@@ -66,6 +67,12 @@ public static class ProjectAccessPolicy
         new(Delete, "/members/{userId}", Viewer, SessionOnly),
         new(Get, "/members/{userId}/removal-preview", Viewer, SessionOnly),
         new(Delete, "/invites/{inviteId}", Admin, SessionOnly),
+        new(Get, "/apps", Viewer, ReadKey),
+        new(Get, App, Viewer, ReadKey),
+        new(Post, App + "/deploy", Admin, AdminKey),
+        new(Post, App + "/invoke", Admin, AdminKey),
+        new(Post, App + "/rollback", Admin, AdminKey),
+        new(Delete, App, Admin, AdminKey),
         new(Get, "/databases", Viewer, ReadKey),
         new(Post, "/databases", Member, AdminKey),
         new(Get, Database, Viewer, ReadKey),

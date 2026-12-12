@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using TerraScale.Hosting;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -23,6 +24,11 @@ public static class PlatformIdentity
         "auth_ledger",
         "auth_failures",
         Features.Auth.FeatureGateStore.Collection,
+        HostingSchema.Apps,
+        HostingSchema.Releases,
+        HostingSchema.State,
+        HostingSchema.Users,
+        HostingSchema.Payments,
         "databases",
         "buckets",
         "objects",

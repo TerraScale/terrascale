@@ -1,0 +1,52 @@
+@using System.Globalization
+@{
+    var pt = Language == "pt-BR";
+    var local = Mode == "local";
+    var major = (Amount / 100m).ToString("F2", CultureInfo.InvariantCulture);
+    var amount = Currency.ToUpperInvariant() + " " + (pt ? major.Replace('.', ',') : major);
+    var action = local ? pt ? "Simular pagamento" : "Simulate payment" : pt ? "Continuar no Stripe" : "Continue to Stripe";
+}
+<!DOCTYPE html>
+<html lang="@Language">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@action · @AppName</title>
+    <link rel="stylesheet" href="/apps.css" />
+</head>
+<body class="ts-app ts-account" data-accent="indigo">
+    <main id="ts-content" class="ts-content">
+        <header class="ts-header"><a class="ts-brand" href="/">@AppName</a></header>
+        <div class="ts-intro">
+            <h1>@(pt ? "Confira o pagamento" : "Review payment")</h1>
+            <p>@Title</p>
+        </div>
+        <div class="ts-card">
+            @if (local || Mode == "stripe_test")
+            {
+                <p class="ts-notice ts-tone-warning">@(pt ? "Ambiente de teste. Nenhum valor será cobrado." : "Test checkout. You won’t be charged.")</p>
+            }
+            <dl class="ts-metric"><dt>Total</dt><dd>@amount</dd></dl>
+            <form class="ts-form" method="post" action="@($"/_pay?page={Uri.EscapeDataString(PageUrl)}&ref={Reference}&version={Version}")">
+                <input type="hidden" name="amount" value="@Amount" />
+                <input type="hidden" name="currency" value="@Currency" />
+                <input type="hidden" name="mode" value="@Mode" />
+                <button class="ts-button ts-tone-primary" type="submit">@action</button>
+            </form>
+            <a class="ts-link ts-tone-default" href="@PageUrl">@(pt ? "Voltar ao pedido" : "Back to order")</a>
+        </div>
+    </main>
+</body>
+</html>
+
+@code {
+    [Parameter] public string AppName { get; set; } = "";
+    [Parameter] public string Title { get; set; } = "";
+    [Parameter] public string Language { get; set; } = "en";
+    [Parameter] public string PageUrl { get; set; } = "/";
+    [Parameter] public string Version { get; set; } = "";
+    [Parameter] public string Reference { get; set; } = "";
+    [Parameter] public string Currency { get; set; } = "";
+    [Parameter] public string Mode { get; set; } = "";
+    [Parameter] public int Amount { get; set; }
+}

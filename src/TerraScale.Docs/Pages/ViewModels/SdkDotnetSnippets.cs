@@ -639,6 +639,23 @@ internal static partial class SdkDotnetSnippets
         });
         """;
 
+    public const string Apps = """
+        var component = await File.ReadAllBytesAsync("bin/practice-club.wasm");
+        var deployment = await client.Apps.DeployAsync(projectId, "practice-club", new DeployAppRequest(component));
+        if (deployment is HostedAppInfo app)
+        {
+            Console.WriteLine(app.Url);
+            var request = new InvokeAppRequest("/api/goal", "7", app.Version);
+            Console.WriteLine(await client.Apps.InvokeAsync(projectId, app.Name, request) switch
+            {
+                InvokeAppResponse result => $"{result.Status} {result.Body}",
+                ApiFailure failure => failure.Message,
+            });
+        }
+        else if (deployment is ApiFailure error)
+            Console.WriteLine(error.Message);
+        """;
+
     public const string S45 = """
         if (await client.Billing.ListPlansAsync() is IReadOnlyList<BillingPlan> plans)
         {

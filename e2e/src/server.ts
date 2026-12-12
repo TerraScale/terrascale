@@ -13,6 +13,8 @@ const serverProject = path.join(repoRoot, "src", "TerraScale.Server", "TerraScal
 const releaseDir = path.join(repoRoot, "src", "TerraScale.Server", "bin", "Release");
 const binaryName = process.platform === "win32" ? "terrascale.exe" : "terrascale";
 
+export const cliDll = path.join(repoRoot, "tools", "TerraScale.Cli", "bin", "Release", "net11.0", "ts.dll");
+
 export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
 export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
@@ -251,6 +253,7 @@ export class ServerProcess {
       TS_DATA_DIR: this.dataDir,
       TS_PUBLIC_URL: this.baseUrl,
       TS_LOCAL_DEV: "true",
+      TS_APPS_DOMAIN: "localhost",
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),

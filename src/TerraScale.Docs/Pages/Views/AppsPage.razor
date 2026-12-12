@@ -1,0 +1,85 @@
+<h1>Apps</h1>
+<p>Build a practice log in C# with one page and one JSON endpoint. Everyone can see the club’s goal. Each member can log sessions and upload private recordings. A project admin can change the goal without deploying another release.</p>
+
+<DocsHeadingAnchor Level="2" Id="run-locally" Text="Run the starter locally" />
+<p>Install the .NET 11 SDK and open Bash at the root of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a>. Use the repository’s <code>./ts</code> script throughout this guide. The CLI is not yet published on NuGet. Local development needs no project or API key.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Start" Id="apps-start" />
+<p>Open <code>http://127.0.0.1:5080</code> and vote in the starter poll. Keep the server running. It recompiles saved changes and keeps serving the last good version if a build fails. Local accounts, state and uploads stay in <code>../practice-club/.terrascale-data/</code>.</p>
+<p>The folder name becomes the app name in <code>terrascale.json</code>. Use 1–32 lowercase ASCII letters, digits or hyphens, starting with a letter and ending with a letter or digit. The generated project uses NetWasm to compile C# to a WebAssembly component on your machine. Review the <a href="https://github.com/zion-sati/NetWasm/blob/main/LICENSE.md">NetWasm license</a> for the compiler and tooling.</p>
+
+<DocsHeadingAnchor Level="2" Id="page-and-api" Text="Write the page and API" />
+<p>Replace <code>../practice-club/App.cs</code> with this file. The host calls <code>App.Handle</code> for each request. Return a <code>Page</code> for the built-in UI or a <code>Response.Json</code> or <code>Response.Text</code> body for an API call.</p>
+<CodeSnippet Language="C#" Code="@AppsSnippets.App" Id="apps-handler" />
+<p>Refresh the page, create an account and select <strong>Log session</strong>. The count should change to <code>1 / 5</code> and survive a reload. Open <strong>My recordings</strong> to upload a small file. Sign out and create a second account to see a fresh count and an empty folder.</p>
+<p>In a second terminal, read the goal and try to change it through the app URL.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Check" Id="apps-check" />
+<p>The GET returns <code>{"goal":5}</code>. The POST returns <code>403 Admin required</code>. Direct requests to <code>/api/</code> have <code>IsAdmin == false</code>, even for a signed-in app user. The host passes a UTF-8 API request body through <code>request.Body</code>. Browser POST requests must come from the same origin.</p>
+
+<DocsHeadingAnchor Level="2" Id="users-and-storage" Text="App users, collections and files" />
+<ul>
+    <li><strong>Accounts.</strong> The host handles <code>/_auth/register</code>, <code>/_auth/login</code> and <code>/_auth/logout</code> for each app. An anonymous request has an empty <code>UserId</code>. Check it before accessing personal data. App accounts are separate from dashboard accounts.</li>
+    <li><strong>State.</strong> The goal is shared across the app. <code>request.Collection("sessions", request.UserId)</code> partitions persistent rows by the signed-in user. Omitting the partition shares the collection. Use <code>Rows</code> or <code>Find</code> to read and <code>Add</code>, <code>Update</code> or <code>Delete</code> to write. The host saves changes only on a successful POST. A button submits its action to the handler with the original page path.</li>
+    <li><strong>Files.</strong> Include <code>Files(text, folder)</code> on a signed-in user’s GET page. Before serving the folder, the host repeats that GET and checks that the page returns 200 and still includes the folder. A button response alone is insufficient. The host handles uploads, downloads and deletion, with up to 32 files per user per folder and 1 MiB per file.</li>
+</ul>
+
+<DocsHeadingAnchor Level="2" Id="ui" Text="Build interactive pages" />
+<p>Use <code>Page</code> with <code>Grid</code>, <code>Card</code>, <code>Row</code> and <code>Stack</code>. For several screens, put <code>Sidebar("Club", Navigation("Practice", Link("Sessions", "/")))</code> first. It becomes a compact menu on small screens. The host renders typed nodes to HTML and uses Datastar to update live pages. A change in another tab can refresh your page. Call <code>WithoutLive()</code> on a page that should keep an unfinished edit on screen.</p>
+<p>Pair <code>Form</code> with <code>Input</code>, <code>Select</code> or <code>TextArea</code>. In the handler check <code>request.Method</code>, <code>request.Action</code> and the user’s permissions, then read <code>request.Field("name")</code>. Validate every value on the server, including hidden fields. Use <code>Response.Download("practice.csv", csv)</code> to return a text export.</p>
+<p>To share files with selected members, use <code>Uploads</code> in place of <code>Files</code>. This uses separate storage and tells the uploader that your app can share the files. Return <code>Response.ListUploads(folder)</code> when <code>request.Uploads</code> is null to read the signed-in member’s file metadata. Store grants in your app. After checking access, return <code>Response.FindUpload(folder, ownerId, fileId)</code> to check one shared file. A deleted file returns an empty list in <code>request.Uploads</code>. Recheck access on each request before returning <code>Response.SendUpload(folder, ownerId, fileId)</code>. Pass <code>play: true</code> for supported audio or video. To save a private text export on a signed-in POST use <code>Response.Text("Saved").SaveText(folder, "practice.csv", csv)</code>.</p>
+
+<DocsHeadingAnchor Level="2" Id="database" Text="Connect a project database" />
+<p>For small workspaces, open a separate state partition by returning <code>Response.OpenPartition(name)</code> when <code>request.Partition</code> is empty. The host reruns the handler with that partition’s state and read-only root values through <code>request.Shared(key)</code>. Authorize the user against the root before opening a partition. The partition name alone grants no user permissions.</p>
+<p>For independently queryable records, create a dedicated project database and a schemaless <code>practice</code> collection. Add this branch before the path check for <code>/</code>. It records a session on POST and counts the first page of this member’s sessions on GET. The member ID comes from the host. Use a JSON writer for user-entered text.</p>
+<CodeSnippet Language="C#" Code="@AppsSnippets.Database" Id="apps-database" />
+<p>Local development connects a local <code>main</code> database and can create a collection on first insert. Deploy with <code>./ts deploy ../practice-club --database club</code> to bind an existing project database named <code>club</code>. This grants your code access across that database. Add <code>--read-only</code> for reports. Apply user and tenant restrictions inside the app. A release built without a binding cannot use project documents. Bindings are fixed per release. A rollback restores the binding along with the code.</p>
+<p>Return <code>Response.Find(collection, id)</code> or <code>Response.Query</code> once, then read <code>request.Documents.Rows</code> and <code>HasMore</code> on the next pass. For edits use <code>Replace(collection, row.Id, row.UpdatedAt, json)</code> or <code>Delete(collection, row.Id, row.UpdatedAt)</code> on a successful POST response. Keep the version the user actually edited. A conflict returns 409. One request can write one project document or change app state. Keep related updates in a single record.</p>
+
+<DocsHeadingAnchor Level="2" Id="payments" Text="Accept a one-time payment" />
+<p>On a signed-in GET page, load an open order belonging to the current member. Show <code>Checkout("Pay", reference, 2500, "brl")</code> for R$25.00. Persist a unique reference per order and use the saved price. The host checks the page again before opening checkout. <code>request.PaymentMode</code> is empty when payments are disabled. The local CLI uses <code>local</code> and simulates payments. Never fulfill a real order for a simulated or test receipt.</p>
+<p>Handle <code>request.Payment</code> before normal actions. After verification, the host calls the original page as a POST for the buyer. Check the reference, user, amount, currency and mode against the saved order. Persist the receipt and fulfillment together and return <code>Response.AcceptPayment()</code>. A repeated receipt must return the same successful response without granting benefits again. A browser redirect is insufficient confirmation.</p>
+<p>On an HTTPS server set <code>TS_APP_PAYMENTS_FILE</code> to an absolute path containing a JSON array like this. Replace the project ID and use private files containing the merchant’s Stripe secret key and endpoint signing secret. Restart the server after changes. The app receives neither secret.</p>
+<CodeSnippet Language="JSON" Code="@AppsSnippets.Merchant" Id="apps-merchant" />
+<p>Register the app URL followed by <code>/_pay/webhook</code> for <code>checkout.session.completed</code> and <code>checkout.session.async_payment_succeeded</code>. Start with <code>stripe_test</code>. The host selects <code>stripe</code> for live keys. Check <a href="https://docs.stripe.com/checkout/fulfillment">Stripe’s fulfillment guide</a> when configuring the endpoint. For an isolated local server with no merchant configuration use <code>TS_APP_TEST_PAYMENTS=true</code>.</p>
+
+<DocsHeadingAnchor Level="2" Id="ai-assisted-authoring" Text="Edit with AI assistance" />
+<p>Give your coding assistant <code>App.cs</code> and the generated <code>TerraScale/</code> source files. Keep credentials and local data out of the prompt. Try this small change, then check the result with two accounts.</p>
+<blockquote>In App.cs, show the signed-in member’s most recent session time using the existing sessions collection. Handle an empty collection. Keep GET read-only, preserve the admin check on POST /api/goal and use only the supplied C# UI helpers.</blockquote>
+
+<DocsHeadingAnchor Level="2" Id="enable-hosting" Text="Enable app hosting" />
+<p>Hosting is opt-in. When it’s off, the project’s <strong>Apps</strong> tab shows “App hosting is disabled” and the API returns <code>503 hosting_disabled</code>. To enable it, set <code>TS_APPS_DOMAIN</code> on the TerraScale server and restart it. Use a bare domain such as <code>apps.example.net</code> with <code>TS_PUBLIC_URL=https://api.example.com</code>. The two hosts must be distinct and neither may be a subdomain of the other.</p>
+<p>Route <code>*.apps.example.net</code> to the server with wildcard DNS and TLS, preserving the host name. Each app gets a URL like <code>https://practice-club-{projectId}.apps.example.net</code> with a lowercase project ID. For a <DocsLink Href="/docs/architecture#configuration">local development server</DocsLink>, use <code>TS_LOCAL_DEV=true</code> and <code>TS_APPS_DOMAIN=localhost</code>. The standalone <code>./ts dev</code> preview needs neither setting.</p>
+
+<DocsHeadingAnchor Level="2" Id="deploy" Text="Build and deploy" />
+<p>For the fastest repeat deployment, run <code>ts deploy --preview</code> from the app directory. Each successful <code>ts dev</code> activation saves <code>bin/preview/app.wasm</code>. This command uploads that exact component without recompiling. If the newest edit failed to build, the previous working preview stays in place. Include <code>--database</code> and its access level when the app needs project data.</p>
+<p>To deploy from the dashboard, run <code>ts build</code> in the app directory. In the project’s <strong>Apps</strong> tab, select <strong>Deploy a new app</strong>, enter a name, choose the <code>.wasm</code> file from <code>bin</code>, and confirm deployment. To update an existing app, use <strong>Deploy a release</strong> under its name. The form shows that app’s current database permissions. Review them before confirming. Creating a new app with a name already in use will leave the existing app unchanged. The CLI offers the same safeguard with <code>ts deploy --create-only</code>.</p>
+<p>Stop the preview with Ctrl+C. In the dashboard, open your project and create an <DocsLink Href="/docs/quickstart#1-create-a-project-and-an-api-key">API key</DocsLink> with <code>read</code> for status and <code>admin</code> for deploy, invoke and rollback. Enter the server’s API base URL over HTTPS, or HTTP on loopback, and the project ID. Keep the key in the CLI environment. Never put it in the WebAssembly guest, app state, browser or invocation body.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Deploy" Id="apps-deploy" />
+<p><code>--wasm</code> uploads the exact component you built. To build locally and deploy in one step, run <code>./ts deploy ../practice-club</code>. The server checks an anonymous <code>GET /</code> against the current app state before activation. Keep a successful home page available to signed-out visitors. Deployment leaves your local data on your machine.</p>
+
+<DocsHeadingAnchor Level="2" Id="admin-invocation" Text="Invoke a function as a project admin" />
+<p>Run this command against the deployed app. The CLI reads the body from standard input and authenticates to <code>POST /projects/{projectId}/apps/{app}/invoke</code> on the TerraScale API.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Invoke" Id="apps-invoke" />
+<p>The host calls the handler with <code>Method == "POST"</code>, <code>IsAdmin == true</code> and an empty <code>UserId</code>. Return text or JSON. The CLI prints <code>{"goal":7}</code>. Open the URL from <code>./ts status practice-club</code> to see the new goal.</p>
+
+<DocsHeadingAnchor Level="2" Id="rollback" Text="Roll back a release" />
+<p>Open <strong>Apps</strong> in the project dashboard to see the app URL, active version and release history. After deploying a second distinct build, owners and admins can choose <strong>Roll back</strong> on a previous release. To reactivate the preceding release from the CLI, run these commands.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Rollback" Id="apps-rollback" />
+<p>Rollback switches the code and keeps current accounts, files and state. Use <code>--version SHA</code> to choose a retained release. Add <code>--expected-version SHA</code> to deploy, invoke or rollback to reject a concurrent version change. Use the full 64-character lowercase SHA-256 digest from <code>status</code>.</p>
+
+<DocsHeadingAnchor Level="2" Id="limits" Text="Runtime limits" />
+<p>Each call runs in a fresh WebAssembly instance with an empty environment and no direct network or filesystem access. Use app state for data that needs to survive a request.</p>
+<div class="table-wrap">
+    <table class="table">
+        <thead><tr><th>Resource</th><th>Limit</th></tr></thead>
+        <tbody>
+            <tr><td>Apps and releases</td><td>10 apps per project, 8 retained releases per app</td></tr>
+            <tr><td>WebAssembly</td><td>4 MiB component, 1 MiB upload before base64 encoding. The CLI and .NET SDK compress releases with gzip. Each invocation has 64 MiB of linear memory and 100 million Wasmtime fuel units.</td></tr>
+            <tr><td>Request</td><td>64 KiB each for the body and serialized fields, 512 KiB total serialized input including state and query results</td></tr>
+            <tr><td>Reply</td><td>512 KiB serialized guest reply including any changed state</td></tr>
+            <tr><td>App state</td><td>128 KiB of JSON and 256 entries in the root and in each separate state partition. Each collection in that state uses one entry per collection partition.</td></tr>
+            <tr><td>Project documents</td><td>Up to 50 rows or 128 KiB per read, 64 KiB per document write</td></tr>
+            <tr><td>Page</td><td>1,024 UI nodes across at most 16 levels</td></tr>
+            <tr><td>Hosted app traffic</td><td>Per client address on one server, 600 requests per minute per app and 3,000 across apps. Account forms have a separate shared limit. Respect <code>Retry-After</code> on HTTP 429.</td></tr>
+        </tbody>
+    </table>
+</div>

@@ -90,6 +90,7 @@ public sealed class TerraScaleClient : IDisposable
         Discovery = new DiscoveryClient(transport);
         Auth = new AuthClient(transport);
         Projects = new ProjectsClient(transport);
+        Apps = new AppsClient(transport);
         OAuthClients = new OAuthClientsClient(transport);
         Billing = new BillingClient(transport);
         Analytics = new AnalyticsClient(transport);
@@ -111,6 +112,8 @@ public sealed class TerraScaleClient : IDisposable
     public AuthClient Auth { get; }
 
     public ProjectsClient Projects { get; }
+
+    public AppsClient Apps { get; }
 
     public OAuthClientsClient OAuthClients { get; }
 

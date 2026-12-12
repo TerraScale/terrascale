@@ -1,0 +1,167 @@
+@using Microsoft.AspNetCore.Http.HttpResults
+
+@for (var index = 0; index < Nodes.Count; index++)
+{
+    var node = Nodes[index];
+    var id = $"{IdPrefix}-{index}";
+    var children = node.Children ?? [];
+    @switch (node.Kind)
+    {
+        case "stack":
+        case "row":
+        case "grid":
+        case "card":
+            <div class="@Classes(node)">
+                @Title(node)
+                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" />
+            </div>
+            break;
+        case "heading":
+            <h2 class="@Classes(node)">@node.Text</h2>
+            break;
+        case "nav":
+            <nav class="ts-nav" aria-label="@node.Text">
+                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" />
+            </nav>
+            break;
+        case "details":
+            <details class="ts-details" id="@id">
+                <summary>@node.Text</summary>
+                <div class="ts-stack">
+                    <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" />
+                </div>
+            </details>
+            break;
+        case "tile" when node.Value is ['/', ..] && RedirectHttpResult.IsLocalUrl(node.Value):
+            <a class="@Classes(node)" href="@node.Value">
+                <span class="ts-tile-icon" aria-hidden="true">@UiIcons.Svg(node.Name ?? "Layers", 21)</span>
+                <span class="ts-tile-copy"><strong>@node.Text</strong><span>@children.FirstOrDefault()?.Text</span></span>
+                <span class="ts-tile-arrow" aria-hidden="true">@UiIcons.Svg("ChevronRight", 17)</span>
+            </a>
+            break;
+        case "text":
+            <p class="@Classes(node)">@node.Text</p>
+            break;
+        case "badge":
+            <span class="@Classes(node)">@node.Text</span>
+            break;
+        case "notice":
+            <div class="@Classes(node)" role="status">@node.Text</div>
+            break;
+        case "metric":
+            <dl class="@Classes(node)">
+                <dt>@node.Text</dt>
+                <dd>@node.Value</dd>
+            </dl>
+            break;
+        case "progress":
+            <div class="ts-progress">
+                <label for="@id">@node.Text <span>@node.Value%</span></label>
+                <progress id="@id" max="100" value="@node.Value">@node.Value%</progress>
+            </div>
+            break;
+        case "link" when node.Value is ['/', ..] && RedirectHttpResult.IsLocalUrl(node.Value):
+            <a class="@Classes(node)" href="@node.Value" aria-current="@(Uri.EscapeDataString(node.Value) == EncodedPage ? "page" : null)">
+                @if (node.Name is { } icon)
+                {
+                    <span aria-hidden="true">@UiIcons.Svg(icon, 17)</span>
+                }
+                @node.Text
+            </a>
+            break;
+        case "uploads":
+            <a class="ts-link ts-tone-default" href="@($"/_files?page={EncodedPage}&uploads={node.Value}&version={Version}")">@node.Text</a>
+            break;
+        case "video":
+            <figure class="ts-stack"><video controls preload="metadata" playsinline src="@node.Value" aria-label="@node.Text"></video><figcaption>@node.Text</figcaption></figure>
+            break;
+        case "audio":
+            <figure class="ts-stack"><audio controls preload="metadata" src="@node.Value" aria-label="@node.Text"></audio><figcaption>@node.Text</figcaption></figure>
+            break;
+        case "checkout":
+            <a class="ts-button ts-tone-primary" href="@($"/_pay?page={EncodedPage}&ref={node.Name}&version={Version}")">@node.Text</a>
+            break;
+        case "files":
+            <a class="ts-link ts-tone-default" href="@($"/_files?page={EncodedPage}&folder={node.Value}&version={Version}")">
+                <span aria-hidden="true">@UiIcons.Svg("FolderOpen", 17)</span>
+                @node.Text
+            </a>
+            break;
+        case "form" when !InForm:
+            <form class="ts-form" id="@id" method="post" action="@ActionUrl(node)" data-on:submit="@Submit">
+                @Title(node)
+                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="true" />
+            </form>
+            break;
+        case "button":
+            @if (InForm)
+            {
+                @Button(node)
+            }
+            else
+            {
+                <form class="ts-action" id="@id" method="post" action="@ActionUrl(node)" data-on:submit="@Submit">
+                    @Button(node)
+                </form>
+            }
+            break;
+        case "input":
+            <div class="ts-field">
+                <label for="@id">@node.Text</label>
+                <input class="ts-input" id="@id" type="@(node.Tone ?? "text")" name="@node.Name" value="@node.Value" required="@node.Required" />
+            </div>
+            break;
+        case "select":
+            <div class="ts-field">
+                <label for="@id">@node.Text</label>
+                <select class="ts-select" id="@id" name="@node.Name" required="@node.Required">
+                    @foreach (var option in children)
+                    {
+                        <option value="@option.Value" selected="@(option.Value == node.Value)">@option.Text</option>
+                    }
+                </select>
+            </div>
+            break;
+        case "textarea":
+            <div class="ts-field">
+                <label for="@id">@node.Text</label>
+                <textarea class="ts-input" id="@id" name="@node.Name" rows="5" required="@node.Required">@node.Value</textarea>
+            </div>
+            break;
+        case "hidden":
+            <input type="hidden" name="@node.Name" value="@node.Value" />
+            break;
+    }
+}
+
+@code {
+    private const string Submit = "@post(el.getAttribute('action'), {contentType: 'form', selector: '#' + el.getAttribute('id'), retry: 'never'})";
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<AppNode> Nodes { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public string EncodedPage { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Version { get; set; } = string.Empty;
+
+    [Parameter]
+    public string IdPrefix { get; set; } = "ts-node";
+
+    [Parameter]
+    public bool InForm { get; set; }
+
+    private string ActionUrl(AppNode node) => $"/_actions/{Uri.EscapeDataString(node.Action ?? string.Empty)}?page={EncodedPage}&version={Version}";
+
+    private static string Classes(AppNode node) => $"ts-{node.Kind} ts-tone-{node.Tone ?? "default"}";
+
+    private static RenderFragment Title(AppNode node) => @<text>
+        @if (node.Text is { Length: > 0 })
+        {
+            <h2 class="ts-title">@node.Text</h2>
+        }
+    </text>;
+
+    private static RenderFragment Button(AppNode node) => @<button type="submit" class="@Classes(node)" name="@node.Name" value="@node.Value" disabled="@node.Disabled">@node.Text</button>;
+}

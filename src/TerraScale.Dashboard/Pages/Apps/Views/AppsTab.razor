@@ -1,0 +1,92 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+<div class="stack-lg" data-tab="@AppsTabModel.Tab" data-project="@Model.ProjectId">
+    @if (Model.Error is { Code: "hosting_disabled" })
+    {
+        <EmptyState Icon="Globe" Title="App hosting is disabled" Message="Ask the server administrator to enable app hosting. You can still run apps locally with ts dev." />
+    }
+    else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
+    {
+        <EmptyState Icon="ShieldCheck" Title="You don’t have access to these apps" Message="Ask a project owner for read access or choose another project." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else
+    {
+        <SectionHeader Title="@(Model.Apps.Count == 0 ? "No apps deployed yet" : "Deployed apps")" Subtitle="@(Model.CanManage ? null : "Only project owners and admins can deploy apps and roll back releases.")">
+            <Actions>
+                <button type="button" class="btn btn-secondary btn-sm" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">@UiIcons.Svg("RefreshCw", 14) Refresh</button>
+            </Actions>
+        </SectionHeader>
+        @if (Model.CanManage)
+        {
+            <AppUpload Model="@Model" />
+        }
+        @foreach (var app in Model.Apps)
+        {
+            <section class="stack-sm" id="@($"app-{app.Name}")">
+                <div class="stack-xs" style="overflow-wrap: anywhere">
+                    <h3 class="card-title">@app.Name</h3>
+                    <a href="@app.Url" target="_blank" rel="noopener noreferrer">@app.Url @UiIcons.Svg("ExternalLink", 13)</a>
+                </div>
+                @if (Model.CanManage)
+                {
+                    <AppUpload Model="@Model" Current="@app" />
+                }
+                <DataTable TItem="AppRelease" Items="@app.Releases" Caption="@($"Releases for {app.Name}")">
+                    <Header>
+                        <th scope="col">Version</th>
+                        <th scope="col">Created</th>
+                        <th scope="col">Size</th>
+                        <th scope="col">Database</th>
+                        <th scope="col">Deployment</th>
+                    </Header>
+                    <Row Context="release">
+                        <tr>
+                            <td><CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" /></td>
+                            <td>@DashboardFormat.Date(release.CreatedAt)</td>
+                            <td>@DashboardFormat.Bytes(release.Bytes)</td>
+                            <td>@(release.Database is { } access ? $"{access.Name} · {(access.ReadOnly ? "read only" : "read and write")}" : "None")</td>
+                            <td>
+                                @if (release.Version == app.Version)
+                                {
+                                    <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
+                                }
+                                else if (Model.CanManage)
+                                {
+                                    var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, app.Name, release.Version);
+                                    <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(app, release)">
+                                        <input type="hidden" name="app" value="@app.Name" />
+                                        <input type="hidden" name="version" value="@release.Version" />
+                                        <input type="hidden" name="expectedVersion" value="@app.Version" />
+                                        <SubmitButton Busy="@busy" Class="btn btn-secondary btn-sm" AriaLabel="@($"Roll back {app.Name} to {AppsTabModel.ShortVersion(release.Version)}")">Roll back</SubmitButton>
+                                    </form>
+                                }
+                                else
+                                {
+                                    <Badge Text="Previous" />
+                                }
+                            </td>
+                        </tr>
+                    </Row>
+                </DataTable>
+            </section>
+        }
+        <details class="card" id="apps-getting-started" open="@(Model.Apps.Count == 0)">
+            <summary class="card-title" style="cursor: pointer">Deploy a C# app with the TerraScale CLI</summary>
+            <ol class="stack-sm">
+                <li>Run <code>ts new my-app</code> to create a starter app.</li>
+                <li>Run <code>cd my-app</code> and <code>ts dev</code> to preview it locally.</li>
+                <li>Stop the preview and configure the CLI for project <CopyPill Value="@Model.ProjectId" Label="project ID" />.</li>
+                <li>Run <code>ts deploy --preview</code> for the saved preview or <code>ts deploy</code> to rebuild from source. Refresh Apps to see the release.</li>
+            </ol>
+        </details>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppsTabModel Model { get; set; } = default!;
+}

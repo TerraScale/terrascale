@@ -1,0 +1,105 @@
+@using Microsoft.AspNetCore.Http.HttpResults
+
+@{
+    var pt = Page.Language?.StartsWith("pt", StringComparison.OrdinalIgnoreCase) == true;
+    var returnUrl = PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? PageUrl : "/";
+    var full = Items.Count >= MaxFiles;
+    var deleteLabel = pt ? "Excluir" : "Delete";
+}
+<!DOCTYPE html>
+<html lang="@(pt ? "pt-BR" : "en")">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@Title · @Page.Title</title>
+    <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    <link rel="stylesheet" href="/apps.css" />
+</head>
+<body class="ts-app" data-accent="@(Page.Accent ?? "indigo")">
+    <main id="ts-content" class="ts-content">
+        @if (Page.Brand is { Length: > 0 })
+        {
+            <header class="ts-header">
+                <a class="ts-brand" href="/">@Page.Brand</a>
+            </header>
+        }
+        <div class="ts-intro">
+            <h1 id="ts-files-title">@Title</h1>
+            @if (Submitted)
+            {
+                <p class="ts-notice ts-tone-warning">@(pt ? "O aplicativo pode compartilhar estes arquivos com outras pessoas. Envie apenas o que deseja compartilhar." : "The application can share files from this folder. Only upload files you intend to share.")</p>
+            }
+            else
+            {
+                <p>@(pt ? "Só a sua conta tem acesso aos arquivos desta pasta." : "Files in this folder are private to your account.")</p>
+            }
+        </div>
+        <div class="ts-card ts-tone-default">
+            @if (Error is { Length: > 0 })
+            {
+                <p class="ts-notice ts-tone-danger" role="alert">@Error</p>
+            }
+            <form class="ts-form" method="post" action="@BaseUrl" enctype="multipart/form-data" aria-labelledby="ts-files-title">
+                <div class="ts-field">
+                    <label for="ts-file">@(pt ? "Arquivo (até 1 MiB)" : "File (up to 1 MiB)")</label>
+                    <input class="ts-input" id="ts-file" name="file" type="file" required disabled="@full" />
+                </div>
+                <button class="ts-button ts-tone-primary" type="submit" disabled="@full">@(pt ? "Enviar arquivo" : "Upload file")</button>
+            </form>
+            @if (full)
+            {
+                <p class="ts-notice ts-tone-warning">@(pt ? "Pasta cheia. Exclua um arquivo para enviar outro." : "This folder is full. Delete a file to upload another.")</p>
+            }
+        </div>
+        <section class="ts-card ts-tone-default" aria-labelledby="ts-file-list">
+            <h2 class="ts-title" id="ts-file-list">@(pt ? "Arquivos" : "Files") (@Items.Count/@MaxFiles)</h2>
+            @if (Items.Count == 0)
+            {
+                <p class="ts-text ts-tone-muted">@(pt ? "Esta pasta está vazia." : "This folder is empty.")</p>
+            }
+            @foreach (var item in Items)
+            {
+                <div class="ts-row">
+                    <a class="ts-link ts-tone-default" href="@($"{BaseUrl}&download={item.Id}")" download>
+                        @(pt ? "Baixar" : "Download") <bdi>@item.Name</bdi>
+                    </a>
+                    <span class="ts-badge ts-tone-muted">@item.Bytes B</span>
+                    <details>
+                        <summary class="ts-link ts-tone-danger" aria-label="@($"{deleteLabel} {item.Name}")">@deleteLabel</summary>
+                        <form class="ts-form" method="post" action="@($"{BaseUrl}&delete={item.Id}")">
+                            <p>@(pt ? "Excluir permanentemente" : "Permanently delete") <bdi>@item.Name</bdi>?</p>
+                            <button class="ts-button ts-tone-danger" type="submit">@(pt ? "Confirmar exclusão" : "Confirm deletion")</button>
+                        </form>
+                    </details>
+                </div>
+            }
+        </section>
+        <a class="ts-link ts-tone-default" href="@returnUrl">@(pt ? "Voltar para" : "Back to") <bdi>@Page.Title</bdi></a>
+    </main>
+</body>
+</html>
+
+@code {
+    private const int MaxFiles = 32;
+
+    [Parameter, EditorRequired]
+    public AppPage Page { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string PageUrl { get; set; } = "/";
+
+    [Parameter, EditorRequired]
+    public string BaseUrl { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<(string Id, string Name, long Bytes)> Items { get; set; } = [];
+
+    [Parameter]
+    public string? Error { get; set; }
+
+    [Parameter]
+    public bool Submitted { get; set; }
+}

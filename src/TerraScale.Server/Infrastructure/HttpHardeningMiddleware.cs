@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Http.Features;
+using TerraScale.Hosting;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -62,6 +63,11 @@ public static class RequestBodyLimits
 
     internal static long NonUploadLimit(string path)
     {
+        if (path.Equals("/app/_/apps/deploy", StringComparison.OrdinalIgnoreCase))
+        {
+            return HostingLimits.MaxComponentBytes + 64L * 1024;
+        }
+
         if (StartsWith(path, "/billing/webhook"))
         {
             return StripeWebhookBytes;

@@ -1,0 +1,95 @@
+@using Microsoft.AspNetCore.Http.HttpResults
+
+@{
+    var returnUrl = PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? PageUrl : "/";
+    var encodedPage = Uri.EscapeDataString(returnUrl);
+    var registering = Mode == "register";
+    var signingOut = Mode == "logout";
+    var pt = Language == "pt-BR";
+    var suffix = pt ? "&lang=pt-BR" : "";
+    var action = pt
+        ? signingOut ? "Sair" : registering ? "Criar conta" : "Entrar"
+        : signingOut ? "Sign out" : registering ? "Create account" : "Sign in";
+}
+<!DOCTYPE html>
+<html lang="@Language">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>@action · @AppName</title>
+    <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    <link rel="stylesheet" href="/apps.css" />
+</head>
+<body class="ts-app ts-account" data-accent="indigo">
+    <main id="ts-content" class="ts-content">
+        <header class="ts-header">
+            <a class="ts-brand" href="/">@AppName</a>
+        </header>
+        <div class="ts-intro">
+            <h1 id="ts-account-title">@action</h1>
+            @if (signingOut)
+            {
+                <p>@(pt ? "Você entrou como" : "You’re signed in as") <bdi>@Email</bdi>.</p>
+            }
+            else if (registering)
+            {
+                <p>@(pt ? $"Crie sua conta em {AppName}." : $"Create a customer account for {AppName}.")</p>
+            }
+            else
+            {
+                <p>@(pt ? $"Use sua conta em {AppName}." : $"Use your {AppName} customer account.")</p>
+            }
+        </div>
+        <div class="ts-card ts-tone-default">
+            @if (Error is { Length: > 0 })
+            {
+                <p class="ts-notice ts-tone-danger" role="alert">@Error</p>
+            }
+            <form class="ts-form" method="post" action="@($"/_auth/{Mode}?page={encodedPage}{suffix}")" aria-labelledby="ts-account-title">
+                @if (!signingOut)
+                {
+                    <div class="ts-field">
+                        <label for="ts-email">@(pt ? "E-mail" : "Email address")</label>
+                        <input class="ts-input" id="ts-email" name="email" type="email" value="@Email" autocomplete="username" required />
+                    </div>
+                    <div class="ts-field">
+                        <label for="ts-password">@(pt ? "Senha (12 a 256 caracteres)" : "Password (12–256 characters)")</label>
+                        <input class="ts-input" id="ts-password" name="password" type="password" minlength="12" maxlength="256"
+                               autocomplete="@(registering ? "new-password" : "current-password")" required />
+                    </div>
+                }
+                <button class="ts-button ts-tone-primary" type="submit">@action</button>
+            </form>
+            @if (registering)
+            {
+                <p>@(pt ? "Já tem conta?" : "Already have an account?") <a class="ts-link ts-tone-default" href="@($"/_auth/login?page={encodedPage}{suffix}")">@(pt ? "Entrar" : "Sign in")</a></p>
+            }
+            else if (!signingOut)
+            {
+                <p>@(pt ? "Primeira vez aqui?" : $"New to {AppName}?") <a class="ts-link ts-tone-default" href="@($"/_auth/register?page={encodedPage}{suffix}")">@(pt ? "Criar conta" : "Create an account")</a></p>
+            }
+        </div>
+        <a class="ts-link ts-tone-default" href="@returnUrl">@(pt ? $"Voltar para {AppName}" : $"Return to {AppName}")</a>
+    </main>
+</body>
+</html>
+
+@code {
+    [Parameter]
+    public string Language { get; set; } = "en";
+
+    [Parameter, EditorRequired]
+    public string AppName { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string PageUrl { get; set; } = "/";
+
+    [Parameter, EditorRequired]
+    public string Mode { get; set; } = "login";
+
+    [Parameter]
+    public string? Error { get; set; }
+
+    [Parameter]
+    public string Email { get; set; } = string.Empty;
+}

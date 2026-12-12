@@ -71,6 +71,12 @@ public static class DocsCatalog
             "Identity, API keys, OAuth and billing all live on terrascale.tech. The same origin serves the web console, the API and the OAuth/OIDC issuer, so there is one session and one bas...",
             typeof(AuthAndBillingPage)),
         new(
+            "apps",
+            "Apps",
+            "Platform",
+            "Build a C# app with a live page, a JSON API and private files. Run it locally, deploy a WebAssembly component and roll back a release.",
+            typeof(AppsPage)),
+        new(
             "files",
             "Files",
             "Platform",
