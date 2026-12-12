@@ -18,6 +18,8 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
     {
         "Authorization",
         "Proxy-Authorization",
+        "Referer",
+        ReadCacheHeaders.EdgeAuthHeader,
         "Cookie",
         "Set-Cookie",
         "X-TerraScale-Peer-Secret",
@@ -31,6 +33,12 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
     private static readonly HashSet<string> SecretQueryKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "code",
+        "email",
+        "next",
+        "returnUrl",
+        "return_url",
+        "redirectUri",
+        "redirect_uri",
         "token",
         "state",
         "client_secret",
@@ -139,7 +147,7 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
             scrubbed = new Dictionary<string, string>(data.Count, StringComparer.Ordinal);
             foreach (var (key, value) in data)
             {
-                var clean = IsSecretKey(key) ? Filtered : ScrubText(value);
+                var clean = IsSecretParameter(key) ? Filtered : ScrubText(value);
                 changed |= !string.Equals(clean, value, StringComparison.Ordinal);
                 scrubbed[key] = clean;
             }
@@ -244,7 +252,7 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
                 ? match.Groups["head"].Value + Filtered + "\""
                 : match.Value);
         return KeyValuePattern().Replace(withoutJson, static match =>
-            IsSecretKey(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
+            IsSecretParameter(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
                 ? match.Groups["key"].Value + match.Groups["sep"].Value + Filtered
                 : match.Value);
     }
@@ -293,7 +301,7 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
         }
     }
 
-    private static string? ScrubValue(string key, object? value) => IsSecretKey(key) || SecretQueryKeys.Contains(key)
+    private static string? ScrubValue(string key, object? value) => IsSecretParameter(key)
         ? Filtered
         : (value is string text ? text : value is Uri uri ? uri.OriginalString : null) is { } raw
             && ScrubText(raw) is var clean
@@ -303,7 +311,7 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
 
     private static object? ScrubObject(string key, object? value)
     {
-        if (IsSecretKey(key) || SecretQueryKeys.Contains(key))
+        if (IsSecretParameter(key))
         {
             return Filtered;
         }

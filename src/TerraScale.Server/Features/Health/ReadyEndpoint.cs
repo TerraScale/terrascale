@@ -15,7 +15,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
         AllowAnonymous();
         Tags("Health");
         Summary("Readiness check");
-        Description("Readiness probe; returns 200 when this node can serve traffic and 503 when it is shutting down, its system store is unreadable or unwritable, or its data volume is low on space. Outages that disable only some features, such as object storage, keep the node ready and are listed under degraded. No authentication.");
+        Description("Returns 200 when this node can serve traffic and 503 during initial replication sync or shutdown, when the system store is unreadable or unwritable, when the data volume is low on space, or when the OIDC issuer conflicts with another node. Outages that disable only some features, such as object storage, keep the node ready and are listed under degraded. No authentication.");
         Produces<ReadyResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
     }
@@ -31,6 +31,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
                 ServerJson.Options,
                 statusCode: StatusCodes.Status200OK),
             ReadyStopping => Unavailable("shutting_down", "The node is shutting down."),
+            ReadyInitialSync => Unavailable("replication_initial_sync", "Initial replication sync is still in progress."),
             ReadySystemUnavailable system => Unavailable(system.Reason, "The system store is unavailable."),
             ReadyDiskLow => Unavailable("disk_low", "The data volume is low on free space."),
             ReadyIssuerConflict => Unavailable("oidc_issuer_conflict", "This node's OIDC issuer differs from one declared earlier by another live node; set TS_OIDC_ISSUER to the same value on every node."),

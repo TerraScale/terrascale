@@ -104,7 +104,7 @@ public sealed record CommittedOpBatch(
     string DatabaseKey,
     IReadOnlyList<OpLogEntry> Entries)
 {
-    internal const string CollectionInvalidated = "collection_invalidated";
+    public const string CollectionInvalidated = "collection_invalidated";
 
     public IReadOnlySet<long> SeqsChangingOtherRows { get; init; } = FrozenSet<long>.Empty;
 

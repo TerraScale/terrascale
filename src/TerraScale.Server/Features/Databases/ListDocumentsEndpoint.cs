@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config) : Endpoint<ListDocumentsRequest, IResult>
+public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache) : Endpoint<ListDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -38,26 +38,21 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         var res = await engine.QueryAsync(db.EngineKey, collection, request, cancellationToken);
         return res switch
         {
-            QueryResponse resp => FormatSuccess(db, collection, resp),
+            QueryResponse resp => FormatSuccess(await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include), resp),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
     }
 
-    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, QueryResponse resp)
+    private IResult FormatSuccess(string[]? tags, QueryResponse resp)
     {
-        if (!db.EdgeCacheable)
+        if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             return DirectJson.Query(resp);
         }
 
-        string[] tags =
-        [
-            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
-            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
-        ];
         return DirectJson.CacheableQuery(resp, config, tags);
     }
 }

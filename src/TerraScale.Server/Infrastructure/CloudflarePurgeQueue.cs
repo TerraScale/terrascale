@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -19,6 +20,14 @@ public sealed partial class CloudflarePurgeQueue(
     private const int MaxPendingTags = 100_000;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly record struct Purged;
+
+    private readonly record struct PurgeRejected;
+
+    private readonly record struct RetryPurge(TimeSpan? RetryAfter = null);
+
+    private readonly union PurgeOutcome(Purged, PurgeRejected, RetryPurge);
 
     private readonly Lock _gate = new();
     private HashSet<string> _pending = new(StringComparer.Ordinal);
@@ -120,7 +129,15 @@ public sealed partial class CloudflarePurgeQueue(
             var count = Math.Min(MaxTagsPerRequest, tags.Length - offset);
             var chunk = new string[count];
             Array.Copy(tags, offset, chunk, 0, count);
-            await SendChunkAsync(chunk, cancellationToken);
+            try
+            {
+                await SendChunkAsync(chunk, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                Enqueue(tags.AsSpan(offset));
+                throw;
+            }
         }
     }
 
@@ -185,10 +202,39 @@ public sealed partial class CloudflarePurgeQueue(
 
     private async ValueTask SendChunkAsync(string[] tags, CancellationToken cancellationToken)
     {
+        var started = timeProvider.GetTimestamp();
+        var remaining = RequestTimeout;
+        for (var attempt = 0; remaining > TimeSpan.Zero; attempt++)
+        {
+            var retry = await TrySendChunkAsync(tags, remaining, cancellationToken) switch
+            {
+                Purged => null,
+                PurgeRejected => null,
+                RetryPurge transient => (RetryPurge?)transient,
+            };
+            if (retry is null || attempt >= 2)
+            {
+                return;
+            }
+
+            var backoff = attempt == 0 ? FlushInterval : TimeSpan.FromSeconds(1);
+            var delay = retry.Value.RetryAfter is { } hint && hint > backoff ? hint : backoff;
+            if (delay > RequestTimeout - timeProvider.GetElapsedTime(started))
+            {
+                return;
+            }
+
+            await Task.Delay(delay, timeProvider, cancellationToken);
+            remaining = RequestTimeout - timeProvider.GetElapsedTime(started);
+        }
+    }
+
+    private async ValueTask<PurgeOutcome> TrySendChunkAsync(string[] tags, TimeSpan remaining, CancellationToken cancellationToken)
+    {
         if (config.CloudflareZoneId is not { Length: > 0 } zoneId
             || config.CloudflarePurgeToken is not { Length: > 0 } purgeToken)
         {
-            return;
+            return new PurgeRejected();
         }
 
         var endpoint = $"{config.CloudflarePurgeApiBaseUrl.TrimEnd('/')}/zones/{Uri.EscapeDataString(zoneId)}/purge_cache";
@@ -199,28 +245,41 @@ public sealed partial class CloudflarePurgeQueue(
         content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
         request.Content = content;
 
-        using var timeout = new CancellationTokenSource(RequestTimeout, timeProvider);
+        using var timeout = new CancellationTokenSource(remaining, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var client = httpClientFactory.CreateClient(HttpClientName);
         try
         {
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token);
-            if (!response.IsSuccessStatusCode)
+            if (response.IsSuccessStatusCode)
             {
-                LogPurgeStatusFailed(logger, (int)response.StatusCode, tags.Length);
+                return new Purged();
             }
+
+            LogPurgeStatusFailed(logger, (int)response.StatusCode, tags.Length);
+            if (response.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
+                || (int)response.StatusCode >= StatusCodes.Status500InternalServerError)
+            {
+                var hint = response.Headers.RetryAfter;
+                return new RetryPurge(hint?.Delta ?? (hint?.Date - timeProvider.GetUtcNow()));
+            }
+
+            return new PurgeRejected();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             LogPurgeTimedOut(logger, tags.Length);
+            return new RetryPurge();
         }
         catch (HttpRequestException exception)
         {
             LogPurgeRequestFailed(logger, tags.Length, exception.Message);
+            return new RetryPurge();
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not OutOfMemoryException)
         {
             LogPurgeUnexpectedFailure(logger, tags.Length, exception);
+            return new PurgeRejected();
         }
     }
 

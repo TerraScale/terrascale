@@ -122,6 +122,11 @@ public sealed class ObjectStoreHealthProbe(ObjectStoreClient client, TimeProvide
         var bucketRoot = Path.Combine(localDir, client.Config.Bucket);
         try
         {
+            if (File.Exists(bucketRoot))
+            {
+                return new StorageProbeUnhealthy(now, 0, StorageError.IoCode);
+            }
+
             var target = Directory.Exists(bucketRoot) ? bucketRoot : localDir;
             if (Directory.Exists(target))
             {

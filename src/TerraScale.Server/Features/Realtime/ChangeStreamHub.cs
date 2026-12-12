@@ -397,6 +397,38 @@ public sealed partial class ChangeStreamHub : IDisposable
         LogQueueOverflow(_logger, Config.DispatchQueueCapacity, all.Count);
     }
 
+    private void TerminateInvalidatedSubscribers(
+        string databaseKey,
+        string collection,
+        bool hasCollectionSubscribers,
+        RealtimeSubscription[]? databaseSubscribers,
+        RealtimeSubscription[]? projectSubscribers)
+    {
+        if (hasCollectionSubscribers && Lookup(new RealtimeTopicKey(RealtimeTopicScope.Collection, databaseKey, collection)) is { } collectionSubscribers)
+        {
+            foreach (var subscription in collectionSubscribers)
+            {
+                subscription.Terminate(RealtimeEventTypes.Overflow, CommittedOpBatch.CollectionInvalidated);
+            }
+        }
+
+        if (databaseSubscribers is not null)
+        {
+            foreach (var subscription in databaseSubscribers)
+            {
+                subscription.Terminate(RealtimeEventTypes.Overflow, CommittedOpBatch.CollectionInvalidated);
+            }
+        }
+
+        if (projectSubscribers is not null)
+        {
+            foreach (var subscription in projectSubscribers)
+            {
+                subscription.Terminate(RealtimeEventTypes.Overflow, CommittedOpBatch.CollectionInvalidated);
+            }
+        }
+    }
+
     public static string WatchKey(string collection, string documentId) => RealtimeAdmission.WatchKey(collection, documentId);
 
     private void DispatchNonSystem(CommittedOpBatch batch)
@@ -417,6 +449,12 @@ public sealed partial class ChangeStreamHub : IDisposable
         var databaseName = DatabaseNameOf(databaseKey);
         foreach (var entry in batch.Entries)
         {
+            if (entry.Kind == CommittedOpBatch.CollectionInvalidated)
+            {
+                TerminateInvalidatedSubscribers(databaseKey, entry.Collection, hasCollectionSubscribers, databaseSubscribers, projectSubscribers);
+                continue;
+            }
+
             if (MapEventType(entry.Kind) is not { } eventType || entry.DocId is not { Length: > 0 } documentId)
             {
                 continue;
