@@ -1,7 +1,7 @@
-<div class="stack-lg" data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
+<div class="stack-lg" data-tab="billing" data-plan="@(PlanUnknown ? null : Model.EffectiveSlug)" data-subscribed-plan="@(PlanUnknown ? null : Model.SubscribedSlug)">
     @if (Model.Suspended)
     {
-        <div class="alert alert-danger error-banner" role="alert" id="billing-suspended">
+        <div class="alert alert-@BillingRoutes.StatusTone(Model.Status) error-banner" role="alert" id="billing-suspended">
             <div class="stack-sm">
                 <strong>@SuspendedTitle</strong>
                 <span>@SuspendedMessage</span>
@@ -9,13 +9,17 @@
                 {
                     <span class="field-hint">@blocked</span>
                 }
+                <a href="@DashboardUrls.Support">Contact billing support</a>
             </div>
-            <form method="post" action="@Model.PortalUrl" data-indicator="@NoticeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                <SubmitButton Busy="@NoticeBusy" Class="btn btn-primary btn-sm" Disabled="@(!Model.CanOpenPortal)" Id="billing-suspended-portal">@(Model.PaymentPending ? "Finish payment in Stripe" : "Update payment method")</SubmitButton>
-            </form>
+            @if (Model.CanOpenPortal)
+            {
+                <form method="post" action="@Model.PortalUrl" data-indicator="@NoticeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                    <SubmitButton Busy="@NoticeBusy" Class="btn btn-primary btn-sm" Id="billing-suspended-portal">@Model.RecoveryLabel</SubmitButton>
+                </form>
+            }
         </div>
     }
-    <ErrorBanner Error="@Model.SubscriptionError" />
+    <ErrorBanner Error="@Model.SubscriptionError" RetryUrl="@ReloadUrl" />
 
     <section class="ts-billing-hero" id="billing-subscription">
         <div class="card stack">
@@ -24,7 +28,7 @@
                     <span class="ts-icon-tile ts-icon-tile-lg" aria-hidden="true">@UiIcons.Svg("CreditCard", 20)</span>
                     <div class="stack-sm">
                         <div class="row">
-                            <h2 class="card-title" id="billing-subscribed-plan">@Model.SubscribedName</h2>
+                            <h2 class="card-title" id="billing-subscribed-plan">@(PlanUnknown ? "Plan unavailable" : Model.SubscribedName)</h2>
                             <span id="billing-status"><Badge Tone="@StatusTone" Text="@StatusText" Dot="true" /></span>
                         </div>
                         <span class="muted">Applies to every project you own · @Model.LiveLabel</span>
@@ -36,12 +40,12 @@
             </div>
             <dl class="ts-billing-facts ts-billing-facts-2">
                 <div>
-                    <dt>Monthly price</dt>
+                    <dt>@(Model.PaymentPending ? "Current plan price" : "Monthly price")</dt>
                     <dd class="mono">@Price(Model.SubscribedSlug)</dd>
                 </div>
                 <div>
                     <dt>Limits in effect</dt>
-                    <dd id="billing-effective-plan">@Model.EffectiveName</dd>
+                    <dd id="billing-effective-plan">@(PlanUnknown ? "Unavailable" : Model.EffectiveName)</dd>
                 </div>
                 <div>
                     <dt>Renewal / cycle</dt>
@@ -49,10 +53,10 @@
                 </div>
                 <div>
                     <dt>Stripe customer</dt>
-                    <dd id="billing-stripe">@(Model.HasStripeCustomer ? "Linked" : "Not linked")</dd>
+                    <dd id="billing-stripe">@(Model.SubscriptionError is not null ? "Unknown" : Model.HasStripeCustomer ? "Linked" : "Not linked")</dd>
                 </div>
             </dl>
-            @if (Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
+            @if (!Model.Suspended && Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
             {
                 <span class="field-hint" id="billing-portal-hint">Billing portal: @portalHint</span>
             }
@@ -61,7 +65,7 @@
         <div class="card stack">
             <div class="row-between">
                 <div>
-                    <h3 class="card-title">This billing period</h3>
+                    <h3 class="card-title">Usage this month</h3>
                     <p class="card-sub">@Period · @EffectiveDetail</p>
                 </div>
                 <Badge Tone="@DashboardTones.Info" Text="@(Model.StripeEnabled ? "Stripe active" : "Self-hosted")" />
@@ -85,37 +89,41 @@
     </section>
 
     <section class="card stack" id="billing-account-usage">
-        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Kicker="@Period" Subtitle="Storage and project counts are account-wide. Monthly request limits apply separately to each project." />
-        <ErrorBanner Error="@Model.AccountError" />
+        <SectionHeader Title="@(PlanUnknown ? "Plan allowance" : $"{Model.EffectiveName} plan allowance")" Kicker="@Period" Subtitle="Storage and project counts are account-wide. Monthly request limits apply separately to each project." />
+        <ErrorBanner Error="@Model.AccountError" RetryUrl="@ReloadUrl" />
         @if (Model.Account is { } account)
         {
-            @if (Over(account.StorageBytes, account.Limits.MaxStorageBytes) || Over(account.ProjectsCount, account.Limits.MaxProjects))
+            @if (Reached(account.StorageBytes, account.Limits.MaxStorageBytes) || Reached(account.ProjectsCount, account.Limits.MaxProjects))
             {
                 <div class="alert alert-danger" role="alert" id="billing-over-limit">
                     <div class="stack-sm">
-                        <strong>Your account is over the @Model.EffectiveName plan limits</strong>
-                        <span>@OverMessage(account)</span>
+                        <strong>Account limit reached on @Model.EffectiveName</strong>
+                        <span>@LimitMessage(account)</span>
+                        <div class="row">
+                            <a href="@DashboardTabs.PageUrl(DashboardTabs.DefaultKey, Model.ProjectId)" data-on:click="@DashboardNav.Page">Review projects</a>
+                            <a href="@NextStepUrl">@NextStepLabel</a>
+                        </div>
                     </div>
                 </div>
             }
             <div class="ts-usage-meters">
-                <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
-                <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
+                <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@StorageDetail(account)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
+                <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@Remaining(account.ProjectsCount, account.Limits.MaxProjects, Count)" />
                 <UsageMeter Label="Requests this month" Value="@AccountRequestTotal(account)" Limit="@null" Ratio="@null" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
                 <UsageMeter Label="Total resources" Value="@($"{Count(account.DatabasesCount)} DBs · {Count(account.BucketsCount)} buckets")" Limit="@null" Ratio="@null" Meta="@($"{Count(account.ApiKeysCount)} keys · {Count(account.ObjectsCount)} stored objects")" />
             </div>
             @if (Model.ProjectId is not { Length: > 0 })
             {
-                <span class="field-hint" id="billing-select-project">@(account.ProjectsCount > 0 ? "Select a project in the sidebar to see its databases, buckets and requests against the per-project limits." : "You own no projects yet. Create one from Projects; it starts on the limits above.")</span>
+                <span class="field-hint" id="billing-select-project">@(account.ProjectsCount > 0 ? "Select a project in the sidebar to see its databases, buckets and requests against the per-project limits." : "Create your first project from Projects to use the limits above.")</span>
             }
         }
     </section>
 
-    @if (Model.ProjectId is { Length: > 0 })
+    @if (Model.Project is not null || Model.ProjectError is not null)
     {
         <section class="card stack" id="billing-project-usage">
-            <SectionHeader Title="Selected project allowance" Kicker="@Period" Subtitle="@(Model.Project is { Owned: false } ? "Shared with you. Its limits come from the owner's plan." : "This project's usage against per-project limits.")" />
-            <ErrorBanner Error="@Model.ProjectError" />
+            <SectionHeader Title="Selected project allowance" Kicker="@(Model.Project?.Usage.Period ?? Period)" Subtitle="@(Model.Project is { Owned: false } ? "Shared with you. Its limits come from the owner's plan." : "This project's usage against per-project limits.")" />
+            <ErrorBanner Error="@Model.ProjectError" RetryUrl="@ReloadUrl" />
             @if (Model.Project is { } project)
             {
                 var usage = project.Usage;
@@ -125,10 +133,27 @@
                         <span>@SharedMessage(usage)</span>
                     </div>
                 }
+                @if (Reached(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests))
+                {
+                    <div class="alert alert-warn" role="status" id="billing-request-limit">
+                        <div class="stack-sm">
+                            <strong>Monthly request limit reached</strong>
+                            <span>Metered requests are blocked until the monthly reset or a limit increase.</span>
+                            @if (project.Owned)
+                            {
+                                <a href="@NextStepUrl">@NextStepLabel</a>
+                            }
+                            else
+                            {
+                                <span>Ask the project owner to review their plan.</span>
+                            }
+                        </div>
+                    </div>
+                }
                 <div class="ts-usage-meters">
-                    <UsageMeter Wide="true" Label="Project requests this month" Value="@Compact(usage.MonthlyRequests)" Limit="@Limit(usage.Limits.MaxMonthlyRequests, Compact)" Ratio="@Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
-                    <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" />
-                    <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" />
+                    <UsageMeter Wide="true" Label="Project requests this month" Value="@Compact(usage.MonthlyRequests)" Limit="@Limit(usage.Limits.MaxMonthlyRequests, Compact)" Ratio="@Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Meta="@RequestDetail(usage)" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
+                    <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" Meta="@Remaining(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject, Count)" />
+                    <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" Meta="@Remaining(usage.BucketsCount, usage.Limits.MaxBucketsPerProject, Count)" />
                     <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@null" Ratio="@null" Meta="@ProjectStorageDetail(project)" />
                 </div>
                 <div class="@(usage.Limits.MaxMembersPerProject is not null ? "grid-3" : "grid-2")">
@@ -144,18 +169,25 @@
     }
 
     <section class="stack" id="billing-plans">
-        <SectionHeader Title="Available plans" Kicker="Pricing" Subtitle="@(Model.HasLiveSubscription ? "You have a Stripe subscription. Change or cancel it in the Stripe billing portal." : "Upgrade through Stripe Checkout. Plan changes and cancellations happen in the Stripe billing portal.")">
+        <SectionHeader Title="Available plans" Kicker="Pricing" Subtitle="@PlanGuidance">
             <Actions>
+                @if (Model.PaymentPending)
+                {
+                    <a class="btn btn-secondary btn-sm" href="#billing-suspended">Review pending payment</a>
+                }
                 <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/auth-and-billing#billing")" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
             </Actions>
         </SectionHeader>
-        <ErrorBanner Error="@Model.PlansError" />
-        <div class="ts-billing-grid">
+        @if (Model.Plans.Count == 0)
+        {
+            <ErrorBanner Error="@Model.PlansError" Title="Plans unavailable" Message="No plans are available right now." RetryUrl="@ReloadUrl" />
+        }
+        <div class="ts-billing-grid" data-init="@FocusPlan">
             @foreach (var plan in Model.Plans)
             {
                 var card = Model.Card(plan);
-                var isCurrent = string.Equals(plan.Slug, Model.SubscribedSlug, StringComparison.Ordinal);
-                <article class="@(isCurrent ? "ts-plan ts-plan-current" : "ts-plan")" data-plan-slug="@plan.Slug" id="@($"billing-plan-{plan.Slug}")">
+                var isCurrent = Model.Subscription is not null && string.Equals(plan.Slug, Model.SubscribedSlug, StringComparison.Ordinal);
+                <article class="@(isCurrent ? "ts-plan ts-plan-current" : "ts-plan")" data-plan-slug="@plan.Slug" id="@($"billing-plan-{plan.Slug}")" tabindex="-1" aria-label="@($"{plan.Name} plan")">
                     <div class="row-between">
                         <strong class="card-title">@plan.Name</strong>
                         @if (card.Badge is { } badge)
@@ -173,9 +205,9 @@
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
                         @if (plan.Limits.MaxMembersPerProject is { } seats)
                         {
-                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(seats, Count) team members per project</li>
+                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(seats, Count) team seats per project</li>
                         }
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month per project</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxMonthlyRequests, Compact) monthly requests per project</li>
                         <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>Multi-region replication, live queries &amp; webhooks</li>
                     </ul>
                     @switch (card.Action)
@@ -222,6 +254,12 @@
     [Parameter, EditorRequired]
     public BillingTabModel Model { get; set; } = default!;
 
+    private const string FocusPlan = "if (location.hash.startsWith('#billing-plan-')) { requestAnimationFrame(() => { "
+        + "const plan = document.getElementById(location.hash.slice(1)); "
+        + "if (plan && el.contains(plan)) { plan.focus({ preventScroll: true }); plan.scrollIntoView({ block: 'center' }); } }); }";
+
+    private string ReloadUrl => DashboardTabs.PageUrl(BillingRoutes.Key, Model.ProjectId);
+
     private static readonly string PortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal");
 
     private static readonly string NoticeBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal", "notice");
@@ -230,63 +268,80 @@
 
     private string Period => Model.Account?.Period ?? Model.Project?.Usage.Period ?? "This month";
 
-    private string SuspendedTitle => Model.PaymentPending
-        ? $"Your {Model.SubscribedName} payment is not finished: {Model.EffectiveName} limits apply"
-        : $"Payment failed: your account is on {Model.EffectiveName} limits";
+    private bool PlanUnknown => Model.Subscription is null && Model.Account is null;
 
-    private string SuspendedMessage => Model.PaymentPending
-        ? $"Your {Model.SubscribedName} subscription is waiting for its first payment. Until Stripe confirms it, every project you own runs on the {Model.EffectiveName} plan limits. Finish the payment in the Stripe billing portal; the {Model.SubscribedName} limits apply as soon as Stripe confirms it."
-        : $"Stripe could not collect the latest payment for your {Model.SubscribedName} plan, so every project you own runs on the {Model.EffectiveName} plan limits until a payment succeeds. Update your payment method in the Stripe billing portal; the {Model.SubscribedName} limits return as soon as Stripe confirms the payment. If payment keeps failing, Stripe cancels the subscription.";
+    private string NextStepUrl => Model.Suspended ? "#billing-suspended" : "#billing-plans";
 
-    private string EffectiveDetail => !Model.Suspended
-        ? "The limits of your subscribed plan"
-        : Model.PaymentPending ? "Until the first payment goes through" : "Until a payment succeeds";
+    private string NextStepLabel => Model.Suspended ? "Review billing issue" : "Compare plans";
 
-    private string StatusText => Model.Suspended
-        ? BillingRoutes.StatusText(Model.Status)
+    private string PlanGuidance => Model.Plans.Count == 0 ? "Check back for current prices and limits."
+        : Model.SubscriptionError is not null ? "Reload billing to check your subscription before changing plans."
+        : !Model.StripeEnabled ? BillingRoutes.StripeMissing
+        : Model.PaymentPending ? "Finish your first payment before changing plans."
+        : Model.HasLiveSubscription ? "Change or cancel your subscription in the Stripe billing portal."
+        : "Upgrade through Stripe Checkout. Manage your subscription in the Stripe billing portal.";
+
+    private string SuspendedTitle => Model.PaymentPending ? "Your first payment is pending"
+        : Model.Paused ? $"Your {Model.SubscribedName} subscription is paused"
+        : $"Payment failed for your {Model.SubscribedName} subscription";
+
+    private string SuspendedMessage => !Model.CanOpenPortal ? $"Your projects use {Model.EffectiveName} limits."
+        : Model.PaymentPending ? $"Your projects keep {Model.EffectiveName} limits until Stripe confirms payment. Check your first invoice in Stripe and complete any outstanding steps."
+        : Model.Paused ? $"Your projects use {Model.EffectiveName} limits. Check your subscription in Stripe or contact support to resume it."
+        : $"Your projects use {Model.EffectiveName} limits. Update your payment method and check for unpaid invoices in Stripe to restore {Model.SubscribedName} limits.";
+
+    private string EffectiveDetail => Model.Account is null ? "Account usage unavailable"
+        : Model.PaymentPending ? "Waiting for first payment"
+        : Model.Paused ? "Subscription paused"
+        : Model.Suspended ? "Until a payment succeeds"
+        : "The limits of your subscribed plan";
+
+    private string StatusText => Model.SubscriptionError is not null ? "Status unavailable"
         : Model.HasLiveSubscription ? BillingRoutes.StatusText(Model.Status) : "No subscription";
 
-    private string StatusTone => Model.Suspended
-        ? DashboardTones.Danger
-        : Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status) : DashboardTones.Muted;
+    private string StatusTone => Model.HasLiveSubscription ? BillingRoutes.StatusTone(Model.Status) : DashboardTones.Muted;
 
     private string StatusDetail =>
-        Model.Subscription is not { } subscription || !Model.HasLiveSubscription ? "Free plan"
+        Model.SubscriptionError is not null ? "Unavailable"
+        : Model.Subscription is not { } subscription || !Model.HasLiveSubscription ? "Free plan"
         : Model.PaymentPending ? "Waiting for first payment"
-        : subscription.CurrentPeriodEnd is not { } end ? "No renewal scheduled"
-        : Model.Suspended ? $"Ends {DashboardFormat.Date(end)}"
+        : subscription.CurrentPeriodEnd is not { } end ? (subscription.CancelAtPeriodEnd ? "Cancels at period end" : "No renewal date available")
         : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
+        : Model.Suspended ? $"Period ends {DashboardFormat.Date(end)}"
         : $"Renews {DashboardFormat.Date(end)}";
 
-    private string Price(string slug) => Model.PlanOf(slug) is { } plan ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency) : "$0";
+    private string Price(string slug) => !PlanUnknown && Model.PlanOf(slug) is { } plan
+        ? DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)
+        : "Unavailable";
 
-    private string OverMessage(AccountUsage account)
+    private static string LimitMessage(AccountUsage account)
     {
         var parts = new List<string>(2);
-        if (Over(account.StorageBytes, account.Limits.MaxStorageBytes))
+        if (Reached(account.StorageBytes, account.Limits.MaxStorageBytes))
         {
-            parts.Add($"Your projects store {Bytes(account.StorageBytes)} against a {Bytes(account.Limits.MaxStorageBytes)} limit ({PercentText(account.StorageBytes, account.Limits.MaxStorageBytes)}), so new uploads and database writes are rejected until you free space.");
+            parts.Add($"Your projects use {Bytes(account.StorageBytes)} of {Bytes(account.Limits.MaxStorageBytes)}. Free space or raise your limit to resume uploads and database writes.");
         }
 
-        if (Over(account.ProjectsCount, account.Limits.MaxProjects))
+        if (Reached(account.ProjectsCount, account.Limits.MaxProjects))
         {
-            parts.Add($"You own {Count(account.ProjectsCount)} projects against a limit of {Count(account.Limits.MaxProjects)}, so you cannot create another one.");
+            parts.Add($"You own {Count(account.ProjectsCount)} projects. You need to be below the limit of {Count(account.Limits.MaxProjects)} to create another.");
         }
 
-        parts.Add(Model.Suspended ? "Fixing the payment restores the larger limits." : "A larger plan raises these limits.");
         return string.Join(' ', parts);
     }
 
     private string SharedMessage(ProjectUsage usage) =>
-        $"This project belongs to another account, so it runs on the owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits, not on yours. Storage and the project count are limited across all of the owner's projects together, and only the owner can see that total. Changing your own plan does not change this project's limits.";
+        $"This project uses the owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan. Only the owner can change its limits or see total storage across their projects.";
 
     private static string AccountRequestTotal(AccountUsage account) =>
         $"{Compact(account.MonthlyRequests)} total across {Count(account.ProjectsCount)} {(account.ProjectsCount == 1 ? "project" : "projects")}";
 
-    private static string AccountRequestMeta(AccountUsage account) =>
-        account.Limits.MaxMonthlyRequests <= 0
-            ? "Unlimited per project"
-            : $"Enforced per project · {Compact(account.Limits.MaxMonthlyRequests)} / project";
+    private static string AccountRequestMeta(AccountUsage account)
+    {
+        var capped = account.Items.Count(static usage => Reached(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests));
+        var status = capped > 0 ? $"{Count(capped)} {(capped == 1 ? "project" : "projects")} at the limit · " : string.Empty;
+        return $"{status}{Limit(account.Limits.MaxMonthlyRequests, Compact)} per project · {RequestReset}";
+    }
 
     private string ProjectStorageDetail(BillingProjectUsage project)
     {
@@ -297,7 +352,7 @@
             parts.Add($"{PercentText(usage.StorageBytes, account.StorageBytes)} of current account usage");
         }
 
-        parts.Add(usage.Limits.MaxStorageBytes > 0
+        parts.Add(usage.Limits.MaxStorageBytes >= 0
             ? $"Account storage cap {Bytes(usage.Limits.MaxStorageBytes)}"
             : "Unlimited account storage");
         if (usage.ObjectBytes + usage.DatabaseBytes + usage.BackupBytes > 0 || usage.StorageBytes == 0)
@@ -311,13 +366,24 @@
     private static string Split(long objects, long databases, long backups) =>
         $"Files {Bytes(objects)} · Databases {Bytes(databases)} · Backups {Bytes(backups)}";
 
-    private static string PercentOf(long used, long limit) =>
-        limit <= 0 ? "No limit" : $"{PercentText(used, limit)} of limit";
+    private static string StorageDetail(AccountUsage account) =>
+        $"{Remaining(account.StorageBytes, account.Limits.MaxStorageBytes, Bytes)} · {Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)}";
+
+    private const string RequestReset = "Resets on the first of each month at 00:00 UTC";
+
+    private static string RequestDetail(ProjectUsage usage) =>
+        $"{Remaining(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests, Count)} · {RequestReset}";
+
+    private static string Remaining(long used, long limit, Func<long, string> format) =>
+        limit < 0 ? "No limit"
+        : used > limit ? $"{format(used - limit)} over limit"
+        : used == limit ? "Limit reached"
+        : $"{format(limit - used)} remaining";
 
     private static string PercentText(long used, long total) =>
         total > 0 ? DashboardFormat.Percent((double)used / total) : "0%";
 
-    private static bool Over(long used, long limit) => limit > 0 && used > limit;
+    private static bool Reached(long used, long limit) => limit >= 0 && used >= limit;
 
     private static string Count(long value) => DashboardFormat.Count(value);
 
@@ -327,7 +393,7 @@
 
     private static string Of(long used, long limit) => $"{DashboardFormat.Count(used)} / {Limit(limit, Count)}";
 
-    private static string Limit(long limit, Func<long, string> format) => limit > 0 ? format(limit) : "Unlimited";
+    private static string Limit(long limit, Func<long, string> format) => BillingRoutes.Limit(limit, format);
 
     private static double? Ratio(long used, long? limit) => limit is > 0 ? (double)used / limit.Value : null;
 }

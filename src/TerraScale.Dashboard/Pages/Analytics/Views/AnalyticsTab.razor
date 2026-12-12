@@ -1,8 +1,12 @@
 <div class="stack-lg" data-tab="analytics" data-range="@Model.Range">
-    <SectionHeader Title="Analytics" Kicker="@($"Last {Model.Range}")" Subtitle="@($"Request metrics, latency percentiles and storage breakdown for {Model.ProjectId}. {(Model.CoverageLabel.Length > 0 ? Model.CoverageLabel + ". " : string.Empty)}{Model.LiveLabel}.")">
+    <SectionHeader Title="Analytics" Kicker="@($"Last {Model.Range}")" Subtitle="@($"Times are in UTC and include the current interval. Storage covers the entire project. {(Model.CoverageLabel.Length > 0 ? Model.CoverageLabel + ". " : string.Empty)}{Model.LiveLabel}.")">
         <Actions>
             <select class="select input-sm" aria-label="Database" data-on:change="@Model.DatabaseChangeExpression">
                 <option value="@AnalyticsRoutes.AllDatabases" selected="@(Model.Database is null)">All databases</option>
+                @if (Model.Database is { } selected && !Model.Databases.Any(database => string.Equals(database.Name, selected, StringComparison.Ordinal)))
+                {
+                    <option value="@selected" selected>@selected</option>
+                }
                 @foreach (var database in Model.Databases)
                 {
                     <option value="@database.Name" selected="@string.Equals(database.Name, Model.Database, StringComparison.Ordinal)">@database.Name</option>
@@ -21,130 +25,155 @@
         </Actions>
     </SectionHeader>
 
-    <ErrorBanner Error="@Model.DatabasesError" />
-    <ErrorBanner Error="@Model.AnalyticsError" />
-    <ErrorBanner Error="@Model.SummaryError" />
-    <ErrorBanner Title="Partial data" Message="@Model.CoverageWarning" Tone="@DashboardTones.Warn" Id="analytics-coverage" />
-
-    @{
-        var storage = Model.Storage;
-        var bandwidth = BandwidthSeries;
+    <ErrorBanner Error="@Model.DatabasesError" RetryUrl="@Model.RangeUrl(Model.Range)" />
+    <ErrorBanner Error="@Model.AnalyticsError" RetryUrl="@Model.RangeUrl(Model.Range)" />
+    @if (Model.Analytics is null && Model.Summary is not null)
+    {
+        <p class="muted" role="status">Showing the project summary. Charts and endpoint details are unavailable.</p>
     }
-    <div class="grid-4">
-        <StatCard Label="Total requests" Value="@DashboardFormat.Count(Model.Requests)" Subtitle="@StatusSplitSubtitle" Title="@Model.Requests.ToString("N0", CultureInfo.InvariantCulture)" Hue="1" Icon="Activity" Tone="@DashboardTones.Accent" Id="analytics-requests" />
-        <StatCard Label="Error rate" Value="@DashboardFormat.Percent(Model.ErrorRate)" Subtitle="@ErrorSplitSubtitle" Hue="4" Icon="AlertTriangle" Tone="@ErrorTone" Id="analytics-error-rate" />
-        <StatCard Label="p95 latency" Value="@AnalyticsRoutes.Milliseconds(Model.P95)" Subtitle="95th percentile response time" Hue="1" Icon="Clock" Tone="@LatencyTone(Model.P95)" Id="analytics-p95" />
-        <StatCard Label="Total storage" Value="@DashboardFormat.Bytes(storage.TotalBytes)" Subtitle="Hot DB, cold S3 and object blobs" Hue="2" Icon="HardDrive" Tone="@DashboardTones.Info" Id="analytics-storage" />
-        <StatCard Label="Ingress (Bytes in)" Value="@DashboardFormat.Bytes(BytesIn)" Subtitle="Client request payloads" Hue="3" Icon="Upload" Tone="@DashboardTones.Muted" Id="analytics-bytes-in" />
-        <StatCard Label="Egress (Bytes out)" Value="@DashboardFormat.Bytes(BytesOut)" Subtitle="Responses & downloads" Hue="5" Icon="Download" Tone="@DashboardTones.Info" Id="analytics-bytes-out" />
-        <StatCard Label="p50 latency" Value="@AnalyticsRoutes.Milliseconds(Model.P50)" Subtitle="Median response time" Hue="2" Icon="Zap" Tone="@LatencyTone(Model.P50)" Id="analytics-p50" />
-        <StatCard Label="p99 latency" Value="@AnalyticsRoutes.Milliseconds(Model.P99)" Subtitle="Tail response time" Hue="3" Icon="CircleAlert" Tone="@LatencyTone(Model.P99)" Id="analytics-p99" />
-    </div>
+    <ErrorBanner Title="Partial data" Message="@Model.CoverageWarning" Tone="@DashboardTones.Warn" Id="analytics-coverage" RetryUrl="@Model.RangeUrl(Model.Range)" />
 
-    <div class="grid-2">
-        <section class="card">
-            <SvgChart Id="analytics-traffic-chart" Title="Requests" Summary="@DashboardFormat.Count(Model.Requests)" Kind="@(new BarChart())" Labels="@Model.SeriesLabels" Series="@Model.RequestSeries" />
-        </section>
-        <section class="card">
-            <SvgChart Id="analytics-errors-chart" Title="Errors" Summary="@DashboardFormat.Count(Model.Errors)" Kind="@(new BarChart())" Labels="@Model.SeriesLabels" Series="@Model.ErrorSeries" />
-        </section>
-    </div>
-
-    <div class="@(bandwidth.Count > 0 ? "grid-2" : "stack")">
-        <section class="card">
-            <SvgChart Id="analytics-latency-chart" Title="Latency p50 / p95 / p99" Summary="@($"p95 {AnalyticsRoutes.Milliseconds(Model.P95)}")" Kind="@(new LineChart())" FillArea="true" Labels="@Model.SeriesLabels" Series="@Model.LatencySeries" FormatValue="@AnalyticsRoutes.Milliseconds" />
-        </section>
-        @if (bandwidth.Count > 0)
+    @if (Model.Storage is { } storage)
+    {
+        @if (Model.HasTraffic || Model.Coverage is not { Complete: false })
         {
-            <section class="card">
-                <SvgChart Id="analytics-bandwidth-chart" Title="Client bandwidth (Ingress vs Egress)" Summary="@($"In {DashboardFormat.Bytes(BytesIn)} · Out {DashboardFormat.Bytes(BytesOut)}")" Kind="@(new LineChart())" FillArea="true" Labels="@Model.SeriesLabels" Series="@bandwidth" FormatValue="@FormatBytes" />
+            <div class="grid-4">
+                <StatCard Label="@(Model.Coverage is { Complete: false } ? "Reported requests" : "Total requests")" Value="@DashboardFormat.Count(Model.Requests)" Subtitle="@StatusSplitSubtitle" Title="@Model.Requests.ToString("N0", CultureInfo.InvariantCulture)" Hue="1" Icon="Activity" Tone="@DashboardTones.Accent" Id="analytics-requests" />
+                <StatCard Label="Error rate" Value="@ErrorRateLabel" Subtitle="@ErrorSplitSubtitle" Hue="4" Icon="AlertTriangle" Tone="@ErrorTone" Id="analytics-error-rate" />
+                <StatCard Label="p95 latency" Value="@LatencyLabel(Model.P95)" Subtitle="95th percentile response time" Hue="1" Icon="Clock" Tone="@LatencyTone(Model.P95)" Id="analytics-p95" />
+                <StatCard Label="Project storage" Value="@DashboardFormat.Bytes(storage.TotalBytes)" Subtitle="Hot DB, cold S3 and object blobs" Hue="2" Icon="HardDrive" Tone="@DashboardTones.Info" Id="analytics-storage" />
+                <StatCard Label="Bytes in" Value="@DashboardFormat.Bytes(Model.BytesIn)" Subtitle="Client request payloads" Hue="3" Icon="Upload" Tone="@DashboardTones.Muted" Id="analytics-bytes-in" />
+                <StatCard Label="Bytes out" Value="@DashboardFormat.Bytes(Model.BytesOut)" Subtitle="Responses & downloads" Hue="5" Icon="Download" Tone="@DashboardTones.Info" Id="analytics-bytes-out" />
+                <StatCard Label="p50 latency" Value="@LatencyLabel(Model.P50)" Subtitle="Median response time" Hue="2" Icon="Zap" Tone="@LatencyTone(Model.P50)" Id="analytics-p50" />
+                <StatCard Label="p99 latency" Value="@LatencyLabel(Model.P99)" Subtitle="Tail response time" Hue="3" Icon="CircleAlert" Tone="@LatencyTone(Model.P99)" Id="analytics-p99" />
+            </div>
+        }
+
+        @if (!Model.HasTraffic && Model.Coverage is { Complete: false })
+        {
+            <EmptyState Title="Traffic data is incomplete" Message="No traffic was reported by the available nodes. Missing nodes may have served requests." />
+        }
+        else if (!Model.HasTraffic)
+        {
+            <EmptyState Title="No traffic recorded in this range" Message="Try a longer range or send a request to the selected project or database." />
+        }
+        else if (Model.Analytics is not null)
+        {
+            var labels = Model.SeriesLabels;
+            <div class="grid-2">
+                <section class="card">
+                    <SvgChart Id="analytics-traffic-chart" Title="Requests" Summary="@DashboardFormat.Count(Model.Requests)" Kind="@(new BarChart())" Labels="@labels" Series="@Model.RequestSeries" />
+                </section>
+                <section class="card">
+                    <SvgChart Id="analytics-errors-chart" Title="Errors" Summary="@DashboardFormat.Count(Model.Errors)" Kind="@(new BarChart())" Labels="@labels" Series="@Model.ErrorSeries" />
+                </section>
+            </div>
+
+            <div class="grid-2">
+                <section class="card">
+                    @if (Model.P95 > 0)
+                    {
+                        <SvgChart Id="analytics-latency-chart" Title="Latency p50 / p95 / p99" Summary="@($"p95 {AnalyticsRoutes.Milliseconds(Model.P95)}")" Kind="@(new LineChart())" FillArea="true" Labels="@labels" Series="@Model.LatencySeries" FormatValue="@AnalyticsRoutes.Milliseconds" />
+                    }
+                    else
+                    {
+                        <EmptyState Title="No latency samples" Message="Realtime traffic does not contribute to latency percentiles." />
+                    }
+                </section>
+                <section class="card">
+                    <SvgChart Id="analytics-bandwidth-chart" Title="Data transfer" Summary="@($"In {DashboardFormat.Bytes(Model.BytesIn)} · Out {DashboardFormat.Bytes(Model.BytesOut)}")" Kind="@(new LineChart())" FillArea="true" Labels="@labels" Series="@BandwidthSeries" FormatValue="@FormatBytes" />
+                </section>
+            </div>
+        }
+
+        <section class="card stack ts-storage-bar-card">
+            <SectionHeader Title="Project storage" Kicker="Footprint" Subtitle="@($"{DashboardFormat.Bytes(storage.TotalBytes)} across hot SQLite files, cold S3 archives and object buckets.")" />
+            @if (storage.TotalBytes > 0)
+            {
+                var tiers = new[]
+                {
+                    (Label: "Hot DB", Bytes: storage.HotDbBytes, Hue: 1),
+                    (Label: "Cold S3", Bytes: storage.ColdDbBytes, Hue: 2),
+                    (Label: "Object blobs", Bytes: storage.BlobBytes, Hue: 3),
+                };
+                <div class="ts-sharebar" role="img" aria-label="Storage distribution">
+                    @foreach (var tier in tiers)
+                    {
+                        <div class="ts-sharebar-fill chart-@tier.Hue" style="@($"width: {SharePct(tier.Bytes, storage.TotalBytes)}%")" title="@($"{tier.Label}: {DashboardFormat.Count(tier.Bytes)} bytes")"></div>
+                    }
+                </div>
+                <div class="grid-3">
+                    @foreach (var tier in tiers)
+                    {
+                        <StatCard Label="@tier.Label" Value="@DashboardFormat.Bytes(tier.Bytes)" Hue="@tier.Hue" Subtitle="@($"{DashboardFormat.Count(tier.Bytes)} bytes · {SharePct(tier.Bytes, storage.TotalBytes)}%")" />
+                    }
+                </div>
+            }
+        </section>
+
+        @if (Model.Analytics is not null && Model.Requests > 0)
+        {
+            <section class="card stack">
+                <SectionHeader Title="Endpoint groups" Kicker="Surface breakdown" Subtitle="Traffic share, error count and p95 latency per API surface." />
+                <DataTable TItem="AnalyticsEndpointStat" Items="@Model.Endpoints" Id="analytics-endpoints" Caption="Endpoint groups" EmptyTitle="No endpoint details" EmptyMessage="No request groups were reported for this range.">
+                    <Header>
+                        <th>Endpoint group</th>
+                        <th>Requests</th>
+                        <th>Errors</th>
+                        <th class="ts-nowrap">p95</th>
+                        <th class="ts-nowrap">Bytes out</th>
+                    </Header>
+                    <Row Context="endpoint">
+                        <tr data-endpoint-group="@endpoint.EndpointGroup">
+                            <td>
+                                <div class="stack-sm">
+                                    <div class="row-between">
+                                        <span class="mono">@endpoint.EndpointGroup</span>
+                                        <span class="mono muted">@SharePct(endpoint.Requests, Model.Requests)%</span>
+                                    </div>
+                                    <div class="ts-sharebar">
+                                        <div class="ts-sharebar-fill chart-1" style="@($"width: {SharePct(endpoint.Requests, Model.Requests)}%")"></div>
+                                    </div>
+                                </div>
+                            </td>
+                            <td class="mono">@DashboardFormat.Count(endpoint.Requests)</td>
+                            <td>
+                                @if (endpoint.Errors > 0)
+                                {
+                                    <Badge Tone="@DashboardTones.Danger" Text="@DashboardFormat.Count(endpoint.Errors)" />
+                                }
+                                else
+                                {
+                                    <span class="muted">0</span>
+                                }
+                            </td>
+                            <td class="mono ts-nowrap">@LatencyLabel(endpoint.P95Ms)</td>
+                            <td class="muted mono ts-nowrap">@DashboardFormat.Bytes(endpoint.BytesOut)</td>
+                        </tr>
+                    </Row>
+                </DataTable>
             </section>
         }
-    </div>
-
-    <section class="card stack ts-storage-bar-card">
-        <SectionHeader Title="Storage distribution" Kicker="Footprint" Subtitle="Proportional breakdown across hot SQLite files, cold S3 archives and object buckets." />
-        @if (storage.TotalBytes > 0)
-        {
-            var tiers = new[]
-            {
-                (Label: "Hot DB", Bytes: storage.HotDbBytes, Hue: 1),
-                (Label: "Cold S3", Bytes: storage.ColdDbBytes, Hue: 2),
-                (Label: "Object blobs", Bytes: storage.BlobBytes, Hue: 3),
-            };
-            <div class="ts-sharebar" role="img" aria-label="Storage distribution">
-                @foreach (var tier in tiers)
-                {
-                    <div class="ts-sharebar-fill chart-@tier.Hue" style="@($"width: {SharePct(tier.Bytes, storage.TotalBytes)}%")" title="@($"{tier.Label}: {DashboardFormat.Count(tier.Bytes)} bytes")"></div>
-                }
-            </div>
-            <div class="grid-3">
-                @foreach (var tier in tiers)
-                {
-                    <StatCard Label="@tier.Label" Value="@DashboardFormat.Bytes(tier.Bytes)" Hue="@tier.Hue" Subtitle="@($"{DashboardFormat.Count(tier.Bytes)} bytes · {SharePct(tier.Bytes, storage.TotalBytes)}%")" />
-                }
-            </div>
-        }
-        else
-        {
-            <EmptyState Title="No storage data" Message="Storage appears once data is written." />
-        }
-    </section>
-
-    <section class="card stack">
-        <SectionHeader Title="Endpoint groups" Kicker="Surface breakdown" Subtitle="Traffic share, error count and p95 latency per API surface." />
-        <DataTable TItem="AnalyticsEndpointStat" Items="@Model.Endpoints" Id="analytics-endpoints" Caption="Endpoint groups" EmptyTitle="No traffic yet" EmptyMessage="Call the API with this project's key and metrics appear after the next flush.">
-            <Header>
-                <th>Endpoint group</th>
-                <th>Requests</th>
-                <th>Errors</th>
-                <th class="ts-nowrap">p95</th>
-                <th class="ts-nowrap">Bytes out</th>
-            </Header>
-            <Row Context="endpoint">
-                <tr data-endpoint-group="@endpoint.EndpointGroup">
-                    <td>
-                        <div class="stack-sm">
-                            <div class="row-between">
-                                <span class="mono">@endpoint.EndpointGroup</span>
-                                <span class="mono muted">@SharePct(endpoint.Requests, Model.Requests)%</span>
-                            </div>
-                            <div class="ts-sharebar">
-                                <div class="ts-sharebar-fill chart-1" style="@($"width: {SharePct(endpoint.Requests, Model.Requests)}%")"></div>
-                            </div>
-                        </div>
-                    </td>
-                    <td class="mono">@DashboardFormat.Count(endpoint.Requests)</td>
-                    <td>
-                        @if (endpoint.Errors > 0)
-                        {
-                            <Badge Tone="@DashboardTones.Danger" Text="@DashboardFormat.Count(endpoint.Errors)" />
-                        }
-                        else
-                        {
-                            <span class="muted">0</span>
-                        }
-                    </td>
-                    <td class="mono ts-nowrap">@AnalyticsRoutes.Milliseconds(endpoint.P95Ms)</td>
-                    <td class="muted mono ts-nowrap">@DashboardFormat.Bytes(endpoint.BytesOut)</td>
-                </tr>
-            </Row>
-        </DataTable>
-    </section>
+    }
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public AnalyticsTabModel Model { get; set; } = default!;
 
-    private string ErrorTone => Model.ErrorRate >= 0.05d ? DashboardTones.Danger : Model.ErrorRate > 0d ? DashboardTones.Warn : DashboardTones.Ok;
+    private string ErrorRateLabel => Model.Requests == 0 ? "—"
+        : Model.Errors > 0 && Model.ErrorRate < 0.0005d ? "<0.05%"
+        : DashboardFormat.Percent(Model.ErrorRate);
 
-    private long BytesIn => Model.Analytics?.Totals.BytesIn ?? Model.Summary?.BytesIn ?? 0;
+    private string ErrorTone => Model.Requests == 0 ? DashboardTones.Muted
+        : Model.ErrorRate >= 0.05d ? DashboardTones.Danger
+        : Model.Errors > 0 ? DashboardTones.Warn
+        : DashboardTones.Ok;
 
-    private long BytesOut => Model.Analytics?.Totals.BytesOut ?? Model.Summary?.BytesOut ?? 0;
+    private static string LatencyLabel(double milliseconds) => milliseconds > 0d ? AnalyticsRoutes.Milliseconds(milliseconds) : "—";
 
     private static string LatencyTone(double milliseconds) =>
-        milliseconds > 1000d ? DashboardTones.Danger : milliseconds > 250d ? DashboardTones.Warn : DashboardTones.Ok;
+        milliseconds <= 0d ? DashboardTones.Muted : milliseconds > 1000d ? DashboardTones.Danger : milliseconds > 250d ? DashboardTones.Warn : DashboardTones.Ok;
 
     private string StatusSplitSubtitle => Model.Analytics is { } a
         ? $"{DashboardFormat.Compact(a.Totals.Status2xx)} ok (2xx) · {DashboardFormat.Compact(Model.Errors)} errors"

@@ -1473,6 +1473,28 @@
   background: var(--surface);
 }
 
+[data-tab="billing"] .error-banner {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+[data-tab="billing"] .error-banner > .stack-sm {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.ts-plan .btn,
+#billing-suspended .btn {
+  white-space: normal;
+  line-height: 1.3;
+  padding-block: 8px;
+}
+
+.ts-plan:target {
+  outline: 2px solid var(--ts-accent);
+  outline-offset: 3px;
+}
+
 .ts-plan-current {
   border-color: color-mix(in oklab, var(--ts-accent) 55%, var(--border));
   box-shadow: 0 0 0 1px color-mix(in oklab, var(--ts-accent) 25%, transparent);

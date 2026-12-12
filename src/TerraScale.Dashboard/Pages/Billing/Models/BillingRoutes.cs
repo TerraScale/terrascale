@@ -41,6 +41,7 @@ public static class BillingRoutes
         ["trialing"] = DashboardTones.Info,
         ["past_due"] = DashboardTones.Warn,
         ["incomplete"] = DashboardTones.Warn,
+        ["paused"] = DashboardTones.Warn,
         ["unpaid"] = DashboardTones.Danger,
         ["canceled"] = DashboardTones.Danger,
         ["incomplete_expired"] = DashboardTones.Danger,
@@ -53,6 +54,7 @@ public static class BillingRoutes
         ["past_due"] = "Payment failed",
         ["unpaid"] = "Payment failed",
         ["incomplete"] = "Payment not finished",
+        ["paused"] = "Paused",
         ["canceled"] = "Canceled",
         ["incomplete_expired"] = "Expired",
     };

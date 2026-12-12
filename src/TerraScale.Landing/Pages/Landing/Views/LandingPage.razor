@@ -17,9 +17,9 @@
                 <a class="ts-nav__link" href="@DashboardUrls.ApiDocs">API</a>
             </nav>
 
-            <details class="site-menu">
-                <summary class="ts-btn ts-btn--ghost ts-btn--sm" aria-label="Open navigation menu">@UiIcons.Svg("Menu", 16) Menu</summary>
-                <nav class="site-menu-panel" aria-label="Mobile">
+            <details class="site-menu" data-on:keydown="evt.key === 'Escape' && el.open && (el.open = false, el.querySelector('summary').focus())">
+                <summary class="ts-btn ts-btn--ghost ts-btn--sm" aria-label="Navigation menu">@UiIcons.Svg("Menu", 16) Menu</summary>
+                <nav class="site-menu-panel" aria-label="Mobile" data-on:click="evt.target.closest('a') && (el.closest('details').open = false)">
                     <a href="#platform">Platform</a>
                     <a href="#regions">Regions</a>
                     <a href="#sdks">SDKs</a>
@@ -33,7 +33,7 @@
                     else
                     {
                         <a href="@DashboardUrls.Login">Sign in</a>
-                        <a href="@DashboardUrls.Register">Start free</a>
+                        <a href="@DashboardUrls.Register">@(Model.HasFreePlan ? "Start free" : "Sign up")</a>
                     }
                 </nav>
             </details>
@@ -46,7 +46,7 @@
                 else
                 {
                     <a class="ts-btn ts-btn--ghost ts-btn--sm" href="@DashboardUrls.Login">Sign in</a>
-                    <a class="ts-btn ts-btn--primary ts-btn--sm" href="@DashboardUrls.Register">Start free</a>
+                    <a class="ts-btn ts-btn--primary ts-btn--sm" href="@DashboardUrls.Register">@(Model.HasFreePlan ? "Start free" : "Sign up")</a>
                 }
             </div>
         </div>
@@ -61,7 +61,7 @@
                             <LandingHealthPill Health="@Model.Health" />
                         </LiveRegion>
                         <h1 id="hero-h">Schema when you want it. Freedom when you don't.</h1>
-                        <p class="ts-hero__lead">A multi-region document database on SQLite with typed fields, real foreign keys, live queries, files and auth in one binary. Starts at @Model.StartingPrice.</p>
+                        <p class="ts-hero__lead">A multi-region document database on SQLite with typed fields, real foreign keys, live queries, files and auth in one binary.@(Model.StartingPrice is { } price ? $" Starts at {price}." : string.Empty)</p>
                     </div>
 
                     <div class="ts-map-slot ts-span-6 ts-start-4">
@@ -70,10 +70,10 @@
 
                     <div class="ts-span-3 ts-start-10 ts-hero__cta">
                         <a class="ts-btn ts-btn--primary" href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)">
-                            @(Model.SignedIn ? "Open console" : "Create free account")
+                            @(Model.SignedIn ? "Open console" : Model.HasFreePlan ? "Create free account" : "Create account")
                             <svg class="m-arrow" viewBox="0 0 12 12" aria-hidden="true"><path class="m-arrow__stem" d="M1 6h8" /><path class="m-arrow__head" d="M4.5 2.5 8 6l-3.5 3.5" /></svg>
                         </a>
-                        <a class="ts-btn ts-btn--secondary" href="@DashboardUrls.Docs">Read the docs</a>
+                        <a class="ts-btn ts-btn--secondary" href="/docs/quickstart">Read the quickstart</a>
                     </div>
                 </div>
             </div>
@@ -189,8 +189,8 @@
                     </div>
                     <div class="ts-grid">
                         <article class="ts-card ts-card--row ts-span-6">
-                            <h3>Four first-party SDKs with exhaustive outcomes</h3>
-                            <p>Typed clients for .NET, TypeScript, Go and Rust return discriminated unions instead of throwing on expected failures. <a href="@DashboardUrls.Docs" class="ts-link">Read SDK docs</a></p>
+                            <h3>Four first-party SDKs</h3>
+                            <p>Use a typed client to create collections, query documents and handle errors. <a href="#sdks" class="ts-link">Explore the SDKs</a></p>
                             <div class="ts-panel ts-panel--flush ts-panel--mesh-1">
                                 <div class="ts-stage ts-stage--fade-b">
                                     <div class="ts-stage-card">
@@ -347,7 +347,7 @@
         <section class="ts-section ts-statement" id="statement" aria-labelledby="statement-h">
             <div class="ts-wrap">
                 <h2 id="statement-h" class="ts-statement__text">
-                    Start schemaless while iterating, <strong>harden into typed columns and foreign keys when ready,</strong> and scale to thousands of isolated SQLite databases without switching engines.
+                    Choose a schema for each collection. <strong>Keep flexible JSON alongside typed fields</strong> in a hybrid collection.
                 </h2>
                 <dl class="ts-stats-strip">
                     <div>
@@ -360,7 +360,7 @@
                     </div>
                     <div>
                         <dt class="t-small ts-muted">Starting at</dt>
-                        <dd class="t-stat">@Model.StartingPrice</dd>
+                        <dd class="t-stat">@(Model.StartingPrice ?? "—")</dd>
                     </div>
                 </dl>
             </div>
@@ -447,25 +447,26 @@
         <section class="ts-section" id="sdks" aria-labelledby="sdks-h">
             <div class="ts-wrap" data-signals="{_sdkLang: 'dotnet'}">
                 <div class="ts-section-head">
-                    <h2 id="sdks-h">Typed clients with exhaustive results</h2>
-                    <p>First-party SDKs for .NET, TypeScript, Go and Rust — every expected failure is a typed union branch you handle at compile time.</p>
+                    <h2 id="sdks-h">Query orders with a typed client</h2>
+                    <p>Follow the <a class="ts-link" href="/docs/quickstart">quickstart</a> to create a project, set <code>TS_URL</code> and <code>TS_KEY</code>, and install an SDK. Creating a database and collections requires the <a class="ts-link" href="/docs/auth-and-billing#scopes"><code>admin</code> scope</a>.</p>
+                    <p>SDK guides for <a class="ts-link" href="/docs/sdk-dotnet">.NET</a>, <a class="ts-link" href="/docs/sdk-typescript">TypeScript</a>, <a class="ts-link" href="/docs/sdk-go">Go</a> and <a class="ts-link" href="/docs/sdk-rust">Rust</a>.</p>
                 </div>
                 <div class="sdk-code-group">
-                    <div class="sdk-tabs" role="tablist" aria-label="SDK language">
-                        <button type="button" role="tab" aria-selected="true" data-attr:aria-selected="$_sdkLang === 'dotnet' ? 'true' : 'false'" data-on:click="$_sdkLang = 'dotnet'">
+                    <div class="sdk-tabs" role="tablist" aria-label="SDK language" data-on:keydown="@SdkTabKeys">
+                        <button type="button" role="tab" id="sdk-dotnet-tab" aria-controls="sdk-dotnet-panel" data-attr:tabindex="$_sdkLang === 'dotnet' ? '0' : '-1'" aria-selected="true" data-attr:aria-selected="$_sdkLang === 'dotnet' ? 'true' : 'false'" data-on:click="$_sdkLang = 'dotnet'">
                             <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="16" height="16" />
                             .NET
                         </button>
-                        <button type="button" role="tab" aria-selected="false" data-attr:aria-selected="$_sdkLang === 'ts' ? 'true' : 'false'" data-on:click="$_sdkLang = 'ts'">
+                        <button type="button" role="tab" id="sdk-ts-tab" aria-controls="sdk-ts-panel" data-attr:tabindex="$_sdkLang === 'ts' ? '0' : '-1'" aria-selected="false" data-attr:aria-selected="$_sdkLang === 'ts' ? 'true' : 'false'" data-on:click="$_sdkLang = 'ts'">
                             <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="16" height="16" />
                             TypeScript
                         </button>
                     </div>
                     <div class="sdk-panels">
-                        <div data-show="$_sdkLang === 'dotnet'">
+                        <div role="tabpanel" id="sdk-dotnet-panel" aria-labelledby="sdk-dotnet-tab" data-show="$_sdkLang === 'dotnet'">
                             <CodeSnippet Title="Program.cs — Schema-full, hybrid and schemaless collections" Language="C#" Code="@Model.DotnetSnippet" Id="sdk-dotnet" />
                         </div>
-                        <div data-show="$_sdkLang === 'ts'" style="display: none">
+                        <div role="tabpanel" id="sdk-ts-panel" aria-labelledby="sdk-ts-tab" data-show="$_sdkLang === 'ts'" style="display: none">
                             <CodeSnippet Title="index.ts — Typed collections with field.text() and field.ref()" Language="TypeScript" Code="@Model.TypeScriptSnippet" Id="sdk-ts" />
                         </div>
                     </div>
@@ -477,16 +478,20 @@
             <div class="ts-wrap">
                 <div class="ts-section-head ts-section-head--row">
                     <div>
-                        <h2 id="pricing-h">Simple, transparent monthly plans</h2>
-                        <p>Plans and limits below are loaded live from the TerraScale billing API.</p>
+                        <h2 id="pricing-h">Monthly plans</h2>
+                        <p>One plan covers all projects you own. Review paid plans in the console before checkout.</p>
                     </div>
-                    <a href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)" class="ts-link">Start building free →</a>
+                    <a href="/docs/auth-and-billing#billing" class="ts-link">How billing works →</a>
                 </div>
-                <ErrorBanner Error="@Model.PlansError" RetryUrl="/#pricing" />
+                @if (Model.Plans.Count == 0)
+                {
+                    <ErrorBanner Error="@Model.PlansError" Title="Plans unavailable" Message="Current prices and limits could not be loaded." RetryUrl="@($"/?pricing={Guid.NewGuid():N}#pricing")" />
+                }
                 <div class="ts-grid">
                     @foreach (var plan in Model.Plans)
                     {
                         var isPopular = string.Equals(plan.Slug, "pro", StringComparison.OrdinalIgnoreCase);
+                        var startFree = !Model.SignedIn && plan.MonthlyPriceCents == 0;
                         <article class="@(isPopular ? "ts-card ts-card--plan ts-span-4 is-featured" : "ts-card ts-card--plan ts-span-4")" data-plan="@plan.Slug">
                             <h3>
                                 @plan.Name
@@ -498,13 +503,17 @@
                             <div class="ts-price">
                                 <span class="t-stat">@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</span>
                             </div>
-                            <a class="@(isPopular ? "ts-btn ts-btn--primary" : "ts-btn ts-btn--secondary")" href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)">@(plan.MonthlyPriceCents == 0 ? "Start free" : $"Choose {plan.Name}")</a>
+                            <a class="@(isPopular ? "ts-btn ts-btn--primary" : "ts-btn ts-btn--secondary")" href="@Model.PlanUrl(plan)">@(startFree ? "Start free" : $"Review {plan.Name}")</a>
                             <ul class="ts-checks">
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxProjects, "project", "projects")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
-                                <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
-                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month")</li>
+                                @if (plan.Limits.MaxMembersPerProject is { } seats)
+                                {
+                                    <li>@LandingPageModel.Limit(seats, "team seat per project", "team seats per project")</li>
+                                }
+                                <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage") across all projects</li>
+                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} monthly requests") per project</li>
                             </ul>
                         </article>
                     }
@@ -545,7 +554,7 @@
                 <div class="ts-section-head--split">
                     <div>
                         <h2 id="close-h">Ready to build on TerraScale?</h2>
-                        <p class="t-lead ts-muted">Create a free account with 3 projects, live queries, files, and auth in under a minute.</p>
+                        <p class="t-lead ts-muted">Create a project in the console, then follow the <a class="ts-link" href="/docs/quickstart">quickstart</a> to insert and query your first document.</p>
                     </div>
                     <a href="@(Model.SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register)" class="ts-btn ts-btn--primary">
                         @(Model.SignedIn ? "Open console" : "Get started")
@@ -622,6 +631,11 @@
 </DocumentShell>
 
 @code {
+    private const string SdkTabKeys =
+        "const tabs = [...el.querySelectorAll('[role=tab]')], i = tabs.indexOf(evt.target); "
+        + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
+        + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
+
     [Parameter, EditorRequired]
     public LandingPageModel Model { get; set; } = default!;
 }

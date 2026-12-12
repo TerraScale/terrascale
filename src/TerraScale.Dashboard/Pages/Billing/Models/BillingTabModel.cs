@@ -42,9 +42,15 @@ public sealed record BillingTabModel(
 
     public string Status => Subscription?.Status ?? Account?.SubscriptionStatus ?? BillingRoutes.ActiveStatus;
 
-    public bool Suspended => !string.Equals(SubscribedSlug, EffectiveSlug, StringComparison.Ordinal);
+    public bool Suspended => PaymentPending || Paused || Status is "past_due" or "unpaid";
 
-    public bool PaymentPending => Suspended && BillingRoutes.IsPaymentPending(Status);
+    public bool PaymentPending => BillingRoutes.IsPaymentPending(Status);
+
+    public bool Paused => Status == "paused";
+
+    public string RecoveryLabel => PaymentPending ? "Finish payment in Stripe"
+        : Paused ? "Review subscription in Stripe"
+        : "Update payment method in Stripe";
 
     public bool HasLiveSubscription => Subscription?.StripeSubscriptionId is { Length: > 0 };
 
@@ -54,6 +60,8 @@ public sealed record BillingTabModel(
 
     public string? PortalBlocked =>
         !StripeEnabled ? BillingRoutes.StripeMissing
+        : SubscriptionError is not null ? "Reload billing to check your Stripe connection."
+        : !HasStripeCustomer && (Suspended || HasLiveSubscription) ? "The Stripe billing portal is unavailable for this account."
         : !HasStripeCustomer ? "The Stripe billing portal opens after your first checkout."
         : null;
 
@@ -74,15 +82,25 @@ public sealed record BillingTabModel(
     public BillingPlanCard Card(BillingPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        if (SubscriptionError is not null)
+        {
+            return new BillingPlanCard(plan, null, DashboardTones.Muted, BillingPlanAction.None, "Subscription unavailable", null);
+        }
+
         var subscribed = string.Equals(plan.Slug, SubscribedSlug, StringComparison.Ordinal);
         var effective = string.Equals(plan.Slug, EffectiveSlug, StringComparison.Ordinal);
         var (badge, tone) = (subscribed, effective) switch
         {
             (true, true) => ("Current plan", DashboardTones.Ok),
             (false, true) => ("Limits in effect now", DashboardTones.Warn),
-            (true, false) => (PaymentPending ? "Subscribed · payment not finished" : "Subscribed · payment failed", DashboardTones.Danger),
+            (true, false) => (BillingRoutes.StatusText(Status), BillingRoutes.StatusTone(Status)),
             (false, false) => ((string?)null, DashboardTones.Muted),
         };
+        if (PaymentPending && !subscribed)
+        {
+            return new BillingPlanCard(plan, badge, tone, BillingPlanAction.None, "Plan changes on hold", null);
+        }
+
         if (subscribed && effective)
         {
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.None, "Your plan", null);
@@ -90,7 +108,7 @@ public sealed record BillingTabModel(
 
         if (HasLiveSubscription)
         {
-            var portal = subscribed ? (PaymentPending ? "Finish payment in Stripe" : "Update payment method in Stripe")
+            var portal = subscribed ? RecoveryLabel
                 : plan.MonthlyPriceCents == 0 ? "Cancel subscription in Stripe"
                 : "Change plan in Stripe";
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Portal, portal, PortalBlocked);
