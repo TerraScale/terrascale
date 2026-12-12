@@ -450,7 +450,7 @@ public sealed partial class DocumentEngine
                 return new StorageFailure(directoryFailure.Detail);
             }
 
-            restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, targetPath, cancellationToken).ConfigureAwait(false);
+            restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, targetPath, cancellationToken, PrepareSnapshotSchemaAsync).ConfigureAwait(false);
             ForgetHot(databaseKey);
         }
         finally

@@ -196,6 +196,39 @@ public sealed partial class DocumentEngine
         };
     }
 
+    internal static ValidateSchemaOutcome ValidateAddField(
+        Dictionary<string, CollectionDefinition> schemas,
+        CollectionDefinition schema,
+        FieldDefinition field)
+    {
+        if (schema.Mode == CollectionMode.Hybrid && field.Type != FieldType.Json)
+        {
+            var prefix = field.Name + ".";
+            if (InboundRelationConflict(schemas, schema.Name, field.Name, path => path.StartsWith(prefix, StringComparison.Ordinal)) is { } conflict)
+            {
+                return conflict;
+            }
+        }
+
+        return SchemaCompiler.Validate(
+            new CreateCollectionRequest(schema.Name, schema.Mode, [.. schema.Fields, field], schema.Indexes, schema.Relations),
+            schemas);
+    }
+
+    private static SchemaValidationError? InboundRelationConflict(
+        Dictionary<string, CollectionDefinition> schemas, string collection, string fieldName, Func<string, bool> usesField)
+    {
+        foreach (var other in schemas.Values)
+        {
+            if (other.Relations.FirstOrDefault(r => r.TargetCollection == collection && usesField(r.TargetField)) is { } inbound)
+            {
+                return new SchemaValidationError($"Field '{fieldName}' is the target of relation '{other.Name}.{inbound.Name}'.");
+            }
+        }
+
+        return null;
+    }
+
     internal static ValidateSchemaOutcome ValidateDropField(
         Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
@@ -217,24 +250,23 @@ public sealed partial class DocumentEngine
             return new SchemaValidationError($"Field '{fieldName}' is a foreign key; Ref fields cannot be dropped.");
         }
 
-        if (schema.Indexes.FirstOrDefault(i => i.Fields.Contains(fieldName, StringComparer.Ordinal)) is { } index)
+        var nestedPrefix = fieldName + ".";
+        bool UsesField(string path) =>
+            string.Equals(path, fieldName, StringComparison.Ordinal) || path.StartsWith(nestedPrefix, StringComparison.Ordinal);
+
+        if (schema.Indexes.FirstOrDefault(i => i.Fields.Any(UsesField)) is { } index)
         {
             return new SchemaValidationError($"Field '{fieldName}' is used by index '{index.Name}'; drop the index first.");
         }
 
-        if (schema.Relations.FirstOrDefault(r => string.Equals(r.LocalField, fieldName, StringComparison.Ordinal)) is { } relation)
+        if (schema.Relations.FirstOrDefault(r => UsesField(r.LocalField)) is { } relation)
         {
             return new SchemaValidationError($"Field '{fieldName}' is the local field of relation '{relation.Name}'; drop the relation first.");
         }
 
-        foreach (var other in schemas.Values)
+        if (InboundRelationConflict(schemas, schema.Name, fieldName, UsesField) is { } conflict)
         {
-            if (other.Relations.FirstOrDefault(r =>
-                    string.Equals(r.TargetCollection, schema.Name, StringComparison.Ordinal)
-                    && string.Equals(r.TargetField, fieldName, StringComparison.Ordinal)) is { } inbound)
-            {
-                return new SchemaValidationError($"Field '{fieldName}' is the target of relation '{other.Name}.{inbound.Name}'.");
-            }
+            return conflict;
         }
 
         return schema with { Fields = schema.Fields.Where(f => !string.Equals(f.Name, fieldName, StringComparison.Ordinal)).ToArray() };
@@ -260,10 +292,12 @@ public sealed partial class DocumentEngine
         var table = Identifiers.Quote(Identifiers.CollectionTable(updated.Name));
         var column = Identifiers.Quote(Identifiers.FieldColumn(fieldName));
         var uniqueIndex = Identifiers.Quote(Identifiers.UniqueFieldIndexName(updated.Name, fieldName));
-        var searchable = previous.Fields.Any(f => string.Equals(f.Name, fieldName, StringComparison.Ordinal) && f.Searchable);
+        var field = previous.Fields.First(f => string.Equals(f.Name, fieldName, StringComparison.Ordinal));
         var dropped = await RunWriteStepsAsync(
             [
-                () => SqliteAdapter.ExecuteAsync(conn, tx, $"DROP INDEX IF EXISTS {uniqueIndex};", [], cancellationToken),
+                .. field.Unique
+                    ? new Func<ValueTask<SqliteWriteOutcome>>[] { () => SqliteAdapter.ExecuteAsync(conn, tx, $"DROP INDEX IF EXISTS {uniqueIndex};", [], cancellationToken) }
+                    : [],
                 () => SqliteAdapter.ExecuteAsync(conn, tx, $"ALTER TABLE {table} DROP COLUMN {column};", [], cancellationToken),
                 () => UpdateCollectionMetaAsync(conn, tx, updated, now, cancellationToken),
             ],
@@ -273,7 +307,7 @@ public sealed partial class DocumentEngine
             return new SchemaValidationError($"Field '{fieldName}' cannot be dropped: {detail}");
         }
 
-        if (dropped is not int || !searchable)
+        if (dropped is not int || !field.Searchable)
         {
             return FromWrite(dropped);
         }

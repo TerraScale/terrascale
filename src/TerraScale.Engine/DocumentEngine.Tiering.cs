@@ -407,10 +407,9 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteStorageFailure?> PrepareRestoredTargetAsync(SqliteConnection conn, long restoreEpoch, RestoreAdmission admission, CancellationToken cancellationToken)
     {
-        var boot = await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.BootstrapSql, [], cancellationToken).ConfigureAwait(false);
-        if (MapReplicationWriteFailure(boot) is { } bootFailure)
+        if (await PrepareSnapshotSchemaAsync(conn, cancellationToken).ConfigureAwait(false) is { } failure)
         {
-            return new SqliteStorageFailure(bootFailure.Detail);
+            return failure;
         }
 
         return await StampRestoreAsync(conn, restoreEpoch, admission, cancellationToken).ConfigureAwait(false) is { } stampFailure
@@ -733,7 +732,7 @@ public sealed partial class DocumentEngine
             return new StorageFailure(directoryFailure.Detail);
         }
 
-        var installed = await SqliteAdapter.RestoreFromFileAsync(tempPath, path, cancellationToken, consumeSource: true).ConfigureAwait(false);
+        var installed = await SqliteAdapter.RestoreFromFileAsync(tempPath, path, cancellationToken, PrepareSnapshotSchemaAsync, consumeSource: true).ConfigureAwait(false);
         return installed switch
         {
             SqliteRestoreCompleted => hydrated,

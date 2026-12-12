@@ -306,14 +306,7 @@ public sealed partial class DocumentEngine
             return new EngineValidationFailure("Ref fields added to an existing collection cannot declare a defaultValue.");
         }
 
-        var nextFields = new List<FieldDefinition>(schema.Fields.Count + 1);
-        nextFields.AddRange(schema.Fields);
-        nextFields.Add(field);
-
-        var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, nextFields, schema.Indexes, schema.Relations),
-            existing);
-
+        var validated = ValidateAddField(existing, schema, field);
         return validated switch
         {
             SchemaValidationError err => new EngineValidationFailure(err.Message),
