@@ -21,135 +21,85 @@ internal static partial class OpLogApplier
 
     private readonly record struct CascadeRow(string Collection, string Id);
 
-    internal static ValueTask<SqliteWriteOutcome> CleanCascadedChildrenAsync(
+    private static async ValueTask<SqliteWriteOutcome> DeleteReplicatedRowAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        CompiledSchemaCatalog catalog,
-        CompiledCollection parentCompiled,
-        string parentId,
+        Dictionary<string, List<DeleteChildEdge>> children,
+        string collection,
+        string id,
         long deleteHlc,
         string deleteOrigin,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        List<string>? removedChildren = null)
     {
-        if (!parentCompiled.HasCascadeChildren)
-        {
-            return ValueTask.FromResult<SqliteWriteOutcome>(0);
-        }
-
-        return CleanCascadedChildrenCompiledAsync(conn, tx, catalog, parentCompiled.Schema.Name, parentId, deleteHlc, deleteOrigin, cancellationToken);
+        var refresh = new FtsIndex.PendingRefresh();
+        var table = Identifiers.Quote(Identifiers.CollectionTable(collection));
+        return await DocumentEngine.RunWriteStepsAsync(
+            [
+                () => PrepareDeleteAsync(conn, tx, children, collection, id, deleteHlc, deleteOrigin, refresh, cancellationToken, removedChildren),
+                () => FtsIndex.RemoveAsync(conn, tx, collection, id, cancellationToken),
+                () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", id)], cancellationToken),
+                () => refresh.ApplyAsync(conn, tx, cancellationToken),
+            ],
+            0).ConfigureAwait(false);
     }
 
-    private static async ValueTask<SqliteWriteOutcome> CleanCascadedChildrenCompiledAsync(
+    internal static async ValueTask<SqliteWriteOutcome> PrepareDeleteAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        CompiledSchemaCatalog catalog,
+        Dictionary<string, List<DeleteChildEdge>> children,
         string parentCollection,
         string parentId,
         long deleteHlc,
         string deleteOrigin,
-        CancellationToken cancellationToken)
+        FtsIndex.PendingRefresh refresh,
+        CancellationToken cancellationToken,
+        List<string>? removedChildren = null)
     {
+        if (!children.ContainsKey(parentCollection)) { return 0; }
         var visited = new HashSet<CascadeRow> { new(parentCollection, parentId) };
         var frontier = new List<CascadeRow> { new(parentCollection, parentId) };
         var cleaned = 0;
-        for (var depth = 0; depth < MaxCascadeDepth && frontier.Count > 0; depth++)
+        for (var depth = 0; frontier.Count > 0; depth++)
         {
             var next = new List<CascadeRow>();
-            for (var i = 0; i < frontier.Count; i++)
+            foreach (var parent in frontier)
             {
-                if (!catalog.TryGetCollection(frontier[i].Collection, out var parentCol) || !parentCol.HasCascadeChildren)
+                if (!children.TryGetValue(parent.Collection, out var edges)) { continue; }
+                foreach (var edge in edges)
                 {
-                    continue;
-                }
+                    if (!edge.Cascade)
+                    {
+                        if (await refresh.CollectAsync(conn, tx, edge, parent.Id, cancellationToken).ConfigureAwait(false) is { } failure)
+                        {
+                            return failure;
+                        }
+                        continue;
+                    }
 
-                var edges = parentCol.CascadeChildren;
-                for (var e = 0; e < edges.Count; e++)
-                {
-                    var edge = edges[e];
                     var rows = await SqliteAdapter.QueryAsync(
                         conn,
                         tx,
                         edge.SelectChildrenSql,
-                        [("@parent", frontier[i].Id)],
+                        [("@parent", parent.Id)],
                         static reader => reader.GetString(0),
                         cancellationToken).ConfigureAwait(false);
-                    var failure = rows switch
+                    var error = rows switch
                     {
-                        IReadOnlyList<string> ids => AddUnvisited(edge.ChildCollection, ids, visited, next),
+                        IReadOnlyList<string> ids => AddUnvisited(edge.Child.Name, ids, visited, next),
                         SqliteBusy b => b,
                         SqliteStorageFailure s => (SqliteWriteOutcome?)s,
                     };
-                    if (failure is { } failed)
+                    if (error is { } failed)
                     {
                         return failed;
                     }
                 }
             }
 
-            for (var i = 0; i < next.Count; i++)
+            if (depth >= MaxCascadeDepth && next.Count > 0)
             {
-                if (++cleaned > MaxCascadeRows)
-                {
-                    return new SqliteStorageFailure($"Cascade from '{parentCollection}/{parentId}' exceeds {MaxCascadeRows} rows.");
-                }
-
-                var child = next[i];
-                var removed = await DocumentEngine.RunWriteStepsAsync(
-                    [
-                        () => FtsIndex.RemoveAsync(conn, tx, child.Collection, child.Id, cancellationToken),
-                        () => SqliteAdapter.ExecuteAsync(
-                            conn,
-                            tx,
-                            MarkCascadedVersionSql,
-                            [("@collection", child.Collection), ("@docId", child.Id), ("@hlc", deleteHlc), ("@origin", deleteOrigin)],
-                            cancellationToken),
-                    ],
-                    0).ConfigureAwait(false);
-                var stepFailure = removed switch
-                {
-                    int => (SqliteWriteOutcome?)null,
-                    SqliteUniqueViolation u => u,
-                    SqliteForeignKeyViolation fk => fk,
-                    SqliteConstraintViolation c => c,
-                    SqliteBusy b => b,
-                    SqliteStorageFailure f => f,
-                };
-                if (stepFailure is { } failed)
-                {
-                    return failed;
-                }
-            }
-
-            frontier = next;
-        }
-
-        return cleaned;
-    }
-
-    internal static async ValueTask<SqliteWriteOutcome> CleanCascadedChildrenAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        string parentCollection,
-        string parentId,
-        long deleteHlc,
-        string deleteOrigin,
-        CancellationToken cancellationToken,
-        List<string>? removedChildren = null)
-    {
-        var visited = new HashSet<CascadeRow> { new(parentCollection, parentId) };
-        var frontier = new List<CascadeRow> { new(parentCollection, parentId) };
-        var cleaned = 0;
-        for (var depth = 0; depth < MaxCascadeDepth && frontier.Count > 0; depth++)
-        {
-            var next = new List<CascadeRow>();
-            for (var i = 0; i < frontier.Count; i++)
-            {
-                var collected = await CollectCascadeChildrenAsync(conn, tx, schemas, frontier[i], visited, next, cancellationToken).ConfigureAwait(false);
-                if (collected is { } failure)
-                {
-                    return failure;
-                }
+                return new SqliteStorageFailure($"Cascade from '{parentCollection}/{parentId}' exceeds {MaxCascadeDepth} levels.");
             }
 
             for (var i = 0; i < next.Count; i++)
@@ -191,52 +141,6 @@ internal static partial class OpLogApplier
         }
 
         return cleaned;
-    }
-
-    private static async ValueTask<SqliteWriteOutcome?> CollectCascadeChildrenAsync(
-        SqliteConnection conn,
-        SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
-        CascadeRow parent,
-        HashSet<CascadeRow> visited,
-        List<CascadeRow> next,
-        CancellationToken cancellationToken)
-    {
-        foreach (var child in schemas.Values)
-        {
-            for (var f = 0; f < child.Fields.Count; f++)
-            {
-                var field = child.Fields[f];
-                if (field.Type != FieldType.Ref
-                    || field.OnDelete != OnDeleteAction.Cascade
-                    || !string.Equals(field.RefCollection, parent.Collection, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                var table = Identifiers.Quote(Identifiers.CollectionTable(child.Name));
-                var column = Identifiers.Quote(Identifiers.FieldColumn(field.Name));
-                var rows = await SqliteAdapter.QueryAsync(
-                    conn,
-                    tx,
-                    $"SELECT id FROM {table} WHERE {column} = @parent;",
-                    [("@parent", parent.Id)],
-                    static reader => reader.GetString(0),
-                    cancellationToken).ConfigureAwait(false);
-                var failure = rows switch
-                {
-                    IReadOnlyList<string> ids => AddUnvisited(child.Name, ids, visited, next),
-                    SqliteBusy b => b,
-                    SqliteStorageFailure s => (SqliteWriteOutcome?)s,
-                };
-                if (failure is { } failed)
-                {
-                    return failed;
-                }
-            }
-        }
-
-        return null;
     }
 
     private static SqliteWriteOutcome? AddUnvisited(string collection, IReadOnlyList<string> ids, HashSet<CascadeRow> visited, List<CascadeRow> next)

@@ -712,7 +712,8 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<SqliteOpenOutcome> MigrateOpLogAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
-        var migrated = await RunMigrationsAsync(conn, cancellationToken).ConfigureAwait(false);
+        var migrated = await RunMigrationsAsync(conn, cancellationToken).ConfigureAwait(false)
+            ?? await RepairSetNullIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
         return migrated is { } failure
             ? await DisposeAndFailAsync(conn, new SqliteStorageFailure(failure.Detail)).ConfigureAwait(false)
             : await SeedClockAsync(conn, admission, cancellationToken).ConfigureAwait(false);

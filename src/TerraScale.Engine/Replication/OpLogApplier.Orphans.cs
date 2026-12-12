@@ -266,7 +266,7 @@ internal static partial class OpLogApplier
     private static async ValueTask<ApplyRemoteOpOutcome?> ArbitrateRestrictAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
-        Dictionary<string, CollectionDefinition> schemas,
+        CompiledSchemaCatalog catalog,
         CollectionDefinition parentSchema,
         OpLogEntry entry,
         string parentId,
@@ -274,7 +274,7 @@ internal static partial class OpLogApplier
         CancellationToken cancellationToken)
     {
         var losers = new List<(string Collection, string Id)>();
-        foreach (var child in schemas.Values)
+        foreach (var child in catalog.Schemas.Values)
         {
             for (var f = 0; f < child.Fields.Count; f++)
             {
@@ -312,12 +312,9 @@ internal static partial class OpLogApplier
         for (var i = 0; i < losers.Count; i++)
         {
             var (collection, id) = losers[i];
-            var table = Identifiers.Quote(Identifiers.CollectionTable(collection));
             var removed = await DocumentEngine.RunWriteStepsAsync(
                 [
-                    () => CleanCascadedChildrenAsync(conn, tx, schemas, collection, id, entry.Hlc, entry.OriginNode, cancellationToken),
-                    () => FtsIndex.RemoveAsync(conn, tx, collection, id, cancellationToken),
-                    () => SqliteAdapter.ExecuteAsync(conn, tx, $"DELETE FROM {table} WHERE id = @id;", [("@id", id)], cancellationToken),
+                    () => DeleteReplicatedRowAsync(conn, tx, catalog.DeleteChildren, collection, id, entry.Hlc, entry.OriginNode, cancellationToken),
                     () => SqliteAdapter.ExecuteAsync(
                         conn,
                         tx,

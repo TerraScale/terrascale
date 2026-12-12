@@ -278,7 +278,7 @@ internal static partial class OpLogApplier
         return schemas.ContainsKey(entry.Collection)
             ? await CompleteAsync(
                 entry,
-                await DocumentEngine.ApplyDropCollectionDdlAsync(conn, tx, entry.Collection, cancellationToken).ConfigureAwait(false),
+                await DocumentEngine.ApplyDropCollectionDdlAsync(conn, tx, schemas, entry.Collection, cancellationToken).ConfigureAwait(false),
                 () => RecordAppliedAsync(conn, tx, entry, now, cancellationToken)).ConfigureAwait(false)
             : await RecordAppliedAsync(conn, tx, entry, now, cancellationToken).ConfigureAwait(false);
     }
