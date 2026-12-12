@@ -44,6 +44,7 @@ public sealed partial class RequestAuth
         return lookup switch
         {
             ProjectInfo project when project.OwnerId == userId => new AuthorizedProjectAccess(project with { Role = ProjectRoles.Owner }),
+            ProjectInfo { IsPlatform: true } => new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("platform_owner_only", "Only the platform owner can access this project.")),
             ProjectInfo project => await AuthorizeMemberAsync(project, userId, required, cancellationToken),
             SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("project_not_found", nf.Message)),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),

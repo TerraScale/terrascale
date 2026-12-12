@@ -27,6 +27,7 @@ public sealed class CreateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         return access switch
         {
             AccessDenied denied => OwnerSessionAccess.Denied(denied),
+            OwnerSessionGranted { Project.IsPlatform: true } => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "platform_owner_only", "Platform access cannot be delegated."),
             OwnerSessionGranted granted => await CreateAsync(projectId, request, granted.User.UserId, cancellationToken),
         };
     }

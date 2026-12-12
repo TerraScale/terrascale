@@ -95,7 +95,7 @@ public sealed partial class ProjectTeamStore(
         {
             QueryResponse r => await ActiveOnlyAsync(r.Items.Select(ToMembership).ToArray(), cancellationToken) switch
             {
-                ProjectMembership[] active => active,
+                ProjectMembership[] active => active.Where(member => !PlatformIdentity.IsPlatformProject(member.ProjectId)).ToArray(),
                 SystemStorageError s => s,
             },
             CollectionNotFound nf => Missing(nf),

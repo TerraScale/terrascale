@@ -403,6 +403,11 @@ public sealed partial class SystemStore
     private CallerIdentity AdmitApiKey(CachedApiKey key)
     {
         var now = timeProvider.GetUtcNow();
+        if (PlatformIdentity.IsPlatformProject(key.ProjectId))
+        {
+            return new UnauthorizedCaller("The platform project requires an owner session.");
+        }
+
         if (key.ExpiresAt is { } expiresAt && expiresAt <= now)
         {
             return new UnauthorizedCaller("API key expired.");

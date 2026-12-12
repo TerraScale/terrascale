@@ -176,6 +176,11 @@ public sealed partial class ProjectTeamStore
     private async ValueTask<InviteAcceptOutcome> AcceptAsync(AuthenticatedUser user, StoredDocument inviteDoc, CancellationToken cancellationToken)
     {
         var invite = ToInvite(inviteDoc);
+        if (PlatformIdentity.IsPlatformProject(invite.ProjectId))
+        {
+            return new SystemNotFound(InvalidInviteMessage);
+        }
+
         if (!string.Equals(AccountRules.NormalizeEmail(user.Email), invite.Email, StringComparison.Ordinal))
         {
             return new InviteEmailMismatch("This invite was sent to a different email address. Sign in with the invited account to accept it.");

@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -47,27 +48,8 @@ public sealed partial class SystemStore
         };
     }
 
-    public async ValueTask<ProjectPageOutcome> ListProjectsAsync(string ownerId, PageRequest page, CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(
-            SystemDb,
-            ProjectsCol,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.Eq, "owner_id", ToElement(ownerId)),
-                Sort: [new SortSpec("name"), new SortSpec("id")],
-                Limit: page.Limit,
-                Offset: page.Offset),
-            cancellationToken);
-        return res switch
-        {
-            QueryResponse r => new ItemPage<ProjectInfo>(
-                r.Items.Select(ToProjectInfo).ToArray(),
-                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
+    public ValueTask<ProjectPageOutcome> ListProjectsAsync(string ownerId, PageRequest page, CancellationToken cancellationToken) =>
+        ListAccessibleProjectsAsync(ownerId, System.Collections.Frozen.FrozenDictionary<string, string>.Empty, page, cancellationToken);
 
     public async ValueTask<ProjectPageOutcome> ListAccessibleProjectsAsync(
         string userId,
@@ -82,6 +64,11 @@ public sealed partial class SystemStore
             : new FilterNode(
                 FilterOperator.Or,
                 Children: [owned, new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(memberRoles.Keys.ToArray(), ServerJson.Options))]);
+        if (!await IsVerifiedPlatformOwnerAsync(userId, cancellationToken))
+        {
+            where = new FilterNode(FilterOperator.And, Children: [where, new FilterNode(FilterOperator.Neq, "id", ToElement(PlatformIdentity.ProjectId))]);
+        }
+
         var res = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
@@ -133,15 +120,31 @@ public sealed partial class SystemStore
         };
     }
 
+    private async ValueTask<bool> IsVerifiedPlatformOwnerAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (config.PlatformOwnerEmail.Length == 0)
+        {
+            return false;
+        }
+
+        var owner = await FindUserByEmailAsync(config.PlatformOwnerEmail, cancellationToken);
+        return owner switch
+        {
+            UserInfo user => user.EmailVerified && user.Id == userId,
+            UserNotFound => false,
+            SystemStorageError => false,
+        };
+    }
+
     public bool TryGetCachedProject(string projectId, [NotNullWhen(true)] out ProjectInfo? project)
     {
-        project = authCache.FindProject(projectId);
+        project = PlatformIdentity.IsPlatformProject(projectId) ? null : authCache.FindProject(projectId);
         return project is not null;
     }
 
     public ValueTask<ProjectLookupOutcome> GetProjectAsync(string projectId, CancellationToken cancellationToken)
     {
-        if (authCache.FindProject(projectId) is { } cached)
+        if (TryGetCachedProject(projectId, out var cached))
         {
             return ValueTask.FromResult<ProjectLookupOutcome>(cached);
         }
@@ -165,6 +168,11 @@ public sealed partial class SystemStore
 
     private async ValueTask<ProjectLookupOutcome> ProjectUnlessOwnerDeletedAsync(ProjectInfo project, AuthCacheEpoch epoch, CancellationToken cancellationToken)
     {
+        if (project.IsPlatform && !await IsVerifiedPlatformOwnerAsync(project.OwnerId, cancellationToken))
+        {
+            return new SystemNotFound($"Project '{project.Id}' not found.");
+        }
+
         var deleted = await authLedger.IsUserDeletedAsync(project.OwnerId, cancellationToken);
         return deleted switch
         {
@@ -446,10 +454,26 @@ public sealed partial class SystemStore
         return existing switch
         {
             StoredDocument doc when IsOwnedBy(doc, ownerUserId) => new PlatformWorkspaceReady(),
-            StoredDocument => new SystemConflict("The internal terrascale project is owned by a different account."),
+            StoredDocument => await TransferPlatformProjectAsync(ownerUserId, cancellationToken),
             DocumentNotFound => await InsertPlatformProjectAsync(ownerUserId, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> TransferPlatformProjectAsync(string ownerUserId, CancellationToken cancellationToken)
+    {
+        var patch = BuildJson(new Dictionary<string, object?> { ["owner_id"] = ownerUserId });
+        var updated = await engine.UpdateDocumentAsync(SystemDb, ProjectsCol, PlatformIdentity.ProjectId, patch, partial: true, cancellationToken);
+        return updated switch
+        {
+            StoredDocument => new PlatformWorkspaceReady(),
+            UniqueConstraintFailure => new SystemConflict("The configured owner already has a project named 'terrascale'."),
+            DocumentNotFound missing => new SystemStorageError(missing.Id),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }

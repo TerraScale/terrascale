@@ -157,7 +157,7 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
         CancellationToken cancellationToken)
     {
         ReadCacheHeaders.ApplyNoStore(context.Response);
-        if (!edgeReadToken.IsConfigured || PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        if (!edgeReadToken.IsConfigured || PlatformIdentity.IsPlatformProject(db.Project.Id))
         {
             return ValueTask.FromResult<DatabaseReadAccessOutcome>(new AuthorizedDocumentRead(db.Project, db.Database, db.EngineKey, EdgeCacheable: false));
         }
@@ -243,7 +243,7 @@ public sealed class DatabaseAccess(RequestAuth auth, SystemStore systemStore, Ed
         string databaseName,
         CancellationToken cancellationToken)
     {
-        if (PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        if (PlatformIdentity.IsPlatformProject(projectId))
         {
             return DenyNoStore(
                 context,

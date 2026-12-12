@@ -8,6 +8,7 @@ import { ClusterNode } from "../cluster.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, HttpClient, type HttpResponse } from "../http.ts";
 import { follow, Mirror } from "../live-wire.ts";
+import { linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
 import { PLATFORM_OWNER_EMAIL, reservePorts, resolveDotnetRoot, resolveServerBinary } from "../server.ts";
 import { SseStream } from "../sse.ts";
@@ -95,8 +96,10 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_PEERS_FILE: peersFile,
     TS_OIDC_ISSUER: "http://repl-cluster.test",
     TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
+    TS_SMTP_CAPTURE_DIR: path.join(root, "mail"),
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
   };
+  fs.mkdirSync(sharedEnv.TS_SMTP_CAPTURE_DIR);
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
     const dataDir = path.join(root, `${name}-data`);
     fs.mkdirSync(dataDir, { recursive: true });
@@ -126,6 +129,10 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     ok(num(obj(metrics["disk"], "metrics.disk")["availableBytes"], "disk.availableBytes") > 0, "disk reports free space");
   });
 
+  const verifyAccount = async (email: string, session: string): Promise<void> => {
+    const mail = await waitForMail(sharedEnv.TS_SMTP_CAPTURE_DIR, email, "Verify", new Set<string>());
+    expectStatus(await h1.post("/auth/verify-email", { token: linkToken(mail, "/verify-email") }, { token: session }), 200, "verify account");
+  };
   const accountEmail = `repl-${randomBytes(4).toString("hex")}@example.com`;
   let token = "";
   let bookmark = "";
@@ -148,6 +155,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
   await step("bidirectional replication with causal bookmark (gru-1 <-> fra-1)", async () => {
     const reg = remember(await h1.post("/auth/register", { email: accountEmail, password: "correct-horse-battery-staple", name: "Repl" }));
     token = str(expectJson(reg, 201, "register on gru-1")["token"], "token");
+    await verifyAccount(accountEmail, token);
     const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
     dbBase = `/projects/${projectId}/databases/main`;
     expectJson(remember(await h1.post(`/projects/${projectId}/databases`, { name: "main" }, { token })), 201, "POST main");
@@ -177,6 +185,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       email: PLATFORM_OWNER_EMAIL, name: "Platform Owner", password: "platform-owner-password-1234",
     }), 201, "register platform owner");
     const ownerToken = str(registered["token"], "platform owner token");
+    expectStatus(await internal.get(clients, { headers }), 404, "unverified platform owner");
+    await verifyAccount(PLATFORM_OWNER_EMAIL, ownerToken);
     expectStatus(await internal.post(clients, request, { token: ownerToken }), 401, "owner session cannot replace peer secret");
     const creation = await internal.post(clients, request, { headers });
     equal(creation.headers.get("cache-control"), "no-store", "creation cache control");
@@ -467,6 +477,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const memberEmail = `repl-member-${randomBytes(4).toString("hex")}@example.com`;
     const member = expectJson(await h1.post("/auth/register", { email: memberEmail, password: "correct-horse-battery-staple", name: "Member" }), 201, "register member on gru-1");
     const memberToken = str(member["token"], "member token");
+    await verifyAccount(memberEmail, memberToken);
     const memberId = str(obj(member["user"], "member.user")["id"], "member id");
     const invited = expectJson(await h1.post(`${projectBase}/members/invite`, { email: memberEmail, role: "admin" }, { token }), 201, "invite member");
     expectJson(await h1.post("/projects/invites/accept", { token: str(invited["token"], "invite token") }, { token: memberToken }), 200, "member accepts");

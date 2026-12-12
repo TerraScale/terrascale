@@ -47,6 +47,7 @@ public sealed class InviteProjectMemberEndpoint(
         return access switch
         {
             AccessDenied denied => ProjectTeamHttp.Denied(denied),
+            ProjectRoleGranted { Project.IsPlatform: true } => RequestAuth.ErrorResult(StatusCodes.Status403Forbidden, "platform_owner_only", "Platform access cannot be delegated."),
             ProjectRoleGranted granted => await InviteAsync(granted, request, cancellationToken),
         };
     }

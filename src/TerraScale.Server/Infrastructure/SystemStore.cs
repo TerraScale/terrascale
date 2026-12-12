@@ -15,7 +15,8 @@ public sealed partial class SystemStore(
     PlatformEventBus events,
     AuthCache authCache,
     AuthLedger authLedger,
-    AuthFailures authFailures) : IServerInitializer
+    AuthFailures authFailures,
+    ServerConfig config) : IServerInitializer
 {
     public const string SystemDb = "_system";
 

@@ -145,24 +145,17 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     ok(explorer.text.includes(PLATFORM_OWNER_EMAIL), "explorer shows the owner mail record");
   });
 
-  await step("outsiders, keys and non-owner members are denied and platform resources are protected", async () => {
+  await step("outsiders and delegation are denied and platform resources are protected", async () => {
     const outsiderEmail = `outsider-${randomUUID().slice(0, 8)}@example.com`;
     const outsider = expectJson(await http.post("/auth/register", { email: outsiderEmail, password, name: "Outsider" }), 201, "register outsider");
     const outsiderToken = str(outsider["token"], "outsider token");
     const denied = await http.get(`${system}/collections`, { token: outsiderToken });
     ok(denied.status === 404 || denied.status === 403, `outsider system collections: expected 404 or 403 but got ${denied.status}`);
 
-    const key = expectJson(await http.post(`${project}/keys`, { name: "dogfood-admin-key", scopes: ["read", "write", "admin"] }, { token }), 201, "create platform api key");
-    const keyDenied = expectJson(await http.get(`${system}/collections`, { token: str(key["secret"], "api key secret") }), 403, "api key denied on system db");
-    equal(keyDenied["code"], "platform_owner_only", "api key error code");
-
-    const invite = expectJson(await http.post(`${project}/members/invite`, { email: outsiderEmail, role: "admin" }, { token }), 201, "invite non-owner admin");
-    expectJson(await http.post("/projects/invites/accept", { token: str(invite["token"], "invite token") }, { token: outsiderToken }), 200, "accept platform invite");
+    expectStatus(await http.post(`${project}/keys`, { name: "dogfood-admin-key", scopes: ["read", "write", "admin"] }, { token }), 403, "platform keys forbidden");
+    expectStatus(await http.post(`${project}/members/invite`, { email: outsiderEmail, role: "admin" }, { token }), 403, "platform invites forbidden");
     expectStatus(await http.send("PUT", `${project}/auth/features/signups`, { token: outsiderToken, json: { enabled: false } }), 403, "platform gates require owner");
-    const memberDbs = items(expectJson(await http.get(`${project}/databases`, { token: outsiderToken }), 200, "member list databases"), "member databases");
-    ok(!memberDbs.some((d) => d["name"] === "system"), "non-owner member must not see system in database list");
-    const memberDenied = expectJson(await http.get(`${system}/collections`, { token: outsiderToken }), 403, "non-owner member denied on system db");
-    equal(memberDenied["code"], "platform_owner_only", "member error code");
+    expectStatus(await http.get(`${project}/databases`, { token: outsiderToken }), 403, "platform databases require owner");
 
     const backupList = expectJson(await http.get(`${system}/backups`, { token }), 200, "list system backups");
     equal(obj(backupList["schedule"], "system backup schedule")["enabled"], false, "system backup schedule disabled");

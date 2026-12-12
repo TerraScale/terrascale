@@ -1,12 +1,10 @@
 using TerraScale.Server.Features.Auth;
-using TerraScale.Server.Infrastructure.Mail;
 
 namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class PlatformBootstrap(
     SystemStore systemStore,
     ServerConfig config,
-    MailOutbox mailOutbox,
     ILogger<PlatformBootstrap> logger) : IServerInitializer
 {
     private string? _ownerUserId;
@@ -20,7 +18,6 @@ public sealed partial class PlatformBootstrap(
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
-        await RefreshCachedOwnerAsync(cancellationToken);
         if (config.PlatformOwnerEmail.Length == 0)
         {
             return new StartupReady();
@@ -41,7 +38,7 @@ public sealed partial class PlatformBootstrap(
         ArgumentNullException.ThrowIfNull(user);
         return config.PlatformOwnerEmail.Length > 0
             && string.Equals(user.Email, config.PlatformOwnerEmail, StringComparison.OrdinalIgnoreCase)
-            && (user.EmailVerified || (config.IsLocalDev && !mailOutbox.IsConfigured && !config.IsProduction));
+            && user.EmailVerified;
     }
 
     public async ValueTask EnsureForUserIfOwnerAsync(UserInfo user, CancellationToken cancellationToken)
@@ -73,15 +70,6 @@ public sealed partial class PlatformBootstrap(
             SystemConflict conflict => SkippedAtStartup(conflict.Message),
             SystemStorageError s => new StartupFailed(nameof(PlatformBootstrap), s.Message),
         };
-    }
-
-    private async ValueTask RefreshCachedOwnerAsync(CancellationToken cancellationToken)
-    {
-        var existing = await systemStore.GetProjectAsync(PlatformIdentity.ProjectId, cancellationToken);
-        if (existing is ProjectInfo project)
-        {
-            Volatile.Write(ref _ownerUserId, project.OwnerId);
-        }
     }
 
     private string? RecordOwner(string ownerUserId)
