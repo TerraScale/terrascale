@@ -33,7 +33,8 @@ public sealed partial class BillingStore
         VerifiedStripeEvent stripeEvent,
         CancellationToken cancellationToken)
     {
-        if (stripeEvent is { Type: InvoicePaidEvent, SubscriptionId.Length: > 0, Invoice: { } invoice })
+        if (stripeEvent is { SubscriptionId.Length: > 0, Invoice: { } invoice }
+            && (stripeEvent.Type == InvoicePaidEvent || stripeEvent is { Type: InvoicePaymentSucceededEvent, Status: PaidPaymentStatus }))
         {
             var review = await QueueInvoiceReviewAsync(stripeEvent, invoice, cancellationToken);
             return review switch

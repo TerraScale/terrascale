@@ -12,7 +12,7 @@ public sealed class GetSubscriptionEndpoint(RequestAuth auth, BillingStore billi
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Get subscription");
-        Description("Returns the signed-in user's current plan, the Stripe status of the subscription it shows (active, trialing, past_due, unpaid, paused or incomplete), and whether checkout would refuse a new subscription now: checkoutBlocked with checkoutBlockedReason subscription_exists or email_unverified, the same answer POST /billing/checkout gives. Requires a user session.");
+        Description("Returns the signed-in user's current plan, the Stripe status of the subscription it shows (active, trialing, past_due, unpaid, paused or incomplete), and whether the account records block checkout. The checkoutBlockedReason can be subscription_exists, billing_customer_shared or email_unverified. Checkout also verifies the current subscription state with Stripe. Requires a user session.");
         Produces<SubscriptionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
