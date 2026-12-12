@@ -22,6 +22,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         {
             [DashboardTabs.TabSignal] = tab.Key,
             [DashboardTabs.ProjectSignal] = active?.Id ?? string.Empty,
+            [DashboardTabs.ProjectCountSignal] = state.Projects.Count,
             [DashboardTabs.NavSignal] = false,
             [DashboardTabs.LiveSignal] = false,
             [DashboardLiveFeed.PausedSignal] = false,
@@ -36,7 +37,6 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
             tab,
             state,
             streamUrl,
-            needsProject,
             signals,
             DashboardJson.JsString(DashboardTabs.Title(tab)));
     }
@@ -48,7 +48,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(client);
-        var listedTask = client.Projects.ListAsync(cancellationToken);
+        var listedTask = PagedListing.ProjectsAsync(client, cancellationToken);
         var summaryTask = client.Auth.GetSummaryAsync(cancellationToken);
         await Task.WhenAll(listedTask, summaryTask);
         var (projects, error) = ProjectsOf(await listedTask);
@@ -63,7 +63,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         ApiFailure => null,
     };
 
-    public static (IReadOnlyList<ProjectInfo> Projects, DashboardError? Error) ProjectsOf(ListProjectsOutcome outcome) => outcome switch
+    public static (IReadOnlyList<ProjectInfo> Projects, DashboardError? Error) ProjectsOf(PagedListingOutcome<ProjectInfo> outcome) => outcome switch
     {
         IReadOnlyList<ProjectInfo> items => (items, null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
@@ -72,8 +72,12 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
     public static ProjectInfo? Select(IReadOnlyList<ProjectInfo> projects, string requested, string? remembered)
     {
         ArgumentNullException.ThrowIfNull(projects);
-        return projects.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))
-            ?? projects.FirstOrDefault(p => string.Equals(p.Id, remembered, StringComparison.Ordinal))
+        if (requested is { Length: > 0 })
+        {
+            return projects.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal));
+        }
+
+        return projects.FirstOrDefault(p => string.Equals(p.Id, remembered, StringComparison.Ordinal))
             ?? (projects.Count > 0 ? projects[0] : null);
     }
 
@@ -97,13 +101,12 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         return new ShellTarget(tab, safe, query);
     }
 
-    public static ShellMessageModel UnavailableMessage(DashboardUnavailable unavailable, DashboardTab tab)
+    public static ShellMessageModel UnavailableMessage(DashboardUnavailable unavailable, string retryUrl)
     {
-        ArgumentNullException.ThrowIfNull(tab);
         return new ShellMessageModel(
             "Console temporarily unavailable",
             DashboardErrorMapper.Map(unavailable.Failure),
-            DashboardTabs.PageUrl(tab.Key, null),
+            retryUrl,
             "Try again");
     }
 }

@@ -21,7 +21,7 @@ public sealed class CreateWebhookActionEndpoint(DashboardTabScopes scopes, Webho
     protected override string ActionPath => "create";
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        WebhooksViewModel.CreateAsync(scope.Client, projectId, new CreateWebhookInput(form["url"], form["description"], Events), cancellationToken);
+        WebhooksViewModel.CreateAsync(scope.Client, projectId, new CreateWebhookInput(form["url"], form["description"], Events, form["startDisabled"] != "true"), cancellationToken);
 }
 
 public sealed class UpdateWebhookActionEndpoint(DashboardTabScopes scopes, WebhooksViewModel viewModel) : WebhookActionEndpoint(scopes, viewModel)
@@ -53,7 +53,7 @@ public sealed class RedeliverWebhookActionEndpoint(DashboardTabScopes scopes, We
     protected override string ActionPath => "redeliver";
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        WebhooksViewModel.RedeliverAsync(scope.Client, projectId, form["target"], form["deliveryId"], cancellationToken);
+        WebhooksViewModel.RedeliverAsync(scope.Client, projectId, form["target"], form["deliveryId"], form.Raw("destination"), cancellationToken);
 }
 
 public sealed class RotateWebhookSecretActionEndpoint(DashboardTabScopes scopes, WebhooksViewModel viewModel) : WebhookActionEndpoint(scopes, viewModel)

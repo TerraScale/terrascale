@@ -21,7 +21,7 @@
             <StatCard Id="keys-stat-total" Label="API keys" Value="@DashboardFormat.Count(Model.ApiKeys.Count)" Subtitle="Server-to-server access" Hue="1" Icon="KeyRound" Tone="@DashboardTones.Accent" />
             <StatCard Id="keys-stat-oauth" Label="OAuth applications" Value="@DashboardFormat.Count(Model.OAuthClients.Count)" Subtitle="Sign in with TerraScale" Hue="2" Icon="ShieldCheck" Tone="@DashboardTones.Info" />
             <StatCard Id="keys-stat-confidential" Label="Confidential clients" Value="@DashboardFormat.Count(Model.ConfidentialCount)" Subtitle="Hold a ts_cs_ client secret" Hue="3" Icon="LockKeyhole" Tone="@DashboardTones.Muted" />
-            <StatCard Id="keys-stat-active" Label="Keys in use" Value="@DashboardFormat.Count(Model.UsedApiKeysCount)" Subtitle="@($"Used at least once · {Model.LiveLabel}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" />
+            <StatCard Id="keys-stat-active" Label="Previously used keys" Value="@DashboardFormat.Count(Model.UsedApiKeysCount)" Subtitle="@($"Used at least once · {Model.LiveLabel}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" />
         </div>
 
         <section class="card stack" id="keys-api">
@@ -42,7 +42,7 @@
                     @{
                         var tier = AccessTier(key);
                     }
-                    <tr data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
+                    <tr id="@($"api-key-{Model.ProjectId}-{key.Id}")" data-key-id="@key.Id" data-filter-text="@DashboardFilter.Text(key.Name, key.Prefix, KeysRoutes.ScopesText(key))" data-show="@KeysFilterShow">
                         <td>
                             <div class="ts-media">
                                 <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("KeyRound", 15)</span>
@@ -74,6 +74,7 @@
                                     @if (expires <= now)
                                     {
                                         <span><Badge Tone="@DashboardTones.Danger" Text="Expired" /></span>
+                                        <span>Create a new key to restore access.</span>
                                     }
                                     else if (expires <= now.AddDays(14))
                                     {
@@ -88,10 +89,13 @@
                         </td>
                         <td class="ts-nowrap">
                             <div class="ts-row-actions">
-                                <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{key.Name}' and the current secret stops working immediately.", "Rotate this API key?", "Rotate key", danger: false)">
-                                    <input type="hidden" name="keyId" value="@key.Id" />
-                                    <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Class="btn btn-ghost btn-sm">Rotate</SubmitButton>
-                                </form>
+                                @if (key.ExpiresAt is null || key.ExpiresAt > now)
+                                {
+                                    <form method="post" action="@Model.RotateApiKeyUrl" data-indicator="@Model.Busy("rotate-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateApiKeyUrl, $"A new secret is issued for '{key.Name}' and the current secret stops working immediately. Rotation keeps the same scopes and expiry.", "Rotate this API key?", "Rotate key", danger: false)">
+                                        <input type="hidden" name="keyId" value="@key.Id" />
+                                        <SubmitButton Busy="@Model.Busy("rotate-key", key.Id)" Class="btn btn-ghost btn-sm" AriaLabel="@($"Rotate API key {key.Name}")">Rotate</SubmitButton>
+                                    </form>
+                                }
                                 <form method="post" action="@Model.RevokeApiKeyUrl" data-indicator="@Model.Busy("revoke-key", key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeApiKeyUrl, $"Every client using '{key.Name}' stops working immediately. This cannot be undone.", "Revoke this API key?", "Revoke key")">
                                     <input type="hidden" name="keyId" value="@key.Id" />
                                     <SubmitButton Busy="@Model.Busy("revoke-key", key.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke API key {key.Name}")">Revoke</SubmitButton>
@@ -107,7 +111,7 @@
                     <div class="form-grid-2">
                         <div class="field">
                             <label class="field-label" for="keys-api-name">Key name</label>
-                            <input id="keys-api-name" class="input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="production-backend" required />
+                            <input id="keys-api-name" class="input" name="name" maxlength="@KeysRoutes.MaxApiKeyNameLength" placeholder="production-backend" required />
                         </div>
                         <div class="field">
                             <label class="field-label" for="keys-api-expiry">Expiry</label>
@@ -148,7 +152,7 @@
                     <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="client">
-                    <tr data-client-id="@client.ClientId">
+                    <tr id="@($"oauth-client-{Model.ProjectId}-{client.ClientId}")" data-client-id="@client.ClientId">
                         <td>
                             <div class="stack-sm">
                                 <div class="row">

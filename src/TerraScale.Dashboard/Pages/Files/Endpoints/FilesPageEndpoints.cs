@@ -22,13 +22,14 @@ internal static class FilesRenderer
         var model = await viewModel.LoadAsync(
             scope.Client,
             scope.RequireProjectId,
+            trigger is null ? scope.InitialProject : null,
             requestedBucket,
             prefix,
             cursor,
             trigger,
             actionError,
             cancellationToken);
-        await DashboardResponses.PatchTabAsync<FilesTab>(
+        await scope.PatchTabAsync<FilesTab>(
             writer,
             DashboardResponses.Parameters((nameof(FilesTab.Model), model)),
             cancellationToken);

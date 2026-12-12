@@ -33,7 +33,7 @@ public sealed record ProjectsModel(
 
     public int OwnedCount => Projects.Count(IsOwner);
 
-    public static bool CanSeed(ProjectInfo project)
+    public static bool CanCreateDatabase(ProjectInfo project)
     {
         ArgumentNullException.ThrowIfNull(project);
         return project.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member;

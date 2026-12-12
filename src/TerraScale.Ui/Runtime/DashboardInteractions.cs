@@ -16,7 +16,7 @@ public static class DashboardNav
         $"location.pathname.startsWith('/app') && (${DashboardTabs.LoadingSignal} = true, {NavigateTo("location.pathname + location.search")})";
 
     public static readonly string ProjectChange =
-        $"const target = '/app/' + ${DashboardTabs.TabSignal} + '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent(el.value); "
+        $"const target = '/app/' + ${DashboardTabs.TabSignal} + '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent(el.value); el.value = ${DashboardTabs.ProjectSignal}; "
         + $"${DashboardTabs.NavSignal} = false; ${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', target); {NavigateTo("target")}";
 
     public static string InTab(string fragmentUrl)
@@ -25,10 +25,10 @@ public static class DashboardNav
         return $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.LoadingSignal} = true, history.pushState(null, '', el.href), @get({DashboardJson.JsString(fragmentUrl)}, {{requestCancellation: {Controller}, retryMaxCount: 2}}))";
     }
 
-    public static string InTabForm(string fragmentRoute)
+    public static string InTabForm(string fragmentRoute, string hash = "")
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentRoute);
-        return $"${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', el.action + '?' + new URLSearchParams(new FormData(el))); "
+        return $"${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', el.getAttribute('action') + '?' + new URLSearchParams(new FormData(el)) + {DashboardJson.JsString(hash)}); "
             + $"@get({DashboardJson.JsString(fragmentRoute)}, {{contentType: 'form', requestCancellation: {Controller}, retryMaxCount: 2}})";
     }
 
@@ -51,20 +51,27 @@ public static class DashboardConfirm
     public const string DialogId = "ts-confirm";
     public const string CancelId = "ts-confirm-cancel";
 
+    private const string Target = "form => JSON.stringify([form.getAttribute('action'), form.getAttribute('data-on:submit__prevent'), ...Array.from(form.querySelectorAll('input[type=hidden]'), input => [input.name, input.value])])";
+
     public static readonly string Accept =
-        "const form = window.__tsPendingForm, submitter = window.__tsPendingSubmitter; window.__tsPendingForm = null; window.__tsPendingSubmitter = null; "
+        "const pending = window.__tsPending; window.__tsPending = null; "
         + $"${OpenSignal} = false; "
-        + "if (form && form.isConnected) { form.__tsConfirmed = true; form.requestSubmit(submitter && submitter.isConnected && submitter.form === form ? submitter : undefined); }";
+        + $"if (pending && pending.form.isConnected && pending.target === ({Target})(pending.form)) {{ "
+        + "const { form, submitter } = pending; form.__tsConfirmed = true; "
+        + "try { form.requestSubmit(submitter && submitter.isConnected && submitter.form === form ? submitter : undefined); } finally { form.__tsConfirmed = false; } }";
 
     public static readonly string Dismiss =
-        $"${OpenSignal} = false; const back = window.__tsPendingSubmitter; window.__tsPendingForm = null; window.__tsPendingSubmitter = null; back && back.isConnected && back.focus()";
+        $"${OpenSignal} = false; const back = window.__tsPending?.submitter; window.__tsPending = null; "
+        + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
 
     public static readonly string Escape = $"${OpenSignal} && evt.key === 'Escape' && (evt.preventDefault(), {Wrap(Dismiss)})";
 
     public static readonly string Backdrop = $"evt.target === el && {Wrap(Dismiss)}";
 
     public static readonly string FocusOnOpen =
-        $"${OpenSignal} && requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(CancelId)})?.focus())";
+        $"${OpenSignal} && (${DashboardTabs.LoadingSignal} "
+        + $"? (window.__tsPending = null, ${OpenSignal} = false) "
+        + $": requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(CancelId)})?.focus()))";
 
     public const string TrapFocus =
         "evt.key === 'Tab' && (() => { const buttons = [...el.querySelectorAll('button')]; const first = buttons[0], last = buttons[buttons.length - 1]; "
@@ -75,7 +82,7 @@ public static class DashboardConfirm
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(postExpression);
         return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {postExpression}) : "
-            + $"(window.__tsPendingForm = el, window.__tsPendingSubmitter = evt.submitter || null, "
+            + $"(window.__tsPending = {{ form: el, submitter: evt.submitter, target: ({Target})(el) }}, "
             + $"${TitleSignal} = {DashboardJson.JsString(title)}, ${MessageSignal} = {DashboardJson.JsString(message)}, "
             + $"${LabelSignal} = {DashboardJson.JsString(label)}, ${DangerSignal} = {(danger ? "true" : "false")}, ${OpenSignal} = true))";
     }

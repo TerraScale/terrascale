@@ -64,8 +64,10 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             CreatedProjectInviteResponse created => new ConsoleRevealed(
                 TeamRoutes.InviteReveal(created),
                 TeamRoutes.InviteFormId,
-                DashboardTones.Ok,
-                $"Share the invite link with {created.Invite.Email}.",
+                created.EmailQueued ? DashboardTones.Ok : DashboardTones.Warn,
+                created.EmailQueued
+                    ? $"Invitation email queued for {created.Invite.Email}."
+                    : $"No email was queued. Share the invite link with {created.Invite.Email}.",
                 "Invite created"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
@@ -132,6 +134,7 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         return await sdk.Projects.PreviewRemoveMemberAsync(projectId, input.UserId, cancellationToken) switch
         {
             RemovedMemberResponse preview => new RemoveMemberPreview(
+                projectId,
                 input.UserId,
                 input.Email,
                 string.Equals(input.UserId, currentUserId, StringComparison.Ordinal),

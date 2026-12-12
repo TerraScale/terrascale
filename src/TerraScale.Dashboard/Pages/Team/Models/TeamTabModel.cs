@@ -36,12 +36,12 @@ public sealed record TeamTabModel(
 
     public bool AuditLinkExpired => !IsFirstAuditPage && Audit.Count == 0 && AuditError is null or { StatusCode: StatusCodes.Status400BadRequest };
 
-    public string ClearAuditPageUrl => DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId);
+    public string ClearAuditPageUrl => DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId) + "#team-audit";
 
     public string ClearAuditFragmentUrl => DashboardTabs.FragmentUrl(TeamRoutes.Key, ProjectId);
 
     public string AuditPageUrl(string? cursor) =>
-        WorkspaceExpressions.WithQuery(ClearAuditPageUrl, (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor)) + "#team-audit";
 
     public string AuditFragmentUrl(string? cursor) =>
         WorkspaceExpressions.WithQuery(ClearAuditFragmentUrl, (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));

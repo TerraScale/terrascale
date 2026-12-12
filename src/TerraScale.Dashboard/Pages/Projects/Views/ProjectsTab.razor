@@ -18,9 +18,15 @@
                 </div>
             </div>
             <div class="row">
-                <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) API keys</a>
+                @if (ProjectsModel.CanManageKeys(heroProject))
+                {
+                    <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) API keys</a>
+                }
                 <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Explorer</a>
-                <a class="btn btn-primary btn-sm" href="@DashboardTabs.PageUrl("databases", heroProject.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 14) New database</a>
+                @if (ProjectsModel.CanCreateDatabase(heroProject))
+                {
+                    <a class="btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", heroProject.Id) + "#databases-create")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 14) New database</a>
+                }
             </div>
         </section>
     }
@@ -49,6 +55,12 @@
             }
         </div>
         <DataTable TItem="ProjectInfo" Items="@Model.Projects" Id="projects-table" Caption="Projects" EmptyTitle="No projects yet" EmptyMessage="Create your first project to unlock databases, files and API keys.">
+            <EmptyActions>
+                @if (Model.Error is null)
+                {
+                    <a class="btn btn-primary btn-sm" href="#projects-create">Create your first project</a>
+                }
+            </EmptyActions>
             <Header>
                 <th>Project</th>
                 <th>Project ID</th>
@@ -56,7 +68,7 @@
                 <th><span class="sr-only">Actions</span></th>
             </Header>
             <Row Context="project">
-                <tr data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
+                <tr id="@($"projects-row-{project.Id}")" data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
                     <td>
                         <div class="ts-media">
                             <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
@@ -136,15 +148,15 @@
         <section class="card stack" id="projects-seed">
             <div class="card-header">
                 <div>
-                    <h3 class="card-title">Seed Relational + Schemaless Demo</h3>
+                    <h3 class="card-title" tabindex="-1" id="projects-seed-heading">Starter demo</h3>
                     <p class="card-sub">Creates database <span class="mono">starter</span> with schema-full <span class="mono">customers</span>, hybrid <span class="mono">orders</span> (Ref customer_id → customers, cascade) and schemaless <span class="mono">events</span>.</p>
                 </div>
             </div>
-            @if (Model.Active is { } active && ProjectsModel.CanSeed(active))
+            @if (Model.Active is { } active && ProjectsModel.CanCreateDatabase(active))
             {
                 <form action="@Model.ActionUrl("seed-starter")" method="post" class="inline-form" data-indicator="@Model.SeedBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("seed-starter"))">
                     <input type="hidden" name="target" value="@active.Id" />
-                    <SubmitButton Busy="@Model.SeedBusy">Seed Relational + Schemaless Demo</SubmitButton>
+                    <SubmitButton Busy="@Model.SeedBusy">Seed starter data</SubmitButton>
                     <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@active.Name" />
                 </form>
             }
@@ -195,7 +207,7 @@
                             <span class="muted">Authenticate .NET, TypeScript, Go, Rust SDKs or MCP clients.</span>
                         </div>
                     </div>
-                    @if (Model.Active is { } keyProj)
+                    @if (Model.Active is { } keyProj && ProjectsModel.CanManageKeys(keyProj))
                     {
                         <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("keys", keyProj.Id)" data-on:click="@DashboardNav.Page">API keys</a>
                     }
@@ -236,7 +248,7 @@
                 <div class="row">
                     @if (ProjectsModel.CanManageKeys(connect))
                     {
-                        <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#quick-connect")" data-on:click="@DashboardNav.Page">Create an API key</a>
+                        <a class="btn btn-primary btn-sm" href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#keys-api-form")" data-on:click="@DashboardNav.Page">Create an API key</a>
                     }
                     <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")">Read the quickstart</a>
                 </div>

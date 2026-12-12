@@ -1,0 +1,42 @@
+<form id="@Id" class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
+    <div class="sidebar-project-head">
+        @if (ActiveProject is { } activeProj)
+        {
+            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(activeProj.Id)" aria-hidden="true">@RegionCatalog.InitialOf(activeProj.Name)</span>
+        }
+        else
+        {
+            <span class="ts-context-tile" data-tone="blue" aria-hidden="true">T</span>
+        }
+        <label class="field-label" for="ts-project">Project</label>
+    </div>
+    @if (Projects.Count == 0)
+    {
+        <span class="muted sidebar-empty">No projects yet</span>
+    }
+    else
+    {
+        <select id="ts-project" name="projectId" class="select" data-effect="@($"el.value = ${DashboardTabs.ProjectSignal}")" data-on:change="@DashboardNav.ProjectChange">
+            @foreach (var project in Projects)
+            {
+                <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
+            }
+        </select>
+        <noscript><button type="submit" class="btn btn-secondary btn-sm">Switch</button></noscript>
+    }
+</form>
+
+@code {
+    public const string Id = "ts-project-picker";
+
+    [Parameter, EditorRequired]
+    public DashboardTab Tab { get; set; } = DashboardTabs.Default;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ProjectInfo> Projects { get; set; } = [];
+
+    [Parameter]
+    public string? ActiveProjectId { get; set; }
+
+    private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
+}

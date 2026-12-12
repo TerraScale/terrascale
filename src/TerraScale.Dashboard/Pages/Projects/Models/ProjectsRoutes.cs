@@ -10,7 +10,7 @@ public static class ProjectsRoutes
     {
         ArgumentNullException.ThrowIfNull(live);
         return live.Kind is DashboardLiveKinds.ProjectDeleted
-            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "projects");
+            || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "projects" or "project_members");
     }
 
     public static string PageUrl(string? projectId) => DashboardTabs.PageUrl(Key, projectId);

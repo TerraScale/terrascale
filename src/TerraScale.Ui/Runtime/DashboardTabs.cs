@@ -18,6 +18,7 @@ public static class DashboardTabs
     public const string NavSignal = "_navOpen";
     public const string TabSignal = "_tab";
     public const string ProjectSignal = "_projectId";
+    public const string ProjectCountSignal = "_projectCount";
     public const string LoadingSignal = "_tabLoading";
     public const string FailedSignal = "_tabFailed";
     public const string DialogSignal = "_modalOpen";

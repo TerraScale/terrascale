@@ -33,17 +33,29 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         {
             DashboardUser user => await RenderAsync(user, tab, cancellationToken),
             DashboardAnonymous anonymous => Results.Redirect(DashboardUrls.LoginFor(DashboardUrls.CurrentPathAndQuery(HttpContext), anonymous.SessionEnded)),
-            DashboardUnavailable unavailable => RenderMessage(ShellViewModel.UnavailableMessage(unavailable, tab), StatusCodes.Status503ServiceUnavailable),
+            DashboardUnavailable unavailable => RenderMessage(ShellViewModel.UnavailableMessage(unavailable, DashboardUrls.CurrentPathAndQuery(HttpContext)), StatusCodes.Status503ServiceUnavailable),
         };
     }
 
     private async ValueTask<IResult> RenderAsync(DashboardUser user, DashboardTab tab, CancellationToken cancellationToken)
     {
+        var requested = DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery);
         var state = await ShellViewModel.LoadAsync(
             sdk.ForToken(HttpContext, user.Token),
-            DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery),
+            requested,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
+        if (requested.Length > 0 && state.ActiveProject is null)
+        {
+            var error = state.ProjectsError ?? new DashboardError(
+                "Project unavailable", "This project no longer exists or you no longer have access.",
+                StatusCodes.Status404NotFound, DashboardTones.Warn, ApiErrorCodes.ProjectNotFound, null);
+            var message = state.ProjectsError is null
+                ? new ShellMessageModel("Choose another project", error, DashboardUrls.AppHome, "Open Projects")
+                : new ShellMessageModel("Could not load projects", error, DashboardUrls.CurrentPathAndQuery(HttpContext), "Try again");
+            return RenderMessage(message, state.ProjectsError is null ? StatusCodes.Status404NotFound : StatusCodes.Status503ServiceUnavailable);
+        }
+
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         return RazorResults.Page<AppShell>(DashboardResponses.Parameters(
             (nameof(AppShell.User), user),

@@ -104,7 +104,6 @@
 .sidebar-project .select {
   height: 32px;
   padding: 0 10px;
-  border-color: var(--border-strong);
   background: var(--bg);
   font-size: 13px;
 }
@@ -1345,6 +1344,11 @@
   background: var(--surface);
 }
 
+.ts-studio-bar .mono,
+.ts-studio-body .field-hint {
+  overflow-wrap: anywhere;
+}
+
 .ts-studio-body {
   display: flex;
   flex-direction: column;
@@ -1375,6 +1379,17 @@
 .ts-grid-cell-null {
   color: var(--muted);
   font-style: italic;
+}
+
+.confirm-dialog {
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+}
+
+.ts-object-key,
+.confirm-message {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
 }
 
 .ts-files-drop {
@@ -1736,7 +1751,46 @@
   }
 }
 
+@media (max-width: 640px) {
+  .sidebar-project .select,
+  .workspace :is(.input, .select, .textarea),
+  .ts-search-input {
+    font-size: 16px;
+  }
+
+  .sidebar-project .select,
+  .nav-item,
+  .workspace :is(.input, .select, .btn, .checkbox-row),
+  .ts-tab,
+  .ts-studio-node,
+  .ts-studio-field,
+  .ts-segment {
+    min-height: 44px;
+  }
+
+  .ts-studio-section-head > a {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+  }
+
+  .ts-segmented {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .ts-segment {
+    justify-content: center;
+    flex: 1 0 auto;
+  }
+}
+
 @media (max-width: 480px) {
+  .ts-studio-bar .ts-segment svg {
+    display: none;
+  }
+
   .workspace-header .workspace-actions {
     gap: 6px;
   }
@@ -1827,26 +1881,28 @@
   max-width: 320px;
 }
 
-.ts-billing-hero .card > .row-between {
-  align-items: flex-start;
-  flex-wrap: nowrap;
-}
+@media (min-width: 641px) {
+  .ts-billing-hero .card > .row-between {
+    align-items: flex-start;
+    flex-wrap: nowrap;
+  }
 
-.ts-billing-hero .card > .row-between > :first-child {
-  flex: 1 1 auto;
-  min-width: 0;
-}
+  .ts-billing-hero .card > .row-between > :first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
 
-.ts-billing-hero .card > .row-between > :last-child {
-  flex: none;
-}
+  .ts-billing-hero .card > .row-between > :last-child {
+    flex: none;
+  }
 
-.ts-billing-facts-2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
+  .ts-billing-facts-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 
-.ts-billing-facts-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  .ts-billing-facts-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .ts-account-list {

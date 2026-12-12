@@ -23,9 +23,10 @@
 
     function filter() {
       var needle = input.value.trim().toLowerCase();
+      var actions = new Set(Array.from(document.querySelectorAll('.ts-quick-create .ts-menu-item'), function (link) { return link.href; }));
       items.forEach(function (item) {
         var haystack = item.dataset.searchText || item.textContent;
-        item.hidden = !haystack.toLowerCase().includes(needle);
+        item.hidden = (item.hasAttribute('data-create-action') && !actions.has(item.href)) || !haystack.toLowerCase().includes(needle);
       });
       var first = items.find(function (item) { return !item.hidden; });
       if (empty) empty.hidden = !!first;
@@ -86,28 +87,51 @@
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         openPalette();
-      } else if (e.key === 'Escape') {
-        document.querySelectorAll('details.ts-quick-create[open]').forEach(function (d) {
-          d.removeAttribute('open');
-        });
+      } else if (e.key === 'Escape' && !e.defaultPrevented && !modalOpen()) {
+        var menu = document.querySelector('details.ts-quick-create[open]');
+        if (menu) {
+          if (menu.contains(document.activeElement)) menu.querySelector('summary').focus();
+          menu.open = false;
+          return;
+        }
+        var toggle = document.querySelector('.sidebar-toggle[aria-expanded="true"]');
+        if (toggle && toggle.getClientRects().length) {
+          toggle.click();
+          toggle.focus();
+        }
       }
     });
   }
 
-  var createHashes = ['#projects-create', '#databases-create', '#files-create', '#keys-api', '#webhooks-create'];
+  var focusHashes = ['#projects-create', '#projects-seed', '#databases-create', '#files-create', '#keys-api-form', '#webhooks-create'];
   var pendingHash = '';
 
-  function requestCreateFocus() {
-    pendingHash = createHashes.includes(location.hash) ? location.hash : '';
-    if (pendingHash) requestAnimationFrame(focusCreateInput);
+  function requestSection() {
+    pendingHash = location.hash;
+    requestAnimationFrame(syncSection);
   }
 
-  function focusCreateInput() {
-    if (!pendingHash || pendingHash !== location.hash) return;
-    var section = document.getElementById(pendingHash.slice(1));
-    if (!section || section.closest('[inert], [aria-busy="true"]')) return;
-    var target = section.querySelector('#keys-api-form') || section;
-    var fields = target.querySelectorAll('input:enabled:not([type="hidden"])');
+  function syncSection() {
+    var hash = location.hash;
+    var section = hash ? document.getElementById(hash.slice(1)) : null;
+    var tabs = Array.from(document.querySelectorAll('#ts-tab nav.ts-tabs a.ts-tab[href^="#"]'));
+    var active = tabs.find(function (tab) {
+      var target = document.getElementById(tab.hash.slice(1));
+      return target && section && target.contains(section);
+    });
+    tabs.forEach(function (tab) {
+      var current = tab === (active || tabs[0]);
+      tab.classList.toggle('active', current);
+      if (current && tab.getAttribute('aria-current') !== 'location') tab.setAttribute('aria-current', 'location');
+      else if (!current) tab.removeAttribute('aria-current');
+    });
+    if (!section || pendingHash !== hash || section.closest('[inert], [aria-busy="true"]')) return;
+    if (!focusHashes.includes(hash)) {
+      if (active) section.scrollIntoView({ block: 'start' });
+      pendingHash = '';
+      return;
+    }
+    var fields = section.querySelectorAll('#projects-seed-heading, input:enabled:not([type="hidden"])');
     for (var field of fields) {
       if (field.closest('[hidden], [inert]')) continue;
       for (var details = field.closest('details:not([open])'); details; details = field.closest('details:not([open])')) {
@@ -115,40 +139,27 @@
       }
       if (!field.getClientRects().length || getComputedStyle(field).visibility !== 'visible') continue;
       pendingHash = '';
-      target.scrollIntoView({ block: 'start' });
-      field.focus();
+      section.scrollIntoView({ block: 'start' });
+      field.focus({ preventScroll: true });
       return;
     }
   }
 
   function initMenusAndTabs() {
-    window.addEventListener('hashchange', requestCreateFocus);
-    window.addEventListener('popstate', requestCreateFocus);
-    requestCreateFocus();
+    window.addEventListener('hashchange', requestSection);
+    window.addEventListener('popstate', requestSection);
+    requestSection();
     document.addEventListener('click', function (e) {
       var target = e.target;
       var link = target.closest('a[href]');
-      if (link && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && createHashes.includes(link.hash)) {
-        requestCreateFocus();
+      if (link && link.hash && link.href === location.href && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        requestSection();
       }
       document.querySelectorAll('details.ts-quick-create[open]').forEach(function (d) {
         if (!d.contains(target) || (target && target.closest && target.closest('a.ts-menu-item'))) {
           d.removeAttribute('open');
         }
       });
-
-      var tab = target && target.closest ? target.closest('.ts-tabs a[href^="#"]') : null;
-      if (tab) {
-        var nav = tab.closest('.ts-tabs');
-        if (nav) {
-          nav.querySelectorAll('.ts-tab').forEach(function (a) {
-            var current = a === tab;
-            a.classList.toggle('active', current);
-            if (current) a.setAttribute('aria-current', 'location');
-            else a.removeAttribute('aria-current');
-          });
-        }
-      }
     });
   }
 
@@ -337,9 +348,9 @@
     pingRegions();
     var observer = new MutationObserver(function () {
       pingRegions();
-      focusCreateInput();
+      syncSection();
     });
-    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert'] });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current'] });
   }
 
   if (document.readyState === 'loading') {

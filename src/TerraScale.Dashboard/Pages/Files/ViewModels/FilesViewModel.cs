@@ -8,6 +8,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
     public async ValueTask<FilesTabModel> LoadAsync(
         TerraScaleClient sdk,
         string projectId,
+        ProjectInfo? initialProject,
         string requestedBucket,
         string prefix,
         string cursor,
@@ -23,17 +24,26 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         }
 
         var files = sdk.Files(projectId);
-        var listed = await PagedListing.BucketsAsync(files, cancellationToken);
-        return listed switch
+        var listed = PagedListing.BucketsAsync(files, cancellationToken);
+        GetProjectOutcome project = initialProject is null
+            ? await sdk.Projects.GetProjectAsync(projectId, cancellationToken)
+            : initialProject;
+        var (role, error) = project switch
+        {
+            ProjectInfo info => (info.Role, actionError),
+            ApiFailure failure => ((string?)null, actionError ?? DashboardErrorMapper.Map(failure)),
+        };
+        return await listed switch
         {
             IReadOnlyList<BucketInfo> buckets => new FilesTabModel(
                 projectId,
                 buckets,
                 await DetailAsync(files, DashboardSelection.RequestedOrFirst(buckets, requestedBucket, static bucket => bucket.Name), prefix, cursor, cancellationToken),
-                actionError,
+                error,
                 now,
-                trigger),
-            ApiFailure failure => new FilesTabModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger),
+                trigger,
+                role),
+            ApiFailure failure => new FilesTabModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, role),
         };
     }
 
@@ -67,7 +77,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
 
         if (FilesRoutes.KeyOf(input.RequestedKey, input.File.FileName, input.Prefix) is not { } key)
         {
-            return new FilesValidationFailed(input.RequestedKey.Trim().Length == 0 && input.Prefix.Length > 0
+            return new FilesValidationFailed(input.RequestedKey.Length == 0 && input.Prefix.Length > 0
                 ? $"The prefix {FilesRoutes.Shown(input.Prefix)} plus the file name {FilesRoutes.Shown(input.File.FileName)} does not make a valid object key. {KeyRule} Browse a shorter prefix or type a key."
                 : $"That is not a valid object key. {KeyRule}");
         }
@@ -85,13 +95,13 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             ObjectInfo stored => new FilesMutated(
                 replace ? "Replaced" : "Uploaded",
                 $"{stored.Key} ({DashboardFormat.Bytes(stored.SizeBytes)}, sha256 {StorageText.ShortId(stored.Sha256)}).{OutsidePrefix(stored.Key, input.Prefix)}",
-                FilesRoutes.UploadFormId),
+                ResetUpload: true),
             ApiFailure failure when !replace && IsExisting(failure) => new FilesOverwriteNeeded(input.Bucket, key),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
 
-    private const string KeyRule = "Object keys are 1 to 512 characters of path segments without control characters, '\\', '//', '.' or '..'.";
+    private const string KeyRule = "Object keys must be 1 to 512 UTF-8 bytes with no blank segments, control characters, '\\', '//', '.' or '..'.";
 
     private static bool IsExisting(ApiFailure failure) =>
         string.Equals(DashboardErrorMapper.Map(failure).Code, ApiErrorCodes.PreconditionFailed, StringComparison.Ordinal);
@@ -135,7 +145,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         var deleted = await files.DeleteBucketAsync(bucket, cancellationToken);
         return deleted switch
         {
-            DeletedResponse => new FilesMutated("Bucket deleted", $"{bucket} was removed.", null),
+            DeletedResponse => new FilesMutated("Bucket deleted", $"{bucket} was removed."),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
@@ -152,15 +162,15 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             return invalidBucket;
         }
 
-        if (input.Key.Length == 0)
+        if (!FilesRoutes.IsSafeKey(input.Key))
         {
-            return new FilesValidationFailed("Choose an object to delete.");
+            return new FilesValidationFailed($"Choose a valid object to delete. {KeyRule}");
         }
 
         var deleted = await files.DeleteObjectAsync(input.Bucket, input.Key, cancellationToken);
         return deleted switch
         {
-            DeletedResponse => new FilesMutated("Object deleted", $"{input.Key} was removed from {input.Bucket}.", null),
+            DeletedResponse => new FilesMutated("Object deleted", $"{input.Key} was removed from {input.Bucket}."),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
