@@ -44,6 +44,11 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
         var next = AuthRequest.NextFrom(HttpContext, form);
         var step = form["step"].Trim();
         var email = form["email"].Trim();
+        if (step == "prepare")
+        {
+            return AuthRenderer.LoginCode(new LoginCodePageModel(next, email));
+        }
+
         if (string.Equals(step, "verify", StringComparison.Ordinal))
         {
             var code = form["code"].Trim();
@@ -67,8 +72,7 @@ public sealed class LoginCodeSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
 
     private IResult RequireMfa(AuthMfaRequired challenge)
     {
-        DashboardCookies.SetMfaChallenge(HttpContext, challenge.ChallengeToken);
-        return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.LoginMfa, challenge.Next));
+        return AuthRenderer.SeeOther(AuthRequest.BeginMfa(HttpContext, challenge.ChallengeToken, challenge.Next));
     }
 
     private IResult Complete(AuthSignedIn signedIn)

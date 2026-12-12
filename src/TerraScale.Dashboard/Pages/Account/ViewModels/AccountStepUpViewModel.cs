@@ -19,7 +19,7 @@ public static class AccountStepUpViewModel
                 AccountStepUpRequirements known => known,
                 ApiFailure => null,
             },
-            social is null ? [] : [.. social.Items.Select(static item => item.Provider).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            social is null ? [] : [.. social.Items.Select(static item => item.Provider).Intersect(social.AvailableProviders, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             AccountRoutes.PageUrl(projectId),
             refused is { } failed && failed.Section == section ? failed.Error : null);
 
@@ -98,7 +98,7 @@ public static class AccountStepUpViewModel
         $"(() => {{ const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([{DashboardJson.JsString(download.Json)}], {{ type: 'application/json' }})); link.download = {DashboardJson.JsString(download.FileName)}; document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 60000); }})();";
 
     private static string? Missing(AccountStepUpRequirements required, StepUpInput input) =>
-        required.SignInRequired ? "Sign in again with your provider first. This needs a sign-in from the last 10 minutes."
+        required.SignInRequired ? "Sign in again first. This needs a sign-in from the last 10 minutes."
         : required.PasswordRequired && input.Password.Length == 0 ? "Enter your current password."
         : required.CodeRequired && input.Code.Trim().Length == 0 ? "Enter an authenticator code or a recovery code."
         : null;

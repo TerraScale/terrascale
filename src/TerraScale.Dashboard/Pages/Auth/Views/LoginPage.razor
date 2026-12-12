@@ -2,8 +2,8 @@
 <AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale">
     <p class="auth-switch">New here? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
     <SocialButtons Options="@Model.Options" Next="@Model.Next" />
-    <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-        <ErrorBanner Error="@Model.Error" />
+    <form class="stack" method="post" action="@DashboardUrls.Login" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+        <ErrorBanner Error="@Model.Error" FocusOnError="true" />
         @if (Model.SessionEnded && Model.Error is null)
         {
             <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." />
@@ -13,7 +13,7 @@
             <span class="field-label">Email</span>
             <span class="auth-input-icon">
                 @UiIcons.Svg("Mail", 17)
-                <input id="login-email" class="input" type="email" name="email" value="@Model.Email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(!Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
+                <input id="login-email" class="input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && !Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
             </span>
         </label>
         <div class="field">
@@ -36,28 +36,32 @@
         </button>
     </form>
     <div class="auth-divider">Sign in without a password</div>
-    <div class="auth-alt-actions">
-        <a id="login-with-code" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)" data-on:click="@CarryEmail">
+    <form class="auth-alt-actions" method="post" action="@DashboardUrls.LoginCode">
+        <input type="hidden" name="step" value="prepare" />
+        <input type="hidden" name="next" value="@Model.Next" />
+        <input type="hidden" name="email" />
+        <button type="submit" data-on:click="@CarryEmail" id="login-with-code" class="btn btn-secondary btn-block" formaction="@DashboardUrls.LoginCode">
             @UiIcons.Svg("Mail", 16)
             <span>Email code</span>
-        </a>
-        <a id="login-with-magic" class="btn btn-secondary btn-block" href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)" data-on:click="@CarryEmail">
+        </button>
+        <button type="submit" data-on:click="@CarryEmail" id="login-with-magic" class="btn btn-secondary btn-block" formaction="@DashboardUrls.LoginMagic">
             @UiIcons.Svg("Link", 16)
             <span>Email link</span>
-        </a>
-        <button type="button" id="login-with-passkey" class="btn btn-secondary btn-block" data-passkey-login data-next="@Model.Next" hidden>
+        </button>
+        <button type="button" id="login-with-passkey" class="btn btn-secondary btn-block" aria-describedby="passkey-hint" data-passkey-login data-next="@Model.Next" hidden>
             @UiIcons.Svg("KeyRound", 16)
             <span>Passkey</span>
         </button>
+        <p id="passkey-hint" class="field-hint">Some security keys need your email. Enter it above before choosing Passkey.</p>
         <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
-    </div>
+    </form>
     <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
 </AuthLayout>
 
 @code {
-    internal const string CarryEmail =
-        "const url = new URL(el.href); const email = document.getElementById('login-email').value.trim(); "
-        + "if (email) { url.searchParams.set('email', email); } else { url.searchParams.delete('email'); } el.href = url.href";
+    internal const string EmailPattern = @"(?!\.)(?![^@]*\.\.)(?![^@]*\.@)[^@]{1,64}@.+\..+";
+
+    internal const string CarryEmail = "el.form.elements.email.value = document.getElementById('login-email').value.trim()";
 
     [Parameter, EditorRequired]
     public LoginPageModel Model { get; set; } = default!;

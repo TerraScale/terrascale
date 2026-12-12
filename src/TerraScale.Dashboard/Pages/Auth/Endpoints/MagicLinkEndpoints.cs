@@ -46,6 +46,11 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var next = AuthRequest.NextFrom(HttpContext, form);
+        if (form["step"] == "prepare")
+        {
+            return AuthRenderer.MagicLink(new MagicLinkPageModel(next, form["email"]));
+        }
+
         var token = form["token"].Trim();
         if (token.Length > 0)
         {
@@ -69,8 +74,7 @@ public sealed class MagicLinkSubmitEndpoint(DashboardSdkFactory sdk) : EndpointW
 
     private IResult RequireMfa(AuthMfaRequired challenge)
     {
-        DashboardCookies.SetMfaChallenge(HttpContext, challenge.ChallengeToken);
-        return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.LoginMfa, challenge.Next));
+        return AuthRenderer.SeeOther(AuthRequest.BeginMfa(HttpContext, challenge.ChallengeToken, challenge.Next));
     }
 
     private IResult Complete(AuthSignedIn signedIn)
