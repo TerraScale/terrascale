@@ -110,7 +110,7 @@ public readonly record struct BackupStorageFailure(string Message);
 
 public readonly record struct BackupRemoved(string Id);
 
-public readonly record struct BackupRestoreApplied(string DatabaseKey, long LastSeq, long MaxHlc);
+public readonly record struct BackupRestoreApplied(string DatabaseKey, long RestoreEpoch, long LastSeq, long MaxHlc);
 
 public readonly union BackupCreateOutcome(BackupInfo, BackupInvalid, BackupConflict, BackupTooLarge, BackupStorageFailure);
 

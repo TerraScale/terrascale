@@ -16,8 +16,6 @@ public sealed partial class BackupService
 {
     private const int ScheduleScanPage = 500;
 
-    private const int MaxScheduleTargets = 100_000;
-
     private static readonly string[] StaleWorkSuffixes = [".tmp", ".fetch.zst", ".restore.sqlite", ".sqlite", ".sqlite.zst", ".tiering-tmp"];
 
     public ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<string, bool>? isCaughtUp, CancellationToken cancellationToken) =>
@@ -43,65 +41,70 @@ public sealed partial class BackupService
                 continue;
             }
 
-            if (created > 0 && _config.SchedulePaceDelay > TimeSpan.Zero)
+            var latest = DateTimeOffset.MinValue;
+            var targetFailed = false;
+            await foreach (var item in EnumerateBackupsAsync(target.ProjectId, target.DatabaseName, Failed, cancellationToken))
             {
-                await Task.Delay(_config.SchedulePaceDelay, _timeProvider, cancellationToken);
+                if (item.Status == BackupStatus.Completed)
+                {
+                    latest = item.CreatedAt;
+                    break;
+                }
             }
 
-            var listed = await _store.ListAsync(target.ProjectId, target.DatabaseName, cancellationToken);
-            if (listed is not BackupListResponse existing)
+            if (targetFailed)
             {
-                failed++;
                 continue;
             }
 
-            var latest = existing.Items.Where(static b => b.Status == BackupStatus.Completed).Select(static b => b.CreatedAt).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
             if (now - latest < freshness)
             {
-                pruned += await ApplyRetentionAsync(existing.Items, cancellationToken);
                 skipped++;
-                continue;
+            }
+            else
+            {
+                if (created > 0 && _config.SchedulePaceDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(_config.SchedulePaceDelay, _timeProvider, cancellationToken);
+                }
+
+                var outcome = await CreateBackupInternalAsync(target.ProjectId, target.DatabaseName, "scheduled", allowReservedLabel: true, cancellationToken);
+                var completed = outcome switch
+                {
+                    BackupInfo => true,
+                    BackupConflict { EmptyDatabase: true } => Skipped(),
+                    BackupConflict conflict => CreationFailed(conflict.Message),
+                    BackupInvalid invalid => CreationFailed(invalid.Message),
+                    BackupTooLarge tooLarge => CreationFailed(tooLarge.Message),
+                    BackupStorageFailure storage => CreationFailed(storage.Message),
+                };
+                if (!completed)
+                {
+                    continue;
+                }
+
+                created++;
             }
 
-            if (existing.Items.Count(static item => item.Status == BackupStatus.Completed && item.Label != "scheduled") >= _config.MaxPerDatabase)
+            pruned += await ApplyRetentionAsync(target, Failed, cancellationToken);
+
+            bool Skipped()
             {
+                skipped++;
+                return false;
+            }
+
+            bool CreationFailed(string reason)
+            {
+                Failed(reason);
+                return false;
+            }
+
+            void Failed(string reason)
+            {
+                targetFailed = true;
                 failed++;
-                continue;
-            }
-
-            var outcome = await CreateBackupInternalAsync(target.ProjectId, target.DatabaseName, "scheduled", allowReservedLabel: true, cancellationToken);
-            switch (outcome)
-            {
-                case BackupInfo:
-                    created++;
-                    if (await _store.ListAsync(target.ProjectId, target.DatabaseName, cancellationToken) is BackupListResponse updated)
-                    {
-                        pruned += await ApplyRetentionAsync(updated.Items, cancellationToken);
-                    }
-                    else
-                    {
-                        failed++;
-                    }
-                    break;
-                case BackupConflict { EmptyDatabase: true }:
-                    skipped++;
-                    break;
-                case BackupConflict conflict:
-                    failed++;
-                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, conflict.Message);
-                    break;
-                case BackupInvalid invalid:
-                    failed++;
-                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, invalid.Message);
-                    break;
-                case BackupTooLarge tooLarge:
-                    failed++;
-                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, tooLarge.Message);
-                    break;
-                case BackupStorageFailure storage:
-                    failed++;
-                    LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, storage.Message);
-                    break;
+                LogScheduledFailed(_logger, target.ProjectId, target.DatabaseName, reason);
             }
         }
 
@@ -188,55 +191,75 @@ public sealed partial class BackupService
         return false;
     }
 
-    private async ValueTask<BackupCreateOutcome?> CheckPerDatabaseCapAsync(string projectId, string databaseName, CancellationToken cancellationToken)
+    private readonly union CompletedCountOutcome(long, BackupStorageFailure);
+
+    private async ValueTask<CompletedCountOutcome> CountCompletedAsync(
+        string projectId, string databaseName, bool manualOnly, CancellationToken cancellationToken)
     {
-        var filter = new FilterNode(
-            FilterOperator.And,
-            Children:
-            [
-                new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
-                new FilterNode(FilterOperator.Eq, "database_name", SystemDocuments.ToElement(databaseName)),
-                new FilterNode(FilterOperator.Eq, "status", SystemDocuments.ToElement(BackupStatus.Completed)),
-            ]);
+        List<FilterNode> clauses =
+        [
+            new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
+            new FilterNode(FilterOperator.Eq, "database_name", SystemDocuments.ToElement(databaseName)),
+            new FilterNode(FilterOperator.Eq, "status", SystemDocuments.ToElement(BackupStatus.Completed)),
+        ];
+        if (manualOnly)
+        {
+            clauses.Add(new FilterNode(FilterOperator.Neq, "label", SystemDocuments.ToElement("scheduled")));
+        }
+
         var queried = await _engine.QueryAsync(
             SystemStore.SystemDb,
             BackupStore.BackupsCollection,
-            new QueryRequest(Where: filter, Limit: 1, IncludeTotal: true),
+            new QueryRequest(Where: new FilterNode(FilterOperator.And, Children: clauses), Limit: 1, IncludeTotal: true),
             cancellationToken);
         return queried switch
         {
-            QueryResponse response when response.Total >= _config.MaxPerDatabase =>
-                new BackupConflict($"Database already has {_config.MaxPerDatabase} backups (TS_BACKUPS_MAX_PER_DB); delete an older backup first."),
-            QueryResponse => null,
-            CollectionNotFound => null,
+            QueryResponse response => response.Total,
+            CollectionNotFound => 0L,
             EngineValidationFailure v => new BackupStorageFailure(v.Message),
             StorageFailure s => new BackupStorageFailure(s.Detail),
         };
     }
 
-    private async ValueTask<int> ApplyRetentionAsync(IReadOnlyList<BackupInfo> items, CancellationToken cancellationToken)
+    private async ValueTask<int> ApplyRetentionAsync(ScheduledBackupTarget target, Action<string> onFailure, CancellationToken cancellationToken)
+    {
+        var counted = await CountCompletedAsync(target.ProjectId, target.DatabaseName, manualOnly: true, cancellationToken);
+        return counted switch
+        {
+            long manualCompleted => await PruneExpiredAsync(target, manualCompleted, onFailure, cancellationToken),
+            BackupStorageFailure failure => PruneFailed(failure, onFailure),
+        };
+    }
+
+    private static int PruneFailed(BackupStorageFailure failure, Action<string> onFailure)
+    {
+        onFailure(failure.Message);
+        return 0;
+    }
+
+    private async ValueTask<int> PruneExpiredAsync(
+        ScheduledBackupTarget target, long manualCompleted, Action<string> onFailure, CancellationToken cancellationToken)
     {
         var cutoff = _config.RetentionDays > 0 ? _timeProvider.GetUtcNow() - TimeSpan.FromDays(_config.RetentionDays) : DateTimeOffset.MinValue;
-        var manualCompleted = items.Count(static b => b.Status == BackupStatus.Completed && !string.Equals(b.Label, "scheduled", StringComparison.Ordinal));
-        var slotAllowance = Math.Max(0, _config.MaxPerDatabase - manualCompleted);
-        var keep = Math.Min(_config.RetentionCount, slotAllowance);
-        var scheduled = items
-            .Where(static b => string.Equals(b.Label, "scheduled", StringComparison.Ordinal) || b.Status == BackupStatus.Failed)
-            .OrderByDescending(static b => b.CreatedAt)
-            .ToList();
+        var keep = Math.Max(1, Math.Min(_config.RetentionCount, _config.MaxPerDatabase - manualCompleted));
         var pruned = 0;
         var completedRank = 0;
-        foreach (var backup in scheduled)
+        await foreach (var backup in EnumerateBackupsAsync(target.ProjectId, target.DatabaseName, onFailure, cancellationToken))
         {
-            var completed = backup.Status == BackupStatus.Completed;
-            var expired = backup.Status == BackupStatus.Failed
-                || (completed && completedRank > 0 && (completedRank >= keep || backup.CreatedAt < cutoff));
-            if (completed)
+            if (backup.Status == BackupStatus.Completed)
             {
-                completedRank++;
-            }
+                if (backup.Label != "scheduled")
+                {
+                    continue;
+                }
 
-            if (!expired)
+                completedRank++;
+                if (completedRank == 1 || (completedRank <= keep && backup.CreatedAt >= cutoff))
+                {
+                    continue;
+                }
+            }
+            else if (backup.Status != BackupStatus.Failed)
             {
                 continue;
             }
@@ -246,32 +269,70 @@ public sealed partial class BackupService
             {
                 BackupDeletedResponse => 1,
                 BackupNotFound => 0,
-                BackupStorageFailure => 0,
+                BackupStorageFailure failure => PruneFailed(failure, onFailure),
             };
         }
 
         return pruned;
     }
 
-    private async IAsyncEnumerable<ScheduledBackupTarget> EnumerateScheduleTargetsAsync(
-        Action onScanFailure,
+    private async IAsyncEnumerable<BackupInfo> EnumerateBackupsAsync(
+        string projectId,
+        string databaseName,
+        Action<string> onFailure,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        for (var offset = 0; offset < MaxScheduleTargets; offset += ScheduleScanPage)
+        string? cursor = null;
+        do
         {
-            var page = await _engine.QueryAsync(
-                SystemStore.SystemDb,
-                "databases",
-                new QueryRequest(Limit: ScheduleScanPage, Offset: offset),
-                cancellationToken);
-            if (page is CollectionNotFound)
+            var outcome = await _store.ListPageAsync(projectId, databaseName, cursor, cancellationToken);
+            var page = outcome switch
+            {
+                BackupStore.BackupPage found => found,
+                BackupStorageFailure failure => Failed(failure),
+            };
+            if (page is null)
             {
                 yield break;
             }
 
-            if (page is not QueryResponse response)
+            foreach (var item in page.Items)
             {
-                onScanFailure();
+                yield return item;
+            }
+
+            cursor = page.NextCursor;
+        }
+        while (cursor is not null);
+
+        BackupStore.BackupPage? Failed(BackupStorageFailure failure)
+        {
+            onFailure(failure.Message);
+            return null;
+        }
+    }
+
+    private async IAsyncEnumerable<ScheduledBackupTarget> EnumerateScheduleTargetsAsync(
+        Action onScanFailure,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        string? cursor = null;
+        do
+        {
+            var page = await _engine.QueryAsync(
+                SystemStore.SystemDb,
+                "databases",
+                new QueryRequest(Limit: ScheduleScanPage, Cursor: cursor, IncludeTotal: false),
+                cancellationToken);
+            var response = page switch
+            {
+                QueryResponse found => found,
+                CollectionNotFound => null,
+                EngineValidationFailure => ScanFailed(),
+                StorageFailure => ScanFailed(),
+            };
+            if (response is null)
+            {
                 yield break;
             }
 
@@ -285,10 +346,14 @@ public sealed partial class BackupService
                 }
             }
 
-            if (response.Items.Count < ScheduleScanPage)
-            {
-                yield break;
-            }
+            cursor = response.NextCursor;
+        }
+        while (cursor is not null);
+
+        QueryResponse? ScanFailed()
+        {
+            onScanFailure();
+            return null;
         }
     }
 

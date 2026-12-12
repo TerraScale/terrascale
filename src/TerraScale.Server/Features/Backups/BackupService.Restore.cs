@@ -104,26 +104,41 @@ public sealed partial class BackupService
     private async ValueTask<BackupRestoreOutcome> ApplyAsync(BackupInfo info, DecompressedSnapshotInfo raw, CancellationToken cancellationToken)
     {
         var applier = Volatile.Read(ref _restoreApplier);
-        var localEpoch = await _engine.GetRestoreEpochAsync(info.DatabaseKey, cancellationToken) switch
+        var local = await ReadLocalRestoreEpochAsync(info.DatabaseKey, cancellationToken);
+        RestoreEpochApplyOutcome committed = local switch
         {
-            long epoch => epoch,
-            StorageFailure => 0L,
+            long localEpoch => await _store.ApplyWithNextEpochAsync(
+                info.DatabaseKey,
+                info.Id,
+                _engine.NodeId,
+                (nextEpoch, ct) => applier(info.DatabaseKey, raw.Path, nextEpoch, ct),
+                applied => Math.Max(_engine.Clock.Current(), applied.MaxHlc),
+                localEpoch,
+                _timeProvider,
+                cancellationToken),
+            StorageFailure failure => new BackupStorageFailure(failure.Detail),
         };
-        var committed = await _store.ApplyWithNextEpochAsync(
-            info.DatabaseKey,
-            info.Id,
-            _engine.NodeId,
-            (nextEpoch, ct) => applier(info.DatabaseKey, raw.Path, nextEpoch, ct),
-            applied => Math.Max(_engine.Clock.Current(), applied.MaxHlc),
-            localEpoch,
-            _timeProvider,
-            cancellationToken);
         return committed switch
         {
-            RestoreEpochCommitted done => await CompleteRestoreAsync(info, raw, done, cancellationToken),
+            RestoreEpochCommitted done => await CompleteRestoreAsync(info, raw, done, CancellationToken.None),
             BackupConflict conflict => conflict,
             BackupCorrupt corrupt => corrupt,
             BackupStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<PeerCursorOutcome> ReadLocalRestoreEpochAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_tiering is null || _engine.DatabaseExists(databaseKey))
+        {
+            return await _engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
+        }
+
+        return await _tiering.GetLocalColdAsync(databaseKey, cancellationToken) switch
+        {
+            TierColdLocal cold => cold.RestoreEpoch,
+            TierNotColdLocal => 0L,
+            TierStorageFailure failure => new StorageFailure(failure.Message),
         };
     }
 
@@ -178,10 +193,14 @@ public sealed partial class BackupService
         var outcome = await _engine.RestoreFromBackupAsync(databaseKey, rawSnapshotPath, restoreEpoch, RestoreAdmission.Operator, cancellationToken);
         return outcome switch
         {
-            DatabaseRestored restored => new BackupRestoreApplied(restored.DatabaseKey, restored.LastSeq, restored.MaxHlc),
+            DatabaseRestored restored => new BackupRestoreApplied(restored.DatabaseKey, restored.RestoreEpoch, restored.LastSeq, restored.MaxHlc),
             RestoreBusy busy => new BackupConflict($"Database '{busy.DatabaseKey}' has {busy.ActiveReaders} active reader(s); retry restore."),
             RestoreSuperseded superseded => new BackupConflict($"Database '{superseded.DatabaseKey}' was restored to epoch {superseded.CurrentEpoch} by another region while this restore ran; retry restore."),
-            StorageFailure failure => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
+            StorageFailure failure => failure.Kind switch
+            {
+                StorageContended => new BackupConflict("The database is busy. Retry the restore shortly."),
+                StorageFault or StorageTimedOut or StorageWriteTimedOut => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
+            },
         };
     }
 
@@ -220,15 +239,20 @@ public sealed partial class BackupService
         }
 
         await PurgePrefixLoggedAsync(BackupObjectStorage.DatabasePrefix(projectId, databaseName), cancellationToken);
-        var listed = await _store.ListAsync(projectId, databaseName, cancellationToken);
-        IReadOnlyList<BackupInfo> items = listed switch
+        void LogFailure(string message) => LogPurgeFailed(_logger, BackupObjectStorage.DatabasePrefix(projectId, databaseName), message);
+
+        await foreach (var backup in EnumerateBackupsAsync(projectId, databaseName, LogFailure, cancellationToken))
         {
-            BackupListResponse response => response.Items,
-            BackupStorageFailure => [],
-        };
-        foreach (var backup in items)
-        {
-            await _store.DeleteAsync(backup.Id, cancellationToken);
+            var removed = await _store.DeleteAsync(backup.Id, cancellationToken);
+            var error = removed switch
+            {
+                BackupRemoved => null,
+                BackupStorageFailure failure => failure.Message,
+            };
+            if (error is not null)
+            {
+                LogFailure(error);
+            }
         }
 
         await _store.DeleteRestoreEpochAsync(databaseKey, cancellationToken);

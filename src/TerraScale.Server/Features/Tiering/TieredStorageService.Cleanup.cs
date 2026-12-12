@@ -58,6 +58,7 @@ public sealed partial class TieredStorageService
             return new TierStorageFailure(invalid.Message);
         }
 
+        using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
         var deleted = 0;
         if (_s3.IsEnabled)
         {
@@ -151,29 +152,65 @@ public sealed partial class TieredStorageService
         var tasks = due switch
         {
             IReadOnlyList<PendingS3Task> found => found,
-            TierStorageFailure => [],
+            TierStorageFailure failure => ListFailed(failure),
         };
+        if (tasks is null)
+        {
+            return new PendingTaskPassResult(0, 0, 1);
+        }
+
         var completed = 0;
-        var failed = 0;
         foreach (var task in tasks)
         {
-            var purged = await DeletePrefixAsync(task.Target, cancellationToken);
-            switch (purged)
+            var purged = await PurgePendingTargetAsync(task.Target, cancellationToken);
+            var recorded = purged switch
             {
-                case TierPurged done:
-                    await _pending.CompleteAsync(task, cancellationToken);
-                    LogPurged(_logger, task.Target, done.ObjectsDeleted);
-                    completed++;
-                    break;
-                case TierStorageFailure failure:
-                    await _pending.RescheduleAsync(task, failure.Message, cancellationToken);
-                    LogPurgeFailed(_logger, task.Target, failure.Message);
-                    failed++;
-                    break;
+                TierPurged done => await RecordPurgeAsync(task, done, cancellationToken),
+                TierStorageFailure failure => await RetryPurgeAsync(task, failure, cancellationToken),
+            };
+            if (recorded)
+            {
+                completed++;
             }
         }
 
-        return new PendingTaskPassResult(tasks.Count, completed, failed);
+        return new PendingTaskPassResult(tasks.Count, completed, tasks.Count - completed);
+
+        IReadOnlyList<PendingS3Task>? ListFailed(TierStorageFailure failure)
+        {
+            LogPurgeFailed(_logger, PendingS3TaskStore.Collection, failure.Message);
+            return null;
+        }
+    }
+
+    private async ValueTask<bool> RecordPurgeAsync(PendingS3Task task, TierPurged done, CancellationToken cancellationToken)
+    {
+        var result = await _pending.CompleteAsync(task, cancellationToken);
+        var error = result switch
+        {
+            PendingTaskSaved => null,
+            TierStorageFailure failure => failure.Message,
+        };
+        if (error is not null)
+        {
+            LogPurgeFailed(_logger, task.Target, $"Recording purge completion failed: {error}");
+            return false;
+        }
+
+        LogPurged(_logger, task.Target, done.ObjectsDeleted);
+        return true;
+    }
+
+    private async ValueTask<bool> RetryPurgeAsync(PendingS3Task task, TierStorageFailure failure, CancellationToken cancellationToken)
+    {
+        var result = await _pending.RescheduleAsync(task, failure.Message, cancellationToken);
+        var message = result switch
+        {
+            PendingTaskSaved => failure.Message,
+            TierStorageFailure error => $"{failure.Message} Rescheduling failed: {error.Message}",
+        };
+        LogPurgeFailed(_logger, task.Target, message);
+        return false;
     }
 
     public static string ResolveDeletedDatabaseKey(string projectId, string databaseIdOrName)
@@ -191,15 +228,28 @@ public sealed partial class TieredStorageService
             return;
         }
 
-        var cleared = await _store.DeleteAsync(databaseKey, cancellationToken);
-        if (cleared is TierStorageFailure failure)
+        using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
+        var clearance = await ClearDeletedResidencyAsync(databaseKey, cancellationToken);
+        var queue = clearance switch
         {
-            LogPurgeFailed(_logger, databaseKey, $"could not clear storage state: {failure.Message}");
+            long => true,
+            TierPurged => false,
+            TierStorageFailure failure => QueueAfterFailure(failure),
+        };
+        if (!queue)
+        {
+            return;
         }
 
         await EnqueuePurgeAsync(NodePrefix(NodeId, databaseKey), $"database:{databaseKey}", cancellationToken);
         await EnqueuePurgeAsync(LegacyManifestKey(databaseKey), $"database:{databaseKey}", cancellationToken);
         await EnqueuePurgeAsync(LegacySnapshotKey(databaseKey), $"database:{databaseKey}", cancellationToken);
+
+        bool QueueAfterFailure(TierStorageFailure failure)
+        {
+            LogPurgeFailed(_logger, databaseKey, $"could not clear storage state: {failure.Message}");
+            return true;
+        }
     }
 
     public async ValueTask ScheduleProjectPurgeAsync(string projectId, CancellationToken cancellationToken)
@@ -245,6 +295,67 @@ public sealed partial class TieredStorageService
         }
 
         return null;
+    }
+
+    private readonly union DatabasePurgeCheck(long, TierPurged, TierStorageFailure);
+
+    private async ValueTask<DatabasePurgeCheck> ClearDeletedResidencyAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        var tombstone = await _engine.GetTombstoneHlcAsync(databaseKey, cancellationToken);
+        return tombstone switch
+        {
+            long cutoff when cutoff > 0 => await ClearDeletedResidencyAsync(databaseKey, cutoff, cancellationToken),
+            long => new TierPurged(databaseKey, 0),
+            StorageFailure failure => new TierStorageFailure($"Reading the database tombstone failed: {failure.Detail}"),
+        };
+    }
+
+    private async ValueTask<DatabasePurgeCheck> ClearDeletedResidencyAsync(string databaseKey, long cutoff, CancellationToken cancellationToken)
+    {
+        _store.Invalidate(_store.LocalDocumentId(databaseKey));
+        var state = await _store.GetAsync(databaseKey, cancellationToken);
+        return state switch
+        {
+            DatabaseStorageState current when current.MaxHlc > cutoff => new TierPurged(databaseKey, 0),
+            DatabaseStorageState => await _store.DeleteAsync(databaseKey, cancellationToken) switch
+            {
+                TierStateSaved => cutoff,
+                TierStorageFailure error => error,
+            },
+            TierStateMissing => cutoff,
+            TierStorageFailure error => error,
+        };
+    }
+
+    private async ValueTask<TierPurgeOutcome> PurgePendingTargetAsync(string target, CancellationToken cancellationToken)
+    {
+        var root = $"dbs/{NodeId}/";
+        if (!target.StartsWith(root, StringComparison.Ordinal) || !target.EndsWith('/') || target.Length <= root.Length)
+        {
+            return await DeletePrefixAsync(target, cancellationToken);
+        }
+
+        var databaseKey = target[root.Length..^1];
+        using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
+        var clearance = await ClearDeletedResidencyAsync(databaseKey, cancellationToken);
+        return clearance switch
+        {
+            long cutoff => await PurgeDeletedSnapshotAsync(databaseKey, target, cutoff, cancellationToken),
+            TierPurged skipped => skipped,
+            TierStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<TierPurgeOutcome> PurgeDeletedSnapshotAsync(string databaseKey, string target, long cutoff, CancellationToken cancellationToken)
+    {
+        var manifest = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        return manifest switch
+        {
+            TieredManifest current when current.Hlc > cutoff => new TierPurged(databaseKey, 0),
+            TieredManifest => await DeletePrefixAsync(target, cancellationToken),
+            ManifestMissing => await DeletePrefixAsync(target, cancellationToken),
+            ManifestReadFailed error => new TierStorageFailure($"Reading the tier manifest before cleanup failed: {error.Message}"),
+        };
     }
 
     private async ValueTask<TierPurgeOutcome> DeletePrefixAsync(string prefix, CancellationToken cancellationToken)
