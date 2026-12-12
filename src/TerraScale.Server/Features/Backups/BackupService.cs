@@ -323,7 +323,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
             if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
             {
-                return await DiscardObjectAsync(objectKey, new BackupConflict("Database was deleted or recreated while the backup was uploading."));
+                _ = await _storage.Client.DeleteAsync(objectKey, CancellationToken.None);
+                return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
             }
         }
 
