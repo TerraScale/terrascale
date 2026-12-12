@@ -13,8 +13,9 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Bulk delete documents");
-        Description("Deletes every document that matches a where filter and returns matched and affected counts. Requires the write scope for API keys.");
+        Description($"Atomically deletes every document matching the required where filter. The request fails if more than {DocumentEngine.MaxBulkDocuments} documents match. Returns matched and affected counts and the affected document ids. Requires the write scope for API keys.");
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
@@ -37,7 +38,7 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         }
 
         var outcome = await engine.DeleteManyAsync(db.EngineKey, collection, request, cancellationToken);
-        if (outcome is BulkWriteResponse)
+        if (outcome is BulkWriteResponse { Affected: > 0 })
         {
             purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
         }

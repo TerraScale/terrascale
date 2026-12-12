@@ -21,9 +21,7 @@ public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
 {
     public const int DefaultLimit = 10_000;
 
-    public const int MaxLimit = 50_000;
-
-    public const int PageSize = 1000;
+    public const int MaxLimit = DocumentEngine.MaxExportLimit;
 
     public override void Configure()
     {
@@ -32,7 +30,7 @@ public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Export documents");
-        Description($"Streams matching documents as a download in pages of {PageSize}, so memory stays flat for large exports. format=ndjson (default) writes application/x-ndjson with one StoredDocument per line; format=json writes one JSON array. Accepts the same where/sort/select shorthand as list documents and a limit of 1-{MaxLimit} (default {DefaultLimit}). The response carries Content-Disposition: attachment; filename=\"{{collection}}.ndjson|json\" and Cache-Control: no-store. Requires the read scope or the viewer role.");
+        Description($"Streams matching documents as a download from one ordered query. format=ndjson (default) writes application/x-ndjson with one StoredDocument per line; format=json writes one JSON array. Accepts the same where/sort/select shorthand as list documents and a limit of 1-{MaxLimit} (default {DefaultLimit}). The response carries Content-Disposition: attachment; filename=\"{{collection}}.ndjson|json\" and Cache-Control: no-store. Requires the read scope or the viewer role.");
         Produces<string>(StatusCodes.Status200OK, CollectionExportFormat.NdjsonContentType);
         Produces<IReadOnlyList<StoredDocument>>(StatusCodes.Status200OK, CollectionExportFormat.JsonContentType);
         Produces<ApiError>(StatusCodes.Status400BadRequest);

@@ -108,6 +108,13 @@ fn non_empty(value: Option<&String>) -> Option<String> {
     value.filter(|v| !v.is_empty()).cloned()
 }
 
+fn expected_version(value: Option<&str>) -> SdkResult<Option<String>> {
+    if value.is_some_and(|v| v.trim().is_empty()) {
+        return Err(SdkError::validation_error("expected_updated_at must not be blank."));
+    }
+    Ok(value.map(str::to_owned))
+}
+
 pub(crate) struct CollectionCtx {
     pub transport: Transport,
     pub project_id: Option<String>,
@@ -270,7 +277,7 @@ impl<T> Collection<T> {
     }
 
     pub async fn delete(&self, id: &str, options: Option<&WriteOptions>) -> SdkResult<DeletedResponse> {
-        let expected = non_empty(options.and_then(|o| o.expected_updated_at.as_ref()));
+        let expected = expected_version(options.and_then(|o| o.expected_updated_at.as_deref()))?;
         let call = Call::delete(self.path(&["documents", id])?, options.map(|o| &o.request))
             .idempotent(expected.is_none())
             .query("expectedUpdatedAt", expected);
@@ -308,14 +315,14 @@ where
         let unset = options.map(|o| o.unset.as_slice()).unwrap_or(&[]);
         let body = encode_patch(patch, unset, "Update patch")?;
         let call = Call::new(reqwest::Method::PATCH, self.path(&["documents", id])?, options.map(|o| &o.request))
-            .query("expectedUpdatedAt", non_empty(options.and_then(|o| o.expected_updated_at.as_ref())))
+            .query("expectedUpdatedAt", expected_version(options.and_then(|o| o.expected_updated_at.as_deref()))?)
             .json_bytes(body);
         self.ctx.transport.json(call).await
     }
 
     pub async fn upsert<D: Serialize + ?Sized>(&self, id: &str, data: &D, options: Option<&WriteOptions>) -> SdkResult<StoredDocument<T>> {
         let body = encode_object(data, "Document")?;
-        let expected = non_empty(options.and_then(|o| o.expected_updated_at.as_ref()));
+        let expected = expected_version(options.and_then(|o| o.expected_updated_at.as_deref()))?;
         let call = Call::new(reqwest::Method::PUT, self.path(&["documents", id])?, options.map(|o| &o.request))
             .idempotent(expected.is_none())
             .query("expectedUpdatedAt", expected)

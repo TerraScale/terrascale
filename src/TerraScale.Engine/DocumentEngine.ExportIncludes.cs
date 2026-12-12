@@ -40,29 +40,35 @@ public sealed partial class DocumentEngine
         {
             if (!ndjson)
             {
+                long bytesAtLastFlush = 0;
                 writer.WriteStartArray();
                 for (var i = 0; i < items.Count; i++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     WriteExportStoredDocument(writer, items[i]);
-                    if (writer.BytesPending >= ExportFlushThresholdBytes)
+                    if (writer.BytesCommitted + writer.BytesPending - bytesAtLastFlush >= ExportFlushThresholdBytes)
                     {
                         writer.Flush();
-                        var flushed = await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        if (flushed.IsCanceled || flushed.IsCompleted)
+                        bytesAtLastFlush = writer.BytesCommitted;
+                        if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
                         {
-                            return new ExportCompleted(i + 1);
+                            return interrupted;
                         }
                     }
                 }
                 writer.WriteEndArray();
                 writer.Flush();
-                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } finalFailure)
+                {
+                    return finalFailure;
+                }
             }
             else
             {
                 long pendingBytes = 0;
                 for (var i = 0; i < items.Count; i++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     WriteExportStoredDocument(writer, items[i]);
                     writer.Flush();
                     pendingBytes += writer.BytesCommitted + 1;
@@ -73,16 +79,18 @@ public sealed partial class DocumentEngine
                     if (pendingBytes >= ExportFlushThresholdBytes)
                     {
                         pendingBytes = 0;
-                        var flushed = await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        if (flushed.IsCanceled || flushed.IsCompleted)
+                        if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
                         {
-                            return new ExportCompleted(i + 1);
+                            return interrupted;
                         }
                     }
                 }
                 if (pendingBytes > 0)
                 {
-                    await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
+                    {
+                        return interrupted;
+                    }
                 }
             }
 

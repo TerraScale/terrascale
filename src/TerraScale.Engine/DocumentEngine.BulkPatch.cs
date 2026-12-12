@@ -45,13 +45,14 @@ public sealed partial class DocumentEngine
     private static readonly ConcurrentDictionary<string, DirectUpdatePlan> DirectUpdatePlanFallback = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, string> DirectUpdateSqlFallback = new(StringComparer.Ordinal);
 
-    internal static void WriteRawFieldValue(Utf8JsonWriter writer, FieldType type, sqlite3_stmt stmt, int ordinal)
+    internal static void WriteRawFieldValue(Utf8JsonWriter writer, FieldType type, sqlite3_stmt stmt, int ordinal, bool singleLine = false)
     {
         if (type is FieldType.Text or FieldType.DateTime or FieldType.Ref or FieldType.Json)
         {
             var span = raw.sqlite3_column_blob(stmt, ordinal);
             if (span.IsEmpty && raw.sqlite3_column_type(stmt, ordinal) == raw.SQLITE_NULL) { writer.WriteNullValue(); return; }
-            if (type == FieldType.Json) { WriteRawJsonOrString(writer, span); }
+            if (type == FieldType.Json && singleLine && span.IndexOfAny((byte)'\r', (byte)'\n') >= 0) { WriteSingleLineJson(writer, span); }
+            else if (type == FieldType.Json) { WriteRawJsonOrString(writer, span); }
             else { writer.WriteStringValue(span); }
             return;
         }
@@ -72,7 +73,7 @@ public sealed partial class DocumentEngine
 
     internal static void WriteRawExtraProperties(
         Utf8JsonWriter writer, ReadOnlySpan<byte> utf8,
-        Dictionary<string, FieldDefinition>? excludeFields, HashSet<string>? whitelist)
+        Dictionary<string, FieldDefinition>? excludeFields, HashSet<string>? whitelist, bool singleLine = false)
     {
         if (DocumentCodec.IsEmptyJsonObject(utf8)) { return; }
 
@@ -95,7 +96,9 @@ public sealed partial class DocumentEngine
                 writer.WritePropertyName(name!);
                 var valueStart = (int)reader.TokenStartIndex;
                 if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) { reader.Skip(); }
-                writer.WriteRawValue(utf8.Slice(valueStart, (int)reader.BytesConsumed - valueStart), skipInputValidation: true);
+                var value = utf8.Slice(valueStart, (int)reader.BytesConsumed - valueStart);
+                if (singleLine && value.IndexOfAny((byte)'\r', (byte)'\n') >= 0) { WriteSingleLineJson(writer, value); }
+                else { writer.WriteRawValue(value, skipInputValidation: true); }
                 if (whitelist is not null && --remaining == 0) { break; }
             }
         }
@@ -190,7 +193,7 @@ public sealed partial class DocumentEngine
     };
 
     private BulkApplied RunBulkTypedUpdateFastJson(
-        SqliteConnection conn, CompiledCollection compiled, CompiledWhere clause,
+        SqliteConnection conn, CompiledCollection compiled,
         IReadOnlyList<string> candidates, CompiledBulkPatch compiledPatch, CancellationToken cancellationToken)
     {
         var schema = compiled.Schema;
@@ -223,14 +226,14 @@ public sealed partial class DocumentEngine
         }
         sb.Append(')');
         if (isHybrid) { sb.Append(", CASE WHEN t0._extra = '{}' THEN NULL ELSE t0._extra END"); }
-        sb.Append(" FROM ").Append(compiled.QuotedTable).Append(" t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND (").Append(clause.Sql).Append(") ORDER BY t0.id ASC LIMIT @bulkLimit;");
+        sb.Append(" FROM ").Append(compiled.QuotedTable).Append(" t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) ORDER BY t0.id ASC LIMIT @bulkLimit;");
 
         var db = SqliteRaw.GetHandle(conn);
         if (SqliteRaw.RentStatement(db, sb.ToString(), out var selectLease) is { } selectPrepErr) { return new BulkApplied(MapBulkWriteError(selectPrepErr), []); }
 
-        var written = new List<string>(128);
-        var rowids = new List<long>(128);
-        var pending = new List<PendingOp>(128);
+        var written = new List<string>(candidates.Count);
+        var rowids = new List<long>(candidates.Count);
+        var pending = new List<PendingOp>(candidates.Count);
         ArrayBufferWriter<byte>? extraBuf = null;
         Utf8JsonWriter? extraWriter = null;
         var healthy = false;
@@ -238,7 +241,6 @@ public sealed partial class DocumentEngine
         try
         {
             var selectStmt = selectLease.Stmt!;
-            SqliteRaw.BindNamedParameters(selectStmt, clause.Parameters);
             var idsIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkIds");
             if (idsIdx > 0) { raw.sqlite3_bind_text(selectStmt, idsIdx, JsonSerializer.Serialize(candidates, EngineJson.Options)); }
             var nowIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@_now");

@@ -3,18 +3,28 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
+public readonly record struct DocumentPrecondition(string? ExpectedUpdatedAt);
+
+public readonly union DocumentPreconditionOutcome(DocumentPrecondition, DocumentQueryInvalid);
+
 public static class Preconditions
 {
-    public static string? ReadExpectedVersion(HttpContext context)
+    public static DocumentPreconditionOutcome ReadExpectedVersion(HttpContext context)
     {
-        var query = context.Request.Query["expectedUpdatedAt"].ToString();
-        if (query.Length > 0)
+        var hasQuery = context.Request.Query.TryGetValue("expectedUpdatedAt", out var query);
+        var hasHeader = context.Request.Headers.TryGetValue("If-Match", out var header);
+        if (!hasQuery && !hasHeader)
         {
-            return query;
+            return new DocumentPrecondition(null);
         }
 
-        var header = context.Request.Headers.IfMatch.ToString();
-        return header.Length > 0 ? header : null;
+        var values = hasQuery ? query : header;
+        if ((hasQuery && hasHeader) || values.Count != 1 || string.IsNullOrWhiteSpace(values[0]))
+        {
+            return new DocumentQueryInvalid("Supply one non-empty document version using either expectedUpdatedAt or If-Match.");
+        }
+
+        return new DocumentPrecondition(values[0]);
     }
 
     public static IResult Failed(PreconditionFailed failed) =>
