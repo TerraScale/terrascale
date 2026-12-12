@@ -11,7 +11,7 @@ public sealed class UnlinkSocialIdentityEndpoint(RequestAuth auth, AuthStore aut
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Unlink a social account");
-        Description("Removes the linked Google or GitHub account from the signed-in user. Rejected with 409 last_auth_method when it is the only way left to sign in, because the account has no password and no other linked provider. Requires a user session.");
+        Description("Removes the linked Google or GitHub account from the signed-in user. Rejected with 409 last_auth_method when it is the only way left to sign in, because the account has no password and no other configured linked provider. Requires a user session.");
         Produces<SocialIdentityUnlinkedResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -38,7 +38,7 @@ public sealed class UnlinkSocialIdentityEndpoint(RequestAuth auth, AuthStore aut
             SocialLastAuthMethod last => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "last_auth_method",
-                $"{last.Provider} is the only way to sign in to this account. Set a password or link another provider before unlinking it."),
+                $"Set a password or link another available provider before unlinking {last.Provider}."),
             UserNotFound => AccountAccess.UserGone(),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };

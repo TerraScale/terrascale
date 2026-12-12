@@ -45,6 +45,7 @@ public sealed partial class FileStorageWorker(
     private async ValueTask RunPassAsync(CancellationToken cancellationToken)
     {
         await RunStepAsync("flush_touches", FlushTouchesAsync, cancellationToken);
+        await RunStepAsync("purge_deleted_projects", catalog.DrainProjectPurgesAsync, cancellationToken);
         await RunStepAsync("delete_blob_jobs", DrainDeleteBlobJobsAsync, cancellationToken);
         await RunStepAsync("abort_multipart_jobs", DrainAbortMultipartJobsAsync, cancellationToken);
         await RunStepAsync("purge_prefix_jobs", DrainPurgePrefixJobsAsync, cancellationToken);

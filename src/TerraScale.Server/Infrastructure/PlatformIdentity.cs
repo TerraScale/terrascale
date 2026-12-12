@@ -34,6 +34,7 @@ public static class PlatformIdentity
         "objects",
         "project_members",
         "project_invites",
+        SystemStore.ProjectFilePurgesCol,
         "audit_logs",
         "signing_keys",
         "oauth_clients",

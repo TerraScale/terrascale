@@ -13,7 +13,8 @@ public sealed class SocialCallbackEndpoint(
     DeletedAccounts deletedAccounts,
     MfaStore mfaStore,
     PlatformBootstrap platformBootstrap,
-    AuthLedger ledger)
+    AuthLedger ledger,
+    RequestAuth requestAuth)
     : EndpointWithoutRequest<IResult>
 {
     private const string DefaultReturnUrl = "/app";
@@ -26,6 +27,7 @@ public sealed class SocialCallbackEndpoint(
         Metadata(new ExcludeFromDescriptionAttribute());
         Produces(StatusCodes.Status302Found);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status502BadGateway);
@@ -35,18 +37,11 @@ public sealed class SocialCallbackEndpoint(
     {
         AuthHttp.NoStore(HttpContext);
         var provider = AuthHttp.RouteValue(HttpContext, "provider");
-        var stateCookieMatches = AuthHttp.QueryValue(HttpContext, "state") is { } stateParam
-            && AuthHttp.SocialStateCookieMatches(HttpContext, stateParam);
-        AuthHttp.DeleteSocialStateCookie(HttpContext);
-        if (AuthHttp.QueryValue(HttpContext, "error") is { } providerError)
+        if (AuthHttp.QueryValue(HttpContext, "state") is not { } state)
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_denied", $"Provider returned error '{providerError}'.");
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "state is required.");
         }
-        if (AuthHttp.QueryValue(HttpContext, "code") is not { } code || AuthHttp.QueryValue(HttpContext, "state") is not { } state)
-        {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "code and state are required.");
-        }
-        if (!stateCookieMatches)
+        if (!AuthHttp.SocialStateCookieMatches(HttpContext, state))
         {
             return RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,
@@ -54,9 +49,23 @@ public sealed class SocialCallbackEndpoint(
                 "Sign-in state cookie is missing or does not match the state parameter.");
         }
 
+        AuthHttp.DeleteSocialStateCookie(HttpContext);
+        if (AuthHttp.QueryValue(HttpContext, "error") is not null)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_denied", "The provider declined the sign-in request.");
+        }
+        if (AuthHttp.QueryValue(HttpContext, "code") is not { } code)
+        {
+            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "code and state are required.");
+        }
+
         var consumed = await authStore.ConsumeSocialStateAsync(provider, state, cancellationToken);
         return consumed switch
         {
+            SocialStateGrant grant when grant.ExpectedUserId is { } expected =>
+                await AccountAccess.WithUserAsync(requestAuth, HttpContext, user => user.UserId == expected
+                    ? ExchangeAsync(grant, code, cancellationToken)
+                    : ValueTask.FromResult(RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "account_changed", "Your account changed. Start again from account settings.")), cancellationToken),
             SocialStateGrant grant => await ExchangeAsync(grant, code, cancellationToken),
             SocialStateInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_state", invalid.Reason),
             SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
@@ -90,7 +99,7 @@ public sealed class SocialCallbackEndpoint(
     }
 
     private ValueTask<IResult> SignInAsync(SocialUserProfile profile, SocialStateGrant grant, CancellationToken cancellationToken) =>
-        SignInAttemptAsync(profile, grant, allowReclaim: true, cancellationToken);
+        SignInAttemptAsync(profile, grant, allowReclaim: grant.ExpectedUserId is null, cancellationToken);
 
     private async ValueTask<IResult> SignInAttemptAsync(SocialUserProfile profile, SocialStateGrant grant, bool allowReclaim, CancellationToken cancellationToken)
     {
@@ -100,6 +109,7 @@ public sealed class SocialCallbackEndpoint(
             profile.Email,
             profile.EmailVerified,
             profile.Name,
+            grant.ExpectedUserId,
             cancellationToken);
         return outcome switch
         {
@@ -112,7 +122,7 @@ public sealed class SocialCallbackEndpoint(
             SocialEmailConflict conflict => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "social_email_conflict",
-                $"An account for {conflict.Email} already exists with a password and an unverified email address. Sign in with your password, then link {conflict.Provider} from your account settings."),
+                $"An account for {conflict.Email} already exists with a password and an unverified email address. Verify your TerraScale email address before linking {conflict.Provider} from account settings."),
             SystemConflict c when allowReclaim => await ReclaimDeletedSocialEmailAsync(profile, grant, c, cancellationToken),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
             SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_profile_invalid", v.Message),

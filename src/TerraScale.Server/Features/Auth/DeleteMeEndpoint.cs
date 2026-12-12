@@ -56,6 +56,16 @@ public sealed partial class DeleteMeEndpoint(
     private async ValueTask<IResult> SettleBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
     {
         await using var checkoutGate = await billingStore.AcquireCustomerGateAsync(user.UserId, cancellationToken);
+        return await systemStore.CheckAccountDeletionAsync(user.UserId, cancellationToken) switch
+        {
+            SystemStore.AccountDeletionAllowed => await ReadBillingAsync(user, cancellationToken),
+            SystemConflict conflict => ProtectedOwner(user.UserId, conflict),
+            SystemStorageError failure => Refuse(user.UserId, DeleteFailed, AccountAccess.StorageFailure(failure)),
+        };
+    }
+
+    private async ValueTask<IResult> ReadBillingAsync(AuthenticatedUser user, CancellationToken cancellationToken)
+    {
         var billing = await billingStore.ReadAccountBillingAsync(user.UserId, cancellationToken);
         return billing switch
         {
@@ -243,11 +253,14 @@ public sealed partial class DeleteMeEndpoint(
         {
             AccountDeletedResponse response => Deleted(response),
             UserNotFound => AccountAccess.UserGone(),
-            SystemConflict c => Refuse(user.UserId, PlatformOwner, RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_owner_protected", c.Message)),
+            SystemConflict conflict => ProtectedOwner(user.UserId, conflict),
             SystemBusy busy => Refuse(user.UserId, DatabaseBusy, RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message)),
             SystemStorageError s => Refuse(user.UserId, DeleteFailed, AccountAccess.StorageFailure(s)),
         };
     }
+
+    private IResult ProtectedOwner(string userId, SystemConflict conflict) =>
+        Refuse(userId, PlatformOwner, RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "platform_owner_protected", conflict.Message));
 
     private IResult Deleted(AccountDeletedResponse response)
     {

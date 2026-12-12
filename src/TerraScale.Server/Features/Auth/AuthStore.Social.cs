@@ -11,6 +11,7 @@ public sealed partial class AuthStore
     public async ValueTask<SocialStateCreateOutcome> CreateSocialStateAsync(
         string provider,
         string? returnUrl,
+        string? expectedUserId,
         CancellationToken cancellationToken)
     {
         var state = crypto.GenerateUrlSafeToken(32);
@@ -21,6 +22,10 @@ public sealed partial class AuthStore
             writer.WriteString("state_hash", crypto.HashToken(state));
             writer.WriteString("provider", provider);
             writer.WriteString("code_verifier", crypto.EncryptSecret(verifier));
+            if (expectedUserId is not null)
+            {
+                writer.WriteString(ExpectedUserIdField, expectedUserId);
+            }
             if (returnUrl is not null)
             {
                 writer.WriteString("return_url", returnUrl);
@@ -56,6 +61,7 @@ public sealed partial class AuthStore
         string email,
         bool emailVerified,
         string name,
+        string? expectedUserId,
         CancellationToken cancellationToken)
     {
         if (!emailVerified)
@@ -77,8 +83,9 @@ public sealed partial class AuthStore
         var linked = await FindOneAsync(SocialAccountsCol, filter, cancellationToken);
         return linked switch
         {
+            StoredDocument account when expectedUserId is not null && GetString(account, "user_id") != expectedUserId => AccountMismatch(),
             StoredDocument account => await LinkedUserAsync(GetString(account, "user_id"), cancellationToken),
-            NoMatchingDocument => await LinkByEmailAsync(provider, providerUserId, normalizedEmail, name, cancellationToken),
+            NoMatchingDocument => await LinkByEmailAsync(provider, providerUserId, normalizedEmail, name, expectedUserId, cancellationToken),
             SystemStorageError s => s,
         };
     }
@@ -112,7 +119,7 @@ public sealed partial class AuthStore
         var decrypted = crypto.DecryptSecret(GetString(doc, "code_verifier"));
         return decrypted switch
         {
-            string verifier => new SocialStateGrant(provider, verifier, GetOptionalString(doc, "return_url"), stateKey, ParseExpiry(doc)),
+            string verifier => new SocialStateGrant(provider, verifier, GetOptionalString(doc, "return_url"), stateKey, ParseExpiry(doc), GetOptionalString(doc, ExpectedUserIdField)),
             SecretDecryptFailed failed => new SocialStateInvalid(failed.Reason),
         };
     }
@@ -128,16 +135,22 @@ public sealed partial class AuthStore
         };
     }
 
+    private static SystemConflict AccountMismatch() =>
+        new("Choose the provider account connected to your current TerraScale account or one with the same verified email address.");
+
     private async ValueTask<SocialResolveOutcome> LinkByEmailAsync(
         string provider,
         string providerUserId,
         string email,
         string name,
+        string? expectedUserId,
         CancellationToken cancellationToken)
     {
         var existing = await FindOneAsync(UsersCol, Eq("email", email), cancellationToken);
         return existing switch
         {
+            StoredDocument userDoc when expectedUserId is not null && userDoc.Id != expectedUserId => AccountMismatch(),
+            NoMatchingDocument when expectedUserId is not null => AccountMismatch(),
             StoredDocument userDoc => await LinkExistingOrRefuseDeletedAsync(userDoc, provider, providerUserId, email, cancellationToken),
             NoMatchingDocument => await CreateSocialUserAsync(provider, providerUserId, email, name, cancellationToken),
             SystemStorageError s => s,

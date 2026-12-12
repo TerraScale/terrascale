@@ -1,3 +1,4 @@
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Files.Catalog;
@@ -20,11 +21,11 @@ public sealed class AccountExportBuilder(
     ProjectTeamStore teamStore,
     TimeProvider timeProvider)
 {
-    private static readonly PageRequest AllItems = new(CursorPagination.MaxLimit, 0);
-
     private readonly union ProjectExportOutcome(AccountExportProject, SystemStorageError);
 
-    private readonly union OwnedProjectsOutcome(IReadOnlyList<ProjectInfo>, SystemStorageError);
+    private readonly union ExportPage<T>(ItemPage<T>, SystemStorageError);
+
+    private readonly union ExportItems<T>(IReadOnlyList<T>, SystemStorageError);
 
     private readonly union MembershipExportOutcome(IReadOnlyList<AccountExportMembership>, SystemStorageError);
 
@@ -55,7 +56,12 @@ public sealed class AccountExportBuilder(
             return sessionFailure;
         }
 
-        var projects = await ListOwnedProjectsAsync(userId, cancellationToken);
+        var projects = await AllPagesAsync<ProjectInfo>(async page =>
+            await systemStore.ListProjectsAsync(userId, page, cancellationToken) switch
+            {
+                ItemPage<ProjectInfo> items => items,
+                SystemStorageError failure => failure,
+            });
         if (projects is SystemStorageError projectFailure)
         {
             return projectFailure;
@@ -80,13 +86,18 @@ public sealed class AccountExportBuilder(
                     return exportFailure;
             }
 
-            var clients = await authStore.ListOAuthClientsAsync(project.Id, AllItems, cancellationToken);
+            var clients = await AllPagesAsync<OAuthClientInfo>(async page =>
+                await authStore.ListOAuthClientsAsync(project.Id, page, cancellationToken) switch
+                {
+                    ItemPage<OAuthClientInfo> items => items,
+                    SystemStorageError failure => failure,
+                });
             if (clients is SystemStorageError clientFailure)
             {
                 return clientFailure;
             }
 
-            oauthClients.AddRange((clients is OAuthClientPage page ? page.Items : []).Select(static client => new AccountExportOAuthClient(
+            oauthClients.AddRange((clients is IReadOnlyList<OAuthClientInfo> found ? found : []).Select(static client => new AccountExportOAuthClient(
                 client.Id,
                 client.ProjectId,
                 client.ClientId,
@@ -122,24 +133,31 @@ public sealed class AccountExportBuilder(
             memberships is IReadOnlyList<AccountExportMembership> joined ? joined : []);
     }
 
-    private async ValueTask<OwnedProjectsOutcome> ListOwnedProjectsAsync(string userId, CancellationToken cancellationToken)
+    private static async ValueTask<ExportItems<T>> AllPagesAsync<T>(Func<PageRequest, ValueTask<ExportPage<T>>> load, int limit = CursorPagination.MaxLimit)
     {
-        var owned = new List<ProjectInfo>();
+        var items = new List<T>();
+        var request = new PageRequest(limit, 0);
         while (true)
         {
-            var page = await systemStore.ListProjectsAsync(userId, new PageRequest(CursorPagination.MaxLimit, owned.Count), cancellationToken);
-            if (page is SystemStorageError failure)
+            var result = await load(request);
+            var completed = result switch
             {
-                return failure;
+                ItemPage<T> page => AppendPage(items, page),
+                SystemStorageError failure => (ExportItems<T>?)failure,
+            };
+            if (completed is { } done)
+            {
+                return done;
             }
 
-            var items = page is ItemPage<ProjectInfo> found ? found : null;
-            owned.AddRange(items?.Items ?? []);
-            if (items is not { NextCursor: not null, Items.Count: > 0 })
-            {
-                return owned;
-            }
+            request = request with { Offset = request.Offset + request.Limit };
         }
+    }
+
+    private static ExportItems<T>? AppendPage<T>(List<T> items, ItemPage<T> page)
+    {
+        items.AddRange(page.Items);
+        return page.NextCursor is null ? (ExportItems<T>)items : null;
     }
 
     private async ValueTask<MembershipExportOutcome> ExportMembershipsAsync(string userId, CancellationToken cancellationToken)
@@ -170,13 +188,23 @@ public sealed class AccountExportBuilder(
 
     private async ValueTask<ProjectExportOutcome> ExportProjectAsync(ProjectInfo project, CancellationToken cancellationToken)
     {
-        var keys = await systemStore.ListApiKeysAsync(project.Id, cancellationToken);
+        var keys = await AllPagesAsync<ApiKeyInfo>(async page =>
+            await systemStore.ListApiKeysAsync(project.Id, page, cancellationToken) switch
+            {
+                ItemPage<ApiKeyInfo> items => items,
+                SystemStorageError failure => failure,
+            }, QueryLimits.MaxInValues / 2);
         if (keys is SystemStorageError keyFailure)
         {
             return keyFailure;
         }
 
-        var databases = await systemStore.ListDatabasesAsync(project.Id, cancellationToken);
+        var databases = await AllPagesAsync<DatabaseInfo>(async page =>
+            await systemStore.ListDatabasesAsync(project.Id, page, cancellationToken) switch
+            {
+                ItemPage<DatabaseInfo> items => items,
+                SystemStorageError failure => failure,
+            });
         if (databases is SystemStorageError databaseFailure)
         {
             return databaseFailure;

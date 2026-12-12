@@ -1,4 +1,5 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -7,6 +8,7 @@ public sealed class ConfirmEmailChangeEndpoint(
     RequestAuth auth,
     AuthStore authStore,
     SystemStore systemStore,
+    StripeCustomerSync customerSync,
     AuthFailures authFailures,
     LocalRateLimiter limiter) : Endpoint<ConfirmEmailChangeRequest, IResult>
 {
@@ -39,20 +41,21 @@ public sealed class ConfirmEmailChangeEndpoint(
             return AuthHttp.Throttled(HttpContext, denied.RetryAfter);
         }
 
-        var outcome = await authStore.ConfirmEmailChangeAsync(user.UserId, code, cancellationToken);
+        var outcome = await authStore.ConfirmEmailChangeAsync(user, code, cancellationToken);
         return outcome switch
         {
-            EmailChangeConfirmed confirmed => await FinishAsync(user.UserId, confirmed, cancellationToken),
+            EmailChangeConfirmed confirmed => await FinishAsync(user, confirmed, cancellationToken),
             MailTokenInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_code", invalid.Reason),
             SystemConflict conflict => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "email_in_use", conflict.Message),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> FinishAsync(string userId, EmailChangeConfirmed confirmed, CancellationToken cancellationToken)
+    private async ValueTask<IResult> FinishAsync(AuthenticatedUser user, EmailChangeConfirmed confirmed, CancellationToken cancellationToken)
     {
         authFailures.ForgetGuesses(confirmed.OldEmail);
-        var revoked = await systemStore.RevokeAllSessionsAsync(userId, RequestAuth.ExtractToken(HttpContext), cancellationToken);
+        var revoked = await systemStore.DeleteRevokedSessionsAsync(user.UserId, user.SessionId, cancellationToken);
+        await customerSync.SyncAsync(user.UserId, includeName: false, cancellationToken);
         return revoked switch
         {
             int count => Results.Json(new EmailChangedResponse(confirmed.NewEmail, count), ServerJson.Options),

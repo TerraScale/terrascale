@@ -74,17 +74,17 @@ public sealed partial class AuthStore
         };
     }
 
-    public async ValueTask<EmailChangeConfirmOutcome> ConfirmEmailChangeAsync(string userId, string? rawCode, CancellationToken cancellationToken)
+    public async ValueTask<EmailChangeConfirmOutcome> ConfirmEmailChangeAsync(AuthenticatedUser caller, string? rawCode, CancellationToken cancellationToken)
     {
         if (NormalizeSixDigitCode(rawCode) is not { } code)
         {
             return InvalidEmailChangeCode;
         }
 
-        var found = await FindLatestUnusedAsync(EmailChangeTokensCol, Eq("user_id", userId), cancellationToken);
+        var found = await FindLatestUnusedAsync(EmailChangeTokensCol, Eq("user_id", caller.UserId), cancellationToken);
         return found switch
         {
-            StoredDocument doc => await VerifyAndCommitEmailChangeAsync(doc, userId, code, cancellationToken),
+            StoredDocument doc => await VerifyAndCommitEmailChangeAsync(doc, caller, code, cancellationToken),
             NoMatchingDocument => InvalidEmailChangeCode,
             SystemStorageError s => s,
         };
@@ -112,7 +112,7 @@ public sealed partial class AuthStore
 
     private async ValueTask<EmailChangeConfirmOutcome> VerifyAndCommitEmailChangeAsync(
         StoredDocument doc,
-        string userId,
+        AuthenticatedUser caller,
         string code,
         CancellationToken cancellationToken)
     {
@@ -125,7 +125,7 @@ public sealed partial class AuthStore
         var currentEmail = GetString(doc, "current_email");
         var newEmail = GetString(doc, "new_email");
         var storedHash = GetString(doc, "code_hash");
-        var expectedHash = EmailChangeCodeHash(userId, newEmail, code);
+        var expectedHash = EmailChangeCodeHash(caller.UserId, newEmail, code);
         if (!FixedTimeEqualsHex(storedHash, expectedHash))
         {
             var nextAttempts = attempts + 1;
@@ -151,7 +151,7 @@ public sealed partial class AuthStore
 
         try
         {
-            return await CommitEmailChangeAsync(doc, userId, currentEmail, newEmail, storedHash, cancellationToken);
+            return await CommitEmailChangeAsync(doc, caller, currentEmail, newEmail, storedHash, cancellationToken);
         }
         finally
         {
@@ -161,12 +161,13 @@ public sealed partial class AuthStore
 
     private async ValueTask<EmailChangeConfirmOutcome> CommitEmailChangeAsync(
         StoredDocument doc,
-        string userId,
+        AuthenticatedUser caller,
         string currentEmail,
         string newEmail,
         string codeHash,
         CancellationToken cancellationToken)
     {
+        var userId = caller.UserId;
         var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
         if (user is not StoredDocument userDoc)
         {
@@ -214,6 +215,7 @@ public sealed partial class AuthStore
                     writer.WriteBoolean("email_verified", true);
                 })),
             ledger.Redeem(redemption),
+            ledger.CutUserCredentials(userId, caller.SessionId, null),
         ];
 
         var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);

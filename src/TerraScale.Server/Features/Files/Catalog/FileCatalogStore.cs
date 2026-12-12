@@ -49,7 +49,6 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
     private readonly ILogger<FileCatalogStore> _logger;
     private readonly HybridLogicalClock _clock;
     private readonly string _nodeId;
-    private readonly CancellationTokenSource _shutdownCts = new();
     private readonly ConcurrentDictionary<string, ProjectFileStats> _projectStatsCache = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<(string ProjectId, string BucketName), CachedBucketState> _bucketsByName =
         new(OrdinalPairComparer.Instance);
@@ -368,9 +367,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
         }
 
         Interlocked.Exchange(ref _eventSubscription, null)?.Dispose();
-        _shutdownCts.Cancel();
         _db.Dispose();
-        _shutdownCts.Dispose();
     }
 
     public async ValueTask DisposeAsync()
@@ -390,9 +387,7 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             LogTouchFlushFailed(_logger, ex);
         }
 
-        await _shutdownCts.CancelAsync();
         await _db.DisposeAsync();
-        _shutdownCts.Dispose();
     }
 
     private void NotifyJobsEnqueued()
@@ -419,35 +414,8 @@ public sealed partial class FileCatalogStore : IServerInitializer, IDisposable, 
             return;
         }
 
-        _ = PurgeDeletedProjectBackgroundAsync(deletedProjectId);
-    }
-
-    private async Task PurgeDeletedProjectBackgroundAsync(string projectId)
-    {
-        try
-        {
-            var outcome = await DeleteProjectFilesAsync(projectId, _shutdownCts.Token);
-            var failure = outcome switch
-            {
-                bool => null,
-                FileCatalogStorageError err => err.Message,
-            };
-            if (failure is not null)
-            {
-                LogProjectPurgeFailed(_logger, projectId, failure);
-            }
-            else
-            {
-                NotifyJobsEnqueued();
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            LogProjectPurgeFailed(_logger, projectId, ex.Message);
-        }
+        Interlocked.Exchange(ref _projectPurgeRequested, 1);
+        NotifyJobsEnqueued();
     }
 
     private async ValueTask<bool> DecrementBlobAndQueueDeleteAsync(

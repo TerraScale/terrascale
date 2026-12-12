@@ -51,10 +51,11 @@ public sealed partial class AuthStore
             return new SocialIdentityNotLinked(provider);
         }
 
+        var hasAlternative = docs.Any(doc => doc.Id != target.Id && IsSocialProviderConfigured(GetString(doc, "provider")));
         var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
         return user switch
         {
-            StoredDocument doc when GetOptionalString(doc, "password_hash") is not { Length: > 0 } && docs.Count <= 1 => new SocialLastAuthMethod(provider),
+            StoredDocument doc when GetOptionalString(doc, "password_hash") is not { Length: > 0 } && !hasAlternative => new SocialLastAuthMethod(provider),
             StoredDocument => await RemoveIdentityAsync(target, provider, cancellationToken),
             DocumentNotFound => new UserNotFound(userId),
             EngineValidationFailure => new UserNotFound(userId),
@@ -62,6 +63,10 @@ public sealed partial class AuthStore
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
+
+    private bool IsSocialProviderConfigured(string provider) =>
+        (provider == SocialAuthAdapter.Google && config.Google.IsConfigured)
+        || (provider == SocialAuthAdapter.GitHub && config.GitHub.IsConfigured);
 
     private async ValueTask<SocialUnlinkOutcome> RemoveIdentityAsync(StoredDocument target, string provider, CancellationToken cancellationToken)
     {

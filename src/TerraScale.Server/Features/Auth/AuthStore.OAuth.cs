@@ -13,8 +13,6 @@ public readonly record struct OAuthClientNotFound(string ClientId);
 
 public readonly record struct OAuthClientDeleted(string ClientId);
 
-public readonly record struct OAuthClientPage(IReadOnlyList<OAuthClientInfo> Items, long Total);
-
 public readonly record struct OAuthClientIsPublic(string ClientId);
 
 public readonly record struct OAuthClientGrants(IReadOnlyList<string> CodeIds, IReadOnlyList<string> RefreshTokenIds);
@@ -25,7 +23,7 @@ public readonly union OAuthClientRecordsOutcome(IReadOnlyList<OAuthClientInfo>, 
 
 public readonly union OAuthClientCreateOutcome(CreatedOAuthClientResponse, SystemValidation, SystemStorageError);
 
-public readonly union OAuthClientListOutcome(OAuthClientPage, SystemStorageError);
+public readonly union OAuthClientListOutcome(ItemPage<OAuthClientInfo>, SystemStorageError);
 
 public readonly union OAuthClientLookupOutcome(OAuthClientRecord, OAuthClientNotFound, SystemStorageError);
 
@@ -101,11 +99,15 @@ public sealed partial class AuthStore
         var found = await engine.QueryAsync(
             SystemDb,
             OAuthClientsCol,
-            new QueryRequest(Where: Eq("project_id", projectId), Sort: [new SortSpec("name")], Limit: page.Limit, Offset: page.Offset),
+            new QueryRequest(
+                Where: Eq("project_id", projectId),
+                Sort: [new SortSpec("name"), new SortSpec("id")],
+                Limit: page.Limit,
+                Offset: page.Offset),
             cancellationToken);
         return found switch
         {
-            QueryResponse r => await ActivePageAsync([.. r.Items.Select(ToClientInfo)], r.Total, cancellationToken),
+            QueryResponse r => await ActivePageAsync(r, page, cancellationToken),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -164,11 +166,12 @@ public sealed partial class AuthStore
         return clients.Where(client => !IsRevoked(client)).ToArray();
     }
 
-    private async ValueTask<OAuthClientListOutcome> ActivePageAsync(OAuthClientInfo[] clients, long total, CancellationToken cancellationToken)
+    private async ValueTask<OAuthClientListOutcome> ActivePageAsync(QueryResponse response, PageRequest page, CancellationToken cancellationToken)
     {
         await revoked.WhenLoadedAsync(cancellationToken);
-        var hidden = clients.Count(IsRevoked);
-        return new OAuthClientPage([.. clients.Where(client => !IsRevoked(client))], total - hidden);
+        return new ItemPage<OAuthClientInfo>(
+            [.. response.Items.Select(ToClientInfo).Where(client => !IsRevoked(client))],
+            CursorPagination.NextCursor(page, response.Items.Count, response.Total));
     }
 
     private async ValueTask<OAuthClientLookupOutcome> UnlessDeniedAsync(OAuthClientRecord client, CancellationToken cancellationToken)

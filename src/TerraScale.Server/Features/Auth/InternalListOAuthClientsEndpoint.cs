@@ -24,8 +24,8 @@ public sealed class InternalListOAuthClientsEndpoint(InternalOAuthHelper helper,
             PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
             PageRequest page => await authStore.ListOAuthClientsAsync(projectId, page, cancellationToken) switch
             {
-                OAuthClientPage clients => Results.Json(
-                    new OAuthClientListResponse(clients.Items, CursorPagination.NextCursor(page, clients.Items.Count, clients.Total)),
+                ItemPage<OAuthClientInfo> clients => Results.Json(
+                    new OAuthClientListResponse(clients.Items, clients.NextCursor),
                     ServerJson.Options),
                 SystemStorageError failure => InternalOAuthHelper.StorageError(failure),
             },
