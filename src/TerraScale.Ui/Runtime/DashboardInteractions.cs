@@ -12,6 +12,9 @@ public static class DashboardNav
     public static readonly string Page =
         $"{PlainClick} && (evt.preventDefault(), ${DashboardTabs.NavSignal} = false, ${DashboardTabs.LoadingSignal} = true, history.pushState(null, '', el.href), {NavigateTo("el.getAttribute('href')")})";
 
+    public static readonly string SelectedPage =
+        $"const target = el.selectedOptions[0].dataset.url; ${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', target); {NavigateTo("target")}";
+
     public static readonly string PopState =
         $"location.pathname.startsWith('/app') && (${DashboardTabs.LoadingSignal} = true, {NavigateTo("location.pathname + location.search")})";
 

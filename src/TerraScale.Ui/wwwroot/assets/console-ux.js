@@ -329,6 +329,73 @@
     });
   }
 
+  class ChartGroup extends HTMLElement {
+    constructor() {
+      super();
+      this.points = new WeakMap();
+      this.observer = new MutationObserver(() => {
+        const times = this.querySelector('.chart-time')?.dataset.readings.split('|');
+        const previous = times?.indexOf(this.time) ?? -1;
+        this.show(previous < 0 ? null : previous, true);
+      });
+      this.addEventListener('input', event => {
+        if (event.target.matches('.chart-picker')) this.show(event.target.valueAsNumber);
+      });
+      this.addEventListener('focusin', event => {
+        if (event.target.matches('.chart-picker')) this.show(event.target.valueAsNumber);
+      });
+      this.addEventListener('pointermove', event => {
+        if (event.pointerType !== 'mouse' || event.buttons || !event.target.matches('.chart-picker')) return;
+        const rect = event.target.getBoundingClientRect();
+        if (!rect.width) return;
+        const offset = (event.clientX - rect.left) / rect.width;
+        this.show(Math.floor(offset * (Number(event.target.max) + 1)));
+      });
+      this.addEventListener('pointerout', event => {
+        if (event.target.matches('.chart-picker') && !this.matches(':focus-within')) this.show(null);
+      });
+      this.addEventListener('focusout', event => {
+        if (!this.contains(event.relatedTarget)) this.show(null);
+      });
+    }
+
+    connectedCallback() {
+      this.observer.observe(this, { subtree: true, attributes: true, attributeFilter: ['data-readings', 'max'] });
+    }
+
+    disconnectedCallback() {
+      this.observer.disconnect();
+    }
+
+    show(index, refresh) {
+      if (this.index === index && !refresh) return;
+      this.index = index;
+      this.toggleAttribute('data-inspecting', index !== null);
+      for (const input of this.querySelectorAll('.chart-picker')) {
+        const max = Number(input.max);
+        const point = index === null ? max : Math.max(0, Math.min(index, max));
+        const chart = input.closest('figure');
+        chart.style.setProperty('--chart-position', (point + 0.5) * 100 / (max + 1) + '%');
+        input.valueAsNumber = point;
+        const description = [];
+        for (const label of chart.querySelectorAll('[data-readings]')) {
+          let values = this.points.get(label);
+          if (!values || refresh) {
+            values = label.dataset.readings.split('|');
+            this.points.set(label, values);
+          }
+          const text = values[point];
+          if (label.firstChild) label.firstChild.data = text;
+          description.push(label.dataset.series ? label.dataset.series + ' ' + text : text);
+        }
+        this.time = index === null ? null : description[0];
+        input.setAttribute('aria-valuetext', description.join(', '));
+      }
+    }
+  }
+
+  customElements.define('ts-chart-group', ChartGroup);
+
   function boot() {
     initCommandPalette();
     initMenusAndTabs();

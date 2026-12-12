@@ -288,10 +288,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     } finally {
       live.close();
     }
-    const [download, keysTab] = await Promise.all([
+    const [download, keysTab, analyticsTab] = await Promise.all([
       http.get(`/app/_/explorer/export?${query}&field=status&op=eq&value=open&format=ndjson`, { headers: { cookie } }),
       http.get(`/app/_/tabs/keys?projectId=${projectId}`, { headers: { cookie } }),
+      http.get(`/app/_/tabs/analytics?projectId=${projectId}&db=${db}&range=7d&sort=errors`, { headers: { cookie } }),
     ]);
+    expectStatus(analyticsTab, 200, "GET /app/_/tabs/analytics");
+    ok(analyticsTab.text.includes('data-range="7d"') && analyticsTab.text.includes('id="analytics-traffic-chart"'), "weekly database traffic renders");
+    ok(analyticsTab.text.includes('id="analytics-endpoints"') && analyticsTab.text.includes('aria-sort="descending">Errors'), "endpoint groups ranked by errors");
     expectStatus(download, 200, "GET /app/_/explorer/export");
     ok((download.headers.get("content-disposition") ?? "").startsWith("attachment"), `explorer export must be an attachment (got ${download.headers.get("content-disposition")})`);
     equal(download.text.split("\n").filter((line) => line.length > 0).length, 2, "explorer export honors the explorer filter");

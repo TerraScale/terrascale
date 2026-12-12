@@ -7,6 +7,7 @@ public sealed record AnalyticsTabModel(
     string ProjectId,
     string Range,
     string? Database,
+    string Sort,
     IReadOnlyList<DatabaseInfo> Databases,
     ProjectAnalytics? Analytics,
     DashboardError? AnalyticsError,
@@ -15,33 +16,24 @@ public sealed record AnalyticsTabModel(
     DashboardError? DatabasesError,
     string LiveLabel)
 {
-    public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database);
+    public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort);
 
-    public string DatabaseChangeExpression =>
-        $"window.location.assign({DashboardJson.JsString(AnalyticsRoutes.PageUrl(ProjectId, Range, null))} + (el.value && el.value !== '{AnalyticsRoutes.AllDatabases}' ? '&{AnalyticsRoutes.DatabaseQuery}=' + encodeURIComponent(el.value) : ''))";
+    public string DatabaseUrl(string? database) => AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort);
 
-    public IReadOnlyList<string> SeriesLabels =>
-        Analytics is { } analytics ? [.. analytics.Series.Select(bucket => AnalyticsRoutes.BucketLabel(bucket.BucketStart, Range))] : [];
+    public string SortUrl(string sort) => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, sort);
 
-    public IReadOnlyList<ChartSeries> RequestSeries =>
-        Analytics is { } analytics
-            ? [new ChartSeries("Requests", [.. analytics.Series.Select(static bucket => (double)bucket.Requests)], DashboardTones.Accent)]
-            : [];
+    public string Interval => Range switch
+    {
+        "1h" => "Per minute",
+        "30d" => "Daily",
+        _ => "Hourly",
+    };
 
-    public IReadOnlyList<ChartSeries> ErrorSeries =>
-        Analytics is { } analytics
-            ? [new ChartSeries("Errors", [.. analytics.Series.Select(static bucket => (double)bucket.Errors)], DashboardTones.Danger)]
-            : [];
+    public string Scope => Database ?? "All databases";
 
-    public IReadOnlyList<ChartSeries> LatencySeries =>
-        Analytics is { } analytics
-            ?
-            [
-                new ChartSeries("p50", [.. analytics.Series.Select(static bucket => bucket.P50Ms)], DashboardTones.Ok),
-                new ChartSeries("p95", [.. analytics.Series.Select(static bucket => bucket.P95Ms)], DashboardTones.Accent),
-                new ChartSeries("p99", [.. analytics.Series.Select(static bucket => bucket.P99Ms)], "violet"),
-            ]
-            : [];
+    public long BytesIn => Analytics?.Totals.BytesIn ?? Summary?.BytesIn ?? 0;
+
+    public long BytesOut => Analytics?.Totals.BytesOut ?? Summary?.BytesOut ?? 0;
 
     public AnalyticsStorage Storage => Analytics?.Storage ?? (Summary is { } summary
         ? new AnalyticsStorage(summary.HotDbBytes, summary.ColdDbBytes, summary.BlobBytes, summary.HotDbBytes + summary.ColdDbBytes + summary.BlobBytes)
@@ -75,6 +67,20 @@ public sealed record AnalyticsTabModel(
                 $"node {node.Node} ({node.Region}) from {node.Since.ToUniversalTime():yyyy-MM-dd HH:mm} UTC: {node.Reason}"))) + ". They fill in when the node answers again."
             : null;
 
-    public IReadOnlyList<AnalyticsEndpointStat> Endpoints =>
-        Analytics is { } analytics ? [.. analytics.Endpoints.OrderByDescending(static endpoint => endpoint.Requests)] : [];
+    public IReadOnlyList<AnalyticsEndpointStat> Endpoints => Analytics?.Endpoints is not { } endpoints
+        ? []
+        : Sort switch
+        {
+            "errors" => [.. endpoints.OrderByDescending(static e => e.Errors)],
+            "rate" => [.. endpoints.OrderByDescending(EndpointErrorRate)],
+            "p95" => [.. endpoints.OrderByDescending(static e => e.P95Ms)],
+            "bytes" => [.. endpoints.OrderByDescending(static e => e.BytesOut)],
+            _ => endpoints,
+        };
+
+    public static double EndpointErrorRate(AnalyticsEndpointStat endpoint)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        return endpoint.Requests == 0 ? 0 : (double)endpoint.Errors / endpoint.Requests;
+    }
 }

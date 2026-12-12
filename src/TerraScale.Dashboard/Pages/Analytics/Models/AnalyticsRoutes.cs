@@ -9,6 +9,16 @@ public static class AnalyticsRoutes
     public const string RangeQuery = "range";
     public const string DatabaseQuery = "db";
     public const string AllDatabases = "*";
+    public const string SortQuery = "sort";
+    public const string ByRequests = "requests";
+
+    public static readonly IReadOnlyList<(string Value, string Label)> Rankings = [
+        (ByRequests, "Most requests"),
+        ("errors", "Most errors"),
+        ("rate", "Highest error rate"),
+        ("p95", "Slowest p95"),
+        ("bytes", "Most bytes out"),
+    ];
 
     public static readonly IReadOnlyList<string> Ranges = ["1h", "24h", "7d", "30d"];
 
@@ -24,11 +34,19 @@ public static class AnalyticsRoutes
         return Kinds.Contains(live.Kind) || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases");
     }
 
-    public static string PageUrl(string projectId, string range, string? database) =>
+    public static string PageUrl(string projectId, string range, string? database, string sort) =>
         WorkspaceExpressions.WithQuery(
             DashboardTabs.PageUrl(Key, projectId),
             (RangeQuery, range == Ranges[0] ? null : range),
-            (DatabaseQuery, database));
+            (DatabaseQuery, database),
+            (SortQuery, sort == ByRequests ? null : sort));
+
+    public static string SortOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var requested = view[SortQuery];
+        return Rankings.Any(item => item.Value == requested) ? requested : ByRequests;
+    }
 
     public static string RangeOf(WorkspaceView view)
     {
@@ -42,8 +60,9 @@ public static class AnalyticsRoutes
         return view[DatabaseQuery] is { Length: > 0 } selected && selected != AllDatabases ? selected : null;
     }
 
-    public static string BucketLabel(DateTimeOffset start, string range) =>
-        start.ToUniversalTime().ToString(range is "7d" or "30d" ? "MM-dd" : "HH:mm", CultureInfo.InvariantCulture);
+    public static string ErrorRate(double rate) => rate is > 0 and < 0.0001
+        ? "<0.01%"
+        : rate.ToString("0.##%", CultureInfo.InvariantCulture);
 
-    public static string Milliseconds(double value) => string.Create(CultureInfo.InvariantCulture, $"{value:0.#} ms");
+    public static string Milliseconds(double value) => string.Create(CultureInfo.InvariantCulture, $"{value:0.###} ms");
 }

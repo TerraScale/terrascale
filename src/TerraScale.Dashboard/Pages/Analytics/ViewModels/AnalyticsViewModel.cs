@@ -26,11 +26,16 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
         var reuse = known?.Databases is { } cached && trigger is { Kind: DashboardLiveKinds.MetricsFlushed } ? cached : null;
         var databasesTask = reuse is null ? PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) : null;
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken);
-        var summaryTask = database is null ? sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken) : null;
-        await Task.WhenAll(new Task?[] { databasesTask, analyticsTask, summaryTask }.OfType<Task>());
-        var (databases, databasesError) = databasesTask is null ? (reuse!, null) : DatabasesOf(await databasesTask);
+        if (databasesTask is not null)
+        {
+            await Task.WhenAll(databasesTask, analyticsTask);
+        }
+
         var (analytics, analyticsError) = AnalyticsOf(await analyticsTask);
-        var (summary, summaryError) = summaryTask is null ? (null, null) : SummaryOf(await summaryTask);
+        var (databases, databasesError) = databasesTask is null ? (reuse!, null) : DatabasesOf(await databasesTask);
+        var (summary, summaryError) = analytics is null && database is null
+            ? SummaryOf(await sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken))
+            : (null, null);
         if (known is not null && databasesError is null)
         {
             known.Databases = databases;
@@ -40,6 +45,7 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
             projectId,
             range,
             database,
+            AnalyticsRoutes.SortOf(view),
             databases,
             analytics,
             analyticsError,

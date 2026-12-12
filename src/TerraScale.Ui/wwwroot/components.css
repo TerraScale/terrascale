@@ -675,6 +675,7 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .chart {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -745,10 +746,65 @@ body:has(.modal-backdrop) .toast-region {
   min-width: 0;
 }
 
+.chart-canvas {
+  position: relative;
+}
+
 .chart-svg {
   display: block;
   width: 100%;
+  height: 100%;
   overflow: visible;
+}
+
+.chart-picker {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.chart-canvas:has(.chart-picker:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.chart-cursor {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  inset-block: 0;
+  left: var(--chart-position);
+  width: 1px;
+  background: var(--text);
+}
+
+ts-chart-group[data-inspecting] .chart-cursor {
+  display: block;
+}
+
+.chart-reading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.chart-reading strong,
+ts-chart-group[data-inspecting] .chart-time {
+  color: var(--text);
+  font-weight: 500;
 }
 
 .chart-grid {
@@ -759,14 +815,10 @@ body:has(.modal-backdrop) .toast-region {
 .chart-bar {
   fill: currentColor;
   opacity: 0.9;
-  transition: opacity var(--transition);
-}
-
-.chart-bar:hover {
-  opacity: 1;
 }
 
 .chart-line {
+  fill: none;
   stroke: currentColor;
   stroke-width: 2;
   stroke-linejoin: round;
@@ -774,16 +826,31 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .chart-x {
-  display: grid;
+  position: relative;
+  height: 16px;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11px;
-  text-align: center;
 }
 
 .chart-x span {
-  overflow: hidden;
+  position: absolute;
+  transform: translateX(-50%);
   white-space: nowrap;
+}
+
+.chart-x span:first-child {
+  transform: none;
+}
+
+.chart-x span:last-child {
+  transform: translateX(-100%);
+}
+
+@container (max-width: 330px) {
+  .chart-x span:nth-child(even):not(:last-child) {
+    display: none;
+  }
 }
 
 .card > .chart:only-child {
@@ -880,13 +947,6 @@ body:has(.modal-backdrop) .toast-region {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .chart-body {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .chart-y {
-    display: none;
-  }
 }
 
 .btn.is-loading {
@@ -1311,13 +1371,6 @@ body:has(.modal-backdrop) .toast-region {
 .stat-hue-3 { background: #a78bfa; }
 .stat-hue-4 { background: #fbbf24; }
 .stat-hue-5 { background: #38bdf8; }
-
-.chart-head-title {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 
 .chart-summary {
   color: var(--muted);
