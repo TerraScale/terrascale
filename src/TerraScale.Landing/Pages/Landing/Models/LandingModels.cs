@@ -42,9 +42,23 @@ public sealed record LandingPageModel(
 
     public string TypeScriptSnippet => LandingSnippets.TypeScript(Options.PublicUri);
 
-    public string StartingPrice => Plans.Count == 0
-        ? "Free"
-        : DashboardFormat.MonthlyPrice(Plans.Min(static plan => plan.MonthlyPriceCents), Plans[0].Currency);
+    public bool HasFreePlan => Plans.Any(static plan => plan.MonthlyPriceCents == 0);
+
+    public string? StartingPrice => Plans.MinBy(static plan => plan.MonthlyPriceCents) is { } first
+        ? DashboardFormat.MonthlyPrice(first.MonthlyPriceCents, first.Currency)
+        : null;
+
+    public string PlanUrl(BillingPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (!SignedIn && plan.MonthlyPriceCents == 0)
+        {
+            return DashboardUrls.Register;
+        }
+
+        var billing = $"{DashboardTabs.PageUrl("billing", null)}#billing-plan-{Uri.EscapeDataString(plan.Slug)}";
+        return SignedIn ? billing : DashboardUrls.WithNext(DashboardUrls.Register, billing);
+    }
 
     public static string Limit(int value, string singular, string plural) =>
         value < 0 ? $"Unlimited {plural}" : $"{value.ToString(CultureInfo.InvariantCulture)} {(value == 1 ? singular : plural)}";

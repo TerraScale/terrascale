@@ -26,11 +26,11 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
         var reuse = known?.Databases is { } cached && trigger is { Kind: DashboardLiveKinds.MetricsFlushed } ? cached : null;
         var databasesTask = reuse is null ? PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) : null;
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken);
-        var summaryTask = database is null ? sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken) : null;
-        await Task.WhenAll(new Task?[] { databasesTask, analyticsTask, summaryTask }.OfType<Task>());
-        var (databases, databasesError) = databasesTask is null ? (reuse!, null) : DatabasesOf(await databasesTask);
         var (analytics, analyticsError) = AnalyticsOf(await analyticsTask);
-        var (summary, summaryError) = summaryTask is null ? (null, null) : SummaryOf(await summaryTask);
+        var summary = analytics is null && database is null
+            ? SummaryOf(await sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken))
+            : null;
+        var (databases, databasesError) = databasesTask is null ? (reuse!, null) : DatabasesOf(await databasesTask);
         if (known is not null && databasesError is null)
         {
             known.Databases = databases;
@@ -44,7 +44,6 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
             analytics,
             analyticsError,
             summary,
-            summaryError,
             databasesError,
             ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
@@ -58,12 +57,12 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
     private static (ProjectAnalytics? Analytics, DashboardError? Error) AnalyticsOf(GetAnalyticsOutcome outcome) => outcome switch
     {
         ProjectAnalytics analytics => (analytics, null),
-        ApiFailure failure => (null, DashboardErrorMapper.Map(failure)),
+        ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Analytics unavailable" }),
     };
 
-    private static (MetricsSummary? Summary, DashboardError? Error) SummaryOf(GetMetricsSummaryOutcome outcome) => outcome switch
+    private static MetricsSummary? SummaryOf(GetMetricsSummaryOutcome outcome) => outcome switch
     {
-        MetricsSummary summary => (summary, null),
-        ApiFailure failure => (null, DashboardErrorMapper.Map(failure)),
+        MetricsSummary summary => summary,
+        ApiFailure => null,
     };
 }

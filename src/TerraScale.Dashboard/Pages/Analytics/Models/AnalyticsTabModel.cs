@@ -11,10 +11,15 @@ public sealed record AnalyticsTabModel(
     ProjectAnalytics? Analytics,
     DashboardError? AnalyticsError,
     MetricsSummary? Summary,
-    DashboardError? SummaryError,
     DashboardError? DatabasesError,
     string LiveLabel)
 {
+    public bool HasTraffic => Requests > 0 || BytesIn > 0 || BytesOut > 0;
+
+    public long BytesIn => Analytics?.Totals.BytesIn ?? Summary?.BytesIn ?? 0;
+
+    public long BytesOut => Analytics?.Totals.BytesOut ?? Summary?.BytesOut ?? 0;
+
     public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database);
 
     public string DatabaseChangeExpression =>
@@ -37,15 +42,17 @@ public sealed record AnalyticsTabModel(
         Analytics is { } analytics
             ?
             [
-                new ChartSeries("p50", [.. analytics.Series.Select(static bucket => bucket.P50Ms)], DashboardTones.Ok),
-                new ChartSeries("p95", [.. analytics.Series.Select(static bucket => bucket.P95Ms)], DashboardTones.Accent),
-                new ChartSeries("p99", [.. analytics.Series.Select(static bucket => bucket.P99Ms)], "violet"),
+                new ChartSeries("p50", [.. analytics.Series.Select(static bucket => LatencySample(bucket.P50Ms))], DashboardTones.Ok),
+                new ChartSeries("p95", [.. analytics.Series.Select(static bucket => LatencySample(bucket.P95Ms))], DashboardTones.Accent),
+                new ChartSeries("p99", [.. analytics.Series.Select(static bucket => LatencySample(bucket.P99Ms))], "violet"),
             ]
             : [];
 
-    public AnalyticsStorage Storage => Analytics?.Storage ?? (Summary is { } summary
+    private static double LatencySample(double value) => value > 0d ? value : double.NaN;
+
+    public AnalyticsStorage? Storage => Analytics?.Storage ?? (Summary is { } summary
         ? new AnalyticsStorage(summary.HotDbBytes, summary.ColdDbBytes, summary.BlobBytes, summary.HotDbBytes + summary.ColdDbBytes + summary.BlobBytes)
-        : new AnalyticsStorage(0, 0, 0, 0));
+        : null);
 
     public long Requests => Analytics?.Totals.Requests ?? Summary?.Requests ?? 0L;
 
@@ -72,8 +79,8 @@ public sealed record AnalyticsTabModel(
         Coverage is { Complete: false, Missing: { Count: > 0 } missing }
             ? "These figures leave out " + string.Join("; ", missing.Select(static node => string.Create(
                 CultureInfo.InvariantCulture,
-                $"node {node.Node} ({node.Region}) from {node.Since.ToUniversalTime():yyyy-MM-dd HH:mm} UTC: {node.Reason}"))) + ". They fill in when the node answers again."
-            : null;
+                $"node {node.Node} ({node.Region}) from {node.Since.ToUniversalTime():yyyy-MM-dd HH:mm} UTC: {node.Reason}"))) + "."
+            : Coverage is { Complete: false } ? "Some nodes did not report metrics for this range." : null;
 
     public IReadOnlyList<AnalyticsEndpointStat> Endpoints =>
         Analytics is { } analytics ? [.. analytics.Endpoints.OrderByDescending(static endpoint => endpoint.Requests)] : [];

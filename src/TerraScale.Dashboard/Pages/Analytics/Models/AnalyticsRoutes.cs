@@ -43,7 +43,7 @@ public static class AnalyticsRoutes
     }
 
     public static string BucketLabel(DateTimeOffset start, string range) =>
-        start.ToUniversalTime().ToString(range is "7d" or "30d" ? "MM-dd" : "HH:mm", CultureInfo.InvariantCulture);
+        start.ToUniversalTime().ToString(range is "30d" ? "MM-dd" : range is "7d" ? "MM-dd HH:mm" : "HH:mm", CultureInfo.InvariantCulture);
 
     public static string Milliseconds(double value) => string.Create(CultureInfo.InvariantCulture, $"{value:0.#} ms");
 }

@@ -762,8 +762,24 @@ body:has(.modal-backdrop) .toast-region {
   transition: opacity var(--transition);
 }
 
-.chart-bar:hover {
+.chart-bar:is(:hover, :focus) {
   opacity: 1;
+}
+
+.chart-point:is(:hover, :focus) {
+  fill: currentColor;
+  stroke: currentColor;
+}
+
+.chart-point-value {
+  color: var(--text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.chart-point-value:empty,
+.chart-point-value:not(:empty) + .chart-x {
+  display: none;
 }
 
 .chart-line {
@@ -774,16 +790,21 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .chart-x {
-  display: grid;
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
   color: var(--muted);
   font-family: var(--font-mono);
   font-size: 11px;
   text-align: center;
 }
 
-.chart-x span {
-  overflow: hidden;
-  white-space: nowrap;
+.chart-x span:first-child {
+  text-align: left;
+}
+
+.chart-x span:last-child {
+  text-align: right;
 }
 
 .card > .chart:only-child {

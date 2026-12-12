@@ -8,8 +8,8 @@ public static class LandingSnippets
         using TerraScale.Sdk;
 
         using var client = new TerraScaleClient(
-            new Uri("__TERRASCALE_URL__"),
-            Environment.GetEnvironmentVariable("TERRASCALE_API_KEY"));
+            new Uri(Environment.GetEnvironmentVariable("TS_URL") ?? "__TERRASCALE_URL__"),
+            Environment.GetEnvironmentVariable("TS_KEY"));
 
         Console.WriteLine(await client.Databases.CreateAsync("main") switch
         {
@@ -76,8 +76,8 @@ public static class LandingSnippets
         import { createClient, defineCollection, field as f } from "@terrascale/sdk";
 
         const client = createClient({
-          url: "__TERRASCALE_URL__",
-          apiKey: process.env.TERRASCALE_API_KEY,
+          url: process.env.TS_URL ?? "__TERRASCALE_URL__",
+          apiKey: process.env.TS_KEY ?? null,
         });
 
         const database = await client.databases.create("main");
