@@ -1,6 +1,7 @@
 import { AnalyticsClient } from './analytics.js';
 import { AuthClient } from './auth.js';
 import { BillingClient } from './billing.js';
+import type { AppsClient, StacksClient } from './compute.js';
 import { DatabaseClient } from './database.js';
 import { DatabasesClient } from './databases.js';
 import { DiscoveryClient } from './discovery.js';
@@ -8,6 +9,8 @@ import { FilesClient } from './files.js';
 import { tokenSource, Transport, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
+import type { ProjectEmailClient, QueueClient } from './queues.js';
+import type { JsonValue } from './types.js';
 import { WebhooksClient } from './webhooks.js';
 
 export interface ClientOptions {
@@ -79,6 +82,22 @@ export class TerraScaleClient {
     return database === undefined
       ? new DatabaseClient(this.#transport, undefined, projectOrDatabase)
       : new DatabaseClient(this.#transport, projectOrDatabase, database);
+  }
+
+  apps(projectId: string): AppsClient {
+    return this.projects.apps(projectId);
+  }
+
+  stacks(projectId: string): StacksClient {
+    return this.projects.stacks(projectId);
+  }
+
+  queue<T = JsonValue>(projectId: string, name: string): QueueClient<T> {
+    return this.projects.queue<T>(projectId, name);
+  }
+
+  email(projectId: string): ProjectEmailClient {
+    return this.projects.email(projectId);
   }
 
   files(projectId?: string): FilesClient {

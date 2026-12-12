@@ -31,6 +31,19 @@ export {
 export { ProjectsClient, type CreateApiKeyOptions, type CreateDatabaseOptions, type ProjectSubscribeOptions } from './projects.js';
 export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
+export { AppsClient, StacksClient } from './compute.js';
+export {
+  ProjectEmailClient,
+  QueueClient,
+  type CompleteJobRequest,
+  type EnqueueJobRequest,
+  type JobLease,
+  type LeaseJobRequest,
+  type ProjectEmailRequest,
+  type QueueJob,
+  type QueueJobStatus,
+  type ReleaseJobRequest,
+} from './queues.js';
 export { DiscoveryClient } from './discovery.js';
 export { DatabaseClient, type CreateBackupOptions, type DownloadedBackup } from './database.js';
 export { DatabasesClient } from './databases.js';
@@ -223,5 +236,6 @@ export {
 } from './http.js';
 export type * from './types.js';
 export type * from './types-account.js';
+export type * from './types-compute.js';
 export type * from './projects-team.js';
 export type * from './types-data.js';

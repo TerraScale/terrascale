@@ -54,6 +54,7 @@ public sealed class DocumentCodecGenerator : IIncrementalGenerator
     private static readonly ImmutableDictionary<string, ImmutableHashSet<string>> CallTargets = new Dictionary<string, ImmutableHashSet<string>>(StringComparer.Ordinal)
     {
         ["DatabaseClient"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Collection"),
+        ["TerraScaleClient"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Queue"),
         ["LiveClient"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Query", "Document", "Search"),
         ["TransactionBuilder"] = ImmutableHashSet.Create(StringComparer.Ordinal, "Create", "Update", "Upsert"),
     }.ToImmutableDictionary(StringComparer.Ordinal);
@@ -154,7 +155,7 @@ public sealed class DocumentCodecGenerator : IIncrementalGenerator
         return name switch
         {
             GenericNameSyntax generic => generic.TypeArgumentList.Arguments.Count == 1 && generic.Identifier.ValueText
-                is "Collection" or "Query" or "Document" or "Search" or "Create" or "Update" or "Upsert",
+                is "Collection" or "Queue" or "Query" or "Document" or "Search" or "Create" or "Update" or "Upsert",
             IdentifierNameSyntax identifier => IsInferredTarget(identifier.Identifier.ValueText, invocation.ArgumentList.Arguments.Count),
             _ => false,
         };

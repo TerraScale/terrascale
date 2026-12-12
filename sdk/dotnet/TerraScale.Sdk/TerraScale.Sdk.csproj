@@ -14,7 +14,7 @@
     <Product>TerraScale</Product>
     <Title>TerraScale .NET SDK</Title>
     <Copyright>Copyright (c) TerraScale</Copyright>
-    <Description>TerraScale .NET SDK for databases, documents, realtime change streams, files, webhooks, auth, OAuth, and billing.</Description>
+    <Description>TerraScale .NET SDK for databases, documents, realtime change streams, files, queues, email, webhooks, authentication, OAuth, billing, container Stacks and WebAssembly apps.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
     <RepositoryType>git</RepositoryType>

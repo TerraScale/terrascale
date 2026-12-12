@@ -1,5 +1,7 @@
+pub mod apps;
 pub mod auth;
 pub mod auth_features;
+mod base64;
 pub mod bookmark;
 mod canonical_query;
 pub mod client;
@@ -21,12 +23,14 @@ pub mod platform;
 mod progress;
 pub mod projects;
 pub mod query;
+pub mod queues;
 mod read_token;
 pub mod realtime;
 mod redact;
 mod region_hint;
 pub mod schema;
 mod sse;
+pub mod stacks;
 mod text;
 mod token;
 pub mod transaction;
@@ -40,6 +44,10 @@ pub mod webhooks;
 #[cfg(test)]
 mod tests;
 
+pub use apps::{
+    AppDatabase, AppPlacement, AppRelease, Apps, DeployAppRequest, HostedAppInfo, HostedAppList,
+    InvokeAppRequest, InvokeAppResponse, RollbackAppRequest,
+};
 pub use auth::Auth;
 pub use auth_features::{FeatureEvaluation, FeatureGate, FeatureOverride, FeatureGates, FeatureSource};
 pub use bookmark::{
@@ -74,12 +82,17 @@ pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
+pub use queues::{EnqueueJobRequest, JobLease, ProjectEmail, ProjectEmailRequest, Queue, QueueJob, QueueJobStatus};
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;
 pub use realtime::{
     ChangeEvent, ChangeSubscription, OverflowPolicy, SubscribeOptions, SubscriptionEvent, DEFAULT_MAX_EVENT_BYTES, MIN_MAX_EVENT_BYTES,
 };
 pub use schema::{CollectionSchema, FieldSpec, RelationSpec};
+pub use stacks::{
+    DeployStackRequest, RollbackStackRequest, StackInfo, StackList, StackRegion, StackRelease, StackService,
+    StackSpec, StackUsage, Stacks,
+};
 pub use token::{TokenFuture, TokenProvider, TokenRequest};
 pub use transaction::TransactionBuilder;
 pub use transport::{RequestOptions, TimeoutSetting, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT, NO_PROGRESS_TIMEOUT};

@@ -3,7 +3,8 @@ using System.IO.Compression;
 namespace TerraScale.Sdk;
 
 public sealed record AppDatabase(string Name, string Id, bool ReadOnly);
-public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null);
+public sealed record AppPlacement(IReadOnlyList<string> Regions, string PrimaryRegion);
+public sealed record AppRelease(string Version, DateTimeOffset CreatedAt, int Bytes, AppDatabase? Database = null, AppPlacement? Placement = null);
 
 public sealed record HostedAppInfo(
     string ProjectId,
@@ -15,7 +16,7 @@ public sealed record HostedAppInfo(
 
 public sealed record HostedAppList(IReadOnlyList<HostedAppInfo> Items);
 
-public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false)
+public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion = null, string? Database = null, bool ReadOnly = false, bool CreateOnly = false, AppPlacement? Placement = null)
 {
     public const int MaxPackageBytes = 1024 * 1024;
     public const int MaxComponentBytes = 4 * MaxPackageBytes;

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
 namespace TerraScale.Sdk;
@@ -91,6 +92,7 @@ public sealed class TerraScaleClient : IDisposable
         Auth = new AuthClient(transport);
         Projects = new ProjectsClient(transport);
         Apps = new AppsClient(transport);
+        Stacks = new StacksClient(transport);
         OAuthClients = new OAuthClientsClient(transport);
         Billing = new BillingClient(transport);
         Analytics = new AnalyticsClient(transport);
@@ -114,6 +116,8 @@ public sealed class TerraScaleClient : IDisposable
     public ProjectsClient Projects { get; }
 
     public AppsClient Apps { get; }
+
+    public StacksClient Stacks { get; }
 
     public OAuthClientsClient OAuthClients { get; }
 
@@ -149,6 +153,28 @@ public sealed class TerraScaleClient : IDisposable
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         ThrowIfDisposed();
         return new FilesClient(_transport.ForFiles(), projectId);
+    }
+
+    public QueueClient<JsonElement> Queue(string projectId, string name) =>
+        Queue<JsonElement>(projectId, name);
+
+    public QueueClient<T> Queue<T>(string projectId, string name) =>
+        Queue(projectId, name, TerraScaleCodecRegistry.Resolve<T>(_transport.UserJsonOptions));
+
+    public QueueClient<T> Queue<T>(string projectId, string name, JsonTypeInfo<T> typeInfo)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(typeInfo);
+        ThrowIfDisposed();
+        return new QueueClient<T>(_transport, projectId, name, typeInfo);
+    }
+
+    public ProjectEmailClient Email(string projectId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ThrowIfDisposed();
+        return new ProjectEmailClient(_transport, projectId);
     }
 
     public WebhooksClient Webhooks()

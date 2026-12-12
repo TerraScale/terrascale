@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::apps::Apps;
 use crate::auth::Auth;
 use crate::database::Database;
 use crate::error::SdkResult;
@@ -10,6 +11,8 @@ use crate::files::Files;
 use crate::handler::HttpHandler;
 use crate::platform::{Analytics, Billing, Databases, Discovery, OAuthClients};
 use crate::projects::Projects;
+use crate::queues::{ProjectEmail, Queue};
+use crate::stacks::Stacks;
 use crate::token::TokenProvider;
 use crate::transport::{header_pair, Transport, TransportConfig, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT};
 use crate::webhooks::Webhooks;
@@ -216,6 +219,22 @@ impl TerraScaleClient {
 
     pub fn webhooks(&self, project_id: Option<&str>) -> Webhooks {
         Webhooks::new(self.transport.clone(), project_id.map(str::to_owned))
+    }
+
+    pub fn apps(&self, project_id: &str) -> Apps {
+        Apps::new(self.transport.clone(), project_id.to_owned())
+    }
+
+    pub fn stacks(&self, project_id: &str) -> Stacks {
+        Stacks::new(self.transport.clone(), project_id.to_owned())
+    }
+
+    pub fn queue(&self, project_id: &str, name: &str) -> Queue {
+        Queue::new(self.transport.clone(), project_id, name)
+    }
+
+    pub fn email(&self, project_id: &str) -> ProjectEmail {
+        ProjectEmail::new(self.transport.clone(), project_id)
     }
 
     pub fn auth(&self) -> Auth {

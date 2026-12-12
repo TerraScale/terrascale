@@ -1,3 +1,4 @@
+import { AppsClient, StacksClient } from './compute.js';
 import { DatabaseClient } from './database.js';
 import { FilesClient } from './files.js';
 import { pathOf, unwrapItems, type RequestOptions, type Transport } from './http.js';
@@ -20,10 +21,11 @@ import {
   type RemovedMemberResponse,
   type RemoveMemberOptions,
 } from './projects-team.js';
+import { ProjectEmailClient, QueueClient } from './queues.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
 import { WebhooksClient } from './webhooks.js';
 import type { SdkResult } from './result.js';
-import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
+import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, JsonValue, ProjectInfo } from './types.js';
 import type { ApiKeyScope, Page, UpdateProjectRequest } from './types-account.js';
 import type { DatabaseDetails } from './types-data.js';
 
@@ -195,6 +197,22 @@ export class ProjectsClient {
 
   db(projectId: string, database: string): DatabaseClient {
     return new DatabaseClient(this.#transport, projectId, database);
+  }
+
+  apps(projectId: string): AppsClient {
+    return new AppsClient(this.#transport, projectId);
+  }
+
+  stacks(projectId: string): StacksClient {
+    return new StacksClient(this.#transport, projectId);
+  }
+
+  queue<T = JsonValue>(projectId: string, name: string): QueueClient<T> {
+    return new QueueClient<T>(this.#transport, projectId, name);
+  }
+
+  email(projectId: string): ProjectEmailClient {
+    return new ProjectEmailClient(this.#transport, projectId);
   }
 
   files(projectId: string): FilesClient {
