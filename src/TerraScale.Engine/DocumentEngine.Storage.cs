@@ -557,29 +557,26 @@ public sealed partial class DocumentEngine
         SqliteTransaction? tx,
         CompiledCollection compiled,
         string id,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ProjectedSelectPlan? projection = null)
     {
         _ = tx;
         cancellationToken.ThrowIfCancellationRequested();
-        return ValueTask.FromResult(FetchSingleSync(conn, compiled, id));
-    }
-
-    private static FetchSingleOutcome FetchSingleSync(
-        SqliteConnection conn,
-        CompiledCollection compiled,
-        string id)
-    {
         var db = SqliteRaw.GetHandle(conn);
-        return FetchSingleSync(db, SqliteAdapter.GetPooledHandleState(db), compiled, id);
+        return ValueTask.FromResult(FetchSingleSync(db, SqliteAdapter.GetPooledHandleState(db), compiled, id, projection));
     }
 
     private static FetchSingleOutcome FetchSingleSync(
         sqlite3 db,
         RawHandleState? state,
         CompiledCollection compiled,
-        string id)
+        string id,
+        ProjectedSelectPlan? projection)
     {
-        if (SqliteRaw.RentStatement(db, state, compiled.SelectByIdPositionalSql, out var lease, skipClearBindings: true) is { } prepErr)
+        var sql = projection is null
+            ? compiled.SelectByIdPositionalSql
+            : $"SELECT {DocumentCodec.BuildProjectedSelectColumns(projection, "t0")} FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 LIMIT 1;";
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr)
         {
             return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
         }
@@ -591,7 +588,7 @@ public sealed partial class DocumentEngine
             var stmt = lease.Stmt!;
             if (lease.StmtPtr != 0)
             {
-                return FetchSingleNative(db, compiled, id, stmt, lease.StmtPtr, out healthy, out wasReset);
+                return FetchSingleNative(db, compiled, projection, id, stmt, lease.StmtPtr, out healthy, out wasReset);
             }
             if (NativeSqlite.IsAvailable)
             {
@@ -599,7 +596,7 @@ public sealed partial class DocumentEngine
                 try
                 {
                     stmt.DangerousAddRef(ref added);
-                    return FetchSingleNative(db, compiled, id, stmt, stmt.DangerousGetHandle(), out healthy, out wasReset);
+                    return FetchSingleNative(db, compiled, projection, id, stmt, stmt.DangerousGetHandle(), out healthy, out wasReset);
                 }
                 finally
                 {
@@ -611,7 +608,7 @@ public sealed partial class DocumentEngine
             var fallbackRc = raw.sqlite3_step(stmt);
             if (fallbackRc == raw.SQLITE_ROW)
             {
-                var doc = DocumentCodec.ReadRowRaw(compiled, stmt);
+                var doc = projection is null ? DocumentCodec.ReadRowRaw(compiled, stmt) : DocumentCodec.ReadProjectedRowRaw(projection, stmt, 0);
                 healthy = true;
                 return doc;
             }
@@ -633,6 +630,7 @@ public sealed partial class DocumentEngine
     private static FetchSingleOutcome FetchSingleNative(
         sqlite3 db,
         CompiledCollection compiled,
+        ProjectedSelectPlan? projection,
         string id,
         sqlite3_stmt stmt,
         nint pStmt,
@@ -645,7 +643,7 @@ public sealed partial class DocumentEngine
         var rc = NativeSqlite.Step(pStmt);
         if (rc == raw.SQLITE_ROW)
         {
-            var doc = DocumentCodec.ReadRowRaw(compiled, stmt, pStmt);
+            var doc = projection is null ? DocumentCodec.ReadRowRaw(compiled, stmt, pStmt) : DocumentCodec.ReadProjectedRowRaw(projection, stmt, pStmt);
             wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
             healthy = true;
             return doc;
@@ -658,50 +656,6 @@ public sealed partial class DocumentEngine
         }
 
         return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
-    }
-
-    private static ValueTask<FetchSingleOutcome> FetchSingleProjectedAsync(
-        SqliteConnection conn,
-        SqliteTransaction? tx,
-        CompiledCollection compiled,
-        ProjectedSelectPlan plan,
-        string id,
-        CancellationToken cancellationToken)
-    {
-        _ = tx;
-        cancellationToken.ThrowIfCancellationRequested();
-        var db = SqliteRaw.GetHandle(conn);
-        var selectCols = DocumentCodec.BuildProjectedSelectColumns(plan, "t0");
-        var sql = $"SELECT {selectCols} FROM {compiled.QuotedTable} t0 WHERE t0.id = ?1 LIMIT 1;";
-        if (SqliteRaw.RentStatement(db, sql, out var lease) is { } prepErr)
-        {
-            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)));
-        }
-
-        var healthy = false;
-        try
-        {
-            var stmt = lease.Stmt!;
-            raw.sqlite3_bind_text(stmt, 1, id);
-            var rc = raw.sqlite3_step(stmt);
-            if (rc == raw.SQLITE_ROW)
-            {
-                var doc = DocumentCodec.ReadProjectedRowRaw(plan, stmt);
-                healthy = true;
-                return ValueTask.FromResult<FetchSingleOutcome>(doc);
-            }
-            if (rc == raw.SQLITE_DONE)
-            {
-                healthy = true;
-                return ValueTask.FromResult<FetchSingleOutcome>(new DocumentNotFound(compiled.Schema.Name, id));
-            }
-
-            return ValueTask.FromResult<FetchSingleOutcome>(new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))));
-        }
-        finally
-        {
-            lease.Return(healthy);
-        }
     }
 
     private static async ValueTask<FetchSingleOutcome> FetchSingleAsync(

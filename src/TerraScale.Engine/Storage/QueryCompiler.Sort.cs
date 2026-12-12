@@ -275,7 +275,7 @@ internal static partial class QueryCompiler
     private static string KeysetEqual(IReadOnlyList<SortKey> keys, object?[] bound, int i) =>
         bound[i] is null ? $"{keys[i].Sql} IS NULL" : $"{keys[i].Sql} = @_c{i}";
 
-    private static string SortFingerprint(IReadOnlyList<SortKey> keys)
+    internal static string SortFingerprint(IReadOnlyList<SortKey> keys)
     {
         if (keys.Count == 1)
         {

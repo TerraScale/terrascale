@@ -534,19 +534,7 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
 
         var cursor = value.NextCursor;
         var cursorExtra = cursor is not null ? 16 + cursor.Length : (ignoreNull ? 0 : 18);
-        StoredDocumentJsonConverter.EnsureSpan(buf, ref dst, ref pos, 72 + cursorExtra);
-        "],\"total\":"u8.CopyTo(dst.Slice(pos));
-        pos += 10;
-        if (!Utf8Formatter.TryFormat(value.Total, dst.Slice(pos), out var n)) { throw new UnreachableException(); }
-        pos += n;
-        ",\"limit\":"u8.CopyTo(dst.Slice(pos));
-        pos += 9;
-        if (!Utf8Formatter.TryFormat(value.Limit, dst.Slice(pos), out n)) { throw new UnreachableException(); }
-        pos += n;
-        ",\"offset\":"u8.CopyTo(dst.Slice(pos));
-        pos += 10;
-        if (!Utf8Formatter.TryFormat(value.Offset, dst.Slice(pos), out n)) { throw new UnreachableException(); }
-        pos += n;
+        WritePageMetadata(buf, ref dst, ref pos, value.Total, value.Limit, value.Offset, cursorExtra);
         if (cursor is not null)
         {
             ",\"nextCursor\":\""u8.CopyTo(dst.Slice(pos));
@@ -558,6 +546,23 @@ public sealed class QueryResponseJsonConverter : JsonConverter<QueryResponse>
 
         dst[pos++] = (byte)'}';
         buf.Advance(pos);
+    }
+
+    internal static void WritePageMetadata(IBufferWriter<byte> buf, ref Span<byte> dst, ref int pos, long total, int limit, int offset, int cursorExtra = 0)
+    {
+        StoredDocumentJsonConverter.EnsureSpan(buf, ref dst, ref pos, 72 + cursorExtra);
+        "],\"total\":"u8.CopyTo(dst.Slice(pos));
+        pos += 10;
+        if (!Utf8Formatter.TryFormat(total, dst.Slice(pos), out var n)) { throw new UnreachableException(); }
+        pos += n;
+        ",\"limit\":"u8.CopyTo(dst.Slice(pos));
+        pos += 9;
+        if (!Utf8Formatter.TryFormat(limit, dst.Slice(pos), out n)) { throw new UnreachableException(); }
+        pos += n;
+        ",\"offset\":"u8.CopyTo(dst.Slice(pos));
+        pos += 10;
+        if (!Utf8Formatter.TryFormat(offset, dst.Slice(pos), out n)) { throw new UnreachableException(); }
+        pos += n;
     }
 
     internal static void EncodeCursorDirectFromStmt(

@@ -199,8 +199,15 @@ export async function enginePhase(ctx: Context, step: Step): Promise<void> {
     const teams = ["red", "green", "blue"];
     const rows = Array.from({ length: 30 }, (_, i) => ({ id: `s${String(i).padStart(2, "0")}`, name: `Staff ${i}`, team: teams[i % 3] ?? "red" }));
     expectJson(await post("/collections/staff/bulk/insert", { documents: rows }), 201, "bulk insert staff");
-    const team = async (name: string): Promise<string[]> =>
-      toItems(expectJson(await post("/collections/staff/query", { where: { op: "Eq", field: "team", value: name }, limit: 100 }), 200, `query team ${name}`), `team ${name}`).map((d) => d.id);
+    const team = async (name: string): Promise<string[]> => {
+      const where = { team: name };
+      const first = expectJson(await post("/collections/staff/query", { where, limit: 5 }), 200, "first staff page");
+      const cursor = str(first["nextCursor"], "staff cursor");
+      const next = expectJson(await post("/collections/staff/query", { where, cursor, limit: 100 }), 200, "remaining staff");
+      const items = [...toItems(first, "first page"), ...toItems(next, "remaining staff")];
+      equal([first["total"], next["total"]], [items.length, items.length], "both pages report the full team size");
+      return items.map((d) => d.id);
+    };
     equal(expectJson(await post("/collections/staff/indexes", { name: "team_unique", fields: ["team"], unique: true }), 409, "unique index over duplicate teams")["code"], "unique_violation", "unique index over duplicates code");
     const indexed = expectJson(await post("/collections/staff/indexes", { name: "team_idx", fields: ["team"] }), 201, "POST team index");
     equal(arr(indexed["indexes"], "staff.indexes").map((index) => obj(index, "staff.index")["name"]), ["team_idx"], "only the non-unique team index exists");

@@ -76,11 +76,11 @@ internal readonly struct CompiledFieldReadSpec(FieldType type, bool required, Js
     public readonly byte[] KeyPrefixUtf8 = keyPrefixUtf8;
 }
 
-internal readonly record struct SimpleQueryPlanKey(int Field0, int Field1, int Field2, int Field3, int Sort0, int Sort1, uint Flags);
+internal readonly record struct SimpleQueryPlanKey(int Field0, int Field1, int Field2, int Field3, int Sort0, int Sort1, uint Flags, bool IncludeTotal);
 
 internal sealed class CompiledSimpleQueryPlan(
     SimpleQueryPlanKey key, string sql, SortKey[] keys, int keyOrdinal, int keyCount, int[]? keyColumnOrdinals,
-    string sortFingerprint, byte[] cursorPrefixUtf8, int paramCount, int limitParamIndex, int offsetParamIndex)
+    byte[] cursorPrefixUtf8, int limitParamIndex, int offsetParamIndex)
 {
     internal SimpleQueryPlanKey Key { get; } = key;
     public string Sql { get; } = sql;
@@ -88,9 +88,8 @@ internal sealed class CompiledSimpleQueryPlan(
     public int KeyOrdinal { get; } = keyOrdinal;
     public int KeyCount { get; } = keyCount;
     public int[]? KeyColumnOrdinals { get; } = keyColumnOrdinals;
-    public string SortFingerprint { get; } = sortFingerprint;
+    public int? TotalOrdinal { get; } = key.IncludeTotal ? keyOrdinal + (keyColumnOrdinals is null ? keyCount : 0) : null;
     public byte[] CursorPrefixUtf8 { get; } = cursorPrefixUtf8;
-    public int ParamCount { get; } = paramCount;
     public int LimitParamIndex { get; } = limitParamIndex;
     public int OffsetParamIndex { get; } = offsetParamIndex;
 }
@@ -441,6 +440,11 @@ internal sealed class CompiledCollection
             else { filterCount = 1; if (!TryMatchSimpleLeaf(where, out f0, out op0, out v0)) { return false; } }
         }
 
+        if (request.IncludeTotal && (request.Offset != 0 || filterCount > 1 || (filterCount == 1 && (op0 != 0 || !IsIndexed(f0)))))
+        {
+            return false;
+        }
+
         int s0 = 0, s1 = 0, sortCount = 0;
         bool sort0Desc = false, sort1Desc = false;
         if (request.Sort is { Count: > 0 } sorts)
@@ -453,7 +457,7 @@ internal sealed class CompiledCollection
 
         var flags = (uint)filterCount | ((uint)sortCount << 3) | ((request.Offset == 0 ? 1u : 0u) << 5)
             | (op0 << 6) | (op1 << 9) | (op2 << 12) | (op3 << 15) | ((sort0Desc ? 1u : 0u) << 18) | ((sort1Desc ? 1u : 0u) << 19);
-        plan = GetOrCreateSimpleQueryPlan(new SimpleQueryPlanKey(f0, f1, f2, f3, s0, s1, flags));
+        plan = GetOrCreateSimpleQueryPlan(new SimpleQueryPlanKey(f0, f1, f2, f3, s0, s1, flags, request.IncludeTotal));
         return true;
     }
 
@@ -500,6 +504,7 @@ internal sealed class CompiledCollection
 
         var sb = new StringBuilder(256).Append("SELECT ").Append(SelectColumnsT0);
         if (keyColumnOrdinals is null) { for (var i = 0; i < keys.Length; i++) { sb.Append(", ").Append(keys[i].Sql); } }
+        var sourceStart = sb.Length;
         sb.Append(" FROM ").Append(QuotedTable).Append(" t0");
         if (filterCount > 0)
         {
@@ -508,6 +513,11 @@ internal sealed class CompiledCollection
             if (filterCount > 1) { sb.Append(" AND "); AppendSimplePredicate(sb, key.Field1, (key.Flags >> 9) & 0x7u, 2); }
             if (filterCount > 2) { sb.Append(" AND "); AppendSimplePredicate(sb, key.Field2, (key.Flags >> 12) & 0x7u, 3); }
             if (filterCount > 3) { sb.Append(" AND "); AppendSimplePredicate(sb, key.Field3, (key.Flags >> 15) & 0x7u, 4); }
+        }
+        if (key.IncludeTotal)
+        {
+            var source = sb.ToString(sourceStart, sb.Length - sourceStart);
+            sb.Insert(sourceStart, $", (SELECT COUNT(*){source})");
         }
         sb.Append(" ORDER BY ");
         for (var i = 0; i < keys.Length; i++)
@@ -520,27 +530,20 @@ internal sealed class CompiledCollection
         sb.Append(" LIMIT ?").Append(limitParamIndex);
         if (!zeroOffset) { sb.Append(" OFFSET ?").Append(offsetParamIndex); }
         sb.Append(';');
-        var sortFingerprint = ComputeSortFingerprint(keys);
-        var encodedFingerprint = JsonEncodedText.Encode(sortFingerprint).EncodedUtf8Bytes;
+        var encodedFingerprint = JsonEncodedText.Encode(QueryCompiler.SortFingerprint(keys)).EncodedUtf8Bytes;
         var cursorPrefix = new byte[encodedFingerprint.Length + 13];
         "{\"s\":\""u8.CopyTo(cursorPrefix);
         encodedFingerprint.CopyTo(cursorPrefix.AsSpan(6));
         "\",\"v\":["u8.CopyTo(cursorPrefix.AsSpan(6 + encodedFingerprint.Length));
         return new CompiledSimpleQueryPlan(
             key, sb.ToString(), keys, SelectColumnCount, keys.Length, keyColumnOrdinals,
-            sortFingerprint, cursorPrefix, zeroOffset ? limitParamIndex : offsetParamIndex, limitParamIndex, offsetParamIndex);
+            cursorPrefix, limitParamIndex, offsetParamIndex);
     }
 
     private static int ResolveSortOrdinal(int fieldIdx) => fieldIdx switch { -1 => 0, -2 => 1, -3 => 2, _ => 3 + fieldIdx };
 
-    private static string ComputeSortFingerprint(SortKey[] keys)
-    {
-        if (keys.Length == 1) { return string.Concat(keys[0].Field, keys[0].Descending ? ":d;" : ":a;"); }
-        if (keys.Length == 2) { return string.Concat(keys[0].Field, keys[0].Descending ? ":d;" : ":a;", keys[1].Field, keys[1].Descending ? ":d;" : ":a;"); }
-        var sb = new StringBuilder();
-        for (var i = 0; i < keys.Length; i++) { sb.Append(keys[i].Field).Append(keys[i].Descending ? ":d;" : ":a;"); }
-        return sb.ToString();
-    }
+    private bool IsIndexed(int field) =>
+        field == -1 || Schema.Fields[field].Unique || Schema.Indexes.Any(index => index.Fields is [var first, ..] && first == Schema.Fields[field].Name);
 
     private SortKey ResolveSortKey(int fieldIdx, bool descending) => fieldIdx switch
     {

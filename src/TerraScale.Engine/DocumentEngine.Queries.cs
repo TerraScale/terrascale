@@ -20,7 +20,7 @@ public sealed partial class DocumentEngine
         if (ValidateSelect(select) is { } selectError) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(selectError)); }
         if (ValidateIncludes(include) is { } includeError) { return ValueTask.FromResult<GetDocumentOutcome>(new EngineValidationFailure(includeError)); }
 
-        if (include is not { Count: > 0 } && select is not { Count: > 0 } && !cancellationToken.IsCancellationRequested)
+        if (include is not { Count: > 0 } && !cancellationToken.IsCancellationRequested)
         {
             if (TryRentFastRawHandle(databaseKey, out var rawHot))
             {
@@ -29,7 +29,8 @@ public sealed partial class DocumentEngine
                     if (rawHot.Slot.Catalog is { } fastCatalog)
                     {
                         if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<GetDocumentOutcome>(new CollectionNotFound(collectionName)); }
-                        var fast = FetchSingleSync(rawHot.Handle, rawHot.State, fastCompiled, id);
+                        var projection = ResolveProjection(fastCompiled, fastCompiled.Schema, select, include, fastCatalog.Schemas);
+                        var fast = FetchSingleSync(rawHot.Handle, rawHot.State, fastCompiled, id, projection);
                         return ValueTask.FromResult<GetDocumentOutcome>(fast switch { StoredDocument d => d, DocumentNotFound nf => nf, StorageFailure f => f });
                     }
                 }
@@ -219,7 +220,7 @@ public sealed partial class DocumentEngine
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }
 
         if (request.Cursor is null
-            && !request.IncludeTotal
+            && (!request.IncludeTotal || request.Offset == 0)
             && request.Select is not { Count: > 0 }
             && request.Include is not { Count: > 0 }
             && !cancellationToken.IsCancellationRequested
@@ -311,13 +312,13 @@ public sealed partial class DocumentEngine
         {
             Span<byte> bindScratch = stackalloc byte[512];
             BindSimpleQueryNative(pStmt, plan, request, filterCount, v0, v1, v2, v3, bindScratch);
-            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, pStmt, request.Limit, request.Offset, request.Limit, plan.KeyOrdinal, plan.Keys, plan.KeyColumnOrdinals, plan.CursorPrefixUtf8, destination, out itemCount, useFastStep: useFastStep);
+            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, pStmt, request.Limit, request.Offset, plan, destination, out itemCount, useFastStep: useFastStep);
             if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return new DirectJsonWritten(itemCount); }
         }
         else
         {
             BindSimpleQueryManaged(stmt, plan, request, filterCount, v0, v1, v2, v3);
-            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, 0, request.Limit, request.Offset, request.Limit, plan.KeyOrdinal, plan.Keys, plan.KeyColumnOrdinals, plan.CursorPrefixUtf8, destination, out itemCount);
+            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, 0, request.Limit, request.Offset, plan, destination, out itemCount);
             if (rc == raw.SQLITE_DONE) { resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return new DirectJsonWritten(itemCount); }
         }
         return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
@@ -380,26 +381,16 @@ public sealed partial class DocumentEngine
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
 
         var projection = ResolveProjection(compiled, compiled.Schema, select, include, catalog.Schemas);
-        if (projection is not null)
-        {
-            var projected = await FetchSingleProjectedAsync(scope.Conn, scope.Tx, compiled, projection, id, cancellationToken).ConfigureAwait(false);
-            var hydratedProjected = projected switch
-            {
-                DocumentNotFound nf => nf,
-                StorageFailure f => f,
-                StoredDocument doc => await HydrateSingleAsync(scope, compiled.Schema, doc, include, catalog.Schemas, catalog, cancellationToken).ConfigureAwait(false),
-            };
-            return projection.NeedsPostSelectFilter ? ProjectSingle(hydratedProjected, select, include) : hydratedProjected;
-        }
-
-        var fetched = await FetchSingleAsync(scope.Conn, scope.Tx, compiled, id, cancellationToken).ConfigureAwait(false);
+        var fetched = await FetchSingleAsync(scope.Conn, scope.Tx, compiled, id, cancellationToken, projection).ConfigureAwait(false);
         var hydrated = fetched switch
         {
             DocumentNotFound nf => nf,
             StorageFailure f => f,
             StoredDocument doc => await HydrateSingleAsync(scope, compiled.Schema, doc, include, catalog.Schemas, catalog, cancellationToken).ConfigureAwait(false),
         };
-        return ProjectSingle(hydrated, select, include);
+        return select is { Count: > 0 } && projection is not { NeedsPostSelectFilter: false }
+            ? ProjectSingle(hydrated, select, include)
+            : hydrated;
     }
 
     private static GetDocumentOutcome ProjectSingle(GetDocumentOutcome outcome, IReadOnlyList<string>? select, IReadOnlyList<IncludeSpec>? include) => outcome switch
@@ -644,15 +635,13 @@ public sealed partial class DocumentEngine
         long total = -1;
         if (request.IncludeTotal)
         {
-            var canDeriveTotal = request.Cursor is null
-                && ((request.Offset == 0 && paged.Docs.Count < request.Limit)
-                    || (request.Offset > 0 && paged.Docs.Count > 0 && paged.Docs.Count < request.Limit));
-            if (canDeriveTotal) { total = request.Offset + paged.Docs.Count; }
+            var canDeriveTotal = request.Cursor is null && paged.Docs.Count < request.Limit && (request.Offset == 0 || paged.Docs.Count > 0);
+            if (canDeriveTotal) { total = (long)request.Offset + paged.Docs.Count; }
             else
             {
                 var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(plan.Schema.Name));
-                var countOutcome = await SqliteAdapter.ScalarAsync(
-                    scope.Conn, scope.Tx, $"SELECT COUNT(*) FROM {table} t0 WHERE {plan.Where.Sql};", plan.Where.Parameters, cancellationToken).ConfigureAwait(false);
+                var countSql = request.Where is null ? $"SELECT COUNT(*) FROM {table};" : $"SELECT COUNT(*) FROM {table} t0 WHERE {plan.Where.Sql};";
+                var countOutcome = await SqliteAdapter.ScalarAsync(scope.Conn, scope.Tx, countSql, plan.Where.Parameters, cancellationToken).ConfigureAwait(false);
                 switch (countOutcome)
                 {
                     case SqliteScalarValue sv: total = ToInt64(sv.Value); break;

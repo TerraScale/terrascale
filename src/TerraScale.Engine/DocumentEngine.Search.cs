@@ -194,7 +194,7 @@ public sealed partial class DocumentEngine
             NativeSqlite.BindUtf8Static(pStmt, 1, ftsQueryUtf8);
             NativeSqlite.BindInt64(pStmt, 2, limit);
             if (offset != 0) { NativeSqlite.BindInt64(pStmt, 3, offset); }
-            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, pStmt, limit, offset, -1, 0, null, null, null, destination, out itemCount, useFastStep: useFastStep);
+            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, pStmt, limit, offset, null, destination, out itemCount, useFastStep: useFastStep);
             if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return new DirectJsonWritten(itemCount); }
         }
         else
@@ -202,7 +202,7 @@ public sealed partial class DocumentEngine
             raw.sqlite3_bind_text(stmt, 1, ftsQueryUtf8);
             raw.sqlite3_bind_int64(stmt, 2, limit);
             if (offset != 0) { raw.sqlite3_bind_int64(stmt, 3, offset); }
-            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, 0, limit, offset, -1, 0, null, null, null, destination, out itemCount);
+            rc = DocumentCodec.WriteRowsBatchDirectUtf8(compiled, stmt, 0, limit, offset, null, destination, out itemCount);
             if (rc == raw.SQLITE_DONE) { resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return new DirectJsonWritten(itemCount); }
         }
         return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
