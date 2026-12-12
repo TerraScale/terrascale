@@ -1,10 +1,11 @@
 using TerraScale.Endpoints;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Projects.Members;
 
-public sealed class RevokeProjectInviteEndpoint(RequestAuth auth, ProjectTeamStore team, AuditStore audit) : EndpointWithoutRequest<IResult>
+public sealed class RevokeProjectInviteEndpoint(RequestAuth auth, ProjectTeamStore team, BillingStore billingStore, AuditStore audit) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -32,6 +33,7 @@ public sealed class RevokeProjectInviteEndpoint(RequestAuth auth, ProjectTeamSto
 
     private async ValueTask<IResult> RevokeAsync(ProjectRoleGranted granted, string inviteId, CancellationToken cancellationToken)
     {
+        await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(granted.Project.OwnerId, cancellationToken);
         var invite = await team.GetPendingInviteAsync(granted.Project.Id, inviteId, cancellationToken);
         return invite switch
         {

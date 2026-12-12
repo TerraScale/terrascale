@@ -57,13 +57,11 @@ public sealed partial class ProjectTeamStore
 
     public async ValueTask<SeatCountOutcome> CountSeatsAsync(string projectId, string replacingEmail, CancellationToken cancellationToken)
     {
-        var members = await engine.CountDocumentsAsync(SystemStore.SystemDb, MembersCollection, Eq("project_id", projectId), cancellationToken);
+        var members = await ActiveMembershipsAsync(Eq("project_id", projectId), cancellationToken);
         return members switch
         {
-            long total => await AddPendingSeatsAsync(projectId, replacingEmail, total, cancellationToken),
-            CollectionNotFound nf => Missing(nf),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
+            ProjectMembership[] active => await AddPendingSeatsAsync(projectId, replacingEmail, active.LongLength, cancellationToken),
+            SystemStorageError s => s,
         };
     }
 
@@ -256,6 +254,11 @@ public sealed partial class ProjectTeamStore
         CancellationToken cancellationToken)
     {
         var now = timeProvider.GetUtcNow();
+        if (invite.ExpiresAt <= now)
+        {
+            return new SystemNotFound(InvalidInviteMessage);
+        }
+
         var grant = crypto.GenerateUrlSafeToken(16);
         var member = SystemDocuments.BuildJson(new Dictionary<string, object?>
         {
@@ -346,15 +349,6 @@ public sealed partial class ProjectTeamStore
             return new SystemConflict($"A project can have at most {MaxPendingInvites} pending invites. Revoke unused invites first.");
         }
 
-        foreach (var doc in sameEmail)
-        {
-            var removed = await engine.DeleteDocumentAsync(SystemStore.SystemDb, InvitesCollection, doc.Id, cancellationToken);
-            if (removed is StorageFailure failure)
-            {
-                return new SystemStorageError(failure.Detail);
-            }
-        }
-
         var token = InviteTokenPrefix + crypto.GenerateUrlSafeToken(32);
         var now = timeProvider.GetUtcNow();
         var fields = new Dictionary<string, object?>
@@ -368,16 +362,23 @@ public sealed partial class ProjectTeamStore
             ["created_at"] = SystemDocuments.Timestamp(now),
         };
         author?.WriteTo(fields);
-        var payload = SystemDocuments.BuildJson(fields);
-        var inserted = await engine.InsertDocumentAsync(SystemStore.SystemDb, InvitesCollection, payload, cancellationToken: cancellationToken);
+        var operations = new List<TransactionOperation>(sameEmail.Length + 1);
+        foreach (var doc in sameEmail)
+        {
+            operations.Add(new TransactionOperation(TransactionOpKind.Delete, InvitesCollection, doc.Id));
+        }
+
+        operations.Add(new TransactionOperation(TransactionOpKind.Create, InvitesCollection, Data: SystemDocuments.BuildJson(fields)));
+        var inserted = await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(operations), cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => new CreatedProjectInvite(ToInvite(doc), token),
+            TransactionResponse result when result.Results[^1].Document is { } created => new CreatedProjectInvite(ToInvite(created), token),
+            TransactionResponse => new SystemStorageError("The invite transaction returned no invite."),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             ForeignKeyFailure => new SystemValidation($"Project '{projectId}' no longer exists."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => Missing(nf),
-            DocumentNotFound dnf => new SystemStorageError(dnf.Id),
+            DocumentNotFound => new SystemConflict("The pending invite changed. Refresh the team list and try again."),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }

@@ -60,17 +60,24 @@ public sealed partial class SystemStore
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(memberRoles);
+        var canSeePlatform = await IsVerifiedPlatformOwnerAsync(userId, cancellationToken);
         var owned = new FilterNode(FilterOperator.Eq, "owner_id", ToElement(userId));
-        var where = memberRoles.Count == 0
-            ? owned
-            : new FilterNode(
-                FilterOperator.Or,
-                Children: [owned, new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(memberRoles.Keys.ToArray(), ServerJson.Options))]);
-        if (!await IsVerifiedPlatformOwnerAsync(userId, cancellationToken))
+        if (!canSeePlatform)
         {
-            where = new FilterNode(FilterOperator.And, Children: [where, new FilterNode(FilterOperator.Neq, "id", ToElement(PlatformIdentity.ProjectId))]);
+            owned = new FilterNode(FilterOperator.And, Children: [owned, new FilterNode(FilterOperator.Neq, "id", ToElement(PlatformIdentity.ProjectId))]);
         }
 
+        var sharedIds = canSeePlatform
+            ? memberRoles.Keys.ToArray()
+            : memberRoles.Keys.Where(static id => !PlatformIdentity.IsPlatformProject(id)).ToArray();
+        if (sharedIds.Length > Engine.Storage.QueryLimits.MaxInValues)
+        {
+            return await ListProjectBatchesAsync(userId, owned, sharedIds, memberRoles, page, cancellationToken);
+        }
+
+        var where = sharedIds.Length == 0
+            ? owned
+            : new FilterNode(FilterOperator.Or, Children: [owned, ProjectIdsFilter(sharedIds)]);
         var res = await engine.QueryAsync(
             SystemDb,
             ProjectsCol,
@@ -85,6 +92,46 @@ public sealed partial class SystemStore
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    private static FilterNode ProjectIdsFilter(string[] ids) =>
+        new(FilterOperator.In, "id", JsonSerializer.SerializeToElement(ids, ServerJson.Options));
+
+    private async ValueTask<ProjectPageOutcome> ListProjectBatchesAsync(
+        string userId,
+        FilterNode owned,
+        string[] sharedIds,
+        IReadOnlyDictionary<string, string> memberRoles,
+        PageRequest page,
+        CancellationToken cancellationToken)
+    {
+        var projects = new List<ProjectInfo>();
+        var filters = sharedIds.Chunk(Engine.Storage.QueryLimits.MaxInValues).Select(ProjectIdsFilter).Prepend(owned);
+        foreach (var filter in filters)
+        {
+            var failure = await Features.Tiering.SystemDocuments.CollectAsync(
+                engine,
+                ProjectsCol,
+                new QueryRequest(Where: filter, Sort: [new SortSpec("name"), new SortSpec("id")], Limit: CursorPagination.MaxLimit, IncludeTotal: false),
+                projects,
+                ToProjectInfo,
+                maxRows: (long)page.Offset + page.Limit + 1,
+                cancellationToken);
+            if (failure is { } error)
+            {
+                return error;
+            }
+        }
+
+        var candidates = projects.DistinctBy(static project => project.Id, StringComparer.Ordinal).ToArray();
+        var items = candidates
+            .OrderBy(static project => project.Name, StringComparer.Ordinal)
+            .ThenBy(static project => project.Id, StringComparer.Ordinal)
+            .Skip(page.Offset)
+            .Take(page.Limit)
+            .Select(project => WithRole(project, userId, memberRoles))
+            .ToArray();
+        return new ItemPage<ProjectInfo>(items, CursorPagination.NextCursor(page, items.Length, candidates.Length));
     }
 
     private static ProjectInfo WithRole(ProjectInfo project, string userId, IReadOnlyDictionary<string, string> memberRoles) =>

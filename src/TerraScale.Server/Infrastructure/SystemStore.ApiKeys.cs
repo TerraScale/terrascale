@@ -257,6 +257,8 @@ public sealed partial class SystemStore
         return ledger switch
         {
             ApiKeyLedgerState { Revoked: true } => new SystemNotFound($"API key '{doc.Id}' not found."),
+            ApiKeyLedgerState when OptionalInstant(doc, ApiKeyExpiresAtField) is { } expiry && expiry <= timeProvider.GetUtcNow() =>
+                new SystemConflict("This API key has expired. Create a new key instead."),
             ApiKeyLedgerState state => await ReplaceApiKeySecretAsync(doc, state.LastUsedAt, rotatedBy, cancellationToken),
             SystemStorageError failure => failure,
         };
@@ -268,11 +270,6 @@ public sealed partial class SystemStore
         CredentialAuthor? rotatedBy,
         CancellationToken cancellationToken)
     {
-        if (await RecordKeyRevocationAsync(RetiredEntryId(GetString(doc, "key_hash")), doc.Id, cancellationToken) is { } retireFailure)
-        {
-            return retireFailure;
-        }
-
         var secret = crypto.GenerateSecretToken("ts_key");
         var fields = new Dictionary<string, object?>
         {
@@ -285,11 +282,17 @@ public sealed partial class SystemStore
             author.WriteTo(fields);
         }
 
-        var patch = BuildJson(fields);
-        var updated = await engine.UpdateDocumentAsync(SystemDb, ApiKeysCol, doc.Id, patch, partial: true, cancellationToken);
+        var request = new TransactionRequest(
+        [
+            CreateKeyRevocationLedgerOperation(RetiredEntryId(GetString(doc, "key_hash")), doc.Id),
+            new TransactionOperation(TransactionOpKind.Update, ApiKeysCol, doc.Id, BuildJson(fields)),
+        ]);
+        var updated = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
         return updated switch
         {
-            StoredDocument rotated => new CreatedApiKeyResponse(ToScopedApiKeyInfo(rotated, lastUsed), secret),
+            TransactionResponse { Results: [_, { Document: { } rotated }] } =>
+                new CreatedApiKeyResponse(ToScopedApiKeyInfo(rotated, lastUsed), secret),
+            TransactionResponse => new SystemStorageError("API key rotation returned no updated key."),
             DocumentNotFound => new SystemNotFound($"API key '{doc.Id}' not found."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),

@@ -2,6 +2,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -60,24 +61,31 @@ public sealed partial class SystemStore
 
     private async ValueTask<ApiKeyLedgerPageOutcome> ReadKeyLedgerPageAsync(IReadOnlyList<string> keyIds, CancellationToken cancellationToken)
     {
-        if (keyIds.Count == 0)
-        {
-            return new ApiKeyLedgerPage(new HashSet<string>(StringComparer.Ordinal), new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal));
-        }
-
-        string[] ids = [.. keyIds.Select(RevokedEntryId), .. keyIds.Select(UsageEntryId)];
-        var items = await QueryLedgerAsync(ids, cancellationToken);
-        return items switch
-        {
-            IReadOnlyList<StoredDocument> entries => ToLedgerPage(entries),
-            SystemStorageError failure => failure,
-        };
-    }
-
-    private static ApiKeyLedgerPage ToLedgerPage(IReadOnlyList<StoredDocument> entries)
-    {
         var revoked = new HashSet<string>(StringComparer.Ordinal);
         var lastUsed = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        foreach (var chunk in keyIds.Chunk(QueryLimits.MaxInValues / 2))
+        {
+            string[] ids = [.. chunk.Select(RevokedEntryId), .. chunk.Select(UsageEntryId)];
+            var items = await QueryLedgerAsync(ids, cancellationToken);
+            var failure = items switch
+            {
+                IReadOnlyList<StoredDocument> entries => AppendLedgerEntries(entries, revoked, lastUsed),
+                SystemStorageError error => error,
+            };
+            if (failure is { } errorResult)
+            {
+                return errorResult;
+            }
+        }
+
+        return new ApiKeyLedgerPage(revoked, lastUsed);
+    }
+
+    private static SystemStorageError? AppendLedgerEntries(
+        IReadOnlyList<StoredDocument> entries,
+        HashSet<string> revoked,
+        Dictionary<string, DateTimeOffset> lastUsed)
+    {
         foreach (var entry in entries)
         {
             var keyId = GetString(entry, LedgerKeyIdField);
@@ -94,7 +102,7 @@ public sealed partial class SystemStore
             }
         }
 
-        return new ApiKeyLedgerPage(revoked, lastUsed);
+        return null;
     }
 
     private async ValueTask<LedgerItemsOutcome> QueryLedgerAsync(string[] ids, CancellationToken cancellationToken)
@@ -119,24 +127,21 @@ public sealed partial class SystemStore
     }
 
     public TransactionOperation CreateKeyRevocationLedgerOperation(string keyId) =>
-        new(
-            TransactionOpKind.Upsert,
-            ApiKeyLedgerCol,
-            RevokedEntryId(keyId),
-            BuildJson(new Dictionary<string, object?>
-            {
-                [LedgerKeyIdField] = keyId,
-                [LedgerRevokedAtField] = FormatInstant(timeProvider.GetUtcNow()),
-            }));
+        CreateKeyRevocationLedgerOperation(RevokedEntryId(keyId), keyId);
 
-    private async ValueTask<SystemStorageError?> RecordKeyRevocationAsync(string entryId, string keyId, CancellationToken cancellationToken)
-    {
-        var entry = BuildJson(new Dictionary<string, object?>
+    private TransactionOperation CreateKeyRevocationLedgerOperation(string entryId, string keyId) =>
+        new(TransactionOpKind.Upsert, ApiKeyLedgerCol, entryId, KeyRevocationData(keyId));
+
+    private JsonElement KeyRevocationData(string keyId) =>
+        BuildJson(new Dictionary<string, object?>
         {
             [LedgerKeyIdField] = keyId,
             [LedgerRevokedAtField] = FormatInstant(timeProvider.GetUtcNow()),
         });
-        var written = await engine.UpsertDocumentAsync(SystemDb, ApiKeyLedgerCol, entryId, entry, cancellationToken);
+
+    private async ValueTask<SystemStorageError?> RecordKeyRevocationAsync(string entryId, string keyId, CancellationToken cancellationToken)
+    {
+        var written = await engine.UpsertDocumentAsync(SystemDb, ApiKeyLedgerCol, entryId, KeyRevocationData(keyId), cancellationToken);
         return written switch
         {
             StoredDocument => null,

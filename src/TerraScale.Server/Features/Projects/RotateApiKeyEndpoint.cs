@@ -13,11 +13,12 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
         AuthenticateInHandler();
         Tags("Projects");
         Summary("Rotate API key");
-        Description("Replaces an API key's secret, keeping its scopes, and returns the new secret once. Requires the user session of the project owner or an admin member; API keys are rejected.");
+        Description("Replaces a live API key's secret, preserving its scopes and expiry, and returns the new secret once. Expired keys return 409. Requires the user session of the project owner or an admin member; API keys are rejected.");
         Produces<CreatedApiKeyResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -57,6 +58,7 @@ public sealed class RotateApiKeyEndpoint(RequestAuth auth, SystemStore systemSto
                 AuditTargets.ApiKey,
                 rotated.Key.Id,
                 AuditStore.Details(("name", rotated.Key.Name), ("prefix", rotated.Key.Prefix))),
+            SystemConflict expired => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "key_expired", expired.Message),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "key_not_found", nf.Message),
             SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
         };

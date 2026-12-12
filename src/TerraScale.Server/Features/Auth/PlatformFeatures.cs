@@ -20,7 +20,7 @@ public static class PlatformFeatures
         var result = await features.EvaluateAsync(PlatformIdentity.ProjectId, key, ownerId, cancellationToken);
         return result switch
         {
-            FeatureDecision decision when decision.Source == "missing" || decision.Enabled => new PlatformFeatureEnabled(),
+            FeatureDecision { Enabled: true } => new PlatformFeatureEnabled(),
             FeatureDecision => new PlatformFeatureDisabled(),
             SystemStorageError error => error,
         };
