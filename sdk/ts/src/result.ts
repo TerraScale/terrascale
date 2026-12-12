@@ -139,6 +139,10 @@ export type KnownErrorCode =
   | 'upstream_timeout'
   | 'email_unverified'
   | 'subscription_exists'
+  | 'password_required'
+  | 'invalid_password'
+  | 'mfa_code_required'
+  | 'reauthentication_required'
   | 'invalid_mfa_code'
   | 'invalid_mfa_challenge'
   | 'last_auth_method'
@@ -261,7 +265,7 @@ export function categorizeStatus(status: number): SdkErrorCategory {
   }
 }
 
-const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
+export const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'feature_unavailable',
   'billing_not_configured',
   'provider_not_configured',

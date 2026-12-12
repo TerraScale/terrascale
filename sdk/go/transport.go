@@ -132,11 +132,11 @@ type transportConfig struct {
 }
 
 type transport struct {
-	cfg        *transportConfig
-	token      atomic.Pointer[credential]
-	apiKey     *credential
-	source     *tokenSource
-	exclusive  bool
+	cfg         *transportConfig
+	token       atomic.Pointer[credential]
+	apiKey      *credential
+	source      *tokenSource
+	exclusive   bool
 	bookmark    *CausalBookmark
 	affinity    regionAffinity
 	readTokens  *readTokenCache
@@ -506,13 +506,10 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 		if failure == nil {
 			return resp, ctl, nil
 		}
-		if ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure) {
+		fallback := ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure)
+		if fallback {
 			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
-			if replay && !pinFallback {
-				pinFallback = true
-				attempt--
-				continue
-			}
+			pinFallback = true
 		}
 		if usedReadToken != nil && replay && failure.Kind == KindHTTP && failure.Status == http.StatusUnauthorized {
 			t.readTokens.evict(usedReadToken.projectID, usedReadToken.raw)
@@ -528,7 +525,7 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 				continue
 			}
 		}
-		wait, again := ctl.retryWait(failure, attempt, replay)
+		wait, again := ctl.retryWait(failure, attempt, replay, fallback && idem)
 		if !again {
 			ctl.release()
 			return nil, nil, failure
@@ -607,7 +604,11 @@ func (t *transport) readBody(resp *http.Response, ctl *reqCtl, limit int64) (*by
 	resp.Body.Close()
 	if err != nil {
 		putBuffer(buf)
-		return nil, ctl.classify(err)
+		failure := ctl.classify(err)
+		if ctl.pinnedOrigin != "" && ctl.dbKey != "" && isPinFallbackFailure(failure) {
+			t.regionHints.evict(ctl.dbKey, ctl.pinnedOrigin)
+		}
+		return nil, failure
 	}
 	return buf, nil
 }

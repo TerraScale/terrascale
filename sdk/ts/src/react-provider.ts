@@ -1,6 +1,7 @@
 'use client';
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, type ReactElement, type ReactNode } from 'react';
 import type { TerraScaleClient } from './client.js';
+import { sessionRevision } from './collection.js';
 import type { DatabaseClient } from './database.js';
 import { createLiveCache, DEFAULT_LIVE_CACHE_GRACE_MS, type LiveCacheOptions, type LiveQueryCache } from './live/index.js';
 
@@ -24,6 +25,7 @@ export interface UseLiveCacheOptions {
 }
 
 interface OwnedCache {
+  readonly revision: number;
   readonly database: DatabaseClient;
   readonly cache: LiveQueryCache;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -35,15 +37,15 @@ const TerraScaleContext = createContext<TerraScaleContextValue>(EMPTY_CONTEXT);
 
 TerraScaleContext.displayName = 'TerraScaleContext';
 
-const sharedCaches = new WeakMap<DatabaseClient, LiveQueryCache>();
+const sharedCaches = new WeakMap<DatabaseClient, OwnedCache>();
 
 function sharedCache(database: DatabaseClient): LiveQueryCache {
   const existing = sharedCaches.get(database);
-  if (existing !== undefined && !existing.isClosed) {
-    return existing;
+  if (existing !== undefined && existing.revision === database[sessionRevision] && !existing.cache.isClosed) {
+    return existing.cache;
   }
   const created = createLiveCache(database);
-  sharedCaches.set(database, created);
+  sharedCaches.set(database, { database, revision: database[sessionRevision], cache: created, timer: undefined });
   return created;
 }
 
@@ -61,10 +63,10 @@ function nextOwned(
   if (!enabled || database === null) {
     return null;
   }
-  if (current !== null && current.database === database && !current.cache.isClosed) {
+  if (current !== null && current.database === database && current.revision === database[sessionRevision] && !current.cache.isClosed) {
     return current;
   }
-  return { database, cache: createLiveCache(database, options), timer: undefined };
+  return { database, revision: database[sessionRevision], cache: createLiveCache(database, options), timer: undefined };
 }
 
 function useOwnedCache(database: DatabaseClient | null, enabled: boolean, options: LiveCacheOptions | undefined): LiveQueryCache | null {

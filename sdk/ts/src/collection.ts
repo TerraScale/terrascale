@@ -166,6 +166,8 @@ export interface CollectionContext {
   readonly database: string;
 }
 
+export const sessionRevision = Symbol();
+
 export class CollectionHandle<TShape extends CollectionShape = CollectionShape> {
   readonly name: string;
   readonly definition: AnyCollectionDef | undefined;
@@ -208,6 +210,10 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     this.#fieldsPath = appendStatic(basePath, '/fields');
     this.#relationsPath = appendStatic(basePath, '/relations');
     this.#indexesPath = appendStatic(basePath, '/indexes');
+  }
+
+  get [sessionRevision](): number {
+    return this.#ctx.transport.sessionRevision;
   }
 
   get projectId(): string {
@@ -488,7 +494,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
       method: 'PUT',
-      idempotent: true,
+      idempotent: expected === undefined,
       path: appendSegment(this.#documentsPath, id),
       query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       json: data,
@@ -500,7 +506,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     const expected = options === undefined ? undefined : expectedVersion(options.expectedUpdatedAt);
     return this.#ctx.transport.json<DeletedResponse>({
       method: 'DELETE',
-      idempotent: true,
+      idempotent: expected === undefined,
       path: appendSegment(this.#documentsPath, id),
       query: expected === undefined ? undefined : { expectedUpdatedAt: expected },
       options,

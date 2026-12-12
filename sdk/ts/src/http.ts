@@ -81,6 +81,7 @@ export type JsonRequestOptions = Omit<CallSpec, 'method' | 'path'>;
 
 type PreparedRequest = {
   url: string;
+  readonly revision: number;
   readonly defaultRoot: string;
   readonly pathWithQuery: string;
   readonly dbKey: string | null;
@@ -125,6 +126,8 @@ export function tokenSource(provider: TokenProvider | undefined): TokenSource | 
 }
 
 export class Transport {
+  static #nextSessionRevision = 0;
+  sessionRevision = ++Transport.#nextSessionRevision;
   readonly #config: TransportConfig;
   readonly #auth: SessionState;
   readonly #root: string;
@@ -138,7 +141,7 @@ export class Transport {
   readonly #defaultAuth: string | null;
   readonly #marks: Map<string, BookmarkMark>;
   readonly #affinity: AffinityState;
-  readonly #readTokens: ReadTokenCache;
+  #readTokens: ReadTokenCache;
   readonly #regionHints: RegionHintCache;
   #pinned: BookmarkMark | null;
   #latest: BookmarkMark | null;
@@ -250,8 +253,13 @@ export class Transport {
   }
 
   setToken(token: string | null): void {
+    if (token !== this.#auth.token) {
+      this.sessionRevision = ++Transport.#nextSessionRevision;
+      this.#readTokens = new ReadTokenCache();
+    } else {
+      this.#readTokens.clear();
+    }
     this.#auth.token = token;
-    this.#readTokens.clear();
   }
 
   async refreshToken(): Promise<boolean> {
@@ -406,6 +414,9 @@ export class Transport {
       if (token !== null && !isHeaderValue(token)) {
         return fail(invalidTokenError(provided));
       }
+      if (limits.deadline !== null && Date.now() >= limits.deadline) {
+        return fail(withRetryInfo(timeoutError(limits.timeoutMs ?? 0, undefined), true, false));
+      }
       const result = await this.#attempt(request, token, limits, external, directMode, consume);
       if (result.ok) {
         return result;
@@ -413,19 +424,15 @@ export class Transport {
       const error = result.error;
       if (pinnedOrigin !== null && request.dbKey !== null && isPinFallbackError(error)) {
         this.#regionHints.evict(request.dbKey, pinnedOrigin);
-        if (replayable && !pinFallback) {
-          pinFallback = true;
-          attempt--;
-          continue;
-        }
+        pinFallback = true;
       }
-      if (error.status === 401 && usedEdgeToken !== null && request.readProjectKey !== null && replayable) {
+      if (error.kind === 'http' && error.status === 401 && usedEdgeToken !== null && request.readProjectKey !== null && replayable) {
         this.#readTokens.evict(request.readProjectKey, usedEdgeToken);
         edgeTokenFailed = true;
         attempt--;
         continue;
       }
-      if (error.status === 401 && provided && !request.authOverride && replayable && !refreshed) {
+      if (error.kind === 'http' && error.status === 401 && provided && !request.authOverride && replayable && !refreshed) {
         refreshed = true;
         const source = this.#auth.source;
         const latest = source?.last ?? null;
@@ -439,16 +446,17 @@ export class Transport {
       if (error.kind !== 'http' && error.kind !== 'network' && error.kind !== 'timeout') {
         return result;
       }
-      const verdict = judge(error, idempotent);
+      const fallback = pinnedOrigin !== null && pinFallback;
+      const verdict = judge(error, idempotent, fallback);
       const annotated = fail(withRetryInfo(error, verdict.retry, verdict.outcomeUnknown));
       if (!verdict.retry || attempt >= maxAttempts) {
         return annotated;
       }
-      const delay = retryDelay(error, attempt);
+      const delay = fallback && error.retryAfterSeconds === undefined ? 0 : retryDelay(error, attempt);
       if (delay === null || (limits.deadline !== null && Date.now() + delay >= limits.deadline)) {
         return annotated;
       }
-      if (!(await pause(delay, external))) {
+      if (delay > 0 && !(await pause(delay, external))) {
         return fail(abortedError(external?.reason));
       }
     }
@@ -490,6 +498,9 @@ export class Transport {
     directMode: DirectMode | null,
     consume: Consume<T>,
   ): Promise<SdkResult<T>> {
+    if (external?.aborted === true || request.revision !== this.sessionRevision) {
+      return Promise.resolve(fail(abortedError(external?.reason)));
+    }
     const { init, headerMap, headers } = request;
     if (!request.authOverride) {
       const authorization = this.#formatAuth(bearer);
@@ -608,19 +619,12 @@ export class Transport {
       if (!isResponse(response)) {
         return fail(callbackError('The fetch function did not resolve to a Response', undefined));
       }
-      this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
-      this.#affinity.observe(request.init.method, response.headers);
-      if (request.dbKey !== null) {
-        this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
-      }
-      if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
-        this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
-      }
+      this.#observe(request, response);
       let text: string;
       try {
         text = await response.text();
       } catch (cause) {
-        return fail(directFailure(signal, timeoutMs, cause));
+        return fail({ ...directFailure(signal, timeoutMs, cause), status: response.status });
       }
       if (!response.ok) {
         return fail(httpError(response, text));
@@ -668,6 +672,14 @@ export class Transport {
       release();
       return fail(callbackError('The fetch function did not resolve to a Response', undefined));
     }
+    this.#observe(request, response);
+    return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
+  }
+
+  #observe(request: PreparedRequest, response: Response): void {
+    if (request.revision !== this.sessionRevision) {
+      return;
+    }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(request.init.method, response.headers);
     if (request.dbKey !== null) {
@@ -676,7 +688,6 @@ export class Transport {
     if (response.ok && !request.authOverride && this.#auth.exclusive !== true) {
       this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
     }
-    return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
   }
 
   #prepare(spec: CallSpec, accept: string): SdkResult<PreparedRequest> {
@@ -766,7 +777,7 @@ export class Transport {
         } else if (headers !== null) {
           headers.set('content-type', contentType);
         }
-        if (isReadableStream(spec.body)) {
+        if (typeof ReadableStream !== 'undefined' && spec.body instanceof ReadableStream) {
           stream = spec.body;
           init.duplex = 'half';
         }
@@ -779,13 +790,9 @@ export class Transport {
       const url = `${defaultRoot}${pathWithQuery}`;
       const readProjectKey = !hasBookmark && !authOverride && this.#auth.exclusive !== true ? eligibleReadProjectKey(spec.method, path) : null;
       const inferredProject = isInferredProjectPath(path);
-      return ok({ url, defaultRoot, pathWithQuery, dbKey, init, headerMap, headers, stream, buffered, authOverride, scope, readProjectKey, inferredProject });
+      return ok({ url, revision: this.sessionRevision, defaultRoot, pathWithQuery, dbKey, init, headerMap, headers, stream, buffered, authOverride, scope, readProjectKey, inferredProject });
     } catch (cause) {
       return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
     }
   }
-}
-
-function isReadableStream(body: UploadBody): body is ReadableStream<Uint8Array> {
-  return typeof ReadableStream !== 'undefined' && body instanceof ReadableStream;
 }

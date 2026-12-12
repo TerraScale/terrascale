@@ -5,9 +5,9 @@ use crate::auth_features::FeatureGates;
 use crate::error::{SdkError, SdkResult};
 use crate::models::{DeletedResponse, ItemsEnvelope};
 use crate::models_account::{
-    AccountDeletedResponse, AuthResponse, EmailVerifiedResponse, ForgotPasswordResponse, LoginResponse, LogoutResponse,
+    AccountDeletedResponse, AccountStepUpRequirements, AccountSummary, AuthResponse, EmailVerifiedResponse, ForgotPasswordResponse, LoginResponse, LogoutResponse,
     MfaConfirmation, MfaDisabled, MfaSetup, MfaStatus, PasswordChangedResponse, PasswordResetResponse, RawLoginResponse,
-    ResendVerificationResponse, SessionInfo, SessionsRevokedResponse, UserInfo,
+    ResendVerificationResponse, SessionInfo, SessionsRevokedResponse, SocialIdentityList, SocialIdentityUnlinked, UserInfo,
 };
 use crate::path::{build_url, path_of};
 use crate::transport::{Call, RequestOptions, Transport};
@@ -75,6 +75,15 @@ impl Auth {
         self.transport.json(Call::post(String::from("/auth/mfa/disable"), options).json(&body)?).await
     }
 
+    pub async fn step_up_requirements(&self, options: Option<&RequestOptions>) -> SdkResult<AccountStepUpRequirements> {
+        self.transport.json(Call::get(String::from("/auth/me/step-up"), options)).await
+    }
+
+    pub async fn export_account_data_with_step_up(&self, password: Option<&str>, code: Option<&str>, options: Option<&RequestOptions>) -> SdkResult<Value> {
+        let body = json!({ "password": password, "code": code });
+        self.transport.json(Call::post(String::from("/auth/me/export"), options).json(&body)?.long_running()).await
+    }
+
     pub async fn export_account_data(&self, options: Option<&RequestOptions>) -> SdkResult<Value> {
         self.transport.json(Call::get(String::from("/auth/me/export"), options).long_running()).await
     }
@@ -95,12 +104,34 @@ impl Auth {
         self.transport.json(Call::get(String::from("/auth/me"), options)).await
     }
 
+    pub async fn summary(&self, options: Option<&RequestOptions>) -> SdkResult<AccountSummary> {
+        self.transport.json(Call::get(String::from("/auth/me/summary"), options)).await
+    }
+
+    pub async fn list_social_identities(&self, options: Option<&RequestOptions>) -> SdkResult<SocialIdentityList> {
+        self.transport.json(Call::get(String::from("/auth/social"), options)).await
+    }
+
+    pub async fn unlink_social_identity(&self, provider: &str, options: Option<&RequestOptions>) -> SdkResult<SocialIdentityUnlinked> {
+        let path = path_of(&["auth", "social", provider])?;
+        self.transport.json(Call::new(Method::DELETE, path, options)).await
+    }
+
     pub async fn update_me(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<UserInfo> {
         self.transport.json(Call::new(Method::PATCH, String::from("/auth/me"), options).json(&json!({ "name": name }))?).await
     }
 
     pub async fn delete_me(&self, persist_token: bool, options: Option<&RequestOptions>) -> SdkResult<AccountDeletedResponse> {
-        let response = self.transport.json(Call::new(Method::DELETE, String::from("/auth/me"), options)).await?;
+        self.send_delete_me(Call::new(Method::DELETE, String::from("/auth/me"), options), persist_token).await
+    }
+
+    pub async fn delete_me_with_step_up(&self, password: Option<&str>, code: Option<&str>, persist_token: bool, options: Option<&RequestOptions>) -> SdkResult<AccountDeletedResponse> {
+        let body = json!({ "password": password, "code": code });
+        self.send_delete_me(Call::new(Method::DELETE, String::from("/auth/me"), options).json(&body)?, persist_token).await
+    }
+
+    async fn send_delete_me(&self, call: Call<'_>, persist_token: bool) -> SdkResult<AccountDeletedResponse> {
+        let response = self.transport.json(call).await?;
         self.persist(persist_token, None)?;
         Ok(response)
     }

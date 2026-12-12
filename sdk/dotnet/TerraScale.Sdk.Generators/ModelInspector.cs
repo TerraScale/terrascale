@@ -35,6 +35,10 @@ internal sealed partial class ModelInspector
 
     private const int IgnoreWhenWritingDefault = 2;
 
+    private const int IgnoreWhenWriting = 4;
+
+    private const int IgnoreWhenReading = 5;
+
     public static DiscoveryResult InspectRoot(Compilation compilation, INamedTypeSymbol type, Location? location, CancellationToken cancellationToken)
     {
         var inspector = new ModelInspector(compilation, LocationInfo.From(location), cancellationToken);
@@ -415,7 +419,8 @@ internal sealed partial class ModelInspector
             ?? SymbolFacts.CamelCase(symbol.Name);
         var orderAttribute = SymbolFacts.FindAttribute(symbol, SymbolFacts.JsonSerializationNamespace, "JsonPropertyOrderAttribute");
         var order = orderAttribute is { ConstructorArguments.Length: > 0 } && orderAttribute.ConstructorArguments[0].Value is int value ? value : 0;
-        if (requiredMember && (ignored || !canSet))
+        var jsonRequired = requiredMember || SymbolFacts.HasAttribute(symbol, SymbolFacts.JsonSerializationNamespace, "JsonRequiredAttribute");
+        if ((requiredMember && (ignored || !canSet)) || (jsonRequired && ignore == IgnoreWhenReading))
         {
             return RequiredUnavailable(symbol, out problem);
         }
@@ -426,11 +431,12 @@ internal sealed partial class ModelInspector
             jsonName,
             order,
             ignored,
-            canGet,
+            canGet && ignore != IgnoreWhenWriting,
+            ignore == IgnoreWhenReading,
             canSet,
             isInit,
             requiredMember,
-            SymbolFacts.HasAttribute(symbol, SymbolFacts.JsonSerializationNamespace, "JsonRequiredAttribute") || requiredMember,
+            jsonRequired,
             stringEnum,
             WriteConditionFor(type, ignore));
         return true;
@@ -547,6 +553,7 @@ internal sealed partial class ModelInspector
         int order,
         bool ignored,
         bool canWrite,
+        bool ignoreWhenReading,
         bool canSet,
         bool isInit,
         bool isRequiredMember,
@@ -568,7 +575,7 @@ internal sealed partial class ModelInspector
 
         public MemberModel ToModel(TypeShape shape, int parameterIndex, CancellationToken cancellationToken)
         {
-            var canRead = parameterIndex >= 0 || canSet;
+            var canRead = !ignoreWhenReading && (parameterIndex >= 0 || canSet);
             var assignment = MemberAssignment.None;
             var useTemplate = false;
             if (parameterIndex >= 0)

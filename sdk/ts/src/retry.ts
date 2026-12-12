@@ -1,4 +1,4 @@
-import type { SdkError } from './result.js';
+import { NON_RETRYABLE_CODES, type SdkError } from './result.js';
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
@@ -15,7 +15,7 @@ const CONNECT_CODES: ReadonlySet<string> = new Set([
   'EAI_NONAME',
   'EHOSTUNREACH',
   'ENETUNREACH',
-  'EPROTO',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
   'UND_ERR_CONNECT_TIMEOUT',
   'ConnectionRefused',
   'FailedToOpenSocket',
@@ -42,21 +42,21 @@ export function resolveAttempts(requested: number | undefined, configured: numbe
   return Number.isFinite(value) && value >= 1 ? Math.floor(value) : 1;
 }
 
-export function judge(error: SdkError, idempotent: boolean): RetryVerdict {
+export function judge(error: SdkError, idempotent: boolean, fallback = false): RetryVerdict {
   switch (error.kind) {
     case 'http':
-      if (error.status === 429) {
-        return RETRY;
-      }
-      if (error.code === 'query_timeout') {
+      if (NON_RETRYABLE_CODES.has(error.code)) {
         return FINAL;
+      }
+      if (error.status === 429 || (fallback && idempotent)) {
+        return RETRY;
       }
       if (error.status === 502 || error.status === 503 || error.status === 504) {
         return idempotent ? RETRY : UNKNOWN;
       }
       return FINAL;
     case 'network':
-      if (neverConnected(error.cause, 0)) {
+      if (error.status === null && neverConnected(error.cause, 0)) {
         return RETRY;
       }
       return idempotent ? RETRY : UNKNOWN;
@@ -101,7 +101,7 @@ function neverConnected(cause: unknown, depth: number): boolean {
   }
   const record = cause as { readonly code?: unknown; readonly cause?: unknown; readonly errors?: unknown };
   const code = record.code;
-  if (typeof code === 'string' && (CONNECT_CODES.has(code) || code.startsWith('ERR_TLS_') || code.startsWith('ERR_SSL_'))) {
+  if (typeof code === 'string' && CONNECT_CODES.has(code)) {
     return true;
   }
   if (Array.isArray(record.errors) && record.errors.length > 0 && record.errors.every((inner: unknown) => neverConnected(inner, depth + 1))) {

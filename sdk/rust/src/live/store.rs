@@ -242,8 +242,14 @@ impl StoreCore {
         self.digest = None;
     }
 
-    pub fn mark_torn(&mut self) {
+    pub fn reject_delta(&mut self) {
         self.torn = true;
+        self.invalidate();
+        self.slots.clear();
+        self.items = self.server_cell.as_ref().map(|cell| cell.items.clone()).unwrap_or_default();
+        self.total = self.snapshot.total;
+        self.at.clone_from(&self.snapshot.at);
+        self.agg_pending = false;
     }
 
     fn hash_of(&self, id: &str) -> &str {
@@ -460,7 +466,7 @@ impl StoreCore {
         std::mem::swap(&mut self.agg_text, &mut self.agg_seen);
     }
 
-    fn server_cell(&mut self, previous: &Arc<ItemsCell<Value>>) -> Arc<ItemsCell<Value>> {
+    fn server_cell(&self, previous: &Arc<ItemsCell<Value>>) -> Arc<ItemsCell<Value>> {
         if Arc::ptr_eq(&self.items, &previous.items) {
             return previous.clone();
         }
@@ -472,9 +478,7 @@ impl StoreCore {
         if same_items(&self.items, &previous.items) {
             return previous.clone();
         }
-        let cell = Arc::new(ItemsCell::shared(self.items.clone()));
-        self.server_cell = Some(cell.clone());
-        cell
+        Arc::new(ItemsCell::shared(self.items.clone()))
     }
 
     pub fn publish(&mut self, overlay: OverlayOutput) {
@@ -484,11 +488,16 @@ impl StoreCore {
         self.needs_publish = false;
         self.materialize_aggregates();
         let previous = self.snapshot.clone();
-        let cell = match overlay.items {
-            _ if self.torn => previous.cell.clone(),
-            Some(items) if !same_items(&items, previous.items()) => Arc::new(ItemsCell::new(items)),
-            Some(_) => previous.cell.clone(),
-            None => self.server_cell(&previous.cell),
+        let cell = if self.torn {
+            previous.cell.clone()
+        } else {
+            let server = self.server_cell(&previous.cell);
+            self.server_cell = Some(server.clone());
+            match overlay.items {
+                Some(items) if !same_items(&items, previous.items()) => Arc::new(ItemsCell::new(items)),
+                Some(_) => previous.cell.clone(),
+                None => server,
+            }
         };
         let total = if self.torn { previous.total } else { self.total };
         let unchanged = Arc::ptr_eq(&cell, &previous.cell)

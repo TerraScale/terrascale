@@ -622,7 +622,10 @@ export class LiveQueryCache {
         if (session === undefined || session.closed) {
           continue;
         }
-        return this.#pools.find((pool) => pool.session === session) ?? { session, inflight: 0 };
+        const owned = this.#pools.find((pool) => pool.session === session);
+        if (owned !== undefined) {
+          return owned;
+        }
       }
     }
     let best: Pool | undefined;

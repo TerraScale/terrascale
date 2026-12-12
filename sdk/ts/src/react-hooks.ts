@@ -344,12 +344,12 @@ function useLiveSource(
     store === null ? idleSnapshot : store.getSnapshot,
     store === null ? idleSnapshot : store.getServerSnapshot,
   );
-  const previousRef = useRef<AnySnapshot | null>(null);
+  const previousRef = useMemo(() => ({ current: null as AnySnapshot | null }), [cache]);
   useEffect(() => {
     if (raw.at !== null) {
       previousRef.current = raw;
     }
-  }, [raw]);
+  }, [previousRef, raw]);
   const pending = active && isWaiting(raw);
   const keepPrevious = options?.keepPreviousData ?? keepPreviousDefault;
   const previous = pending && keepPrevious ? previousRef.current : null;
@@ -374,8 +374,13 @@ function liveState(source: Display): UseLiveState {
   };
 }
 
-function useSelected<S, R>(source: S, select: ((source: S) => R) | undefined, equals: Equality<R> | undefined): R | undefined {
-  const memo = useRef<SelectMemo<S, R> | null>(null);
+function useSelected<S, R>(
+  cache: LiveQueryCache | null,
+  source: S,
+  select: ((source: S) => R) | undefined,
+  equals: Equality<R> | undefined,
+): R | undefined {
+  const memo = useMemo(() => ({ current: null as SelectMemo<S, R> | null }), [cache]);
   if (select === undefined) {
     return undefined;
   }
@@ -499,7 +504,7 @@ export function useLiveQuery(
   const source = useLiveSource('useLiveQuery()', key, acquire, options, initial, false);
   const select = options?.select as ((snapshot: AnySnapshot) => unknown) | undefined;
   const equals = options?.equals as Equality<unknown> | undefined;
-  const selected = useSelected(source.display, select, equals);
+  const selected = useSelected(source.cache, source.display, select, equals);
   return useMemo(() => {
     const state = liveState(source);
     const { display, placeholder, resync } = source;

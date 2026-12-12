@@ -65,7 +65,14 @@ public sealed record OpenIdConfiguration(
     [property: JsonPropertyName("token_endpoint_auth_methods_supported")] IReadOnlyList<string> TokenEndpointAuthMethodsSupported,
     [property: JsonPropertyName("grant_types_supported")] IReadOnlyList<string> GrantTypesSupported,
     [property: JsonPropertyName("code_challenge_methods_supported")] IReadOnlyList<string> CodeChallengeMethodsSupported,
-    [property: JsonPropertyName("claims_supported")] IReadOnlyList<string> ClaimsSupported);
+    [property: JsonPropertyName("claims_supported")] IReadOnlyList<string> ClaimsSupported)
+{
+    [JsonPropertyName("revocation_endpoint")]
+    public string? RevocationEndpoint { get; init; }
+
+    [JsonPropertyName("revocation_endpoint_auth_methods_supported")]
+    public IReadOnlyList<string>? RevocationEndpointAuthMethodsSupported { get; init; }
+}
 
 public sealed record JsonWebKey(
     [property: JsonPropertyName("kty")] string Kty,

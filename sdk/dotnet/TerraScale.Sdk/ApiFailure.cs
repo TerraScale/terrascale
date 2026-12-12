@@ -178,6 +178,10 @@ public static class ApiErrorCodes
     public const string UserNotFound = "user_not_found";
     public const string PublicClient = "public_client";
     public const string InvalidReturnUrl = "invalid_return_url";
+    public const string PasswordRequired = "password_required";
+    public const string InvalidPassword = "invalid_password";
+    public const string MfaCodeRequired = "mfa_code_required";
+    public const string ReauthenticationRequired = "reauthentication_required";
     public const string InvalidMfaCode = "invalid_mfa_code";
     public const string InvalidMfaChallenge = "invalid_mfa_challenge";
     public const string MfaNotPending = "mfa_not_pending";
@@ -356,9 +360,9 @@ public static class ApiFailureExtensions
 
         public bool IsRetryable => failure switch
         {
-            RateLimited => true,
-            ServiceUnavailable s => !s.OutcomeUnknown && !string.Equals(s.Code, ApiErrorCodes.FeatureUnavailable, StringComparison.Ordinal),
-            ServerFailure s => !s.OutcomeUnknown && s.StatusCode is 502 or 504 && !string.Equals(s.Code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal),
+            RateLimited r => !NeverRetryable(r.Code),
+            ServiceUnavailable s => !s.OutcomeUnknown && !NeverRetryable(s.Code),
+            ServerFailure s => !s.OutcomeUnknown && s.StatusCode is 502 or 504 && !NeverRetryable(s.Code),
             TransportFailure t => !t.OutcomeUnknown,
             RequestTimedOut t => !t.OutcomeUnknown,
             ValidationFailed => false,
@@ -406,6 +410,12 @@ public static class ApiFailureExtensions
         };
     }
 
+    internal static bool NeverRetryable(string code) => code is ApiErrorCodes.QueryTimeout
+        or ApiErrorCodes.FeatureUnavailable
+        or ApiErrorCodes.BillingNotConfigured
+        or ApiErrorCodes.ProviderNotConfigured
+        or ApiErrorCodes.TieringDisabled;
+
     internal static ApiFailure FromStatus(
         int status,
         string code,
@@ -425,8 +435,8 @@ public static class ApiFailureExtensions
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
         422 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
-        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent) { Region = region, Failover = failover },
-        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !string.Equals(code, ApiErrorCodes.QueryTimeout, StringComparison.Ordinal)) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
+        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code)) { Region = region, Failover = failover },
+        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !NeverRetryable(code)) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         < 500 => new UnexpectedResponse(status, code, message, requestId) { Region = region, Failover = failover },
     };
 

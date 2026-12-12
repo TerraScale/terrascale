@@ -333,7 +333,7 @@ async function readAll(opened: OpenedResponse): Promise<SdkResult<string>> {
   try {
     return ok(await opened.response.text());
   } catch (cause) {
-    return fail(opened.classify(cause));
+    return fail({ ...opened.classify(cause), status: opened.response.status });
   } finally {
     opened.release();
   }

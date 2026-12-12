@@ -44,6 +44,14 @@ func (a *AuthClient) DisableMfa(ctx context.Context, in MfaDisableInput) (*MfaDi
 	return fetchJSON[MfaDisabled](ctx, a.t, &call{method: http.MethodPost, path: "/auth/mfa/disable", json: body})
 }
 
+func (a *AuthClient) GetStepUpRequirements(ctx context.Context) (*AccountStepUpRequirements, error) {
+	return fetchJSON[AccountStepUpRequirements](ctx, a.t, &call{method: http.MethodGet, path: "/auth/me/step-up"})
+}
+
+func (a *AuthClient) ExportAccountDataWithStepUp(ctx context.Context, stepUp AccountStepUp) (*AccountExport, error) {
+	return fetchJSON[AccountExport](ctx, a.t, &call{method: http.MethodPost, path: "/auth/me/export", json: &stepUp})
+}
+
 func (a *AuthClient) ExportAccountData(ctx context.Context) (*AccountExport, error) {
 	return fetchJSON[AccountExport](ctx, a.t, &call{method: http.MethodGet, path: "/auth/me/export"})
 }
