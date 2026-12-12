@@ -1,0 +1,21 @@
+@using Microsoft.AspNetCore.Components
+<div class="count" aria-live="polite">
+    <b data-text="@($"{State}.booked ?? '–'")">–</b>
+    <span data-text="@($"'de ' + ({State}.capacity ?? '–')")"></span>
+    <em data-text="@($"{State}.free == null ? '' : {State}.free === 0 ? 'Lotada' : {State}.free + ({State}.free === 1 ? ' vaga' : ' vagas')")"></em>
+</div>
+<progress aria-label="Lotação" max="1" value="0" data-attr:value="@($"{State}.booked / {State}.capacity || 0")"></progress>
+<div class="controls">
+    <button aria-label="Registrar saída em @Title" disabled data-attr:disabled="@($"$closed || !{State}.booked")" data-on:click="@($"@post('/sessions/{SessionId}/-1')")">− Saída</button>
+    <button aria-label="Registrar entrada em @Title" disabled data-attr:disabled="@($"$closed || !({State}.free > 0)")" data-on:click="@($"@post('/sessions/{SessionId}/1')")">+ Entrada</button>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string SessionId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    private string State => "$sessions." + SessionId;
+}

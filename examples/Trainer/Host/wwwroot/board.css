@@ -1,0 +1,37 @@
+@font-face{font-family:Geist;src:url('/fonts/Geist-Variable.woff2');font-weight:100 900;font-display:swap}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6fa;color:#132237;font:16px Geist,system-ui,sans-serif}
+header,main{width:min(1100px,92%);margin:auto}
+header,header strong,header span,.controls,.count{display:flex;align-items:center;gap:10px}
+header{justify-content:space-between;padding:26px 0;border-bottom:1px solid #d7dee8}
+strong{font-size:24px;letter-spacing:-1px}
+header svg{width:38px;fill:#324bd7}
+header span,footer,small,p,.count span{color:#526079}
+header span,footer,small,em{font-size:14px}
+header span:before{content:'';width:9px;height:9px;border-radius:50%;background:#9aa1ae}
+header span.online:before{background:#129263}
+h1{font-size:clamp(36px,5vw,62px);line-height:1.05;letter-spacing:-.055em;margin:64px 0 0}
+p{margin:12px 0 34px}
+section{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+article{border-radius:20px;background:white;overflow:hidden;--art:#344ddc;--ink:#b6ceff}
+.mobility{--art:#b7ecd7;--ink:#167261}
+.running{--art:#ffba89;--ink:#b54019}
+.art{height:148px;position:relative;background:var(--art)}
+.art svg{stroke:var(--ink);stroke-width:2.5;fill:none;width:100%;height:100%}
+time{position:absolute;bottom:16px;left:22px;background:white;font-weight:650;padding:5px 12px;border-radius:8px}
+.info{padding:24px}
+h2{margin:0 0 4px;font-size:28px;letter-spacing:-.04em}
+.count{margin:36px 0 8px;align-items:baseline}
+b{font-size:42px;line-height:1;font-weight:580}
+em{margin-left:auto;font-style:normal;font-weight:550}
+progress{display:block;width:100%;height:7px;border:0;border-radius:8px;overflow:hidden;appearance:none;background:#edf0f6}
+progress::-webkit-progress-bar{background:#edf0f6}
+progress::-webkit-progress-value{background:var(--art)}
+progress::-moz-progress-bar{background:var(--art)}
+.controls{margin-top:26px}
+button{flex:1;padding:13px 0;font:600 15px Geist,system-ui;border-radius:10px;background:#edf0f6;color:inherit;border:0;cursor:pointer}
+button+button{background:#132237;color:white}
+button:disabled{opacity:.4;cursor:default}
+button:enabled:hover{background:#324bd7;color:white}
+footer{padding-bottom:30px}
+@media(max-width:850px){section{grid-template-columns:1fr}.art{height:95px}.count{margin-top:20px}h1{margin-top:36px}.info{padding:20px}}

@@ -1,0 +1,4 @@
+package trainer:rules;
+world rules {
+  export available: func(capacity: s32, booked: s32) -> s32;
+}

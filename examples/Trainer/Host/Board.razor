@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Turmas · Treino</title>
+    <link rel="stylesheet" href="/board.css" />
+    <script type="module" src="/vendor/datastar/datastar.js"></script>
+</head>
+<body data-signals="{closed:true,message:'',sessions:{strength:{},mobility:{},running:{}}}" data-init="@@get('/stream')">
+    <header>
+        <strong><svg viewBox="0 0 40 32" aria-hidden="true"><path d="M0 28 13 4h8L8 28zm12 0L25 4h8L20 28zm12 0 9-16h7l-8 16z"/></svg>Treino</strong>
+        <span data-text="$closed ? 'Conectando…' : 'Ao vivo'" data-class:online="!$closed">Conectando…</span>
+    </header>
+    <main>
+        <h1>Turmas de hoje</h1>
+        <p>Registre as entradas e saídas de cada aula.</p>
+        <section aria-label="Aulas">
+            @foreach (var (id, title, time, duration, place) in Classes)
+            {
+                <article class="@id">
+                    <div class="art">
+                        <svg viewBox="0 0 300 130" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                            @for (var i = 0; i < 13; i++)
+                            {
+                                @if (id == "strength")
+                                {
+                                    <rect x="@(55 + i * 10)" y="@(-85 + i * 9)" width="188" height="185" rx="30" transform="rotate(32 150 65)" />
+                                }
+                                else if (id == "mobility")
+                                {
+                                    <ellipse cx="@(72 + i * 13)" cy="65" rx="95" ry="48" transform="@($"rotate({i * 9} 150 65)")" />
+                                }
+                                else
+                                {
+                                    <path transform="@($"translate(0 {i*9})")" d="M-20 67 Q87 67 134 13 T330 -39" />
+                                }
+                            }
+                        </svg>
+                        <time>@time</time>
+                    </div>
+                    <div class="info">
+                        <h2>@title</h2>
+                        <small>@duration min · @place</small>
+                        <LiveCapacity SessionId="@id" Title="@title" />
+                    </div>
+                </article>
+            }
+        </section>
+        <p role="status" data-text="$message"></p>
+        <footer>Demonstração · TerraScale + WebAssembly</footer>
+    </main>
+</body>
+</html>
+@code {
+    private static readonly (string, string, string, int, string)[] Classes =
+    [
+        ("strength", "Força", "07:00", 50, "Sala 1"),
+        ("mobility", "Mobilidade", "08:30", 45, "Estúdio"),
+        ("running", "Corrida", "10:00", 60, "Pista")
+    ];
+}

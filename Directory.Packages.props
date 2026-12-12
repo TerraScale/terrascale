@@ -9,6 +9,7 @@
     <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.9.0-1.26328.17" />
   </ItemGroup>
   <ItemGroup Label="Hosting and API">
+    <PackageVersion Include="Wasmtime" Version="50.0.1" />
     <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
     <PackageVersion Include="RazorSlices" Version="0.12.2" />
     <PackageVersion Include="Scalar.AspNetCore" Version="2.18.0" />
