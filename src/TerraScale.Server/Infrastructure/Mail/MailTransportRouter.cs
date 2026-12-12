@@ -93,53 +93,56 @@ public sealed partial class MailTransportRouter : IMailTransport
             var hasNext = attempt + 1 < candidates.Count;
             var outcome = await provider.SendAsync(mail, cancellationToken);
 
-            switch (outcome)
+            MailSendOutcome? terminal = outcome switch
             {
-                case MailSent sent:
-                    RecordSuccess(providerIndex);
-                    return sent;
+                MailSent sent => RecordSuccess(providerIndex, sent),
+                MailRejected rejected when !rejected.ProviderSide => rejected,
+                MailRejected rejected => FailOver(rejected.Reason, RecordProviderRejection(providerIndex)),
+                MailTransientFailure transient => FailOver(transient.Reason, RecordTransientFailure(providerIndex), transient.RetryAfter),
+                MailAcceptanceUnconfirmed uncertain => RecordUnconfirmed(uncertain),
+                MailDisabled disabled => SkipDisabled(disabled),
+            };
+            if (terminal is { } result)
+            {
+                return result;
+            }
 
-                case MailRejected rejected:
-                    if (!rejected.ProviderSide)
-                    {
-                        return rejected;
-                    }
+            MailSendOutcome? SkipDisabled(MailDisabled disabled)
+            {
+                lastDisabledReason = disabled.Reason;
+                return null;
+            }
 
-                    RecordProviderRejection(providerIndex);
-                    LogCircuitOpened(_logger, provider.Name, (int)CircuitOpenDuration.TotalSeconds, rejected.Reason);
-                    if (hasNext)
-                    {
-                        LogFailover(_logger, provider.Name, _providers[candidates[attempt + 1]].Name, rejected.Reason);
-                    }
+            MailSendOutcome RecordUnconfirmed(MailAcceptanceUnconfirmed uncertain)
+            {
+                if (RecordTransientFailure(providerIndex))
+                {
+                    LogCircuitOpened(_logger, provider.Name, (int)CircuitOpenDuration.TotalSeconds, uncertain.Reason);
+                }
 
-                    failureReasons ??= new List<string>(candidates.Count);
-                    failureReasons.Add($"{provider.Name}: {rejected.Reason}");
-                    break;
+                return uncertain;
+            }
 
-                case MailTransientFailure transient:
-                    var opened = RecordTransientFailure(providerIndex);
-                    if (opened)
-                    {
-                        LogCircuitOpened(_logger, provider.Name, (int)CircuitOpenDuration.TotalSeconds, transient.Reason);
-                    }
+            MailSendOutcome? FailOver(string reason, bool opened, TimeSpan? retryAfter = null)
+            {
+                if (opened)
+                {
+                    LogCircuitOpened(_logger, provider.Name, (int)CircuitOpenDuration.TotalSeconds, reason);
+                }
 
-                    if (hasNext)
-                    {
-                        LogFailover(_logger, provider.Name, _providers[candidates[attempt + 1]].Name, transient.Reason);
-                    }
+                if (hasNext)
+                {
+                    LogFailover(_logger, provider.Name, _providers[candidates[attempt + 1]].Name, reason);
+                }
 
-                    failureReasons ??= new List<string>(candidates.Count);
-                    failureReasons.Add($"{provider.Name}: {transient.Reason}");
-                    if (transient.RetryAfter is { } retryAfter && (minRetryAfter is null || retryAfter < minRetryAfter.Value))
-                    {
-                        minRetryAfter = retryAfter;
-                    }
+                failureReasons ??= new List<string>(candidates.Count);
+                failureReasons.Add($"{provider.Name}: {reason}");
+                if (retryAfter is { } delay && (minRetryAfter is null || delay < minRetryAfter.Value))
+                {
+                    minRetryAfter = delay;
+                }
 
-                    break;
-
-                case MailDisabled disabled:
-                    lastDisabledReason = disabled.Reason;
-                    break;
+                return null;
             }
         }
 
@@ -188,7 +191,7 @@ public sealed partial class MailTransportRouter : IMailTransport
         return [earliestTrippedIndex];
     }
 
-    private void RecordSuccess(int index)
+    private MailSendOutcome RecordSuccess(int index, MailSent sent)
     {
         lock (_gate)
         {
@@ -196,10 +199,11 @@ public sealed partial class MailTransportRouter : IMailTransport
             state.Delivered++;
             state.ConsecutiveFailures = 0;
             state.CircuitOpenUntil = null;
+            return sent;
         }
     }
 
-    private void RecordProviderRejection(int index)
+    private bool RecordProviderRejection(int index)
     {
         var now = _timeProvider.GetUtcNow();
         lock (_gate)
@@ -212,6 +216,7 @@ public sealed partial class MailTransportRouter : IMailTransport
             }
 
             state.CircuitOpenUntil = now + CircuitOpenDuration;
+            return true;
         }
     }
 

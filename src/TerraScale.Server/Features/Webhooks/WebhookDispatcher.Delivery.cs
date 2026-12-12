@@ -432,10 +432,23 @@ public sealed partial class WebhookDispatcher
             if (status is >= 300 and < 400)
             {
                 var location = response.Headers.Location?.ToString() ?? "none";
-                return new WebhookAttemptRejected(status, $"redirect not followed (Location: {location})", ElapsedMs(started));
+                return new WebhookAttemptRejected(status, $"redirect not followed (Location: {location})", ElapsedMs(started))
+                {
+                    RetryAfter = ReadRetryAfter(response),
+                };
             }
 
-            return new WebhookAttemptRejected(status, await ReadPrefixAsync(response, linked.Token), ElapsedMs(started))
+            string prefix;
+            try
+            {
+                prefix = await ReadPrefixAsync(response, linked.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                prefix = string.Empty;
+            }
+
+            return new WebhookAttemptRejected(status, prefix, ElapsedMs(started))
             {
                 RetryAfter = ReadRetryAfter(response),
             };

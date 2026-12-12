@@ -171,10 +171,7 @@ public sealed partial class MailOutbox : BackgroundService
         }
 
         var self = _engine.NodeId;
-        if (record.LeaseOwner is { Length: > 0 } owner
-            && !string.Equals(owner, self, StringComparison.Ordinal)
-            && record.LeaseUntil is { } leaseUntil
-            && leaseUntil > now)
+        if (record.LeaseUntil is { } leaseUntil && leaseUntil > now)
         {
             return false;
         }
@@ -445,12 +442,14 @@ public sealed partial class MailOutbox : BackgroundService
             MailSent sent => await HandleSentAsync(record, attempt, sent, now),
             MailDisabled disabled => await HandleDisabledAsync(record, attempt, disabled, now),
             MailRejected rejected => await HandleRejectedAsync(record, attempt, rejected),
+            MailAcceptanceUnconfirmed uncertain => await HandleUnconfirmedAsync(record, attempt, uncertain),
             MailTransientFailure transient => await HandleTransientFailureAsync(record, attempt, transient, now),
         };
         var failure = updated switch
         {
             MailOutboxRecord => null,
             MailOutboxNotFound => null,
+            MailOutboxLeaseConflict => null,
             MailOutboxStorageFailure storage => storage.Message,
         };
         if (failure is not null)
@@ -459,40 +458,61 @@ public sealed partial class MailOutbox : BackgroundService
         }
     }
 
-    private async ValueTask<MailOutboxRecordOutcome> HandleSentAsync(
+    private async ValueTask<MailOutboxLeaseOutcome> HandleSentAsync(
         MailOutboxRecord record,
         int attempt,
         MailSent sent,
         DateTimeOffset now)
     {
-        var updated = await _store.MarkSentAsync(record.Id, record.Status, attempt, sent.Provider, now, CancellationToken.None);
-        LogSent(_logger, record.Id, sent.Provider, attempt);
+        var updated = await _store.MarkSentAsync(record, attempt, sent.Provider, now, CancellationToken.None);
+        if (updated is MailOutboxRecord)
+        {
+            LogSent(_logger, record.Id, sent.Provider, attempt);
+        }
+        else
+        {
+            LogSentUnrecorded(_logger, record.Id, sent.Provider, attempt);
+        }
+
         return updated;
     }
 
-    private async ValueTask<MailOutboxRecordOutcome> HandleDisabledAsync(
+    private async ValueTask<MailOutboxLeaseOutcome> HandleDisabledAsync(
         MailOutboxRecord record,
         int attempt,
         MailDisabled disabled,
         DateTimeOffset now)
     {
         var delay = BackoffFor(attempt);
-        var released = await _store.MarkRetryAsync(record.Id, record.Status, record.AttemptCount, now + delay, disabled.Reason, CancellationToken.None);
-        LogDisabled(_logger, record.Id, Math.Round(delay.TotalSeconds, 1));
+        var released = await _store.MarkRetryAsync(record, record.AttemptCount, now + delay, disabled.Reason, CancellationToken.None);
+        if (released is MailOutboxRecord)
+        {
+            LogDisabled(_logger, record.Id, Math.Round(delay.TotalSeconds, 1));
+        }
+
         return released;
     }
 
-    private async ValueTask<MailOutboxRecordOutcome> HandleRejectedAsync(
+    private async ValueTask<MailOutboxLeaseOutcome> HandleRejectedAsync(
         MailOutboxRecord record,
         int attempt,
         MailRejected rejected)
     {
-        var updated = await _store.MarkFailedAsync(record.Id, record.Status, attempt, rejected.Reason, CancellationToken.None);
+        var updated = await _store.MarkFailedAsync(record, attempt, rejected.Reason, CancellationToken.None);
         LogRejected(_logger, record.Id, rejected.ProviderSide, rejected.Reason);
         return updated;
     }
 
-    private async ValueTask<MailOutboxRecordOutcome> HandleTransientFailureAsync(
+    private async ValueTask<MailOutboxLeaseOutcome> HandleUnconfirmedAsync(
+        MailOutboxRecord record,
+        int attempt,
+        MailAcceptanceUnconfirmed uncertain)
+    {
+        LogUnconfirmed(_logger, record.Id, uncertain.Reason);
+        return await _store.MarkFailedAsync(record, attempt, uncertain.Reason, CancellationToken.None);
+    }
+
+    private async ValueTask<MailOutboxLeaseOutcome> HandleTransientFailureAsync(
         MailOutboxRecord record,
         int attempt,
         MailTransientFailure transient,
@@ -501,7 +521,7 @@ public sealed partial class MailOutbox : BackgroundService
         var maxAttempts = record.MaxAttempts > 0 ? record.MaxAttempts : _config.MaxAttempts;
         if (attempt >= maxAttempts)
         {
-            var failed = await _store.MarkFailedAsync(record.Id, record.Status, attempt, transient.Reason, CancellationToken.None);
+            var failed = await _store.MarkFailedAsync(record, attempt, transient.Reason, CancellationToken.None);
             LogExhausted(_logger, record.Id, attempt, maxAttempts, transient.Reason);
             return failed;
         }
@@ -510,8 +530,12 @@ public sealed partial class MailOutbox : BackgroundService
             ? TimeSpan.FromTicks(Math.Min(hinted.Ticks, RetryAfterCap.Ticks))
             : BackoffFor(attempt);
         var nextAttemptAt = now + delay;
-        var retried = await _store.MarkRetryAsync(record.Id, record.Status, attempt, nextAttemptAt, transient.Reason, CancellationToken.None);
-        LogRetryScheduled(_logger, record.Id, attempt, maxAttempts, Math.Round(delay.TotalSeconds, 1), transient.Reason);
+        var retried = await _store.MarkRetryAsync(record, attempt, nextAttemptAt, transient.Reason, CancellationToken.None);
+        if (retried is MailOutboxRecord)
+        {
+            LogRetryScheduled(_logger, record.Id, attempt, maxAttempts, Math.Round(delay.TotalSeconds, 1), transient.Reason);
+        }
+
         return retried;
     }
 
@@ -619,11 +643,17 @@ public sealed partial class MailOutbox : BackgroundService
     [LoggerMessage(Level = LogLevel.Information, Message = "Mail outbox idle on node {NodeId}; email delivery is not configured on this node")]
     private static partial void LogSkipped(ILogger logger, string nodeId);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Mail {MailId} delivered via {Provider} on attempt {Attempt}")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "Mail {MailId} accepted by {Provider} on attempt {Attempt} but sent status could not be recorded. Delivery may repeat after lease expiry.")]
+    private static partial void LogSentUnrecorded(ILogger logger, string mailId, string provider, int attempt);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Mail {MailId} accepted by {Provider} on attempt {Attempt}")]
     private static partial void LogSent(ILogger logger, string mailId, string provider, int attempt);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} deferred because the transport is disabled on this node; retrying in {DelaySeconds}s")]
     private static partial void LogDisabled(ILogger logger, string mailId, double delaySeconds);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} has an uncertain delivery outcome. {Reason}")]
+    private static partial void LogUnconfirmed(ILogger logger, string mailId, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Mail {MailId} permanently rejected (providerSide: {ProviderSide}): {Reason}")]
     private static partial void LogRejected(ILogger logger, string mailId, bool providerSide, string reason);

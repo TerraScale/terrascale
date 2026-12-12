@@ -85,11 +85,12 @@ public sealed partial class MailOutbox
     private async ValueTask FailUnopenableAsync(MailOutboxRecord record, string reason)
     {
         LogUnopenable(_logger, record.Id, reason);
-        var failed = await _store.MarkFailedAsync(record.Id, record.Status, record.AttemptCount, reason, CancellationToken.None);
+        var failed = await _store.MarkFailedAsync(record, record.AttemptCount, reason, CancellationToken.None);
         var failure = failed switch
         {
             MailOutboxRecord => null,
             MailOutboxNotFound => null,
+            MailOutboxLeaseConflict => null,
             MailOutboxStorageFailure storage => storage.Message,
         };
         if (failure is not null)

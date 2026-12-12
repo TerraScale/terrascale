@@ -55,8 +55,6 @@ public readonly union MailOutboxInitOutcome(MailOutboxStoreReady, MailOutboxStor
 
 public readonly union MailOutboxInsertOutcome(MailOutboxRecord, MailOutboxStorageFailure);
 
-public readonly union MailOutboxRecordOutcome(MailOutboxRecord, MailOutboxNotFound, MailOutboxStorageFailure);
-
 public readonly union MailOutboxRecordsOutcome(IReadOnlyList<MailOutboxRecord>, MailOutboxStorageFailure);
 
 public readonly union MailOutboxLeaseOutcome(
@@ -190,11 +188,17 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
     {
         var self = SystemDocuments.ToElement(selfNode);
         var sealKey = new FilterNode(FilterOperator.Eq, "seal_key", SystemDocuments.ToElement(_seal.KeyId));
+        var available = new FilterNode(FilterOperator.Or, Children:
+        [
+            new FilterNode(FilterOperator.IsNull, "lease_until"),
+            new FilterNode(FilterOperator.Lte, "lease_until", SystemDocuments.ToElement(FormatTimestamp(now))),
+        ]);
         var own = await QueryOpenAsync(
             [
                 new FilterNode(FilterOperator.Eq, "origin_node", self),
                 new FilterNode(FilterOperator.Lte, "due_at", SystemDocuments.ToElement(FormatTimestamp(now))),
                 sealKey,
+                available,
             ],
             "due_at",
             limit,
@@ -209,6 +213,7 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
                 new FilterNode(FilterOperator.Neq, "origin_node", self),
                 new FilterNode(FilterOperator.Lte, "due_at", SystemDocuments.ToElement(FormatTimestamp(takeoverBefore))),
                 sealKey,
+                available,
             ],
             "due_at",
             limit,
@@ -220,6 +225,7 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
 
         var legacy = await QueryOpenAsync(
             [
+                available,
                 new FilterNode(FilterOperator.Lte, "next_attempt_at", SystemDocuments.ToElement(FormatTimestamp(now))),
                 new FilterNode(
                     FilterOperator.Or,
@@ -314,10 +320,7 @@ public sealed partial class MailOutboxStore(DocumentEngine engine, TimeProvider 
         var record = ToRecord(current);
         if (!MailOutboxStatus.IsOpen(record.Status)
             || (record.DueAt is { } due && due > now)
-            || (record.LeaseOwner is { Length: > 0 } owner
-                && !string.Equals(owner, nodeId, StringComparison.Ordinal)
-                && record.LeaseUntil is { } currentLease
-                && currentLease > now))
+            || (record.LeaseUntil is { } currentLease && currentLease > now))
         {
             return new MailOutboxLeaseConflict(current.Id);
         }
