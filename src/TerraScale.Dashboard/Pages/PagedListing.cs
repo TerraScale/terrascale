@@ -6,6 +6,12 @@ public static class PagedListing
 {
     public const int PageSize = 1000;
 
+    public static Task<PagedListingOutcome<ProjectInfo>> ProjectsAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sdk);
+        return AllAsync(async page => Step(await sdk.Projects.ListAsync(page, cancellationToken)));
+    }
+
     public static Task<PagedListingOutcome<DatabaseInfo>> DatabasesAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
@@ -18,15 +24,21 @@ public static class PagedListing
         return AllAsync(async page => Step(await files.ListBucketsAsync(page, cancellationToken)));
     }
 
-    private static PageStep<DatabaseInfo> Step(ListPageOutcome<DatabaseInfo> outcome) => outcome switch
+    public static Task<PagedListingOutcome<ApiKeyInfo>> ApiKeysAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken)
     {
-        ItemPage<DatabaseInfo> listed => new(listed.Items, listed.NextCursor, null),
-        ApiFailure failure => new([], null, failure),
-    };
+        ArgumentNullException.ThrowIfNull(sdk);
+        return AllAsync(async page => Step(await sdk.Projects.ListApiKeysAsync(projectId, page, cancellationToken)));
+    }
 
-    private static PageStep<BucketInfo> Step(ListPageOutcome<BucketInfo> outcome) => outcome switch
+    public static Task<PagedListingOutcome<OAuthClientInfo>> OAuthClientsAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken)
     {
-        ItemPage<BucketInfo> listed => new(listed.Items, listed.NextCursor, null),
+        ArgumentNullException.ThrowIfNull(sdk);
+        return AllAsync(async page => Step(await sdk.OAuthClients.ListOAuthClientsAsync(projectId, page, cancellationToken)));
+    }
+
+    private static PageStep<T> Step<T>(ListPageOutcome<T> outcome) => outcome switch
+    {
+        ItemPage<T> listed => new(listed.Items, listed.NextCursor, null),
         ApiFailure failure => new([], null, failure),
     };
 

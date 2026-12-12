@@ -81,7 +81,7 @@
   --ts-scrim: rgb(0 0 0 / 0.64);
   --ts-line: rgb(255 255 255 / 0.08);
   --ts-line-strong: rgb(255 255 255 / 0.14);
-  --ts-control-line: rgb(255 255 255 / 0.34);
+  --ts-control-line: rgb(255 255 255 / 0.38);
   --ts-control-line-hover: rgb(255 255 255 / 0.46);
   --ts-ink: #fafafa;
   --ts-ink-2: #a3a3a3;
@@ -148,7 +148,7 @@
   --ts-scrim: rgb(0 0 0 / 0.42);
   --ts-line: rgb(0 0 0 / 0.08);
   --ts-line-strong: rgb(0 0 0 / 0.14);
-  --ts-control-line: rgb(0 0 0 / 0.34);
+  --ts-control-line: rgb(0 0 0 / 0.46);
   --ts-control-line-hover: rgb(0 0 0 / 0.52);
   --ts-ink: #0a0a0a;
   --ts-ink-2: #4d4d4d;

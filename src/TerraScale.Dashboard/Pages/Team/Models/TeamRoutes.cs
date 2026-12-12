@@ -47,7 +47,10 @@ public static class TeamRoutes
         "feature.deleted",
         "database.created",
         "database.deleted",
+        "database.evicted",
+        "database.hydrated",
         "backup.created",
+        "backup.downloaded",
         "backup.restored",
         "backup.deleted",
         "webhook.created",
@@ -60,9 +63,15 @@ public static class TeamRoutes
         "oauth_client.updated",
         "oauth_client.secret_rotated",
         "oauth_client.deleted",
+        "bucket.created",
         "bucket.deleted",
+        "collection.created",
         "collection.deleted",
+        "field.added",
         "field.dropped",
+        "relation.added",
+        "relation.dropped",
+        "index.created",
         "index.dropped",
     ];
 
@@ -148,7 +157,9 @@ public static class TeamRoutes
         ArgumentNullException.ThrowIfNull(created);
         return new SecretReveal(
             $"Invite for {created.Invite.Email} created",
-            "Send this link to the invitee. They must sign in with the invited email address to join. The link expires in 7 days.",
+            created.EmailQueued
+                ? "The invitation email is queued. You can also copy this link as a backup. The invitee must sign in with the invited email address."
+                : "No email was queued. Copy this link now and send it to the invitee. They must sign in with the invited email address.",
             "Invite link",
             created.AcceptUrl,
             [

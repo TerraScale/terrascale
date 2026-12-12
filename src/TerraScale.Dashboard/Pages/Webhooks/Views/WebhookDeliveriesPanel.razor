@@ -20,9 +20,13 @@
             <span class="muted">Endpoint</span>
             <CopyPill Value="@Model.Webhook.Url" Label="endpoint URL" />
         </div>
+        @if (!Model.Webhook.Enabled)
+        {
+            <p class="muted">This endpoint is disabled. You can still send a test ping. To redeliver events, open <a href="#webhooks-list">Endpoints</a> and choose More actions → Enable.</p>
+        }
         @if (Model.Deliveries.Count > 0)
         {
-            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by ID, status, event, HTTP code or error…" Label="Filter deliveries on this page" />
+            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by delivery or event ID, status, event type, HTTP code or error…" Label="Filter deliveries on this page" />
         }
         <DataTable TItem="WebhookDeliveryInfo" Items="@Model.Deliveries" Id="webhook-deliveries-table" Caption="Webhook deliveries" EmptyTitle="@(Model.LinkExpired ? "This page link is no longer valid" : "No deliveries yet")" EmptyMessage="@(Model.LinkExpired ? "The deliveries this page started from are gone. Open the newest page instead." : "Send a test ping or trigger a subscribed event.")">
             <EmptyActions>
@@ -43,11 +47,12 @@
                 @{
                     var nextAttempt = WebhooksRoutes.NextAttemptText(delivery);
                 }
-                <tr data-delivery-id="@delivery.Id" data-status="@delivery.Status" data-filter-text="@DashboardFilter.Text(delivery.Id, delivery.Status, delivery.EventType, delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture), delivery.LastError)" data-show="@DeliveriesFilterShow">
+                <tr id="@($"webhook-delivery-{delivery.Id}")" data-delivery-id="@delivery.Id" data-status="@delivery.Status" data-filter-text="@DashboardFilter.Text(delivery.Id, delivery.EventId, delivery.Status, delivery.EventType, delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture), delivery.LastError)" data-show="@DeliveriesFilterShow">
                     <td class="ts-nowrap">
                         <div class="stack-xs">
                             <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@delivery.EventType" />
-                            <span class="mono muted" title="@delivery.Id">@(delivery.Id.Length > 14 ? $"{delivery.Id[..6]}…{delivery.Id[^6..]}" : delivery.Id)</span>
+                            <CopyPill Value="@delivery.Id" Display="@($"Delivery {ShortId(delivery.Id)}")" Label="delivery ID" />
+                            <CopyPill Value="@delivery.EventId" Display="@($"Event {ShortId(delivery.EventId)}")" Label="event ID" />
                         </div>
                     </td>
                     <td class="ts-nowrap" data-status-code="@delivery.LastStatusCode">
@@ -68,7 +73,7 @@
                     <td data-next-attempt="@delivery.NextAttemptAt?.ToString("O", CultureInfo.InvariantCulture)">
                         @if (delivery.LastError is { Length: > 0 } err)
                         {
-                            <details>
+                            <details data-preserve-attr="open">
                                 <summary class="muted">Inspect error</summary>
                                 <div class="delivery-error mono">@err</div>
                             </details>
@@ -84,11 +89,12 @@
                     </td>
                     <td class="muted ts-nowrap">@DashboardFormat.Date(delivery.CreatedAt)</td>
                     <td class="ts-nowrap">
-                        @if (WebhookDeliveriesModel.CanRedeliver(delivery))
+                        @if (Model.Webhook is { Enabled: true } endpoint && WebhookDeliveriesModel.CanRedeliver(delivery))
                         {
                             <div class="ts-row-actions">
-                                <form method="post" action="@Model.RedeliverUrl" data-indicator="@Model.Busy("redeliver", delivery.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RedeliverUrl)">
+                                <form id="@($"webhook-redeliver-{delivery.Id}")" method="post" action="@Model.RedeliverUrl" data-indicator="@Model.Busy("redeliver", delivery.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RedeliverUrl, $"Send the original {delivery.EventType} event {delivery.EventId} to {endpoint.Url} with a new delivery ID? The receiver may process the event twice.", "Redeliver this event?", "Redeliver")">
                                     <input type="hidden" name="target" value="@delivery.WebhookId" />
+                                    <input type="hidden" name="destination" value="@endpoint.Url" />
                                     <input type="hidden" name="deliveryId" value="@delivery.Id" />
                                     <SubmitButton Busy="@Model.Busy("redeliver", delivery.Id)" Class="btn btn-secondary btn-sm">Redeliver</SubmitButton>
                                 </form>
@@ -124,6 +130,8 @@
 
     [Parameter, EditorRequired]
     public WebhookDeliveriesModel Model { get; set; } = default!;
+
+    private static string ShortId(string id) => id.Length > 14 ? $"{id[..6]}…{id[^6..]}" : id;
 
     private static string HttpCodeTone(int statusCode) =>
         statusCode is >= 200 and < 300 ? DashboardTones.Ok

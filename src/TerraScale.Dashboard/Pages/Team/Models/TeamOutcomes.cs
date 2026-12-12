@@ -11,6 +11,7 @@ public sealed record RemoveMemberInput(string UserId);
 public sealed record RemoveMemberPreviewInput(string UserId, string Email);
 
 public sealed record RemoveMemberPreview(
+    string ProjectId,
     string UserId,
     string Email,
     bool Self,

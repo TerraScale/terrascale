@@ -75,7 +75,7 @@ public sealed class PreviewRemoveMemberActionEndpoint(DashboardTabScopes scopes)
             RemoveMemberPreview preview => DatastarResults.Stream(async (writer, ct) =>
                 await writer.PatchComponentAsync<RemoveMemberDialog>(
                     DashboardResponses.Parameters((nameof(RemoveMemberDialog.Preview), preview)),
-                    DashboardTabs.ModalSelector,
+                    DashboardTabs.ModalSelector + ":empty",
                     DatastarPatchMode.Inner,
                     ct)),
             ConsoleInvalid invalid => DashboardResponses.Toast(DashboardTones.Warn, invalid.Message, invalid.Title),

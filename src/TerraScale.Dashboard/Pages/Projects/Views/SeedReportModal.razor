@@ -1,10 +1,11 @@
-<div class="modal-backdrop" id="projects-seed-report" role="dialog" aria-modal="true" aria-labelledby="projects-seed-title" data-on:keydown__window="@DashboardResponses.EscapeCloses">
+<div class="modal-backdrop" id="projects-seed-report" role="dialog" aria-modal="true" aria-labelledby="projects-seed-title" aria-describedby="projects-seed-message" data-init="@OpenExpression" data-on:keydown__window="@KeyExpression">
     <div class="modal">
         <div class="modal-header">
             <strong id="projects-seed-title">Starter demo ready in database '@Report.Database'</strong>
             <Badge Tone="@DashboardTones.Ok" Text="Seeded" Dot="true" />
         </div>
-        <div class="modal-body stack-sm">
+        <div class="modal-body stack-sm" id="projects-seed-message">
+            <span>Project ID <span class="mono ts-break">@ProjectId</span></span>
             <span>Added @Report.Customers customers · @Report.Orders orders linked by customer_id → customers · @Report.Events schemaless events</span>
             @if (Report.Created.Count > 0)
             {
@@ -12,8 +13,8 @@
             }
         </div>
         <div class="modal-footer">
-            <a class="btn btn-secondary btn-sm" href="@ExplorerUrl" data-on:click="@($"{DashboardNav.Page}; evt.defaultPrevented && el.closest('.modal-backdrop').remove()")">Open orders with customer included</a>
-            <button type="button" class="btn btn-primary btn-sm" data-on:click="el.closest('.modal-backdrop').remove()">Close</button>
+            <a class="btn btn-secondary btn-sm" href="@ExplorerUrl" data-on:click="@ExplorerExpression">Open orders with customer included</a>
+            <button type="button" class="btn btn-primary btn-sm" id="projects-seed-close" data-on:click="@DashboardDialog.Dismiss">Close</button>
         </div>
     </div>
 </div>
@@ -24,6 +25,13 @@
 
     [Parameter, EditorRequired]
     public string ProjectId { get; set; } = string.Empty;
+
+    private static readonly string OpenExpression = DashboardDialog.Open("#projects-seed-close");
+
+    private static readonly string KeyExpression =
+        $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#projects-seed-close').click()); {DashboardDialog.TrapFocus}";
+
+    private static readonly string ExplorerExpression = $"{DashboardNav.Page}; if (evt.defaultPrevented) {{ {DashboardDialog.Dismiss}; }}";
 
     private string ExplorerUrl => ProjectsRoutes.SeedExplorerUrl(ProjectId);
 }

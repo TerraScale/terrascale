@@ -34,7 +34,7 @@
     <div class="grid-4">
         <StatCard Id="team-stat-members" Label="Members" Value="@DashboardFormat.Count(Model.Members.Count)" Subtitle="Owner included" Hue="1" Icon="Users" Tone="@DashboardTones.Accent" />
         <StatCard Id="team-stat-admins" Label="Admins" Value="@DashboardFormat.Count(Model.AdminCount)" Subtitle="Manage keys and members" Hue="2" Icon="ShieldCheck" Tone="@DashboardTones.Info" />
-        <StatCard Id="team-stat-invites" Label="Pending invites" Value="@DashboardFormat.Count(Model.Invites.Count)" Subtitle="@(Model.CanManage ? "Expire after 7 days" : "Visible to admins")" Hue="4" Icon="Mail" Tone="@DashboardTones.Muted" />
+        <StatCard Id="team-stat-invites" Label="Pending invites" Value="@(Model.CanManage ? DashboardFormat.Count(Model.Invites.Count) : "—")" Subtitle="@(Model.CanManage ? "Expire after 7 days" : "Owners and admins only")" Hue="4" Icon="Mail" Tone="@DashboardTones.Muted" />
         <StatCard Id="team-stat-role" Label="Your role" Value="@(Model.CallerRole.Length > 0 ? RoleLabel(Model.CallerRole) : "—")" Subtitle="@Model.LiveLabel" Hue="5" Icon="UserRound" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" />
     </div>
 
@@ -69,7 +69,7 @@
                     var displayName = string.IsNullOrWhiteSpace(member.Name) ? member.Email : member.Name;
                     var isSelf = Model.IsSelf(member);
                 }
-                <tr data-user-id="@member.UserId" data-role="@member.Role" data-filter-text="@DashboardFilter.Text(member.Name, member.Email, member.Role, member.UserId)" data-show="@MembersFilterShow">
+                <tr id="@($"team-member-{Model.ProjectId}-{member.UserId}")" data-user-id="@member.UserId" data-role="@member.Role" data-filter-text="@DashboardFilter.Text(member.Name, member.Email, member.Role, member.UserId)" data-show="@MembersFilterShow">
                     <td>
                         <div class="ts-media">
                             <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(member.UserId)" aria-hidden="true">@RegionCatalog.InitialOf(displayName)</span>
@@ -137,7 +137,7 @@
     @if (Model.CanManage)
     {
         <section class="card stack" id="team-invites">
-            <SectionHeader Title="Invite teammates" Kicker="Invites" Subtitle="Invites are bound to an email address and expire after 7 days. The invite link is shown once; share it with the invitee." />
+            <SectionHeader Title="Invite teammates" Kicker="Invites" Subtitle="Invites expire after 7 days. Inviting the same email address again replaces its previous link." />
             <form class="stack" id="@TeamRoutes.InviteFormId" method="post" action="@Model.InviteUrl" data-indicator="@Model.Busy("invite")" data-on:submit__prevent="@ConsoleActions.Submit(Model.InviteUrl)">
                 <div class="form-grid-2">
                     <div class="field">
@@ -167,7 +167,7 @@
                     <th><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="invite">
-                    <tr data-invite-id="@invite.Id">
+                    <tr id="@($"team-invite-{Model.ProjectId}-{invite.Id}")" data-invite-id="@invite.Id">
                         <td><span class="mono">@invite.Email</span></td>
                         <td><Badge Tone="@TeamRoutes.RoleTone(invite.Role)" Text="@RoleLabel(invite.Role)" /></td>
                         <td><Badge Tone="@DashboardTones.Warn" Dot="true" Text="Pending" /></td>
@@ -239,6 +239,10 @@
                                 <div class="stack-sm">
                                     <span>@entry.ActorLabel</span>
                                     <span class="muted mono">@entry.ActorType</span>
+                                    @if (entry.ActorId.Length > 0 && entry.ActorId != entry.ActorLabel)
+                                    {
+                                        <CopyPill Value="@entry.ActorId" Label="actor id" />
+                                    }
                                 </div>
                             </div>
                         </td>
@@ -277,7 +281,7 @@
 
     private static readonly string MembersFilterShow = DashboardFilter.Show(MembersFilter);
 
-    private static readonly string FilterSubmit = DashboardNav.InTabForm(TeamRoutes.FilterFragmentRoute);
+    private static readonly string FilterSubmit = DashboardNav.InTabForm(TeamRoutes.FilterFragmentRoute, "#team-audit");
 
     [Parameter, EditorRequired]
     public TeamTabModel Model { get; set; } = default!;

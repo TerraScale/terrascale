@@ -14,7 +14,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var now = timeProvider.GetUtcNow();
-        var listed = await sdk.Projects.ListAsync(cancellationToken);
+        var listed = await PagedListing.ProjectsAsync(sdk, cancellationToken);
         return listed switch
         {
             IReadOnlyList<ProjectInfo> projects => new ProjectsModel(projects, ActiveOf(projects, requestedProjectId), actionError, now, trigger),
@@ -130,6 +130,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     }
 
     private static string? ActiveOf(IReadOnlyList<ProjectInfo> projects, string? requested) =>
-        projects.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))?.Id
-            ?? (projects.Count > 0 ? projects[0].Id : null);
+        requested is { Length: > 0 }
+            ? projects.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))?.Id
+            : projects.Count > 0 ? projects[0].Id : null;
 }

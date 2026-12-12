@@ -1,6 +1,6 @@
 @if (Summary is { } summary)
 {
-    <a class="badge badge-@Tone(summary) plan-badge" href="@DashboardTabs.PageUrl("billing", ActiveProjectId)" id="ts-plan-badge" title="@Title(summary)">
+    <a class="badge badge-@Tone(summary) plan-badge" href="@DashboardTabs.PageUrl("billing", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("billing")" id="ts-plan-badge" title="@Title(summary)">
         <span>@summary.PlanName plan</span>
         @if (summary.IsPastDue)
         {

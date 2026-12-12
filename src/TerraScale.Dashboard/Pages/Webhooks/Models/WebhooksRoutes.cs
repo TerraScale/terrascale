@@ -34,7 +34,7 @@ public static class WebhooksRoutes
         WebhookEventTypes.BillingUpdated,
     ];
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "webhooks", "webhook_deliveries", "projects" };
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "webhooks", "webhook_deliveries", "projects" };
 
     private static readonly Dictionary<string, string> StatusTones = new(StringComparer.Ordinal)
     {
@@ -68,7 +68,7 @@ public static class WebhooksRoutes
     }
 
     public static string PageUrl(string projectId, string? webhookId, string? before = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (WebhookQuery, webhookId), (BeforeQuery, before));
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (WebhookQuery, webhookId), (BeforeQuery, before)) + "#webhook-deliveries";
 
     public static string FragmentUrl(string projectId, string? webhookId, string? before = null) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (WebhookQuery, webhookId), (BeforeQuery, before));
