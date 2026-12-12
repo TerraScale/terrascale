@@ -61,7 +61,8 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
         var pageUrl = live || request.Action.Length != 0
             ? input.Query["page"].LastOrDefault() ?? "/"
             : input.Path.ToUriComponent() + input.QueryString;
-        using var subscription = live ? changes.Subscribe(key) : null;
+        Guid.TryParseExact(input.Headers["X-App-View"], "N", out var view);
+        using var subscription = live ? changes.Subscribe(key, view) : null;
         if (live && subscription is null)
         {
             await ErrorAsync(context, HostingError.Busy());
@@ -69,6 +70,8 @@ public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdent
         }
 
         var expected = request.Action.Length != 0 ? input.Query["version"].LastOrDefault() : null;
+        using var submission = request.Action.Length != 0 && view != Guid.Empty && input.Headers["Datastar-Request"] == "true"
+            ? changes.BeginSubmission(view) : null;
         var result = await ExecuteAsync(key, request, token, expected, ct);
         await (result switch
         {

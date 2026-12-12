@@ -46,9 +46,15 @@
         @Intro()
         <AppNodes Version="@Version" Nodes="@Page.Children" EncodedPage="@encoded" />
     }
+    @if (Page.Live)
+    {
+        <form id="ts-live" hidden method="get" action="@($"/_events?page={encoded}")" data-init="@Subscribe"></form>
+    }
 </main>
 
 @code {
+    private const string Subscribe = "@get(el.action, {contentType: 'form', headers: {'X-App-View': document.body.dataset.appView}, retry: 'always', requestCancellation: 'cleanup'})";
+
     [Parameter, EditorRequired]
     public AppPage Page { get; set; } = default!;
 

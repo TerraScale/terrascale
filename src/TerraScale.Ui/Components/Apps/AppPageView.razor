@@ -12,18 +12,12 @@
     <link rel="stylesheet" href="/apps.css" />
     <script type="module" src="/vendor/datastar/datastar.js"></script>
 </head>
-<body class="ts-app" data-accent="@(Page.Accent ?? "indigo")">
+<body class="ts-app" data-accent="@(Page.Accent ?? "indigo")" data-app-view="@Guid.NewGuid().ToString("N")">
     <AppContent Page="@Page" PageUrl="@PageUrl" Version="@Version" />
-    @if (Page.Live)
-    {
-        <form hidden method="get" action="@($"/_events?page={Uri.EscapeDataString(PageUrl)}")" data-init="@Subscribe"></form>
-    }
 </body>
 </html>
 
 @code {
-    private const string Subscribe = "@get(el.action, {contentType: 'form', retry: 'always', requestCancellation: 'cleanup'})";
-
     [Parameter, EditorRequired]
     public AppPage Page { get; set; } = default!;
 

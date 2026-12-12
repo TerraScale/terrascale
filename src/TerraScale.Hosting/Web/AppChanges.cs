@@ -11,6 +11,7 @@ public sealed class AppChanges : IDisposable
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, HashSet<AppSubscription>> _subscriptions = new(StringComparer.Ordinal);
+    private readonly AsyncLocal<Guid> _submittingView = new();
     private readonly string _databaseKey;
     private readonly IDisposable _local;
     private readonly IDisposable _remote;
@@ -28,7 +29,19 @@ public sealed class AppChanges : IDisposable
         _restored = engine.AddDatabaseRestoredListener(OnRestored);
     }
 
-    public AppSubscription? Subscribe(AppKey key)
+    internal IDisposable BeginSubmission(Guid view)
+    {
+        var previous = _submittingView.Value;
+        _submittingView.Value = view;
+        return new Submission(_submittingView, previous);
+    }
+
+    private sealed class Submission(AsyncLocal<Guid> current, Guid previous) : IDisposable
+    {
+        public void Dispose() => current.Value = previous;
+    }
+
+    public AppSubscription? Subscribe(AppKey key, Guid view = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         var id = key.Id;
@@ -49,7 +62,7 @@ public sealed class AppChanges : IDisposable
                 return null;
             }
 
-            var subscription = new AppSubscription(this, id);
+            var subscription = new AppSubscription(this, id, view);
             group.Add(subscription);
             _count++;
             return subscription;
@@ -118,9 +131,10 @@ public sealed class AppChanges : IDisposable
             var entry = batch.Entries[i];
             if (entry.Collection is HostingSchema.Apps or HostingSchema.State && entry.DocId is { } id)
             {
-                if (entry.Collection == HostingSchema.State && id.Length > 65 && id[^65] == '_')
+                if (entry.Collection == HostingSchema.State)
                 {
-                    Publish(id[..^65], id);
+                    var partitioned = id.Length > 65 && id[^65] == '_';
+                    Publish(partitioned ? id[..^65] : id, partitioned ? id : null, _submittingView.Value);
                 }
                 else
                 {
@@ -130,13 +144,13 @@ public sealed class AppChanges : IDisposable
         }
     }
 
-    private void Publish(string id, string? stateId = null)
+    private void Publish(string id, string? stateId = null, Guid origin = default)
     {
         lock (_gate)
         {
             if (_subscriptions.TryGetValue(id, out var group))
             {
-                Notify(group, stateId);
+                Notify(group, stateId, origin);
             }
         }
     }
@@ -175,11 +189,12 @@ public sealed class AppChanges : IDisposable
         }
     }
 
-    private static void Notify(HashSet<AppSubscription> group, string? stateId = null)
+    private static void Notify(HashSet<AppSubscription> group, string? stateId = null, Guid origin = default)
     {
         foreach (var subscription in group)
         {
-            if (stateId is null || subscription.StateId is null || subscription.StateId == stateId)
+            if ((origin == Guid.Empty || subscription.View != origin)
+                && (stateId is null || subscription.StateId is null || subscription.StateId == stateId))
             {
                 subscription.Notify();
             }
@@ -213,15 +228,17 @@ public sealed class AppSubscription : IDisposable
         set => Volatile.Write(ref _stateId, value);
     }
 
-    internal AppSubscription(AppChanges owner, string id)
+    internal AppSubscription(AppChanges owner, string id, Guid view)
     {
         Id = id;
+        View = view;
         _owner = owner;
     }
 
     public ChannelReader<bool> Reader => _changes.Reader;
 
     internal string Id { get; }
+    internal Guid View { get; }
 
     public void Dispose() => Volatile.Read(ref _owner)?.Unsubscribe(this);
 

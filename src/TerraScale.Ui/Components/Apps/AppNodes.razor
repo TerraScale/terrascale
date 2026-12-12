@@ -135,7 +135,7 @@
 }
 
 @code {
-    private const string Submit = "@post(el.getAttribute('action'), {contentType: 'form', selector: '#' + el.getAttribute('id'), retry: 'never'})";
+    private const string Submit = "@post(el.getAttribute('action'), {contentType: 'form', selector: '#' + el.getAttribute('id'), headers: {'X-App-View': document.body.dataset.appView}, retry: 'never'})";
 
     [Parameter, EditorRequired]
     public IReadOnlyList<AppNode> Nodes { get; set; } = [];
