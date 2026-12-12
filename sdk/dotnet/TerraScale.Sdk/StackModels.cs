@@ -1,4 +1,19 @@
+using System.Text;
+
 namespace TerraScale.Sdk;
+
+public static class StackStatuses
+{
+    public const string Deploying = "deploying";
+
+    public const string Ready = "ready";
+
+    public const string Degraded = "degraded";
+
+    public const string Failed = "failed";
+
+    public const string Stopping = "stopping";
+}
 
 public sealed record StackSpec(
     string Name,
@@ -18,7 +33,23 @@ public sealed record StackService(
     IReadOnlyList<string>? Volumes = null,
     int CpuMilli = 250,
     int MemoryMiB = 256,
-    string? User = null);
+    string? User = null)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Name), Name),
+        (nameof(Image), Image),
+        (nameof(Port), Port),
+        (nameof(ReadyPath), ReadyPath),
+        (nameof(Command), SdkRedaction.Secrets(Command)),
+        (nameof(Environment), SdkRedaction.Secrets(Environment)),
+        (nameof(Secrets), SdkRedaction.Secrets(Secrets)),
+        (nameof(DependsOn), DependsOn),
+        (nameof(Volumes), Volumes),
+        (nameof(CpuMilli), CpuMilli),
+        (nameof(MemoryMiB), MemoryMiB),
+        (nameof(User), User));
+}
 
 public sealed record DeployStackRequest(StackSpec Spec, string? ExpectedVersion = null, bool CreateOnly = false);
 public sealed record RollbackStackRequest(string? Version = null, string? ExpectedVersion = null);
@@ -36,7 +67,8 @@ public sealed record StackInfo(
     IReadOnlyList<StackRelease> Releases,
     StackUsage Usage,
     string? ActiveVersion = null,
-    string? Error = null);
+    string? Error = null,
+    IReadOnlyList<string>? Aliases = null);
 
 public sealed record StackList(IReadOnlyList<StackInfo> Items);
 

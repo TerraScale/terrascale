@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 
 namespace TerraScale.Sdk;
 
@@ -44,13 +45,37 @@ public sealed record DeployAppRequest(byte[] Component, string? ExpectedVersion 
         }
         return buffer.ToArray();
     }
+
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Component), Component is null ? null : SdkRedaction.Redacted),
+        (nameof(ExpectedVersion), ExpectedVersion),
+        (nameof(Database), Database),
+        (nameof(ReadOnly), ReadOnly),
+        (nameof(CreateOnly), CreateOnly),
+        (nameof(Placement), Placement));
 }
 
 public sealed record RollbackAppRequest(string? Version = null, string? ExpectedVersion = null);
 
-public sealed record InvokeAppRequest(string Path, string Body, string? ExpectedVersion = null);
+public sealed record InvokeAppRequest(string Path, string Body, string? ExpectedVersion = null)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Path), Path),
+        (nameof(Body), SdkRedaction.Secret(Body)),
+        (nameof(ExpectedVersion), ExpectedVersion));
+}
 
-public sealed record InvokeAppResponse(int Status, string Body, string Format, string Version);
+public sealed record InvokeAppResponse(int Status, string Body, string Format, string Version)
+{
+    private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
+        builder,
+        (nameof(Status), Status),
+        (nameof(Body), SdkRedaction.Secret(Body)),
+        (nameof(Format), Format),
+        (nameof(Version), Version));
+}
 
 public readonly union ListAppsOutcome(HostedAppList, ApiFailure) : ISdkOutcome<ListAppsOutcome>
 {

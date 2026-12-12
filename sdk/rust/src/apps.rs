@@ -6,6 +6,11 @@ use crate::path::path_of;
 use crate::redact::redacted_debug;
 use crate::transport::{Call, RequestOptions, Transport};
 
+pub const APP_REGION_HEADER: &str = "x-app-region";
+pub const APP_PRIMARY_REGION_HEADER: &str = "x-app-primary-region";
+pub const MAX_APP_PACKAGE_BYTES: usize = 1024 * 1024;
+pub const MAX_APP_COMPONENT_BYTES: usize = 4 * MAX_APP_PACKAGE_BYTES;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppDatabase {
@@ -65,8 +70,8 @@ pub struct DeployAppRequest {
 }
 
 impl DeployAppRequest {
-    pub const MAX_PACKAGE_BYTES: usize = 1024 * 1024;
-    pub const MAX_COMPONENT_BYTES: usize = 4 * Self::MAX_PACKAGE_BYTES;
+    pub const MAX_PACKAGE_BYTES: usize = MAX_APP_PACKAGE_BYTES;
+    pub const MAX_COMPONENT_BYTES: usize = MAX_APP_COMPONENT_BYTES;
 
     pub fn new(component: impl Into<Vec<u8>>) -> Self {
         Self { component: component.into(), ..Self::default() }
@@ -137,10 +142,10 @@ impl Apps {
 
     pub async fn deploy(&self, app: &str, input: &DeployAppRequest, options: Option<&RequestOptions>) -> SdkResult<HostedAppInfo> {
         let path = path_of(&["projects", &self.project_id, "apps", app, "deploy"])?;
-        if input.component.is_empty() || input.component.len() > DeployAppRequest::MAX_PACKAGE_BYTES {
+        if input.component.is_empty() || input.component.len() > MAX_APP_PACKAGE_BYTES {
             return Err(SdkError::validation_error("Supply a WebAssembly component or gzip package of 1 byte to 1 MiB."));
         }
-        self.transport.json(Call::post(path, options).json(input)?).await
+        self.transport.json(Call::post(path, options).long_running().json(input)?).await
     }
 
     pub async fn invoke(&self, app: &str, input: &InvokeAppRequest, options: Option<&RequestOptions>) -> SdkResult<InvokeAppResponse> {
@@ -150,7 +155,7 @@ impl Apps {
 
     pub async fn rollback(&self, app: &str, input: &RollbackAppRequest, options: Option<&RequestOptions>) -> SdkResult<HostedAppInfo> {
         let path = path_of(&["projects", &self.project_id, "apps", app, "rollback"])?;
-        self.transport.json(Call::post(path, options).json(input)?).await
+        self.transport.json(Call::post(path, options).long_running().json(input)?).await
     }
 
     pub async fn delete(&self, app: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {

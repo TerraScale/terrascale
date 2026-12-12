@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -11,7 +12,7 @@ public sealed class QueueClient<T>
     private readonly JsonTypeInfo<T> _typeInfo;
     private readonly string _jobs;
     private readonly string _lease;
-    private readonly Func<LeaseJobResponse, LeaseJobOutcome<T>> _readLease;
+    private readonly Func<LeaseJobResponse, HttpResponseMessage, LeaseJobOutcome<T>> _readLease;
 
     internal QueueClient(SdkTransport transport, string projectId, string name, JsonTypeInfo<T> typeInfo)
     {
@@ -101,31 +102,40 @@ public sealed class QueueClient<T>
         }
     }
 
-    private LeaseJobOutcome<T> ReadLease(LeaseJobResponse body)
+    private LeaseJobOutcome<T> ReadLease(LeaseJobResponse body, HttpResponseMessage response)
     {
         if (body is { Job: null, Receipt: null, Payload: null, ExpiresAt: null })
         {
             return new NoJobAvailable();
         }
 
+        var status = (int)response.StatusCode;
+        var requestId = SdkTransport.RequestIdOf(response);
         if (body is not { Job: { } job, Receipt: { Length: > 0 } receipt, Payload: { } payload, ExpiresAt: { } expires }
-            || job.Queue != Name || job.Status != "leased")
+            || job.Queue != Name || job.Status != QueueJobStatuses.Leased)
         {
-            return (ApiFailure)new UnexpectedResponse(200, ApiErrorCodes.InvalidDocument, "The queue returned an incomplete lease.");
+            return (ApiFailure)new UnexpectedResponse(status, ApiErrorCodes.InvalidDocument, "The queue returned an incomplete lease.", requestId);
+        }
+
+        if (typeof(T) == typeof(JsonElement))
+        {
+            return payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
+                ? InvalidPayload(status, requestId)
+                : new JobLease<T>(job, receipt, Unsafe.As<JsonElement, T>(ref payload), expires);
         }
 
         try
         {
             return payload.Deserialize(_typeInfo) is { } value
                 ? new JobLease<T>(job, receipt, value, expires)
-                : InvalidPayload();
+                : InvalidPayload(status, requestId);
         }
         catch (Exception error) when (error is JsonException or NotSupportedException)
         {
-            return InvalidPayload();
+            return InvalidPayload(status, requestId);
         }
     }
 
-    private static ApiFailure InvalidPayload() =>
-        new UnexpectedResponse(200, ApiErrorCodes.InvalidDocument, "The leased payload does not match the queue type. The lease will expire.");
+    private static ApiFailure InvalidPayload(int status, string? requestId) =>
+        new UnexpectedResponse(status, ApiErrorCodes.InvalidDocument, "The leased payload does not match the queue type. The lease will expire.", requestId);
 }

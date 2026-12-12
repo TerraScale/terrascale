@@ -2,7 +2,7 @@ import { pathOf, type RequestOptions, type RequestPath, type Transport } from '.
 import { createSdkError, fail, ok, type SdkResult } from './result.js';
 import type { JsonValue } from './types.js';
 
-export type QueueJobStatus = 'pending' | 'leased' | 'completed' | 'cancelled' | 'failed';
+export type QueueJobStatus = 'pending' | 'leased' | 'completed' | 'cancelled' | 'failed' | 'unconfirmed';
 
 export interface QueueJob {
   readonly id: string;
@@ -59,7 +59,11 @@ export class QueueClient<T = JsonValue> {
   }
 
   enqueue(input: EnqueueJobRequest<T>, options?: RequestOptions): Promise<SdkResult<QueueJob>> {
-    return this.#transport.json<QueueJob>({ method: 'POST', path: this.#path('jobs'), json: input, idempotent: true, options });
+    if (input === null || typeof input !== 'object') {
+      return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'Provide a queue job with key and payload.')));
+    }
+    const idempotent = typeof input.key === 'string' && input.key.trim() !== '';
+    return this.#transport.json<QueueJob>({ method: 'POST', path: this.#path('jobs'), json: input, idempotent, options });
   }
 
   get(id: string, options?: RequestOptions): Promise<SdkResult<QueueJob>> {
@@ -67,7 +71,7 @@ export class QueueClient<T = JsonValue> {
   }
 
   async lease(input: LeaseJobRequest = {}, options?: RequestOptions): Promise<SdkResult<JobLease<T> | null>> {
-    const result = await this.#transport.json<Partial<JobLease<T>>>({ method: 'POST', path: this.#path('lease'), json: input, options });
+    const result = await this.#transport.json<Partial<JobLease<T>>>({ method: 'POST', path: this.#path('lease'), json: input ?? {}, options });
     if (!result.ok) {
       return result;
     }
@@ -77,7 +81,20 @@ export class QueueClient<T = JsonValue> {
       if (job == null && receipt == null && payload == null && expiresAt == null) {
         return ok(null);
       }
-      if (job?.status === 'leased' && typeof receipt === 'string' && payload != null && typeof expiresAt === 'string') {
+      if (
+        job !== null &&
+        typeof job === 'object' &&
+        !Array.isArray(job) &&
+        typeof job.id === 'string' &&
+        job.id !== '' &&
+        job.queue === this.name &&
+        job.status === 'leased' &&
+        typeof receipt === 'string' &&
+        receipt !== '' &&
+        payload != null &&
+        typeof expiresAt === 'string' &&
+        expiresAt !== ''
+      ) {
         return ok({ job, receipt, payload, expiresAt });
       }
     }
@@ -118,8 +135,12 @@ export class ProjectEmailClient {
   }
 
   send(input: ProjectEmailRequest, options?: RequestOptions): Promise<SdkResult<QueueJob>> {
+    if (input === null || typeof input !== 'object') {
+      return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'Provide an email request with key, to, subject, and text.')));
+    }
+    const idempotent = typeof input.key === 'string' && input.key.trim() !== '';
     return this.#transport.json<QueueJob>({
-      method: 'POST', path: pathOf('projects', this.projectId, 'email'), json: input, idempotent: true, options,
+      method: 'POST', path: pathOf('projects', this.projectId, 'email'), json: input, idempotent, options,
     });
   }
 

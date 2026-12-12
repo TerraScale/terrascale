@@ -94,11 +94,13 @@ export interface RollbackStackRequest {
   readonly expectedVersion?: string | null;
 }
 
+export type StackStatus = 'deploying' | 'ready' | 'degraded' | 'failed' | 'stopping';
+
 export interface StackRegion {
   readonly region: string;
   readonly desired: number;
   readonly ready: number;
-  readonly status: string;
+  readonly status: StackStatus | (string & {});
 }
 
 export interface StackRelease {
@@ -121,12 +123,13 @@ export interface StackInfo {
   readonly name: string;
   readonly url: string;
   readonly version: string;
-  readonly status: string;
+  readonly status: StackStatus | (string & {});
   readonly updatedAt: string;
   readonly regions: readonly StackRegion[];
   readonly releases: readonly StackRelease[];
   readonly usage: StackUsage;
   readonly activeVersion?: string | null;
+  readonly aliases?: readonly string[] | null;
   readonly error?: string | null;
 }
 

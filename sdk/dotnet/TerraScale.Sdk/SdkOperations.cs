@@ -18,7 +18,7 @@ internal static class SdkOperations
 
     private static readonly string[] ReadOnlyPosts = ["query", "search", "aggregate", "live"];
 
-    private static readonly string[] LongPosts = ["evict", "hydrate", "restore", "backups"];
+    private static readonly string[] LongPosts = ["evict", "hydrate", "restore", "backups", "deploy", "rollback"];
 
     public static SdkCall Classify(
         HttpMethod method,
@@ -34,7 +34,7 @@ internal static class SdkOperations
             "GET" or "HEAD" => true,
             "PUT" => !conditional,
             "DELETE" => !conditional && !route.StartsWith("auth/", StringComparison.Ordinal),
-            "POST" => Contains(ReadOnlyPosts, LastSegment(route)),
+            "POST" => IsIdempotentPost(route),
             _ => false,
         };
         var replayable = content is null or PooledJsonContent or ByteArrayContent or ReadOnlyMemoryContent;
@@ -42,6 +42,74 @@ internal static class SdkOperations
             ? SdkDuration.Long
             : SdkDuration.Json;
         return new SdkCall(idempotent, replayable, duration);
+    }
+
+    private static bool IsIdempotentPost(ReadOnlySpan<char> route) =>
+        Contains(ReadOnlyPosts, LastSegment(route)) || IsIdempotentProjectPost(route);
+
+    private static bool IsIdempotentProjectPost(ReadOnlySpan<char> route)
+    {
+        route = route.Trim('/');
+        if (!NextSegment(ref route, out var s0) || !s0.SequenceEqual("projects"))
+        {
+            return false;
+        }
+        if (!NextSegment(ref route, out var s1) || s1.IsEmpty)
+        {
+            return false;
+        }
+        if (!NextSegment(ref route, out var s2))
+        {
+            return false;
+        }
+        if (s2.SequenceEqual("email"))
+        {
+            return route.IsEmpty;
+        }
+        if (!s2.SequenceEqual("queues"))
+        {
+            return false;
+        }
+        if (!NextSegment(ref route, out var s3) || s3.IsEmpty)
+        {
+            return false;
+        }
+        if (!NextSegment(ref route, out var s4) || !s4.SequenceEqual("jobs"))
+        {
+            return false;
+        }
+        if (route.IsEmpty)
+        {
+            return true;
+        }
+        if (!NextSegment(ref route, out var s5) || s5.IsEmpty)
+        {
+            return false;
+        }
+        if (!NextSegment(ref route, out var s6) || !route.IsEmpty)
+        {
+            return false;
+        }
+        return s6.SequenceEqual("complete") || s6.SequenceEqual("cancel");
+    }
+
+    private static bool NextSegment(ref ReadOnlySpan<char> remaining, out ReadOnlySpan<char> segment)
+    {
+        if (remaining.IsEmpty)
+        {
+            segment = default;
+            return false;
+        }
+        var slash = remaining.IndexOf('/');
+        if (slash < 0)
+        {
+            segment = remaining;
+            remaining = default;
+            return true;
+        }
+        segment = remaining[..slash];
+        remaining = remaining[(slash + 1)..];
+        return true;
     }
 
     private static ReadOnlySpan<char> Route(string path)

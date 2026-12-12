@@ -31,7 +31,14 @@ export {
 export { ProjectsClient, type CreateApiKeyOptions, type CreateDatabaseOptions, type ProjectSubscribeOptions } from './projects.js';
 export { streamCursorPages, type CursorPage, type PageOptions } from './pagination.js';
 export { BillingClient } from './billing.js';
-export { AppsClient, StacksClient } from './compute.js';
+export {
+  APP_PRIMARY_REGION_HEADER,
+  APP_REGION_HEADER,
+  AppsClient,
+  MAX_APP_COMPONENT_BYTES,
+  MAX_APP_PACKAGE_BYTES,
+  StacksClient,
+} from './compute.js';
 export {
   ProjectEmailClient,
   QueueClient,

@@ -174,6 +174,17 @@ internal sealed partial class SdkTransport(
         where TOutcome : ISdkOutcome<TOutcome> =>
         SendJsonAsync(method, path, Json(request, requestType), NoHeaders, responseType, onSuccess, cancellationToken);
 
+    public Task<TOutcome> SendBodyAsync<TRequest, TBody, TOutcome>(
+        HttpMethod method,
+        string path,
+        TRequest request,
+        JsonTypeInfo<TRequest> requestType,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, HttpResponseMessage, TOutcome> onSuccess,
+        CancellationToken cancellationToken)
+        where TOutcome : ISdkOutcome<TOutcome> =>
+        SendJsonAsync(method, path, Json(request, requestType), NoHeaders, responseType, onSuccess, cancellationToken);
+
     public Task<TOutcome> SendJsonAsync<TBody, TOutcome>(
         HttpMethod method,
         string path,
@@ -208,6 +219,35 @@ internal sealed partial class SdkTransport(
             return exchange switch
             {
                 SdkResponse response => await ReadJsonAsync(response, call, deadline, responseType, (body, _) => onSuccess(body), cancellationToken).ConfigureAwait(false),
+                ApiFailure failure => TOutcome.FromFailure(failure),
+            };
+        }
+    }
+
+    public async Task<TOutcome> SendJsonAsync<TBody, TOutcome>(
+        HttpMethod method,
+        string path,
+        HttpContent? content,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        JsonTypeInfo<TBody> responseType,
+        Func<TBody, HttpResponseMessage, TOutcome> onSuccess,
+        CancellationToken cancellationToken = default)
+        where TOutcome : ISdkOutcome<TOutcome>
+    {
+        ArgumentNullException.ThrowIfNull(responseType);
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            content?.Dispose();
+            return TOutcome.FromFailure(invalid);
+        }
+        using (content)
+        {
+            var call = SdkOperations.Classify(method, path, headers, content, stream: false);
+            using var deadline = Deadline(call, cancellationToken);
+            var exchange = await ExchangeAsync(method, path, content, JsonMediaType, headers, call, deadline, buffered: true, cancellationToken).ConfigureAwait(false);
+            return exchange switch
+            {
+                SdkResponse response => await ReadJsonAsync(response, call, deadline, responseType, onSuccess, cancellationToken).ConfigureAwait(false),
                 ApiFailure failure => TOutcome.FromFailure(failure),
             };
         }

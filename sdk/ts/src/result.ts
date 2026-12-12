@@ -64,6 +64,32 @@ export type KnownErrorCode =
   | 'queue_full'
   | 'project_email_unavailable'
   | 'invalid_email'
+  | 'compute_unavailable'
+  | 'compute_reserved'
+  | 'invalid_stack'
+  | 'stack_not_found'
+  | 'stack_conflict'
+  | 'stack_stopping'
+  | 'stack_capacity'
+  | 'hosting_disabled'
+  | 'invalid_app'
+  | 'app_not_found'
+  | 'app_conflict'
+  | 'app_already_exists'
+  | 'app_limit'
+  | 'app_placement_changed'
+  | 'app_region_excluded'
+  | 'app_primary_required'
+  | 'app_primary_unavailable'
+  | 'app_storage_unavailable'
+  | 'app_busy'
+  | 'app_failed'
+  | 'app_catalog_pending'
+  | 'app_catalog_refreshing'
+  | 'app_outcome_unconfirmed'
+  | 'no_previous_release'
+  | 'database_unavailable'
+  | 'database_binding_changed'
   | 'invalid_range'
   | 'invalid_database'
   | 'invalid_cursor'
@@ -280,13 +306,23 @@ export const NON_RETRYABLE_CODES: ReadonlySet<string> = new Set([
   'provider_not_configured',
   'tiering_disabled',
   'query_timeout',
+  'hosting_disabled',
+  'project_email_unavailable',
+  'app_region_excluded',
+  'app_primary_required',
+  'app_catalog_refreshing',
+  'queue_full',
+]);
+
+export const OUTCOME_UNKNOWN_CODES: ReadonlySet<string> = new Set([
+  'app_outcome_unconfirmed',
 ]);
 
 export function isRetryable(error: SdkError): boolean {
   if (error.retryable !== undefined) {
     return error.retryable;
   }
-  if (error.outcomeUnknown === true || NON_RETRYABLE_CODES.has(error.code)) {
+  if (error.outcomeUnknown === true || OUTCOME_UNKNOWN_CODES.has(error.code) || NON_RETRYABLE_CODES.has(error.code)) {
     return false;
   }
   switch (error.category) {
@@ -330,7 +366,11 @@ export function createSdkError(
     ...(details?.requestId === undefined ? {} : { requestId: details.requestId }),
     ...(details?.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: details.retryAfterSeconds }),
     ...(details?.retryable === undefined ? {} : { retryable: details.retryable }),
-    ...(details?.outcomeUnknown === undefined ? {} : { outcomeUnknown: details.outcomeUnknown }),
+    ...(details?.outcomeUnknown === undefined
+      ? OUTCOME_UNKNOWN_CODES.has(code)
+        ? { outcomeUnknown: true }
+        : {}
+      : { outcomeUnknown: details.outcomeUnknown }),
     ...(details?.region === undefined ? {} : { region: details.region }),
     ...(details?.failover === undefined ? {} : { failover: details.failover }),
   };

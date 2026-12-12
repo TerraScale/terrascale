@@ -178,7 +178,7 @@ internal sealed partial class SdkTransport
                 {
                     var rejected = await ReadFailureAsync(response, call, deadline, cancellationToken).ConfigureAwait(false);
                     response.Dispose();
-                    if (ApiFailureExtensions.NeverRetryable(rejected.Code) || !deadline.Allows(wait))
+                    if (rejected.OutcomeUnknown || ApiFailureExtensions.NeverRetryable(rejected.Code) || !deadline.Allows(wait))
                     {
                         return rejected;
                     }

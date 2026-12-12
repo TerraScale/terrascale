@@ -31,7 +31,7 @@ func (r *reqCtl) retryWait(err *SdkError, attempt int, replayable, fallback bool
 	if attempt >= r.attempts || !replayable || r.ctx.Err() != nil {
 		return 0, false
 	}
-	if !err.Retryable() && (!fallback || err.OutcomeUnknown || neverRetryable(err.Code)) {
+	if !err.Retryable() && (!fallback || err.OutcomeUnknown || neverRetryable(err.Code) || outcomeUnconfirmed(err.Code)) {
 		return 0, false
 	}
 	var delay time.Duration

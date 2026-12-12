@@ -140,13 +140,46 @@ pub const SOCIAL_IDENTITY_NOT_FOUND: &str = "social_identity_not_found";
 pub const QUERY_TIMEOUT: &str = "query_timeout";
 pub const DIGEST_MISMATCH: &str = "digest_mismatch";
 pub const SETTLE_TIMEOUT: &str = "settle_timeout";
+pub const HOSTING_DISABLED: &str = "hosting_disabled";
+pub const INVALID_APP: &str = "invalid_app";
+pub const APP_NOT_FOUND: &str = "app_not_found";
+pub const APP_CONFLICT: &str = "app_conflict";
+pub const APP_PLACEMENT_CHANGED: &str = "app_placement_changed";
+pub const APP_REGION_EXCLUDED: &str = "app_region_excluded";
+pub const APP_PRIMARY_REQUIRED: &str = "app_primary_required";
+pub const APP_PRIMARY_UNAVAILABLE: &str = "app_primary_unavailable";
+pub const APP_CATALOG_PENDING: &str = "app_catalog_pending";
+pub const APP_CATALOG_REFRESHING: &str = "app_catalog_refreshing";
+pub const APP_OUTCOME_UNCONFIRMED: &str = "app_outcome_unconfirmed";
+pub const INVALID_STACK: &str = "invalid_stack";
+pub const STACK_NOT_FOUND: &str = "stack_not_found";
+pub const STACK_CONFLICT: &str = "stack_conflict";
+pub const STACK_STOPPING: &str = "stack_stopping";
+pub const STACK_CAPACITY: &str = "stack_capacity";
+pub const COMPUTE_UNAVAILABLE: &str = "compute_unavailable";
+pub const COMPUTE_RESERVED: &str = "compute_reserved";
+pub const INVALID_QUEUE: &str = "invalid_queue";
+pub const INVALID_JOB: &str = "invalid_job";
+pub const JOB_KEY_REUSED: &str = "job_key_reused";
+pub const JOB_CONFLICT: &str = "job_conflict";
+pub const JOB_NOT_FOUND: &str = "job_not_found";
+pub const QUEUE_UNAVAILABLE: &str = "queue_unavailable";
+pub const QUEUE_FULL: &str = "queue_full";
+pub const PROJECT_EMAIL_UNAVAILABLE: &str = "project_email_unavailable";
+pub const INVALID_EMAIL: &str = "invalid_email";
 
-const NON_RETRYABLE_CODES: [&str; 5] = [
+const NON_RETRYABLE_CODES: [&str; 11] = [
     "feature_unavailable",
     "billing_not_configured",
     "provider_not_configured",
     "tiering_disabled",
     "query_timeout",
+    HOSTING_DISABLED,
+    PROJECT_EMAIL_UNAVAILABLE,
+    APP_REGION_EXCLUDED,
+    APP_PRIMARY_REQUIRED,
+    APP_CATALOG_REFRESHING,
+    QUEUE_FULL,
 ];
 
 #[non_exhaustive]
@@ -230,8 +263,9 @@ impl SdkError {
         let rate_limited = self.status == Some(429);
         let maybe_applied = !never_sent
             && (matches!(self.kind, ErrorKind::Timeout | ErrorKind::Network) || matches!(self.status, Some(502..=504)));
-        self.retryable = !blocked && (never_sent || rate_limited || (idempotent && maybe_applied));
-        self.outcome_unknown = !idempotent && !blocked && maybe_applied;
+        let unconfirmed = matches!(self.code.as_str(), APP_OUTCOME_UNCONFIRMED | APP_CATALOG_PENDING);
+        self.retryable = !blocked && !unconfirmed && (never_sent || rate_limited || (idempotent && maybe_applied));
+        self.outcome_unknown = unconfirmed || (!idempotent && !blocked && maybe_applied);
         self
     }
 

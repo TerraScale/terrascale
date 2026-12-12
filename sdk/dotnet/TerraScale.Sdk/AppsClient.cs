@@ -2,6 +2,8 @@ namespace TerraScale.Sdk;
 
 public sealed class AppsClient
 {
+    private static readonly RollbackAppRequest EmptyRollback = new();
+
     private readonly SdkTransport _transport;
 
     internal AppsClient(SdkTransport transport) => _transport = transport;
@@ -27,10 +29,26 @@ public sealed class AppsClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var path = $"{AppPath(projectId, app)}/deploy";
+        if (SdkPath.Validate(path) is { } invalid)
+        {
+            return Task.FromResult<DeployAppOutcome>(invalid);
+        }
+        if (request.Component is not { Length: > 0 and <= DeployAppRequest.MaxComponentBytes })
+        {
+            return Task.FromResult<DeployAppOutcome>(
+                (ApiFailure)new ValidationFailed(ApiErrorCodes.ValidationError, "Provide a nonempty Wasm component of at most 4 MiB."));
+        }
+        var packed = request.Compressed();
+        if (packed.Component.Length > DeployAppRequest.MaxPackageBytes)
+        {
+            return Task.FromResult<DeployAppOutcome>(
+                (ApiFailure)new ValidationFailed(ApiErrorCodes.ValidationError, "The Wasm package must fit in 1 MiB after gzip compression."));
+        }
         return _transport.SendBodyAsync<DeployAppRequest, HostedAppInfo, DeployAppOutcome>(
             HttpMethod.Post,
-            $"{AppPath(projectId, app)}/deploy",
-            request.Compressed(),
+            path,
+            packed,
             SdkWireJsonContext.Default.DeployAppRequest,
             SdkWireJsonContext.Default.HostedAppInfo,
             static body => body,
@@ -40,19 +58,16 @@ public sealed class AppsClient
     public Task<RollbackAppOutcome> RollbackAsync(
         string projectId,
         string app,
-        RollbackAppRequest request,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        return _transport.SendBodyAsync<RollbackAppRequest, HostedAppInfo, RollbackAppOutcome>(
+        RollbackAppRequest? request = null,
+        CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<RollbackAppRequest, HostedAppInfo, RollbackAppOutcome>(
             HttpMethod.Post,
             $"{AppPath(projectId, app)}/rollback",
-            request,
+            request ?? EmptyRollback,
             SdkWireJsonContext.Default.RollbackAppRequest,
             SdkWireJsonContext.Default.HostedAppInfo,
             static body => body,
             cancellationToken);
-    }
 
     public Task<InvokeAppOutcome> InvokeAsync(
         string projectId,

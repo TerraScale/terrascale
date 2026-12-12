@@ -8,7 +8,7 @@ use crate::path::path_of;
 use crate::redact::{redacted_debug, Redacted};
 use crate::transport::{Call, RequestOptions, Transport};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QueueJobStatus {
     Pending,
@@ -16,6 +16,20 @@ pub enum QueueJobStatus {
     Completed,
     Cancelled,
     Failed,
+    Unconfirmed,
+}
+
+impl QueueJobStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Leased => "leased",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+            Self::Unconfirmed => "unconfirmed",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +41,7 @@ pub struct QueueJob {
     pub available_at: String,
     pub attempts: u32,
     pub created_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at: Option<String>,
 }
 
@@ -116,7 +130,8 @@ impl Queue {
 
     pub async fn enqueue<T: Serialize>(&self, input: &EnqueueJobRequest<T>, options: Option<&RequestOptions>) -> SdkResult<QueueJob> {
         let path = path_of(&["projects", &self.project_id, "queues", &self.name, "jobs"])?;
-        self.transport.json(Call::post(path, options).idempotent(true).json(input)?).await
+        let idempotent = !input.key.trim().is_empty();
+        self.transport.json(Call::post(path, options).idempotent(idempotent).json(input)?).await
     }
 
     pub async fn get(&self, id: &str, options: Option<&RequestOptions>) -> SdkResult<QueueJob> {
@@ -131,7 +146,11 @@ impl Queue {
         match (response.job, response.receipt, response.payload, response.expires_at) {
             (None, None, None, None) => Ok(None),
             (Some(job), Some(receipt), Some(payload), Some(expires_at))
-                if job.status == QueueJobStatus::Leased && !receipt.is_empty() && !expires_at.is_empty() =>
+                if job.status == QueueJobStatus::Leased
+                    && job.queue == self.name
+                    && !job.id.is_empty()
+                    && !receipt.is_empty()
+                    && !expires_at.is_empty() =>
             {
                 Ok(Some(JobLease { job, receipt, payload, expires_at }))
             }
@@ -197,7 +216,8 @@ impl ProjectEmail {
 
     pub async fn send(&self, input: &ProjectEmailRequest, options: Option<&RequestOptions>) -> SdkResult<QueueJob> {
         let path = path_of(&["projects", &self.queue.project_id, "email"])?;
-        self.queue.transport.json(Call::post(path, options).idempotent(true).json(input)?).await
+        let idempotent = !input.key.trim().is_empty();
+        self.queue.transport.json(Call::post(path, options).idempotent(idempotent).json(input)?).await
     }
 
     pub async fn get(&self, id: &str, options: Option<&RequestOptions>) -> SdkResult<QueueJob> {

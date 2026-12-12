@@ -16,8 +16,10 @@ import type {
   StackList,
 } from './types-compute.js';
 
-const MAX_PACKAGE_BYTES = 1024 * 1024;
-const MAX_COMPONENT_BYTES = 4 * MAX_PACKAGE_BYTES;
+export const APP_REGION_HEADER = 'x-app-region';
+export const APP_PRIMARY_REGION_HEADER = 'x-app-primary-region';
+export const MAX_APP_PACKAGE_BYTES = 1024 * 1024;
+export const MAX_APP_COMPONENT_BYTES = 4 * MAX_APP_PACKAGE_BYTES;
 const ENCODING_CHUNK = 3 * 4096;
 
 async function packComponent(bytes: Uint8Array): Promise<Uint8Array> {
@@ -35,11 +37,11 @@ async function packComponent(bytes: Uint8Array): Promise<Uint8Array> {
 }
 
 async function encodeComponent(component: Uint8Array): Promise<SdkResult<string>> {
-  if (!(component instanceof Uint8Array) || component.length === 0 || component.length > MAX_COMPONENT_BYTES) {
+  if (!(component instanceof Uint8Array) || component.length === 0 || component.length > MAX_APP_COMPONENT_BYTES) {
     return fail(createSdkError('invalid', 'validation_error', 'Provide a nonempty Wasm component of at most 4 MiB.'));
   }
   const bytes = await packComponent(component);
-  if (bytes.length > MAX_PACKAGE_BYTES) {
+  if (bytes.length > MAX_APP_PACKAGE_BYTES) {
     return fail(createSdkError('invalid', 'validation_error', 'The Wasm package must fit in 1 MiB after gzip compression.'));
   }
   if (typeof btoa !== 'function') {
@@ -94,10 +96,13 @@ export class AppsClient {
   }
 
   rollback(name: string, input: RollbackAppRequest = {}, options?: RequestOptions): Promise<SdkResult<HostedAppInfo>> {
-    return this.#transport.json<HostedAppInfo>({ method: 'POST', path: this.#path(name, 'rollback'), json: input, options });
+    return this.#transport.json<HostedAppInfo>({ method: 'POST', path: this.#path(name, 'rollback'), json: input ?? {}, options });
   }
 
   invoke(name: string, input: InvokeAppRequest, options?: RequestOptions): Promise<SdkResult<InvokeAppResponse>> {
+    if (input === null || typeof input !== 'object') {
+      return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'Provide an invoke request with path and body.')));
+    }
     return this.#transport.json<InvokeAppResponse>({ method: 'POST', path: this.#path(name, 'invoke'), json: input, options });
   }
 
@@ -128,14 +133,18 @@ export class StacksClient {
   }
 
   deploy(name: string, input: DeployStackRequest, options?: RequestOptions): Promise<SdkResult<StackInfo>> {
+    const path = this.#path(name, 'deploy');
+    if (typeof path !== 'string') {
+      return Promise.resolve(fail(path.invalid));
+    }
     if (!input?.spec || name !== input.spec.name) {
       return Promise.resolve(fail(createSdkError('invalid', 'validation_error', 'The stack name must match spec.name.')));
     }
-    return this.#transport.json<StackInfo>({ method: 'POST', path: this.#path(name, 'deploy'), json: input, options });
+    return this.#transport.json<StackInfo>({ method: 'POST', path, json: input, options });
   }
 
   rollback(name: string, input: RollbackStackRequest = {}, options?: RequestOptions): Promise<SdkResult<StackInfo>> {
-    return this.#transport.json<StackInfo>({ method: 'POST', path: this.#path(name, 'rollback'), json: input, options });
+    return this.#transport.json<StackInfo>({ method: 'POST', path: this.#path(name, 'rollback'), json: input ?? {}, options });
   }
 
   delete(name: string, options?: RequestOptions): Promise<SdkResult<DeletedResponse>> {

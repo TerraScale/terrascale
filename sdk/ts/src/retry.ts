@@ -1,4 +1,4 @@
-import { NON_RETRYABLE_CODES, type SdkError } from './result.js';
+import { NON_RETRYABLE_CODES, OUTCOME_UNKNOWN_CODES, type SdkError } from './result.js';
 
 export const DEFAULT_MAX_ATTEMPTS = 3;
 
@@ -45,6 +45,9 @@ export function resolveAttempts(requested: number | undefined, configured: numbe
 export function judge(error: SdkError, idempotent: boolean, fallback = false): RetryVerdict {
   switch (error.kind) {
     case 'http':
+      if (OUTCOME_UNKNOWN_CODES.has(error.code)) {
+        return UNKNOWN;
+      }
       if (NON_RETRYABLE_CODES.has(error.code)) {
         return FINAL;
       }

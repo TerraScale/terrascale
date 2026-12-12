@@ -1,5 +1,6 @@
 mod cache;
 mod callbacks;
+mod compute;
 mod core;
 mod cuts;
 mod edge;

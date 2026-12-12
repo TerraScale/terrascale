@@ -12,6 +12,9 @@ internal static class SdkRedaction
     public static string? Secrets(IReadOnlyList<string>? values) =>
         values is null ? null : string.Create(CultureInfo.InvariantCulture, $"[{values.Count} redacted]");
 
+    public static string? Secrets(IReadOnlyDictionary<string, string>? values) =>
+        values is null ? null : string.Create(CultureInfo.InvariantCulture, $"[{values.Count} redacted]");
+
     public static bool Print(StringBuilder builder, params ReadOnlySpan<(string Name, object? Value)> members)
     {
         for (var i = 0; i < members.Length; i++)

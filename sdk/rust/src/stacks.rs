@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 use crate::error::SdkResult;
@@ -41,15 +41,15 @@ pub struct StackService {
     pub port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub environment: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "BTreeMap::is_empty")]
     pub secrets: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub volumes: Vec<String>,
     #[serde(default = "default_cpu")]
     pub cpu_milli: u32,
@@ -65,6 +65,14 @@ fn default_cpu() -> u32 {
 
 fn default_memory() -> u32 {
     256
+}
+
+fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl StackService {
@@ -164,6 +172,8 @@ pub struct StackInfo {
     pub active_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,12 +204,12 @@ impl Stacks {
 
     pub async fn deploy(&self, input: &DeployStackRequest, options: Option<&RequestOptions>) -> SdkResult<StackInfo> {
         let path = path_of(&["projects", &self.project_id, "stacks", &input.spec.name, "deploy"])?;
-        self.transport.json(Call::post(path, options).json(input)?).await
+        self.transport.json(Call::post(path, options).long_running().json(input)?).await
     }
 
     pub async fn rollback(&self, name: &str, input: &RollbackStackRequest, options: Option<&RequestOptions>) -> SdkResult<StackInfo> {
         let path = path_of(&["projects", &self.project_id, "stacks", name, "rollback"])?;
-        self.transport.json(Call::post(path, options).json(input)?).await
+        self.transport.json(Call::post(path, options).long_running().json(input)?).await
     }
 
     pub async fn delete(&self, name: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {

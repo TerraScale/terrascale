@@ -233,6 +233,41 @@ public static class ApiErrorCodes
     public const string DigestMismatch = "digest_mismatch";
     public const string InvalidBookmark = "invalid_bookmark";
     public const string ProjectMismatch = "project_mismatch";
+    public const string HostingDisabled = "hosting_disabled";
+    public const string InvalidApp = "invalid_app";
+    public const string AppNotFound = "app_not_found";
+    public const string AppConflict = "app_conflict";
+    public const string AppAlreadyExists = "app_already_exists";
+    public const string AppLimit = "app_limit";
+    public const string AppPlacementChanged = "app_placement_changed";
+    public const string AppRegionExcluded = "app_region_excluded";
+    public const string AppPrimaryRequired = "app_primary_required";
+    public const string AppPrimaryUnavailable = "app_primary_unavailable";
+    public const string AppCatalogPending = "app_catalog_pending";
+    public const string AppCatalogRefreshing = "app_catalog_refreshing";
+    public const string AppOutcomeUnconfirmed = "app_outcome_unconfirmed";
+    public const string AppStorageUnavailable = "app_storage_unavailable";
+    public const string AppBusy = "app_busy";
+    public const string AppFailed = "app_failed";
+    public const string NoPreviousRelease = "no_previous_release";
+    public const string DatabaseUnavailable = "database_unavailable";
+    public const string DatabaseBindingChanged = "database_binding_changed";
+    public const string ComputeUnavailable = "compute_unavailable";
+    public const string ComputeReserved = "compute_reserved";
+    public const string InvalidStack = "invalid_stack";
+    public const string StackNotFound = "stack_not_found";
+    public const string StackConflict = "stack_conflict";
+    public const string StackStopping = "stack_stopping";
+    public const string StackCapacity = "stack_capacity";
+    public const string InvalidQueue = "invalid_queue";
+    public const string InvalidJob = "invalid_job";
+    public const string JobKeyReused = "job_key_reused";
+    public const string JobConflict = "job_conflict";
+    public const string JobNotFound = "job_not_found";
+    public const string QueueUnavailable = "queue_unavailable";
+    public const string QueueFull = "queue_full";
+    public const string ProjectEmailUnavailable = "project_email_unavailable";
+    public const string InvalidEmail = "invalid_email";
 }
 
 public static class ApiFailureExtensions
@@ -414,7 +449,16 @@ public static class ApiFailureExtensions
         or ApiErrorCodes.FeatureUnavailable
         or ApiErrorCodes.BillingNotConfigured
         or ApiErrorCodes.ProviderNotConfigured
-        or ApiErrorCodes.TieringDisabled;
+        or ApiErrorCodes.TieringDisabled
+        or ApiErrorCodes.HostingDisabled
+        or ApiErrorCodes.ProjectEmailUnavailable
+        or ApiErrorCodes.AppRegionExcluded
+        or ApiErrorCodes.AppPrimaryRequired
+        or ApiErrorCodes.QueueFull;
+
+    internal static bool AlwaysOutcomeUnknown(string code) => code is ApiErrorCodes.AppCatalogRefreshing
+        or ApiErrorCodes.AppOutcomeUnconfirmed
+        or ApiErrorCodes.AppCatalogPending;
 
     internal static ApiFailure FromStatus(
         int status,
@@ -435,8 +479,8 @@ public static class ApiFailureExtensions
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
         422 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },
-        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, !idempotent && !NeverRetryable(code)) { Region = region, Failover = failover },
-        >= 500 => new ServerFailure(status, code, message, requestId, !idempotent && status is 502 or 504 && !NeverRetryable(code)) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
+        503 => new ServiceUnavailable(code, message, retryAfterSeconds, requestId, AlwaysOutcomeUnknown(code) || (!idempotent && !NeverRetryable(code))) { Region = region, Failover = failover },
+        >= 500 => new ServerFailure(status, code, message, requestId, AlwaysOutcomeUnknown(code) || (!idempotent && status is 502 or 504 && !NeverRetryable(code))) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         < 500 => new UnexpectedResponse(status, code, message, requestId) { Region = region, Failover = failover },
     };
 

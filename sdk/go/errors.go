@@ -170,6 +170,42 @@ const (
 	CodeSocialIdentityNotFound   = "social_identity_not_found"
 	CodeInvalidBookmark          = "invalid_bookmark"
 	CodeProjectMismatch          = "project_mismatch"
+	CodeHostingDisabled          = "hosting_disabled"
+	CodeInvalidApp               = "invalid_app"
+	CodeAppNotFound              = "app_not_found"
+	CodeAppConflict              = "app_conflict"
+	CodeAppAlreadyExists         = "app_already_exists"
+	CodeAppLimit                 = "app_limit"
+	CodeAppPlacementChanged      = "app_placement_changed"
+	CodeAppRegionExcluded        = "app_region_excluded"
+	CodeAppPrimaryRequired       = "app_primary_required"
+	CodeAppPrimaryUnavailable    = "app_primary_unavailable"
+	CodeAppStorageUnavailable    = "app_storage_unavailable"
+	CodeAppBusy                  = "app_busy"
+	CodeAppFailed                = "app_failed"
+	CodeAppCatalogUnavailable    = "app_catalog_unavailable"
+	CodeAppCatalogPending        = "app_catalog_pending"
+	CodeAppCatalogRefreshing     = "app_catalog_refreshing"
+	CodeAppOutcomeUnconfirmed    = "app_outcome_unconfirmed"
+	CodeNoPreviousRelease        = "no_previous_release"
+	CodeDatabaseUnavailable      = "database_unavailable"
+	CodeDatabaseBindingChanged   = "database_binding_changed"
+	CodeComputeUnavailable       = "compute_unavailable"
+	CodeComputeReserved          = "compute_reserved"
+	CodeInvalidStack             = "invalid_stack"
+	CodeStackNotFound            = "stack_not_found"
+	CodeStackConflict            = "stack_conflict"
+	CodeStackStopping            = "stack_stopping"
+	CodeStackCapacity            = "stack_capacity"
+	CodeInvalidQueue             = "invalid_queue"
+	CodeInvalidJob               = "invalid_job"
+	CodeJobKeyReused             = "job_key_reused"
+	CodeJobConflict              = "job_conflict"
+	CodeJobNotFound              = "job_not_found"
+	CodeQueueUnavailable         = "queue_unavailable"
+	CodeQueueFull                = "queue_full"
+	CodeProjectEmailUnavailable  = "project_email_unavailable"
+	CodeInvalidEmail             = "invalid_email"
 )
 
 type SdkError struct {
@@ -218,7 +254,7 @@ func (e *SdkError) Unwrap() error {
 }
 
 func (e *SdkError) Retryable() bool {
-	if e.OutcomeUnknown || neverRetryable(e.Code) {
+	if e.OutcomeUnknown || neverRetryable(e.Code) || outcomeUnconfirmed(e.Code) {
 		return false
 	}
 	if e.wire {
@@ -235,7 +271,25 @@ func (e *SdkError) Retryable() bool {
 
 func neverRetryable(code string) bool {
 	switch code {
-	case CodeFeatureUnavailable, CodeBillingNotConfigured, CodeProviderNotConfigured, CodeTieringDisabled, CodeQueryTimeout:
+	case CodeFeatureUnavailable,
+		CodeBillingNotConfigured,
+		CodeProviderNotConfigured,
+		CodeTieringDisabled,
+		CodeQueryTimeout,
+		CodeHostingDisabled,
+		CodeProjectEmailUnavailable,
+		CodeAppRegionExcluded,
+		CodeAppPrimaryRequired,
+		CodeAppCatalogRefreshing,
+		CodeQueueFull:
+		return true
+	}
+	return false
+}
+
+func outcomeUnconfirmed(code string) bool {
+	switch code {
+	case CodeAppOutcomeUnconfirmed, CodeAppCatalogPending:
 		return true
 	}
 	return false
@@ -250,6 +304,10 @@ func retryableStatus(status int) bool {
 }
 
 func (e *SdkError) markOutcome(idempotent bool) *SdkError {
+	if outcomeUnconfirmed(e.Code) {
+		e.OutcomeUnknown = true
+		return e
+	}
 	if idempotent || e.unreached || neverRetryable(e.Code) {
 		return e
 	}
@@ -263,6 +321,9 @@ func (e *SdkError) markOutcome(idempotent bool) *SdkError {
 }
 
 func streamReconnectable(e *SdkError) bool {
+	if neverRetryable(e.Code) || outcomeUnconfirmed(e.Code) {
+		return false
+	}
 	switch e.Kind {
 	case KindNetwork, KindTimeout:
 		return true
@@ -350,12 +411,13 @@ func CategorizeStatus(status int) ErrorCategory {
 
 func NewSdkError(kind ErrorKind, code, message string, status int, cause error) *SdkError {
 	return &SdkError{
-		Kind:     kind,
-		Category: Categorize(kind, status),
-		Status:   status,
-		Code:     code,
-		Message:  message,
-		Cause:    cause,
+		Kind:           kind,
+		Category:       Categorize(kind, status),
+		Status:         status,
+		Code:           code,
+		Message:        message,
+		OutcomeUnknown: outcomeUnconfirmed(code),
+		Cause:          cause,
 	}
 }
 

@@ -32,6 +32,9 @@ export function projectArgs<T>(first: string | T | undefined, second: T | undefi
 }
 
 export function keyPath(key: string): RequestPath {
+  if (typeof key !== 'string') {
+    return invalidPath('Object key must not be empty.');
+  }
   const trimmed = key.replace(/^\/+/, '');
   if (trimmed === '') {
     return invalidPath('Object key must not be empty.');
@@ -77,7 +80,7 @@ export function isValidPath(path: RequestPath): path is string {
 }
 
 function segmentProblem(segment: string): string | null {
-  if (segment === '') {
+  if (typeof segment !== 'string' || segment === '') {
     return 'empty path segments are not allowed.';
   }
   if (segment === '.' || segment === '..') {

@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace TerraScale.Sdk;
 
-public static class OutcomeExtensions
+public static partial class OutcomeExtensions
 {
     extension(InsertDocumentOutcome outcome)
     {

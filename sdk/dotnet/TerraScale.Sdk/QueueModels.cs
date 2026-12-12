@@ -3,6 +3,21 @@ using System.Text.Json;
 
 namespace TerraScale.Sdk;
 
+public static class QueueJobStatuses
+{
+    public const string Pending = "pending";
+
+    public const string Leased = "leased";
+
+    public const string Completed = "completed";
+
+    public const string Cancelled = "cancelled";
+
+    public const string Failed = "failed";
+
+    public const string Unconfirmed = "unconfirmed";
+}
+
 public sealed record QueueJob(
     string Id,
     string Queue,
