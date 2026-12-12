@@ -103,7 +103,7 @@ public static class EndpointServiceCollectionExtensions
                 docs.MapGet(alias, TerraScaleOpenApi.WriteAliasAsync).ExcludeFromDescription();
             }
 
-            docs.MapScalarApiReference(options.ScalarRoute, scalar => TerraScaleOpenApi.ConfigureScalar(scalar, options))
+            docs.MapScalarApiReference(options.ScalarRoute, (scalar, context) => TerraScaleOpenApi.ConfigureScalarAsync(scalar, options, context))
                 .ExcludeFromDescription();
             return docs;
         }

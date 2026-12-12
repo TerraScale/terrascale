@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
 
@@ -7,6 +8,9 @@ namespace TerraScale.Endpoints;
 
 internal static class TerraScaleOpenApi
 {
+    private const string ApiSummary =
+        "Multi-region document database on SQLite with typed collections, real foreign keys, live queries, files, webhooks, auth, and billing.";
+
     private const string BearerDescription =
         "Send `Authorization: Bearer <token>`. API keys (`ts_...`) belong to one project, so the short routes such as "
         + "`/databases/...`, `/buckets/...`, `/webhooks/...`, `/events`, `/analytics`, `/metrics/summary` and `/usage` infer the project from the key. User JWTs act for a user across all of their "
@@ -15,12 +19,37 @@ internal static class TerraScaleOpenApi
     private const string RequestIdDescription =
         "Customer request correlation ULID; retained across authenticated first-party hops. Request logs are tenant-scoped and best effort.";
 
+    private static readonly KeyValuePair<ScalarTarget, ScalarClient>[] FeaturedClients =
+    [
+        new(ScalarTarget.Shell, ScalarClient.Curl),
+        new(ScalarTarget.CSharp, ScalarClient.HttpClient),
+        new(ScalarTarget.JavaScript, ScalarClient.Fetch),
+        new(ScalarTarget.Go, ScalarClient.Native),
+        new(ScalarTarget.Rust, ScalarClient.Reqwest),
+    ];
+
     internal static void Finish(OpenApiDocument document, EndpointOptions options)
     {
+        var siteOrigin = NormalizeOrigin(options.PublicUrl);
         document.Info ??= new OpenApiInfo();
         document.Info.Title = options.Title;
+        document.Info.Summary = ApiSummary;
         document.Info.Version = options.ApiVersion;
         document.Info.Description = options.Description;
+        document.Info.TermsOfService = ResolveSiteUri(siteOrigin, "/terms");
+        document.Info.Contact = new OpenApiContact
+        {
+            Name = "Support",
+            Email = "support@terrascale.tech",
+        };
+        document.Info.Extensions ??= new Dictionary<string, IOpenApiExtension>(StringComparer.Ordinal);
+        document.Info.Extensions["x-scalar-links"] = new JsonNodeExtension(BuildScalarLinks());
+        document.Info.Extensions["x-scalar-sdk-installation"] = new JsonNodeExtension(BuildSdkInstallations());
+        document.ExternalDocs = new OpenApiExternalDocs
+        {
+            Description = "Docs",
+            Url = ResolveSiteUri(siteOrigin, "/docs"),
+        };
         document.Servers =
         [
             new OpenApiServer
@@ -119,26 +148,92 @@ internal static class TerraScaleOpenApi
         await context.Response.Body.WriteAsync(payload, context.RequestAborted).ConfigureAwait(false);
     }
 
-    internal static void ConfigureScalar(ScalarOptions scalar, EndpointOptions options)
+    internal static async Task ConfigureScalarAsync(ScalarOptions scalar, EndpointOptions options, HttpContext context)
     {
         scalar
             .WithTitle(options.Title.EndsWith(" API", StringComparison.OrdinalIgnoreCase) ? $"{options.Title} Reference" : $"{options.Title} API Reference")
             .WithTheme(ScalarTheme.DeepSpace)
             .ForceDarkMode()
             .WithDefaultHttpClient(ScalarTarget.Shell, ScalarClient.Curl)
+            .WithFeaturedClients(FeaturedClients)
             .WithDynamicBaseServerUrl()
             .EnablePersistentAuthentication()
             .AddPreferredSecuritySchemes(OpenApiOperationConventions.BearerScheme)
             .DisableDefaultFonts()
             .DisableTelemetry()
             .DisableAgent()
+            .HideClientButton()
+            .HideDeveloperTools()
             .WithOpenApiRoutePattern(options.OpenApiRoute)
             .AddDocument(options.Version, options.Title, options.OpenApiRoute, isDefault: true);
         if (options.FaviconUrl is { Length: > 0 } favicon)
         {
             scalar.WithFavicon(favicon);
         }
+
+        if (options.RenderScalarHeadAsync is { } renderHead)
+        {
+            var head = await renderHead(context, context.RequestAborted).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(head))
+            {
+                scalar.AddHeadContent(head);
+            }
+        }
+
+        if (options.RenderScalarHeaderAsync is { } renderHeader)
+        {
+            var header = await renderHeader(context, context.RequestAborted).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(header))
+            {
+                scalar.AddHeaderContent(header);
+            }
+        }
     }
+
+    private static Uri NormalizeOrigin(string? raw) =>
+        Uri.TryCreate(raw?.Trim(), UriKind.Absolute, out var uri)
+            ? new Uri(uri.GetLeftPart(UriPartial.Authority), UriKind.Absolute)
+            : new Uri("https://terrascale.tech", UriKind.Absolute);
+
+    private static Uri ResolveSiteUri(Uri origin, string path) => new(origin, path);
+
+    private static JsonArray BuildScalarLinks() =>
+    [
+        ScalarLink("Status", "https://status.terrascale.tech"),
+    ];
+
+    private static JsonObject ScalarLink(string name, string url) => new()
+    {
+        ["name"] = name,
+        ["url"] = url,
+    };
+
+    private static JsonArray BuildSdkInstallations() =>
+    [
+        SdkEntry(
+            "C#",
+            "Install the official .NET SDK with typed collections, relations, live queries, and exhaustive union outcomes. [Read the .NET SDK docs](/docs/sdk-dotnet).",
+            "dotnet add package TerraScale.Sdk"),
+        SdkEntry(
+            "TypeScript",
+            "Install the official TypeScript, React, and Next.js SDK with live queries and signals. [Read the TypeScript SDK docs](/docs/sdk-typescript).",
+            "npm install @terrascale/sdk"),
+        SdkEntry(
+            "Go",
+            "Install the zero-dependency Go SDK with `iter.Seq2` streaming and live query cache. [Read the Go SDK docs](/docs/sdk-go).",
+            "go get github.com/TerraScale/terrascale/sdk/go@main"),
+        SdkEntry(
+            "Rust",
+            "Install the async Rust SDK with Tokio watch streams and causal bookmarks. [Read the Rust SDK docs](/docs/sdk-rust).",
+            "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale"),
+    ];
+
+    private static JsonObject SdkEntry(string lang, string description, string source) => new()
+    {
+        ["lang"] = lang,
+        ["description"] = description,
+        ["source"] = source,
+    };
 
     internal static IEnumerable<OpenApiOperation> Operations(OpenApiDocument document) =>
         document.Paths?.Values.SelectMany(static path => path.Operations?.Values ?? Enumerable.Empty<OpenApiOperation>()) ?? [];

@@ -6,7 +6,13 @@ namespace TerraScale.Endpoints;
 public sealed class EndpointOptions
 {
     public const string DefaultDescription = """
-        TerraScale is a multi-region document database and object storage platform. This reference lists every public HTTP endpoint served by this node.
+        ![TerraScale](/assets/logo-terrascale-principal.svg)
+
+        Multi-region document database on SQLite with typed fields, real foreign keys, live reactive queries, object storage, webhooks, auth, and billing in one binary. This reference documents every public HTTP endpoint served by this node.
+
+        [![.NET](/assets/language-icons/dotnet.svg) .NET SDK](/docs/sdk-dotnet) [![TypeScript](/assets/language-icons/typescript.svg) TypeScript SDK](/docs/sdk-typescript) [![Go](/assets/language-icons/go.svg) Go SDK](/docs/sdk-go) [![Rust](/assets/language-icons/rust.svg) Rust SDK](/docs/sdk-rust)
+
+        [![São Paulo](/assets/flags/br.svg) `gru` São Paulo](/regions) [![Frankfurt](/assets/flags/de.svg) `fra` Frankfurt](/regions) [![San Francisco Bay Area](/assets/flags/us.svg) `sjc` San Francisco Bay Area](/regions)
 
         ## Authentication
 
@@ -36,6 +42,8 @@ public sealed class EndpointOptions
 
     public string? ServerUrl { get; set; }
 
+    public string PublicUrl { get; set; } = "https://terrascale.tech";
+
     public string OpenApiRoute { get; set; } = "/openapi/{documentName}.json";
 
     public string? OpenApiAliasRoute { get; set; } = "/openapi.json";
@@ -43,6 +51,10 @@ public sealed class EndpointOptions
     public string ScalarRoute { get; set; } = "/api/docs";
 
     public string? FaviconUrl { get; set; } = "/assets/logo.svg";
+
+    public Func<HttpContext, CancellationToken, ValueTask<string>>? RenderScalarHeadAsync { get; set; }
+
+    public Func<HttpContext, CancellationToken, ValueTask<string>>? RenderScalarHeaderAsync { get; set; }
 
     public IList<OpenApiTag> Tags { get; } = DefaultTags();
 

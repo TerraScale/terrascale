@@ -123,7 +123,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
   });
 
   await step("Scalar API reference (/api/docs) and assets", async () => {
-    const assets = ["/api/docs/scalar.js", "/api/docs/scalar.aspnetcore.js", "/assets/logo.svg"];
+    const assets = [
+      "/api/docs/scalar.js",
+      "/api/docs/scalar.aspnetcore.js",
+      "/assets/logo.svg",
+      "/assets/logo-terrascale-principal.svg",
+      "/assets/logo-icon-white.svg",
+      "/api-docs.css",
+    ];
     const [redirect, page, ...files] = await Promise.all([
       http.get("/api/docs", { redirect: "manual" }),
       http.get("/api/docs/"),
@@ -133,7 +140,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     equal(redirect.headers.get("location"), "docs/", "/api/docs redirect location");
     expectStatus(page, 200, "GET /api/docs/");
     ok((page.headers.get("content-type") ?? "").startsWith("text/html"), "Scalar page content-type");
-    for (const needle of ["TerraScale API Reference", '"theme":"deepSpace"', '"preferredSecurityScheme":["BearerAuth"]', "openapi/terrascale.json"]) {
+    for (const needle of [
+      "TerraScale API Reference",
+      '"theme":"deepSpace"',
+      '"preferredSecurityScheme":["BearerAuth"]',
+      "openapi/terrascale.json",
+      "ts-api-header",
+      "api-docs",
+    ]) {
       ok(page.text.includes(needle), `Scalar page must contain ${needle}`);
     }
     ok(/initialize\(\s*'[^']*',\s*true,/.test(page.text), "Scalar must enable the dynamic base server URL");

@@ -1,0 +1,505 @@
+@font-face {
+  font-family: "Geist";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+  --scalar-custom-header-height: 56px;
+  --ts-canvas: #0a0a0a;
+  --ts-surface: #141414;
+  --ts-surface-2: #1a1a1a;
+  --ts-hover: rgb(255 255 255 / 0.045);
+  --ts-line: rgb(255 255 255 / 0.08);
+  --ts-line-strong: rgb(255 255 255 / 0.14);
+  --ts-ink: #fafafa;
+  --ts-ink-2: #a3a3a3;
+  --ts-ink-3: #8f8f8f;
+  --ts-accent: #4a7dff;
+  --ts-accent-soft: rgb(74 125 255 / 0.14);
+  --ts-accent-fill: #2158e8;
+  --ts-accent-fill-hover: #1b4bd0;
+  --ts-link: #7ea6ff;
+  --ts-glass: rgb(10 10 10 / 0.88);
+  --ts-font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --ts-font-mono: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+body {
+  margin: 0;
+  background: var(--ts-canvas);
+  color: var(--ts-ink);
+  font-family: var(--ts-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dark-mode,
+.light-mode,
+.scalar-app {
+  --scalar-font: var(--ts-font-sans);
+  --scalar-font-code: var(--ts-font-mono);
+  --scalar-background-1: #0a0a0a;
+  --scalar-background-2: #141414;
+  --scalar-background-3: #1a1a1a;
+  --scalar-background-accent: rgb(74 125 255 / 0.14);
+  --scalar-color-1: #fafafa;
+  --scalar-color-2: #a3a3a3;
+  --scalar-color-3: #8f8f8f;
+  --scalar-color-accent: #4a7dff;
+  --scalar-border-color: rgb(255 255 255 / 0.08);
+  --scalar-button-1: #2158e8;
+  --scalar-button-1-hover: #1b4bd0;
+  --scalar-button-1-color: #ffffff;
+  --scalar-link-color: #7ea6ff;
+  --scalar-link-color-hover: #a6c2ff;
+  --scalar-color-blue: #4a7dff;
+  --scalar-color-green: #34d399;
+  --scalar-color-yellow: #fbbf24;
+  --scalar-color-orange: #fb923c;
+  --scalar-color-red: #f87171;
+  --scalar-radius: 6px;
+  --scalar-radius-lg: 10px;
+  --scalar-radius-xl: 14px;
+}
+
+.dark-mode .t-doc__sidebar,
+.light-mode .t-doc__sidebar,
+.scalar-app .t-doc__sidebar {
+  --scalar-sidebar-background-1: #0a0a0a;
+  --scalar-sidebar-border-color: rgb(255 255 255 / 0.08);
+  --scalar-sidebar-color-1: #fafafa;
+  --scalar-sidebar-color-2: #a3a3a3;
+  --scalar-sidebar-color-active: #7ea6ff;
+  --scalar-sidebar-item-hover-background: rgb(255 255 255 / 0.045);
+  --scalar-sidebar-item-hover-color: #fafafa;
+  --scalar-sidebar-item-active-background: rgb(74 125 255 / 0.14);
+  --scalar-sidebar-search-background: #141414;
+  --scalar-sidebar-search-border-color: rgb(255 255 255 / 0.12);
+  --scalar-sidebar-search-color: #8f8f8f;
+  --scalar-sidebar-indent-border: rgb(255 255 255 / 0.08);
+  --scalar-sidebar-indent-border-hover: rgb(74 125 255 / 0.35);
+  --scalar-sidebar-indent-border-active: #4a7dff;
+}
+
+.ts-api-header,
+.ts-api-header *,
+.ts-api-header *::before,
+.ts-api-header *::after {
+  box-sizing: border-box;
+}
+
+.ts-api-header {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  height: var(--scalar-custom-header-height);
+  border-bottom: 1px solid var(--ts-line);
+  background: var(--ts-glass);
+  -webkit-backdrop-filter: blur(20px) saturate(1.15);
+  backdrop-filter: blur(20px) saturate(1.15);
+  font-family: var(--ts-font-sans);
+}
+
+.ts-api-header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 100%;
+  padding: 0 20px;
+}
+
+.ts-api-brand-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.ts-api-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ts-ink);
+  text-decoration: none;
+}
+
+.ts-api-brand-mark {
+  width: 24px;
+  height: 27px;
+  flex: none;
+}
+
+.ts-api-brand-word {
+  color: var(--ts-ink);
+  font: 600 17px / 1 var(--ts-font-sans);
+  letter-spacing: -0.02em;
+}
+
+.ts-api-brand-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border: 1px solid rgb(74 125 255 / 0.32);
+  border-radius: 5px;
+  background: rgb(33 88 232 / 0.14);
+  color: #93b4ff;
+  font: 500 11px / 16px var(--ts-font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  text-decoration: none;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.ts-api-brand-badge:hover {
+  border-color: rgb(74 125 255 / 0.55);
+  background: rgb(33 88 232 / 0.24);
+  color: #ffffff;
+}
+
+.ts-api-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ts-api-nav::-webkit-scrollbar {
+  display: none;
+}
+
+.ts-api-nav a {
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--ts-ink-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.ts-api-nav a:hover {
+  background: var(--ts-hover);
+  color: var(--ts-ink);
+}
+
+.ts-api-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.ts-api-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--ts-line-strong);
+  border-radius: 6px;
+  color: var(--ts-ink-2);
+  text-decoration: none;
+  transition: color 150ms ease, border-color 150ms ease, background-color 150ms ease;
+}
+
+.ts-api-icon-btn:hover {
+  border-color: rgb(255 255 255 / 0.3);
+  background: var(--ts-surface);
+  color: var(--ts-ink);
+}
+
+.ts-api-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 6px;
+  font: 500 13px / 1 var(--ts-font-sans);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.ts-api-btn-ghost {
+  border: 1px solid transparent;
+  color: var(--ts-ink-2);
+}
+
+.ts-api-btn-ghost:hover {
+  background: var(--ts-hover);
+  color: var(--ts-ink);
+}
+
+.ts-api-btn-primary {
+  border: 1px solid rgb(255 255 255 / 0.12);
+  background: var(--ts-accent-fill);
+  color: #ffffff;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
+}
+
+.ts-api-btn-primary:hover {
+  background: var(--ts-accent-fill-hover);
+  color: #ffffff;
+}
+
+.ts-api-menu {
+  position: relative;
+  display: none;
+}
+
+.ts-api-menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.ts-api-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ts-api-menu-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  padding: 8px;
+  border: 1px solid var(--ts-line-strong);
+  border-radius: 10px;
+  background: var(--ts-surface);
+  box-shadow: 0 0 0 1px var(--ts-line-strong), 0 16px 40px -12px rgb(0 0 0 / 0.65);
+}
+
+.ts-api-menu-panel a {
+  padding: 9px 12px;
+  border-radius: 6px;
+  color: var(--ts-ink-2);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.ts-api-menu-panel a:hover {
+  background: var(--ts-surface-2);
+  color: var(--ts-ink);
+}
+
+.scalar-app .section-flare {
+  display: none;
+}
+
+.scalar-app .section-container:has(.introduction-section) {
+  background:
+    radial-gradient(820px 380px at 20% -8%, rgb(33 88 232 / 0.18), transparent 68%),
+    radial-gradient(540px 300px at 84% 2%, rgb(74 125 255 / 0.08), transparent 72%);
+}
+
+.scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 104px;
+  margin: 0 0 22px;
+  padding: 26px 28px;
+  overflow: hidden;
+  border: 1px solid rgb(74 125 255 / 0.28);
+  border-radius: 14px;
+  background:
+    radial-gradient(460px 200px at 0% 0%, rgb(33 88 232 / 0.28), transparent 72%),
+    radial-gradient(320px 180px at 100% 100%, rgb(74 125 255 / 0.12), transparent 70%),
+    linear-gradient(135deg, #0e1425 0%, #11131a 56%, #0c0d12 100%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.09), 0 18px 40px -24px rgb(33 88 232 / 0.62);
+}
+
+.scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"])::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: -12px;
+  width: 148px;
+  height: 166px;
+  transform: translateY(-50%);
+  background: url("/assets/logo-icon-blue.svg") no-repeat center / contain;
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+.scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) img {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: auto;
+  height: 40px;
+  max-width: min(260px, 82%);
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 20px 0 14px;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 13px;
+  border: 1px solid rgb(255 255 255 / 0.10);
+  border-radius: 8px;
+  background: #141414;
+  color: #fafafa;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a:hover {
+  border-color: rgb(74 125 255 / 0.52);
+  background: #171c2b;
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a img {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin: 0;
+  border-radius: 4px;
+  object-fit: contain;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 24px;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border: 1px solid rgb(255 255 255 / 0.09);
+  border-radius: 999px;
+  background: #121214;
+  color: #d4d4d8;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a:hover {
+  border-color: rgb(74 125 255 / 0.48);
+  background: rgb(33 88 232 / 0.14);
+  color: #ffffff;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a img {
+  display: block;
+  width: 18px;
+  height: 13px;
+  flex: none;
+  margin: 0;
+  border-radius: 2px;
+  object-fit: cover;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a code {
+  padding: 1px 5px;
+  border: 1px solid rgb(74 125 255 / 0.25);
+  border-radius: 4px;
+  background: rgb(33 88 232 / 0.14);
+  color: #93b4ff;
+  font-family: var(--ts-font-mono);
+  font-size: 11.5px;
+}
+
+.scalar-app .darklight-reference {
+  position: relative;
+  padding-top: 46px;
+  border-top: 1px solid rgb(255 255 255 / 0.08);
+  background: #0a0a0a;
+}
+
+.scalar-app .darklight-reference::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 44px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  background:
+    url("/assets/logo-terrascale-principal.svg") no-repeat 14px center / auto 18px,
+    linear-gradient(180deg, rgb(33 88 232 / 0.08), transparent);
+}
+
+@media (max-width: 980px) {
+  .ts-api-nav,
+  .ts-api-actions {
+    display: none;
+  }
+
+  .ts-api-menu {
+    display: block;
+  }
+}
+
+@media (max-width: 560px) {
+  .ts-api-header-inner {
+    padding: 0 14px;
+  }
+
+  .ts-api-brand-badge {
+    display: none;
+  }
+
+  .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) {
+    min-height: 86px;
+    padding: 20px 22px;
+  }
+
+  .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"])::after {
+    width: 112px;
+    height: 126px;
+    opacity: 0.10;
+  }
+
+  .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) img {
+    height: 32px;
+  }
+
+  .scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) {
+    grid-template-columns: 1fr;
+  }
+}

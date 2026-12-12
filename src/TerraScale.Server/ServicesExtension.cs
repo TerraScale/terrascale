@@ -7,6 +7,7 @@ using Sentry;
 using TerraScale.Dashboard;
 using TerraScale.Docs;
 using TerraScale.Endpoints;
+using TerraScale.Endpoints.Razor;
 using TerraScale.Engine;
 using TerraScale.Landing;
 using TerraScale.Server.Features.Analytics;
@@ -31,6 +32,7 @@ using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
 using TerraScale.Storage;
 using TerraScale.Ui;
+using TerraScale.Ui.Components;
 using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server;
@@ -174,6 +176,17 @@ public static class ServicesExtension
                 options.Title = "TerraScale";
                 options.Version = "terrascale";
                 options.ScalarRoute = "/api/docs";
+                options.PublicUrl = config.PublicUrl;
+                options.RenderScalarHeadAsync = (context, cancellationToken) =>
+                    context.RequestServices.GetRequiredService<RazorFragmentRenderer>().RenderAsync<ApiDocsHead>(
+                        DashboardResponses.Parameters(
+                            (nameof(ApiDocsHead.CanonicalUrl), $"{config.PublicUrl.TrimEnd('/')}/api/docs/")),
+                        cancellationToken);
+                options.RenderScalarHeaderAsync = (context, cancellationToken) =>
+                    context.RequestServices.GetRequiredService<RazorFragmentRenderer>().RenderAsync<ApiDocsHeader>(
+                        DashboardResponses.Parameters(
+                            (nameof(ApiDocsHeader.SignedIn), DashboardSdkFactory.SessionToken(context) is not null)),
+                        cancellationToken);
             });
             return services;
         }
