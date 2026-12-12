@@ -41,8 +41,8 @@ internal static class RealtimeSnippets
 
     public const string S03 = """
         event: live
-        id: eu-1:0:1842
-        data: {"w":{"e":0,"n":"eu-1","s":1842,"vv":{"eu-1":1842,"us-1":977}},"q":{"open":{"d":"P0b7uN2cQ4w","total":13,"rm":["t_17"],"put":[{"id":"t_51","h":"c2VmY2xvdWQ","createdAt":"2026-12-03T10:04:00+00:00","updatedAt":"2026-12-03T10:04:00+00:00","data":{"title":"VPN down","priority":"urgent"}}],"chg":[["t_42","b8Hq2LmR0sY",[["=",["updatedAt"],"2026-12-03T10:04:01+00:00"],["=",["data","priority"],"urgent"],["-",["data","eta"]]]]],"mv":[["t_51",null],["t_42","t_51"]]}}}
+        id: <event-id>
+        data: {"q":{"open":{"d":"P0b7uN2cQ4w","total":13,"rm":["t_17"],"put":[{"id":"t_51","h":"c2VmY2xvdWQ","createdAt":"2026-12-03T10:04:00+00:00","updatedAt":"2026-12-03T10:04:00+00:00","data":{"title":"VPN down","priority":"urgent"}}],"chg":[["t_42","b8Hq2LmR0sY",[["=",["updatedAt"],"2026-12-03T10:04:01+00:00"],["=",["data","priority"],"urgent"],["-",["data","eta"]]]]],"mv":[["t_51",null],["t_42","t_51"]]}}}
         """;
 
     public const string S04 = """
@@ -86,14 +86,14 @@ internal static class RealtimeSnippets
                     {
                         case LiveReset<Ticket> reset:
                         {
-                            var id = EventId(reset.Result.Watermark);
+                            var id = Guid.NewGuid().ToString("N");
                             await PatchElementsAsync(response, id, "#tickets", "outer", ListHtml(reset.Result.Items), ct);
                             await PatchSignalsAsync(response, id, $$"""{"_openTotal":{{reset.Result.Total ?? 0}}}""", ct);
                             break;
                         }
                         case LiveDelta<Ticket> delta:
                         {
-                            var id = EventId(delta.Watermark);
+                            var id = Guid.NewGuid().ToString("N");
                             foreach (var op in delta.Ops)
                             {
                                 switch (op)
@@ -134,7 +134,6 @@ internal static class RealtimeSnippets
                 static string RowHtml(TypedDocument<Ticket> row) =>
                     $"""<li id="row-{row.Id}">{WebUtility.HtmlEncode(row.Data.Title)}</li>""";
 
-                static string EventId(LiveWatermark? w) => w is null ? "" : $"{w.Node}:{w.Epoch}:{w.Seq}";
             }
 
             static async Task PatchElementsAsync(HttpResponse response, string id, string selector, string mode, string? html, CancellationToken ct)
@@ -172,7 +171,7 @@ internal static class RealtimeSnippets
 
     public const string S09 = """
         event: datastar-patch-signals
-        id: eu-1:0:1842
+        id: <event-id>
         data: signals {"_openCount":{"count":12}}
         """;
 
@@ -204,9 +203,9 @@ internal static class RealtimeSnippets
         : subscribed
 
         event: insert
-        id: 43:1733220000000123
+        id: <event-id>
         retry: 1000
-        data: {"seq":43,"hlc":1733220000000123,"opId":"01JF...","originNode":"eu-1","eventType":"insert","database":"main","collection":"posts","documentId":"01JFPOST...","document":{"title":"Hello TerraScale","views":0},"timestamp":"2026-12-03T10:00:10+00:00"}
+        data: {"eventType":"insert","database":"main","collection":"posts","documentId":"01JFPOST...","document":{"title":"Hello TerraScale","views":0},"timestamp":"2026-12-03T10:00:10+00:00"}
 
         : heartbeat
         """;

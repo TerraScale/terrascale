@@ -38,9 +38,9 @@ public static class ExplorerImport
         {
             parsed = JsonDocument.Parse(text, ParseOptions);
         }
-        catch (JsonException error)
+        catch (JsonException)
         {
-            return new DocumentInputInvalid($"The JSON array is not valid JSON: {error.Message}");
+            return new DocumentInputInvalid("The JSON array is not valid JSON.");
         }
 
         using (parsed)
@@ -91,9 +91,9 @@ public static class ExplorerImport
             {
                 parsed = JsonDocument.Parse(line, ParseOptions);
             }
-            catch (JsonException error)
+            catch (JsonException)
             {
-                return LineProblem(text, $"Line {Position(lineNumber - 1)} is not valid JSON: {error.Message}");
+                return LineProblem(text, $"Line {Position(lineNumber - 1)} is not valid JSON.");
             }
 
             using (parsed)

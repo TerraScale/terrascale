@@ -133,7 +133,13 @@ public sealed partial class AppWeb
                 [nameof(AppFileManager.PageUrl)] = url,
                 [nameof(AppFileManager.BaseUrl)] = baseUrl,
                 [nameof(AppFileManager.Items)] = list.Items.Select(item => (item.Id, item.Name, item.Bytes)).ToArray(),
-                [nameof(AppFileManager.Error)] = problem?.Message,
+                [nameof(AppFileManager.Error)] = problem?.Code switch
+                {
+                    null => null,
+                    "folder_full" => "Delete a file to free space in this folder.",
+                    "app_conflict" => "The folder changed. Refresh and try again.",
+                    _ => "Couldn’t update this folder. Check the file and try again.",
+                },
             }, problem?.Status ?? StatusCodes.Status200OK).ExecuteAsync(context),
             HostingError error => ErrorAsync(context, error),
         });

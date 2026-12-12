@@ -57,7 +57,7 @@
       });
       var opt = await optRes.json();
       if (!optRes.ok) {
-        setStatus(statusEl, (opt && opt.message) || 'Could not start passkey sign-in.', true);
+        setStatus(statusEl, 'Could not start passkey sign-in.', true);
         return;
       }
       var publicKey = {
@@ -96,7 +96,7 @@
       });
       var verify = await verifyRes.json();
       if (!verifyRes.ok) {
-        setStatus(statusEl, (verify && verify.message) || 'Passkey sign-in failed.', true);
+        setStatus(statusEl, 'Passkey sign-in failed.', true);
         return;
       }
       window.location.assign(verify.redirect || next);
@@ -129,7 +129,7 @@
       });
       var opt = await optRes.json();
       if (!optRes.ok) {
-        setStatus(statusEl, (opt && opt.message) || 'Could not start passkey registration.', true);
+        setStatus(statusEl, 'Could not start passkey registration.', true);
         return;
       }
       var publicKey = {
@@ -171,7 +171,7 @@
       });
       var verify = await verifyRes.json();
       if (!verifyRes.ok) {
-        setStatus(statusEl, (verify && verify.message) || 'Could not save passkey.', true);
+        setStatus(statusEl, 'Could not save passkey.', true);
         return;
       }
       window.location.reload();

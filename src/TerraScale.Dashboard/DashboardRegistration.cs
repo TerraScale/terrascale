@@ -19,7 +19,6 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Databases.ViewModels.DatabasesViewModel>();
             services.AddSingleton<Pages.Explorer.ViewModels.ExplorerViewModel>();
             services.AddSingleton<Pages.Files.ViewModels.FilesViewModel>();
-            services.AddSingleton<Pages.Health.ViewModels.HealthViewModel>();
             services.AddSingleton<Pages.Keys.ViewModels.KeysViewModel>();
             services.AddSingleton<Pages.Projects.ViewModels.ProjectsViewModel>();
             services.AddSingleton<Pages.Shell.ViewModels.ShellViewModel>();

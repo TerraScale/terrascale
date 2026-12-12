@@ -68,9 +68,9 @@ public static class ExplorerSamples
         {
             node = JsonNode.Parse(text);
         }
-        catch (JsonException error)
+        catch (JsonException)
         {
-            return new DocumentInputInvalid($"The JSON body is invalid: {error.Message}");
+            return new DocumentInputInvalid("The JSON body is invalid.");
         }
 
         if (node is not JsonObject document)

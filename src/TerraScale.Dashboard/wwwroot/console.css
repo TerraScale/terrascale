@@ -596,18 +596,6 @@
   align-items: baseline;
 }
 
-.delivery-error {
-  margin-top: 6px;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in oklab, var(--danger) 30%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in oklab, var(--danger) 8%, transparent);
-  color: var(--danger);
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .secret-copy {
   align-self: flex-start;
 }
@@ -1546,22 +1534,6 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-
-.ts-cap-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
-  gap: 12px;
-}
-
-.ts-cap-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
 }
 
 .ts-profile-head {

@@ -14,7 +14,7 @@ public sealed class ListFeaturesEndpoint(FeatureGateAccess access, FeatureGateSt
         AuthenticateInHandler();
         Tags("Auth");
         Summary("List project feature gates");
-        Description("Lists defaults and tenant overrides for an owner or admin session. The reserved platform project requires its owner.");
+        Description("Lists defaults and tenant overrides for an owner or admin session.");
         Produces<FeatureList>();
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -44,7 +44,7 @@ public sealed class EvaluateFeatureEndpoint(FeatureGateAccess access, FeatureGat
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Evaluate a feature gate");
-        Description("Resolves a tenant override, then the project default. Missing features are disabled. Requires a read API key or a project viewer or higher. The reserved platform project requires its owner.");
+        Description("Resolves a tenant override, then the project default. Missing features are disabled. Requires a read API key or a project viewer or higher.");
         QueryParameter("tenantId", "Optional tenant ID supplied by your trusted application backend.");
         Produces<FeatureDecision>();
         Produces<ApiError>(StatusCodes.Status400BadRequest);
@@ -79,7 +79,7 @@ public sealed class SetFeatureEndpoint(FeatureGateAccess access, FeatureGateStor
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Set a feature gate");
-        Description("Sets the project default or a single tenant override. Create the default before adding overrides. Requires an owner or admin session. The reserved platform project requires its owner.");
+        Description("Sets the project default or a single tenant override. Create the default before adding overrides. Requires an owner or admin session.");
         Produces(StatusCodes.Status204NoContent);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -101,7 +101,7 @@ public sealed class DeleteFeatureEndpoint(FeatureGateAccess access, FeatureGateS
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Remove a feature gate or tenant override");
-        Description("Removes a single override when tenantId is provided. Omitting it removes the entire feature. Requires an owner or admin session. The reserved platform project requires its owner.");
+        Description("Removes a single override when tenantId is provided. Omitting it removes the entire feature. Requires an owner or admin session.");
         QueryParameter("tenantId", "Optional tenant ID whose override should be removed.");
         Produces(StatusCodes.Status204NoContent);
         Produces<ApiError>(StatusCodes.Status400BadRequest);

@@ -73,7 +73,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             await (outcome switch
             {
                 DatastarLiveListCompleted => ValueTask.CompletedTask,
-                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, list, grid, target.Database.Collection(state.Collection), state, definition, rejected.Error, ct),
+                DatastarLiveListRejected => FallbackAsync(writer, scope, list, grid, target.Database.Collection(state.Collection), state, definition, ct),
             });
         });
     }
@@ -86,7 +86,6 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         CollectionClient collection,
         ExplorerState state,
         CollectionDefinition? definition,
-        LiveError error,
         CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
@@ -94,7 +93,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return;
         }
 
-        await StatusAsync(writer, null, $"Live · change feed ({error.Code})", cancellationToken);
+        await StatusAsync(writer, null, "Live · change feed", cancellationToken);
         await feed.FollowAsync(
             writer,
             scope,
@@ -104,7 +103,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 if (result.Page is { } page)
                 {
                     await grid.ShowAsync(page.Items, ct);
-                    await list.ShowAsync(page.Items, page.Total, trigger is null ? "Live · change feed" : $"Live · {trigger.Kind}", ct);
+                    await list.ShowAsync(page.Items, page.Total, trigger is null ? "Live · change feed" : "Live · updated", ct);
                 }
                 else
                 {

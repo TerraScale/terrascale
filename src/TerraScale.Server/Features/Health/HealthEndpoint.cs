@@ -12,12 +12,12 @@ public sealed class HealthEndpoint(ServerConfig config) : EndpointWithoutRequest
         AllowAnonymous();
         Tags("Health");
         Summary("Health check");
-        Description("Liveness probe reporting status, region and node. No authentication.");
+        Description("Returns service status and region.");
     }
 
     public override ValueTask<HealthResponse> HandleAsync(CancellationToken cancellationToken)
     {
         ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-        return ValueTask.FromResult(new HealthResponse("ok", config.Region, config.Node));
+        return ValueTask.FromResult(new HealthResponse("ok", config.Region, string.Empty));
     }
 }

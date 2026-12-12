@@ -292,7 +292,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(restored.RestoreEpoch, restored.RestoredAt)
+        fmt.Println(restored.RestoredAt)
         if _, err := db.DeleteBackup(ctx, backup.ID); err != nil {
             return err
         }
@@ -308,11 +308,11 @@ internal static partial class SdkGoSnippets
         if status.Tier == terrascale.StorageTierHot {
             evicted, err := db.Evict(ctx)
             if terrascale.ErrorCode(err) == terrascale.CodeTieringDisabled {
-                fmt.Println("no object storage on this node")
+                fmt.Println("cold storage is unavailable")
             } else if err != nil {
                 return err
             } else {
-                fmt.Println(evicted.S3Key, evicted.CompressedBytes)
+                fmt.Println(evicted.CompressedBytes)
             }
         }
 
@@ -452,7 +452,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(discovery.Region, discovery.Endpoints.OIDCConfiguration, discovery.Warnings)
+        fmt.Println(discovery.Region, discovery.Endpoints.OIDCConfiguration)
 
         oauth := session.OAuthClients()
         app, err := oauth.Create(ctx, projectID, terrascale.CreateOAuthClientRequest{
@@ -498,9 +498,6 @@ internal static partial class SdkGoSnippets
             return err
         }
         bookmark := client.Bookmark()
-        if parsed, ok := terrascale.ParseBookmark(bookmark); ok {
-            fmt.Println(parsed.OriginNode, parsed.Seq, parsed.HLC)
-        }
 
         replica, err := terrascale.NewClient(terrascale.ClientOptions{
             URL:      "https://fra.terrascale.tech",

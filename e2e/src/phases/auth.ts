@@ -4,9 +4,9 @@ import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import { assertNotStored, linkToken, waitForMail } from "../mail.ts";
 import type { Step } from "../runner.ts";
+import { serverIdentity } from "../server.ts";
 
 const ForgotAccepted = "If an account exists for that email, a password reset link has been sent.";
-import { serverIdentity } from "../server.ts";
 
 export async function authPhase(ctx: Context, step: Step): Promise<void> {
   const { http, account } = ctx;
@@ -47,6 +47,14 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(docsSearch, 200, "GET /_/docs/search");
     ok(docsSearch.text.includes("data: selector #docs-search-results"), "docs search patches results");
     ok(docsSearch.text.includes("/docs/realtime"), "docs search indexes code snippets");
+    const docs = await http.get("/docs");
+    const articles = Array.from(docs.text.matchAll(/href="(\/docs\/[a-z-]+)"/g), match => match[1]!);
+    ok(articles.includes("/docs/auth-and-billing"), "public docs navigation includes billing");
+    for (const path of new Set(["/health", "/ready", "/regions", "/discovery", "/", "/login", "/terms", "/privacy", "/security", "/docs", "/_/landing/health", ...articles])) {
+      const page = await http.get(path);
+      expectStatus(page, 200, path);
+      ok(![serverIdentity.node, "/internal/", "terrascale/system/", "TS_REPLICATION_", "TS_S3_", "TS_ENGINE_"].some(value => page.text.includes(value)), `${path} omits infrastructure details`);
+    }
     const ds = await http.get("/_/landing/health", { headers: { "accept-encoding": "br" } });
     expectStatus(ds, 200, "GET /_/landing/health");
     ok((ds.headers.get("content-type") ?? "").startsWith("text/event-stream"), "datastar sse content-type");

@@ -9,7 +9,7 @@ using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Dashboard.Pages.Shell.Endpoints;
 
-public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk, DashboardOptions options) : EndpointWithoutRequest<IResult>
+public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -47,7 +47,6 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         return RazorResults.Page<AppShell>(DashboardResponses.Parameters(
             (nameof(AppShell.User), user),
-            (nameof(AppShell.Options), options),
             (nameof(AppShell.Tab), tab),
             (nameof(AppShell.Projects), state.Projects),
             (nameof(AppShell.ActiveProjectId), state.ActiveProject?.Id),

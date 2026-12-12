@@ -95,7 +95,6 @@
                     </a>
                     <div class="sidebar-footer-row">
                         <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
-                        <span class="badge badge-muted mono" title="Console node">@Options.Region · @Options.Node</span>
                     </div>
                 </div>
             </div>
@@ -155,9 +154,6 @@
 
     [Parameter, EditorRequired]
     public DashboardUser User { get; set; } = default!;
-
-    [Parameter, EditorRequired]
-    public DashboardOptions Options { get; set; } = default!;
 
     [Parameter, EditorRequired]
     public DashboardTab Tab { get; set; } = DashboardTabs.Default;

@@ -51,7 +51,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                     created.Secret,
                     [
                         new SecretDetail("Webhook ID", created.Id),
-                        new SecretDetail("Endpoint", created.Url),
+                        new SecretDetail("Endpoint", WebhooksRoutes.HostLabel(created.Url)),
                         new SecretDetail("Events", string.Join(", ", created.Events)),
                     ])
                 {
@@ -78,7 +78,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Webhook required", "Choose the webhook to edit.");
         }
 
-        if (!IsEndpointUrl(input.Url))
+        if (input.Url.Length > 0 && !IsEndpointUrl(input.Url))
         {
             return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
         }
@@ -88,10 +88,10 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Events required", "Subscribe to at least one event.");
         }
 
-        var request = new UpdateWebhookRequest(Url: input.Url, Events: input.Events, Description: input.Description);
+        var request = new UpdateWebhookRequest(Url: input.Url.Length > 0 ? input.Url : null, Events: input.Events, Description: input.Description);
         return await sdk.Webhooks(projectId).UpdateAsync(input.WebhookId, request, cancellationToken) switch
         {
-            WebhookInfo updated => new ConsoleApplied(null, DashboardTones.Ok, $"{updated.Url} now receives {updated.Events.Count} event types.", "Webhook updated"),
+            WebhookInfo updated => new ConsoleApplied(null, DashboardTones.Ok, $"{WebhooksRoutes.HostLabel(updated.Url)} now receives {updated.Events.Count} event types.", "Webhook updated"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }
@@ -114,7 +114,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             WebhookInfo updated => new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
-                updated.Enabled ? $"{updated.Url} receives events again." : $"{updated.Url} is paused.",
+                updated.Enabled ? $"{WebhooksRoutes.HostLabel(updated.Url)} receives events again." : $"{WebhooksRoutes.HostLabel(updated.Url)} is paused.",
                 updated.Enabled ? "Webhook enabled" : "Webhook disabled"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };

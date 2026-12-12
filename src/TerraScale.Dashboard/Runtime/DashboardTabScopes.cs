@@ -9,11 +9,16 @@ public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Clie
 
 public readonly record struct DashboardUnknownTab(string Key);
 
-public readonly union DashboardTabScopeOutcome(DashboardTabScope, DashboardAnonymous, DashboardUnavailable, DashboardUnknownTab);
+public readonly record struct DashboardProjectUnavailable;
+
+public readonly union DashboardTabScopeOutcome(DashboardTabScope, DashboardProjectUnavailable, DashboardAnonymous, DashboardUnavailable, DashboardUnknownTab);
 
 public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFactory sdk)
 {
     public const string ProjectQuery = DashboardTabs.ProjectQuery;
+
+    public bool IsPlatformProject(string? projectId) =>
+        string.Equals(projectId?.Trim(), sdk.Options.PlatformProjectId, StringComparison.Ordinal);
 
     public async ValueTask<DashboardTabScopeOutcome> ResolveAsync(HttpContext context, string tabKey, CancellationToken cancellationToken)
     {
@@ -23,10 +28,12 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
             return new DashboardUnknownTab(tabKey);
         }
 
+        var projectId = ProjectIdOf(context);
         var outcome = await session.ResolveAsync(context, cancellationToken);
         return outcome switch
         {
-            DashboardUser user => new DashboardTabScope(user, sdk.ForToken(context, user.Token), tab, ProjectIdOf(context)),
+            DashboardUser when IsPlatformProject(projectId) => new DashboardProjectUnavailable(),
+            DashboardUser user => new DashboardTabScope(user, sdk.ForToken(context, user.Token), tab, projectId),
             DashboardAnonymous anonymous => anonymous,
             DashboardUnavailable unavailable => unavailable,
         };
@@ -43,6 +50,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         return outcome switch
         {
             DashboardTabScope scope => await onScope(scope),
+            DashboardProjectUnavailable => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
             DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(DashboardTabs.PageUrl(tabKey, ProjectIdOf(context)), anonymous.SessionEnded),
             DashboardUnavailable unavailable => DashboardResponses.Unavailable(unavailable).Then(DashboardResponses.TabLoadedAsync),
             DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view").Then(DashboardResponses.TabLoadedAsync),
@@ -72,6 +80,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         return outcome switch
         {
             DashboardTabScope scope => await onScope(scope),
+            DashboardProjectUnavailable => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
             DashboardAnonymous anonymous => DashboardResponses.SignInRedirect(pageUrl, anonymous.SessionEnded),
             DashboardUnavailable unavailable => TabFailed(DashboardErrorMapper.Map(unavailable.Failure), pageUrl),
             DashboardUnknownTab unknown => DashboardResponses.Toast(DashboardTones.Warn, $"'{unknown.Key}' is not a console view.", "Unknown view").Then(DashboardResponses.TabLoadedAsync),

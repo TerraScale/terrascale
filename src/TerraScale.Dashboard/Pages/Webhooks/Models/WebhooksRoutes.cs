@@ -84,12 +84,14 @@ public static class WebhooksRoutes
             : "—";
     }
 
+    public static string HostLabel(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host : "Selected endpoint";
+
     public static string DescribeDelivery(WebhookDeliveryInfo delivery)
     {
         ArgumentNullException.ThrowIfNull(delivery);
         var code = delivery.LastStatusCode is { } status ? $"HTTP {status.ToString(CultureInfo.InvariantCulture)}" : "no HTTP response";
         var duration = delivery.LastDurationMs is { } ms ? $" in {ms.ToString(CultureInfo.InvariantCulture)} ms" : string.Empty;
-        var failure = delivery.LastError is { Length: > 0 } error ? $" · {error}" : string.Empty;
-        return $"Attempt {delivery.AttemptCount.ToString(CultureInfo.InvariantCulture)}/{delivery.MaxAttempts.ToString(CultureInfo.InvariantCulture)}: {code}{duration}{failure}";
+        return $"Attempt {delivery.AttemptCount.ToString(CultureInfo.InvariantCulture)}/{delivery.MaxAttempts.ToString(CultureInfo.InvariantCulture)}: {code}{duration}";
     }
 }

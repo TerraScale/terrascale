@@ -7,14 +7,13 @@ public static class QuickConnectSnippets
     public static IReadOnlyList<DocsCodeTab> For(
         Uri publicUri,
         string projectId,
-        string? apiKey = null,
         string? databaseName = null,
         string? collectionName = null)
     {
         ArgumentNullException.ThrowIfNull(publicUri);
         ArgumentNullException.ThrowIfNull(projectId);
         var url = publicUri.GetLeftPart(UriPartial.Authority);
-        var key = apiKey is { Length: > 0 } secret ? secret : KeyPlaceholder;
+        const string key = KeyPlaceholder;
         if (!string.IsNullOrWhiteSpace(databaseName) || !string.IsNullOrWhiteSpace(collectionName))
         {
             var database = string.IsNullOrWhiteSpace(databaseName) ? "main" : databaseName;
@@ -42,7 +41,7 @@ public static class QuickConnectSnippets
             Console.WriteLine(await collection.Query().Limit(10).RunAsync() switch
             {
                 QueryResponse page => string.Join(", ", page.Items.Select(item => item.Id)),
-                ApiFailure failure => $"{failure.Code}: {failure.Message}",
+                ApiFailure => "The request could not be completed.",
             });
             """),
         new DocsCodeTab("TypeScript", "typescript", $$"""
@@ -112,7 +111,7 @@ public static class QuickConnectSnippets
         {
             DatabaseInfo database => $"created database {database.Name}",
             ApiFailure { StatusCode: 409 } => "database main already exists",
-            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            ApiFailure => "The request could not be completed.",
         });
 
         var db = client.Database("main");
@@ -123,20 +122,20 @@ public static class QuickConnectSnippets
         {
             CollectionDefinition collection => $"created collection {collection.Name}",
             ApiFailure { StatusCode: 409 } => "collection posts already exists",
-            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            ApiFailure => "The request could not be completed.",
         });
 
         var posts = db.Collection("posts");
         Console.WriteLine(await posts.InsertAsync(new JsonObject { ["title"] = "Hello TerraScale", ["views"] = 42 }) switch
         {
             StoredDocument document => $"inserted {document.Id}",
-            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            ApiFailure => "The request could not be completed.",
         });
 
         Console.WriteLine(await posts.Query().Where(Filter.Gte("views", 10)).SortByDesc("views").Limit(10).RunAsync() switch
         {
             QueryResponse page => $"{page.Total} popular posts: {string.Join(", ", page.Items.Select(static post => post.Data["title"]))}",
-            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            ApiFailure => "The request could not be completed.",
         });
         """;
 

@@ -22,10 +22,10 @@ public static class ExplorerWrites
         return await sdk.Database(projectId, state.Database).HydrateAsync(cancellationToken) switch
         {
             HydrateDatabaseResponse result => new ExplorerRefresh(
-                result.Hydrated ? "Hydrated from S3" : "Already hot",
+                result.Hydrated ? "Returned to active storage" : "Already hot",
                 result.Hydrated
-                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored to local disk."
-                    : $"{result.DatabaseName} was already on local disk."),
+                    ? $"{result.DatabaseName} is {result.Tier} again: {DashboardFormat.Bytes(result.RawBytes)} restored."
+                    : $"{result.DatabaseName} was already active."),
             ApiFailure failure => new ExplorerApiFailed(failure),
         };
     }

@@ -19,7 +19,7 @@ public sealed class CreateCheckoutEndpoint(
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Create checkout session");
-        Description("Starts a Stripe Checkout session for a plan and returns its URL. Requires a user session. The account email must be verified first so receipts and payment alerts reach the user; only a non-production node without any mail transport skips the check.");
+        Description("Starts Stripe Checkout for a plan and returns its URL. Requires a signed-in account with a verified email address.");
         Produces<CheckoutSessionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

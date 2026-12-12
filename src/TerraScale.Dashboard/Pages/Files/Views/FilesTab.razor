@@ -5,7 +5,7 @@
         <StatCard Label="Buckets" Value="@DashboardFormat.Count(Model.Buckets.Count)" Subtitle="In this project" Hue="1" Icon="FolderOpen" Tone="@DashboardTones.Accent" Id="files-buckets" />
         <StatCard Label="Objects" Value="@(Model.Detail?.CountValue ?? "0")" Subtitle="@(Model.Detail?.CountSubtitle ?? "Select a bucket")" Hue="2" Icon="FileText" Tone="@DashboardTones.Info" Id="files-objects" />
         <StatCard Label="Stored" Value="@DashboardFormat.Bytes(Model.Detail?.PageBytes ?? 0)" Subtitle="@(Model.Detail?.BytesSubtitle ?? "Select a bucket")" Hue="3" Icon="HardDrive" Tone="@DashboardTones.Ok" Id="files-bytes" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="files-live" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent is null ? "Listening" : "Updated")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="files-live" />
     </div>
     <div class="split-layout">
         <div class="split-sidebar stack">

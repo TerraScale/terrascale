@@ -43,7 +43,7 @@
             <ErrorBanner Error="@Model.Error" />
             @if (Model.Webhooks.Count > 0)
             {
-                <TableFilter Signal="@WebhooksFilter" TableId="webhooks-table" Placeholder="Filter by URL, description or event…" Label="Filter webhooks" />
+                <TableFilter Signal="@WebhooksFilter" TableId="webhooks-table" Placeholder="Filter by host, description or event…" Label="Filter webhooks" />
             }
             <DataTable TItem="WebhookInfo" Items="@Model.Webhooks" Id="webhooks-table" Caption="Webhooks" EmptyTitle="No webhooks yet" EmptyMessage="Add an endpoint to receive document, file, backup and billing events.">
                 <Header>
@@ -54,12 +54,13 @@
                 </Header>
                 <Row Context="webhook">
                     @{
+                        var host = WebhooksRoutes.HostLabel(webhook.Url);
                         var menuId = $"webhook-actions-{webhook.Id}";
                     }
-                    <tr data-webhook-id="@webhook.Id" class="@(Model.IsSelected(webhook) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(webhook) ? "true" : "false")" data-filter-text="@(DashboardFilter.Text([webhook.Url, webhook.Description, .. webhook.Events]))" data-show="@WebhooksFilterShow">
+                    <tr data-webhook-id="@webhook.Id" class="@(Model.IsSelected(webhook) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(webhook) ? "true" : "false")" data-filter-text="@(DashboardFilter.Text([host, webhook.Description, .. webhook.Events]))" data-show="@WebhooksFilterShow">
                         <td class="ts-url-col">
                             <div class="stack-sm">
-                                <span class="mono ts-break">@webhook.Url</span>
+                                <span class="mono ts-break">@host</span>
                                 @if (webhook.Description is { Length: > 0 } description)
                                 {
                                     <span class="muted">@description</span>
@@ -71,7 +72,7 @@
                                         <input type="hidden" name="target" value="@webhook.Id" />
                                         <label class="field">
                                             <span class="field-label">Endpoint URL</span>
-                                            <input class="input mono" name="url" type="url" maxlength="2048" value="@webhook.Url" required />
+                                            <input class="input mono" name="url" type="url" maxlength="2048" placeholder="Leave blank to keep the current URL" autocomplete="off" />
                                         </label>
                                         <label class="field">
                                             <span class="field-label">Description</span>
@@ -115,21 +116,21 @@
                                     <input type="hidden" name="target" value="@webhook.Id" />
                                     <SubmitButton Busy="@Model.Busy("test", webhook.Id)" Class="btn btn-secondary btn-sm">Test</SubmitButton>
                                 </form>
-                                <button type="button" popovertarget="@menuId" class="btn btn-ghost btn-sm" aria-label="@($"More actions for {webhook.Url}")">⋯</button>
+                                <button type="button" popovertarget="@menuId" class="btn btn-ghost btn-sm" aria-label="@($"More actions for {host}")">⋯</button>
                                 <div id="@menuId" popover class="ts-quick-create-menu" data-on:submit="el.hidePopover()">
                                     <form method="post" action="@Model.ToggleUrl" data-indicator="@Model.Busy("toggle", webhook.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ToggleUrl)">
                                         <input type="hidden" name="target" value="@webhook.Id" />
                                         <input type="hidden" name="enabled" value="@(webhook.Enabled ? "false" : "true")" />
                                         <SubmitButton Busy="@Model.Busy("toggle", webhook.Id)" Class="btn btn-ghost btn-sm btn-block">@(webhook.Enabled ? "Disable" : "Enable")</SubmitButton>
                                     </form>
-                                    <form method="post" action="@Model.RotateUrl" data-indicator="@Model.Busy("rotate", webhook.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateUrl, $"A new whsec_ signing secret is issued for {webhook.Url}. The previous secret keeps working for a short grace period.", "Rotate the signing secret?", "Rotate secret", danger: false)">
+                                    <form method="post" action="@Model.RotateUrl" data-indicator="@Model.Busy("rotate", webhook.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateUrl, $"A new signing secret is issued for {host}. The previous secret keeps working for a short grace period.", "Rotate the signing secret?", "Rotate secret", danger: false)">
                                         <input type="hidden" name="target" value="@webhook.Id" />
                                         <SubmitButton Busy="@Model.Busy("rotate", webhook.Id)" Class="btn btn-ghost btn-sm btn-block">Rotate secret</SubmitButton>
                                     </form>
                                     <hr class="ts-menu-sep" />
-                                    <form method="post" action="@Model.DeleteUrl" data-indicator="@Model.Busy("delete", webhook.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, $"The endpoint {webhook.Url} stops receiving events and its pending deliveries are dropped.", "Delete this webhook?", "Delete webhook")">
+                                    <form method="post" action="@Model.DeleteUrl" data-indicator="@Model.Busy("delete", webhook.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, $"The endpoint {host} stops receiving events and its pending deliveries are dropped.", "Delete this webhook?", "Delete webhook")">
                                         <input type="hidden" name="target" value="@webhook.Id" />
-                                        <SubmitButton Busy="@Model.Busy("delete", webhook.Id)" Class="btn btn-danger btn-sm btn-block" AriaLabel="@($"Delete webhook {webhook.Url}")">Delete</SubmitButton>
+                                        <SubmitButton Busy="@Model.Busy("delete", webhook.Id)" Class="btn btn-danger btn-sm btn-block" AriaLabel="@($"Delete webhook {host}")">Delete</SubmitButton>
                                     </form>
                                 </div>
                             </div>
@@ -184,9 +185,7 @@
     private static readonly string WebhooksFilterShow = DashboardFilter.Show(WebhooksFilter);
 
     private string DeliveriesShownSubtitle => Model.Deliveries.Webhook is { } selected
-        ? $"{Model.Deliveries.Failed} failed · {HostLabel(selected.Url)}"
+        ? $"{Model.Deliveries.Failed} failed · {WebhooksRoutes.HostLabel(selected.Url)}"
         : "Select a webhook";
 
-    private static string HostLabel(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri.Host : "Selected endpoint";
 }

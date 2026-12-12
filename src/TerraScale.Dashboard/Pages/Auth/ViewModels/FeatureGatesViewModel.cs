@@ -6,32 +6,15 @@ namespace TerraScale.Dashboard.Pages.Auth.ViewModels;
 internal static class FeatureGatesViewModel
 {
     internal static async ValueTask<FeatureGatesModel> LoadAsync(TerraScaleClient sdk, string projectId, string selectedKey, CancellationToken cancellationToken) =>
-        await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        await sdk.Auth.Features(projectId).ListAsync(cancellationToken) switch
         {
-            ProjectInfo { IsPlatform: true, Role: not ProjectRoles.Owner } => new FeatureGatesModel(projectId, selectedKey, [], true, OwnerRequired),
-            ProjectInfo project => await sdk.Auth.Features(projectId).ListAsync(cancellationToken) switch
-            {
-                IReadOnlyList<FeatureGate> items => new FeatureGatesModel(projectId, selectedKey, items, project.IsPlatform),
-                ApiFailure failure => new FeatureGatesModel(projectId, selectedKey, [], project.IsPlatform, DashboardErrorMapper.Map(failure)),
-            },
-            ApiFailure failure => new FeatureGatesModel(projectId, selectedKey, [], Error: DashboardErrorMapper.Map(failure)),
+            IReadOnlyList<FeatureGate> items => new FeatureGatesModel(projectId, selectedKey, items),
+            ApiFailure failure => new FeatureGatesModel(projectId, selectedKey, [], DashboardErrorMapper.Map(failure)),
         };
 
-    private static readonly DashboardError OwnerRequired = new("Owner access required", "Only the platform owner can manage these gates.",
-        StatusCodes.Status403Forbidden, DashboardTones.Warn, ApiErrorCodes.InsufficientRole, null);
-
-    internal static async ValueTask<ConsoleCommandOutcome> ChangeAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
-        {
-            ProjectInfo { IsPlatform: true, Role: not ProjectRoles.Owner } => new ConsoleInvalid(OwnerRequired.Title, OwnerRequired.Message),
-            ProjectInfo { IsPlatform: true } when form["key"] == "signups" && form["operation"] is "inherit" or "override" =>
-                new ConsoleInvalid("Global gate", "Signups can only be changed globally."),
-            ProjectInfo project => await ApplyAsync(sdk.Auth.Features(projectId), form, project.IsPlatform, cancellationToken),
-            ApiFailure failure => new ConsoleApiFailed(failure),
-        };
-
-    private static async ValueTask<ConsoleCommandOutcome> ApplyAsync(FeatureGatesClient client, DashboardForm form, bool isPlatform, CancellationToken cancellationToken)
+    internal static async ValueTask<ConsoleCommandOutcome> ChangeAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
+        var client = sdk.Auth.Features(projectId);
         var key = form["key"];
         var operation = form["operation"];
         var tenantId = form["tenantId"];
@@ -66,11 +49,6 @@ internal static class FeatureGatesViewModel
         }
 
         var state = enabled ? "enabled" : "disabled";
-        if (operation == "create" && isPlatform && !FeatureGatesModel.PlatformKeys.Contains(key, StringComparer.Ordinal))
-        {
-            return new ConsoleInvalid("Unknown platform gate", "Choose a built-in feature.");
-        }
-
         if (operation == "override")
         {
             return Applied(await client.SetOverrideAsync(key, tenantId, enabled, cancellationToken),

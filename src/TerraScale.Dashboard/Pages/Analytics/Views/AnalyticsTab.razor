@@ -133,7 +133,7 @@
                 var tiers = new[]
                 {
                     (Label: "Hot DB", Bytes: storage.HotDbBytes, Hue: 1),
-                    (Label: "Cold S3", Bytes: storage.ColdDbBytes, Hue: 2),
+                    (Label: "Cold DB", Bytes: storage.ColdDbBytes, Hue: 2),
                     (Label: "Object blobs", Bytes: storage.BlobBytes, Hue: 3),
                 };
                 <div class="ts-sharebar" role="img" aria-label="Storage distribution">
@@ -167,7 +167,7 @@
 
     private string ErrorTone => Model.ErrorRate >= 0.05d ? DashboardTones.Danger : Model.ErrorRate > 0d ? DashboardTones.Warn : DashboardTones.Ok;
 
-    private string Subtitle => string.Join(" · ", new[] { Model.Scope, Model.CoverageLabel, Model.LiveLabel }.Where(static value => value.Length > 0));
+    private string Subtitle => string.Join(" · ", new[] { Model.Scope, Model.LiveLabel }.Where(static value => value.Length > 0));
 
     private string? Rank(string sort) => Model.Sort == sort ? "descending" : null;
 

@@ -5,7 +5,6 @@ using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Server.Infrastructure.Mail;
-using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Discovery;
 
@@ -28,19 +27,10 @@ public static class CapabilityReport
             services.GetService<IMailTransport>()?.IsConfigured ?? false);
     }
 
-    public static IReadOnlyList<string> Warnings(ServerConfig config) =>
-        ProductionConfigValidator.PublicOptionalIntegrationWarnings(config);
-
     private static TieringCapability Tiering(IServiceProvider services)
     {
-        var tiering = services.GetService<TieredStorageService>();
-        var mode = services.GetService<StorageConfig>()?.Mode ?? StorageBackendMode.Disabled;
-        var coldStore = mode == StorageBackendMode.RemoteS3
-            ? "s3"
-            : mode == StorageBackendMode.LocalDisk
-                ? "local"
-                : "none";
-        return new TieringCapability(tiering?.IsEnabled ?? false, coldStore);
+        var enabled = services.GetService<TieredStorageService>()?.IsEnabled ?? false;
+        return new TieringCapability(enabled, enabled ? "managed" : "none");
     }
 
     private static BackupsCapability Backups(IServiceProvider services)
@@ -48,7 +38,7 @@ public static class CapabilityReport
         var backups = services.GetService<BackupService>();
         return backups is null
             ? new BackupsCapability(false, "none", false, 0, 0)
-            : new BackupsCapability(true, backups.StorageBackend, backups.Config.ScheduleEnabled, backups.Config.MaxPerDatabase, backups.Config.MaxBytes);
+            : new BackupsCapability(true, "managed", backups.Config.ScheduleEnabled, backups.Config.MaxPerDatabase, backups.Config.MaxBytes);
     }
 
     private static RealtimeCapability Realtime(IServiceProvider services)

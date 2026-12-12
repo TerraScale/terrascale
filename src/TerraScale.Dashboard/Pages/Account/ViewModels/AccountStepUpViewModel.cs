@@ -107,7 +107,7 @@ public static class AccountStepUpViewModel
         new(input.Password.Length == 0 ? null : input.Password, input.Code.Trim() is { Length: > 0 } code ? code : null);
 
     private static AccountStepUpRefused Invalid(string section, string message) =>
-        new(section, new DashboardError("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, "validation_error", null));
+        new(section, new DashboardError("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, "validation_error"));
 
     private static AccountStepUpRefused Refused(string section, ApiFailure failure) =>
         new(section, DashboardErrorMapper.Map(failure));

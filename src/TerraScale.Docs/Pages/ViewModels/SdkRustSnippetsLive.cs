@@ -238,7 +238,7 @@ internal static partial class SdkRustSnippets
         println!("{name} {:?}", download.sha256);
 
         let restored = db.restore_backup(&backup.id, None).await?;
-        println!("{} {}", restored.restore_epoch, restored.restored_at);
+        println!("{}", restored.restored_at);
         db.delete_backup(&backup.id, None).await?;
         """;
 
@@ -248,8 +248,8 @@ internal static partial class SdkRustSnippets
 
         if status.tier == "hot" {
             match db.evict(None).await {
-                Ok(evicted) => println!("{} {}", evicted.s3_key, evicted.compressed_bytes),
-                Err(error) if error.code == "tiering_disabled" => println!("no object storage on this node"),
+                Ok(evicted) => println!("{}", evicted.compressed_bytes),
+                Err(error) if error.code == "tiering_disabled" => println!("cold storage is unavailable"),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -338,7 +338,7 @@ internal static partial class SdkRustSnippets
 
     public const string OAuth = """
         let discovery = client.discovery().discovery(None).await?;
-        println!("{} {:?} {:?}", discovery.region, discovery.endpoints.get("oidcConfiguration"), discovery.warnings);
+        println!("{} {:?}", discovery.region, discovery.endpoints.get("oidcConfiguration"));
 
         let oauth = session.oauth_clients();
         let app = oauth
@@ -373,9 +373,6 @@ internal static partial class SdkRustSnippets
         let Some(bookmark) = client.bookmark() else {
             return Ok(());
         };
-        if let Some(parsed) = CausalBookmark::parse(&bookmark) {
-            println!("{} {} {}", parsed.origin_node, parsed.seq, parsed.hlc);
-        }
 
         let replica = TerraScaleClient::new(
             ClientOptions::new("https://fra.terrascale.tech")

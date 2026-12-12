@@ -34,7 +34,7 @@
     <div class="grid-3">
         <StatCard Label="Total projects" Value="@DashboardFormat.Count(Model.Projects.Count)" Subtitle="@($"{DashboardFormat.Count(Model.OwnedCount)} owned by you, {DashboardFormat.Count(Model.Projects.Count - Model.OwnedCount)} shared")" Hue="1" Icon="FolderKanban" Tone="@DashboardTones.Accent" Id="projects-total" />
         <StatCard Label="Active project" Value="@(Model.Active?.Name ?? "None")" Subtitle="@(Model.Active is { } current ? $"{ProjectsModel.RoleOf(current)} · Created {current.CreatedAt.UtcDateTime:yyyy-MM-dd}" : "Create a project to begin")" Hue="2" Icon="Layers" Tone="@(Model.Active is null ? DashboardTones.Warn : DashboardTones.Ok)" Id="projects-active" />
-        <StatCard Label="Last refresh" Value="@(Model.LastEvent?.Kind ?? "Up to date")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Info" Id="projects-live" />
+        <StatCard Label="Last refresh" Value="@(Model.LastEvent is null ? "Up to date" : "Updated")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Info" Id="projects-live" />
     </div>
 
     <section class="card stack" id="projects-directory" style="max-height: clamp(20rem, 42vh, 32rem)">
@@ -65,14 +65,7 @@
                                 {
                                     <Badge Tone="@DashboardTones.Info" Text="Personal Project" Title="Only the owner can access this project" />
                                 }
-                                @if (project.IsPlatform)
-                                {
-                                    <span class="row">
-                                        <strong>@project.Name</strong>
-                                        <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform project" />
-                                    </span>
-                                }
-                                else if (ProjectsModel.IsOwner(project))
+                                @if (ProjectsModel.IsOwner(project))
                                 {
                                     <details class="inline-edit" id="@($"project-rename-{project.Id}")" data-preserve-attr="open">
                                         <summary><strong>@project.Name</strong> <span class="muted">Rename</span></summary>
@@ -112,7 +105,7 @@
                                 <a class="btn btn-secondary btn-sm" href="@ProjectsRoutes.PageUrl(project.Id)" data-on:click="@DashboardNav.Page">Switch</a>
                             }
                             <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">Databases</a>
-                            @if (!project.IsPlatform && ProjectsModel.IsOwner(project))
+                            @if (ProjectsModel.IsOwner(project))
                             {
                                 <button type="button" class="btn btn-danger btn-sm" aria-haspopup="dialog" aria-label="@($"Delete project {project.Name}")" data-on:click="@OpenDelete">Delete</button>
                                 <ProjectDeleteDialog Project="@project" ActionUrl="@Model.ActionUrl("delete")" />
@@ -228,7 +221,7 @@
                 </div>
                 <a class="btn btn-ghost btn-sm" href="@DashboardTabs.PageUrl("health", Model.ActiveProjectId)" data-on:click="@DashboardNav.Page">Health @UiIcons.Svg("ArrowRight", 13)</a>
             </div>
-            <RegionMap UseDefaultRegions="true" Bleed="true" Compact="true" ShowPings="false" AriaLabel="Global deployment regions" />
+            <RegionMap UseDefaultRegions="true" Bleed="true" Compact="true" AriaLabel="Global deployment regions" />
         </section>
     </div>
 

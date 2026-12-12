@@ -46,7 +46,7 @@ public static class DashboardTabs
         new("billing", "Billing & Usage", PlatformSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
         new("analytics", "Analytics", PlatformSection, "LineChart", "Request volume, latency and error rates per project.", true),
         new("webhooks", "Webhooks", PlatformSection, "RadioTower", "Signed event deliveries to your endpoints.", true),
-        new("health", "Discovery & Health", PlatformSection, "Activity", "Cluster regions, node health and discovery endpoints.", false),
+        new("health", "Service status", PlatformSection, "Activity", "Current service availability and last check.", false),
         new("account", "Account settings", AccountSection, "UserRound", "Profile, password, active sessions and account deletion.", false, Live: false),
     ];
 

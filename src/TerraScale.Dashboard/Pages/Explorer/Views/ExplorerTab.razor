@@ -7,7 +7,7 @@
         <StatCard Label="Database" Value="@(Model.State.Database.Length > 0 ? Model.State.Database : "None")" Subtitle="@($"{Model.Databases.Count} in project")" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="explorer-db" />
         <StatCard Label="Collection" Value="@(Model.Definition?.Name ?? "None")" Subtitle="@(Model.Definition is { } shown ? StorageText.ModeLabel(shown.Mode) : Model.Cold ? "Cold · hydrate to browse" : "Create one in Databases")" Hue="2" Icon="Table" Tone="@(Model.Definition is { } toned ? StorageText.ModeTone(toned.Mode) : DashboardTones.Muted)" Id="explorer-col" />
         <StatCard Label="@(Model.State.IsSearch ? "Search matches" : "Matching documents")" Value="@DashboardFormat.Count(Model.Page?.Total ?? 0)" ValueExpression="@(Model.IsLive ? TotalExpression : null)" Subtitle="@(Model.IsLive ? "Live query results" : PageSummary)" Hue="3" Icon="Search" Tone="@DashboardTones.Info" Id="explorer-total" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent is null ? "Listening" : "Updated")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="explorer-live-stat" />
     </div>
 
     <div class="ts-studio" id="explorer-studio">
@@ -16,10 +16,6 @@
                 <input type="hidden" name="projectId" value="@Model.ProjectId" />
                 <div class="ts-studio-section-head">
                     <span>Database</span>
-                    @if (SelectedIsPlatform)
-                    {
-                        <Badge Tone="@DashboardTones.Accent" Text="Platform" />
-                    }
                 </div>
                 @if (Model.Databases.Count > 0)
                 {
@@ -262,7 +258,7 @@
             else if (Model.Cold)
             {
                 <div class="ts-studio-body">
-                    <EmptyState Title="Cold · hydrate to browse" Message="@($"{Model.State.Database} is evicted to S3. Hydrate it to browse its collections and documents.")" Icon="Database" Id="explorer-cold">
+                    <EmptyState Title="Cold · hydrate to browse" Message="@($"{Model.State.Database} is in cold storage. Hydrate it to browse its collections and documents.")" Icon="Database" Id="explorer-cold">
                         <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@HydrateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
                             <ExplorerStateFields State="@Model.State" />
                             <SubmitButton Busy="@HydrateBusy" Class="btn btn-primary btn-sm">Hydrate to browse</SubmitButton>
@@ -308,9 +304,6 @@
     private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
 
     private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US')";
-
-    private bool SelectedIsPlatform =>
-        Model.Databases.Any(d => d.IsPlatform && string.Equals(d.Name, Model.State.Database, StringComparison.Ordinal));
 
     private string QueryBusy => ExplorerRoutes.Busy(Model.ProjectId, "query");
 

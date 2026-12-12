@@ -14,7 +14,6 @@ public sealed class DiscoverySnapshotCache
     private readonly string _initialPublicUrl;
     private readonly DiscoveryEndpoints _endpoints;
     private readonly DiscoveryCapabilities _capabilities;
-    private readonly IReadOnlyList<string> _warnings;
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly Lock _gate = new();
     private CachedSnapshot? _snapshot;
@@ -33,7 +32,6 @@ public sealed class DiscoverySnapshotCache
         _initialPublicUrl = config.PublicUrl;
         _endpoints = BuildEndpoints(config.PublicUrl);
         _capabilities = CapabilityReport.Build(config, services);
-        _warnings = CapabilityReport.Warnings(config);
         _jsonOptions = jsonOptions?.Value.SerializerOptions ?? ServerJson.Options;
     }
 
@@ -67,12 +65,12 @@ public sealed class DiscoverySnapshotCache
             var document = new DiscoveryDocument(
                 "terrascale",
                 _config.Region,
-                _config.Node,
+                string.Empty,
                 publicUrl,
                 LiveRegions.Snapshot(_config, _discovery),
                 endpoints,
                 _capabilities,
-                _warnings);
+                []);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(document, _jsonOptions);
             var built = new CachedSnapshot(version, publicUrl, new PreSerializedJsonResult(bytes));
             Volatile.Write(ref _snapshot, built);

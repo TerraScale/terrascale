@@ -394,8 +394,7 @@ public static class ServicesExtension
             var options = DashboardOptions.ForLoopback(
                 config.Port,
                 config.PublicUrl,
-                config.Region,
-                config.Node,
+                PlatformIdentity.ProjectId,
                 config.Google.IsConfigured,
                 config.GitHub.IsConfigured,
                 config.Stripe.IsConfigured,

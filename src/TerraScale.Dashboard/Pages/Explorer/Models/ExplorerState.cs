@@ -131,7 +131,7 @@ public sealed record ExplorerState(
     }
 
     public DashboardError? InputProblem => InputError is { } message
-        ? new DashboardError("Check the query", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError, null)
+        ? new DashboardError("Check the query", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError)
         : null;
 
     public ExplorerState For(string database, string collection) => this with { Database = database, Collection = collection };

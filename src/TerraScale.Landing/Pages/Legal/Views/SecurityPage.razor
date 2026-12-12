@@ -12,9 +12,9 @@
 
     <h2 class="legal-heading" id="encryption">Encryption</h2>
     <ul>
-        <li><strong>In transit:</strong> all traffic is served over HTTPS with TLS 1.3 at the edge. Responses carry <code>Strict-Transport-Security</code> (HSTS), and console pages send <code>X-Frame-Options: DENY</code> and <code>frame-ancestors 'none'</code> to block clickjacking.</li>
-        <li><strong>At rest:</strong> secrets such as OAuth client secrets, webhook signing secrets and signing keys are sealed with AEAD encryption (AES-256-GCM) using keys derived from a master key that never leaves the server environment.</li>
-        <li><strong>Backups:</strong> database snapshots are Zstd-compressed, checksummed with SHA-256 before and after compression, and encrypted at rest in object storage. Restores verify checksums before any data is replaced.</li>
+        <li>HTTPS protects data in transit. The console restricts embedding in other sites.</li>
+        <li><strong>At rest:</strong> secrets such as OAuth client secrets, webhook signing secrets and signing keys are encrypted at rest.</li>
+        <li><strong>Backups:</strong> database snapshots are encrypted at rest. Restores verify checksums before any data is replaced.</li>
     </ul>
 
     <h2 class="legal-heading" id="webhooks">Signed webhooks</h2>
@@ -22,11 +22,11 @@
 
     <h2 class="legal-heading" id="infrastructure">Infrastructure and resilience</h2>
     <ul>
-        <li><strong>Multi-region replication:</strong> writes replicate between regions with causal ordering based on hybrid logical clocks, so every region converges on the same state and replicas never apply an update before the changes it depends on.</li>
+        <li><strong>Multi-region replication:</strong> changes are copied across the selected database regions.</li>
         <li><strong>Tenant isolation:</strong> each project database is a separate storage unit, and every request is authorized against the owning project before it reaches the engine.</li>
-        <li><strong>Hardened edge:</strong> Cloudflare provides DDoS protection and TLS termination, the API rate-limits sign-in, registration, OAuth and billing requests, and every project is held to its plan's monthly request and storage quotas.</li>
+        <li>Traffic protections and rate limits help maintain availability. Each project is subject to its plan’s request and storage quotas.</li>
         <li><strong>Observability without leaks:</strong> every response carries an <code>X-Request-ID</code> for support. Error reports are scrubbed of secrets, API keys, cookies and personal data before they are sent to our monitoring system.</li>
-        <li><strong>Availability:</strong> live service and region health is published at <a href="@DashboardUrls.RegionHealth">terrascale.tech/regions</a> (along with node probes at <a href="/health"><code>/health</code></a> and <a href="/ready"><code>/ready</code></a>).</li>
+        <li><strong>Availability:</strong> live service and region health is published at <a href="@DashboardUrls.RegionHealth">terrascale.tech/regions</a>.</li>
     </ul>
 
     <h2 class="legal-heading" id="practices">Engineering practices</h2>

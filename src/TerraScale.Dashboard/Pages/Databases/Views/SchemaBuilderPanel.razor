@@ -28,10 +28,7 @@
         </label>
         <div><SubmitButton Busy="@Model.Busy("create-collection", Detail.Name)" Class="btn btn-primary btn-sm">Create collection</SubmitButton></div>
     </form>
-    @{
-        var mutableCollections = Model.MutableCollections(Detail);
-    }
-    @if (Detail.Selected is { } selected && !Model.IsProtectedCollection(Detail.Name, selected.Name))
+    @if (Detail.Selected is { } selected)
     {
         <div class="divider"></div>
         <p class="muted" id="schema-target">Fields, relations and indexes below are added to <strong class="mono">@selected.Name</strong>. Pick another collection in the list above to change it.</p>
@@ -59,7 +56,7 @@
                 <label class="field" data-show="@ShowRef" style="display: none"><span class="field-label">Ref collection</span>
                     <select class="select" name="refCollection">
                         <option value="">Choose a collection</option>
-                        @foreach (var target in mutableCollections)
+                        @foreach (var target in Detail.Collections)
                         {
                             <option value="@target.Name">@target.Name</option>
                         }

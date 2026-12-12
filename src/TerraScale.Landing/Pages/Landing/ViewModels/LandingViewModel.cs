@@ -38,7 +38,7 @@ public sealed class LandingViewModel(
         };
         var health = await healthTask;
         var (plans, plansError) = PlansOf(await plansTask);
-        return new LandingPageModel(options, signedIn, health, plans, plansError);
+        return new LandingPageModel(options.PublicUri, signedIn, health, plans, plansError);
     }
 
     private static (IReadOnlyList<BillingPlan> Plans, DashboardError? Error) PlansOf(ListBillingPlansOutcome outcome) => outcome switch

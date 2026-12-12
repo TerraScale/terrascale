@@ -14,31 +14,32 @@ public static class LiveRegions
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(discovery);
-        var localUrl = ResolveRegionalUrl(config, config.Region, null) ?? config.PublicUrl;
-        var regions = new List<RegionPeer> { new(config.Region, config.Node, localUrl, Healthy) };
+        var regions = new Dictionary<string, RegionPeer>(StringComparer.OrdinalIgnoreCase)
+        {
+            [config.Region] = new(config.Region, config.Region, ResolveRegionalUrl(config, config.Region) ?? config.PublicUrl, Healthy),
+        };
         foreach (var peer in discovery.GetSyncStates())
         {
-            if (string.Equals(peer.Node, config.Node, StringComparison.Ordinal))
+            if (string.Equals(peer.Node, config.Node, StringComparison.Ordinal) || NormalizeRegionLabel(peer.Region) is not { } region)
             {
                 continue;
             }
 
-            var peerUrl = ResolveRegionalUrl(config, peer.Region, peer.Url)
-                ?? (config.IsLocalDev && Uri.TryCreate(peer.Url, UriKind.Absolute, out _) ? peer.Url.TrimEnd('/') : string.Empty);
-            regions.Add(new RegionPeer(peer.Region, peer.Node, peerUrl, Status(peer)));
+            var status = Status(peer);
+            if (regions.TryGetValue(region, out var current)
+                && (current.Status == Healthy || (current.Status == Pending && status != Healthy)))
+            {
+                continue;
+            }
+
+            regions[region] = new RegionPeer(region, region, ResolveRegionalUrl(config, region) ?? string.Empty, status);
         }
 
-        return regions;
+        return [.. regions.Values];
     }
 
-    public static string? ResolveRegionalUrl(ServerConfig config, string region, string? advertisedPeerUrl)
+    private static string? ResolveRegionalUrl(ServerConfig config, string region)
     {
-        ArgumentNullException.ThrowIfNull(config);
-        if (IsPublicEndpointUrl(advertisedPeerUrl, out var explicitPublicUrl))
-        {
-            return explicitPublicUrl;
-        }
-
         if (NormalizeRegionLabel(region) is not { } normalizedRegion)
         {
             return null;
@@ -75,30 +76,6 @@ public static class LiveRegions
         var port = publicUri.IsDefaultPort ? string.Empty : string.Create(CultureInfo.InvariantCulture, $":{publicUri.Port}");
         var path = publicUri.AbsolutePath.TrimEnd('/');
         return $"{publicUri.Scheme}://{regionalHost}{port}{path}";
-    }
-
-    private static bool IsPublicEndpointUrl(string? raw, out string normalized)
-    {
-        normalized = string.Empty;
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return false;
-        }
-
-        var candidate = raw.Trim().TrimEnd('/');
-        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri)
-            || uri.Scheme != Uri.UriSchemeHttps
-            || !uri.IsDefaultPort
-            || uri.UserInfo.Length > 0
-            || uri.Query.Length > 0
-            || uri.Fragment.Length > 0
-            || PeerListParser.IsPrivateHost(uri))
-        {
-            return false;
-        }
-
-        normalized = candidate;
-        return true;
     }
 
     private static string? NormalizeRegionLabel(string? value)

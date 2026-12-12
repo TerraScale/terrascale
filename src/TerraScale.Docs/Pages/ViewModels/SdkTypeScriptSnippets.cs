@@ -209,7 +209,7 @@ internal static partial class SdkTypeScriptSnippets
         }
 
         const info = unwrap(await db.get())
-        console.log(info.collectionCount, info.tier, info.lastSeq, info.restoreEpoch)
+        console.log(info.collectionCount, info.tier)
         """;
 
     public const string S14 = """
@@ -565,18 +565,18 @@ internal static partial class SdkTypeScriptSnippets
         console.log(archive.fileName, archive.sha256)
 
         const restored = unwrap(await db.restoreBackup(backup.id))
-        console.log(restored.restoreEpoch, restored.lastSeq)
+        console.log(restored.databaseName)
 
         unwrap(await db.deleteBackup(backup.id))
         """;
 
     public const string S38 = """
         const storage = unwrap(await db.getStorage())
-        console.log(storage.tier, storage.tieringEnabled, storage.localBytes, storage.restoreEpoch)
+        console.log(storage.tier, storage.tieringEnabled, storage.localBytes)
 
         const evicted = await db.evict()
         if (evicted.ok) {
-          console.log(evicted.data.s3Key, evicted.data.compressedBytes)
+          console.log(evicted.data.compressedBytes)
         } else {
           console.log(evicted.error.code)
         }

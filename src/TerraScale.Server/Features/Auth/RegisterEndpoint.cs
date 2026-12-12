@@ -18,7 +18,7 @@ public sealed partial class RegisterEndpoint(
         AllowAnonymous();
         Tags("Auth");
         Summary("Register account");
-        Description("Creates a user account and returns a session token, also set as the ts_session cookie. When the node has email delivery configured, a verification link that expires after 24 hours is emailed to the address. Rate limited.");
+        Description("Creates a user account and returns a session token, also set as the ts_session cookie. When email verification is available, a verification link that expires after 24 hours is emailed to the address. Rate limited.");
         Produces<AuthResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);

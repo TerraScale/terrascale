@@ -14,7 +14,7 @@ public sealed class ResendVerificationEndpoint(RequestAuth auth, AuthStore authS
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Resend verification email");
-        Description("Sends a new email verification link to the signed-in user's address and invalidates earlier unused links. Returns 200 with alreadyVerified when the address is already verified, and 503 feature_unavailable when the node has no email delivery configured. Requires a user session. Rate limited per user and per client.");
+        Description("Sends a new email verification link to the signed-in user's address and invalidates earlier unused links. Returns 200 with alreadyVerified when the address is already verified, and 503 feature_unavailable when email delivery is unavailable. Requires a user session. Rate limited per user and per client.");
         Produces<ResendVerificationResponse>(StatusCodes.Status200OK);
         Produces<ResendVerificationResponse>(StatusCodes.Status202Accepted);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

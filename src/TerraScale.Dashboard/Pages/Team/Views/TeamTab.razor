@@ -196,7 +196,7 @@
 
     @if (Model.AuditError is { NeedsAdminRole: true })
     {
-        <AdminRoleNotice Id="team-audit" What="The audit log and the IP addresses and emails in it" />
+        <AdminRoleNotice Id="team-audit" What="The audit log" />
     }
     else
     {
@@ -231,7 +231,6 @@
                     <th>Action</th>
                     <th>Actor</th>
                     <th>Target</th>
-                    <th>Details</th>
                 </Header>
                 <Row Context="entry">
                     <tr data-audit-id="@entry.Id" data-action="@entry.Action">
@@ -252,7 +251,6 @@
                                 <span class="muted mono">@entry.TargetType</span>
                             </div>
                         </td>
-                        <td class="muted mono ts-break">@AuditDetails(entry)</td>
                     </tr>
                 </Row>
             </DataTable>
@@ -302,23 +300,6 @@
     }
 
     private static string RoleLabel(string role) => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(role);
-
-    private static string AuditDetails(AuditLogEntry entry)
-    {
-        var meta = TeamRoutes.MetadataText(entry);
-        var ip = string.IsNullOrWhiteSpace(entry.IpAddress) ? string.Empty : $"ip={entry.IpAddress}";
-        if (meta.Length > 0 && ip.Length > 0)
-        {
-            return $"{meta} · {ip}";
-        }
-
-        if (meta.Length > 0)
-        {
-            return meta;
-        }
-
-        return ip.Length > 0 ? ip : "—";
-    }
 
     private static string AuditTone(string action)
     {

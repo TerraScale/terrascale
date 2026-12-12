@@ -21,7 +21,7 @@ public static class ExplorerLive
 
     public static string SubscriptionEndReason(SubscriptionEnd end) => end switch
     {
-        SubscriptionClosed closed => closed.Reason,
+        SubscriptionClosed => "Reload to reconnect.",
         ApiFailure failure => DashboardErrorMapper.Map(failure).Message,
     };
 

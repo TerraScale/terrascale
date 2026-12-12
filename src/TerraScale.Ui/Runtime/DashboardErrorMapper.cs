@@ -3,7 +3,7 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Ui.Runtime;
 
-public sealed record DashboardError(string Title, string Message, int StatusCode, string Tone, string Code, string? RequestId)
+public sealed record DashboardError(string Title, string Message, int StatusCode, string Tone, string Code)
 {
     public bool NeedsAdminRole => StatusCode == StatusCodes.Status403Forbidden && string.Equals(Code, "insufficient_role", StringComparison.Ordinal);
 }
@@ -12,25 +12,43 @@ public static class DashboardErrorMapper
 {
     public static DashboardError Map(ApiFailure failure) => failure switch
     {
-        ValidationFailed v => new("Check the details", v.Message, StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code, v.RequestId),
-        Unauthorized u => new(
-            "Sign in required",
-            u.Code == ApiErrorCodes.InvalidCredentials ? "The email or password is incorrect." : u.Message,
-            StatusCodes.Status401Unauthorized,
-            DashboardTones.Danger,
-            u.Code,
-            u.RequestId),
-        PlanLimitExceeded p => new("Plan limit reached", $"{p.Message} Upgrade your plan from Billing to continue.", StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code, p.RequestId),
-        Forbidden f => new("Access denied", f.Message, StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code, f.RequestId),
-        NotFound n => new("Not found", n.Message, StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code, n.RequestId),
-        Conflict c => new("Already exists", c.Message, StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code, c.RequestId),
-        PayloadTooLarge p => new("Too large", p.Message, StatusCodes.Status413PayloadTooLarge, DashboardTones.Warn, p.Code, p.RequestId),
-        RateLimited r => new("Slow down", RetryMessage("Too many attempts.", r.RetryAfterSeconds), StatusCodes.Status429TooManyRequests, DashboardTones.Warn, r.Code, r.RequestId),
-        ServiceUnavailable s => new("Temporarily unavailable", RetryMessage(s.Message, s.RetryAfterSeconds), StatusCodes.Status503ServiceUnavailable, DashboardTones.Danger, s.Code, s.RequestId),
-        ServerFailure s => new("Something went wrong", s.Message, StatusCodes.Status502BadGateway, DashboardTones.Danger, s.Code, s.RequestId),
-        UnexpectedResponse u => new("Unexpected response", u.Message, StatusCodes.Status502BadGateway, DashboardTones.Danger, u.Code, u.RequestId),
-        TransportFailure t => new("Cannot reach the TerraScale API", t.Message, StatusCodes.Status503ServiceUnavailable, DashboardTones.Danger, "transport_failure", null),
-        RequestTimedOut t => new("The TerraScale API timed out", t.Message, StatusCodes.Status504GatewayTimeout, DashboardTones.Danger, "timeout", null),
+        ValidationFailed v => new("Check the details", Describe(v.Code, "Check the values you entered and try again."), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
+        Unauthorized u => new("Sign in required", Describe(u.Code, "Sign in again to continue."), StatusCodes.Status401Unauthorized, DashboardTones.Danger, u.Code),
+        PlanLimitExceeded p => new("Plan limit reached", "Review usage and upgrade options in Billing.", StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code),
+        Forbidden f => new("Access denied", Describe(f.Code, "You don’t have permission to do this."), StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code),
+        NotFound n => new("Not found", "The requested item is unavailable. Refresh the page and try again.", StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code),
+        Conflict c => new(c.Code is ApiErrorCodes.UniqueViolation or ApiErrorCodes.CollectionExists ? "Already exists" : "Couldn’t save changes", Describe(c.Code, "Check for an existing item or refresh to see the latest changes."), StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code),
+        PayloadTooLarge p => new("Too large", "Reduce the size of your upload or request and try again.", StatusCodes.Status413PayloadTooLarge, DashboardTones.Warn, p.Code),
+        RateLimited r => new("Slow down", RetryMessage("Too many attempts.", r.RetryAfterSeconds), StatusCodes.Status429TooManyRequests, DashboardTones.Warn, r.Code),
+        ServiceUnavailable s => new("Temporarily unavailable", s.OutcomeUnknown ? CheckOutcome : RetryMessage("Please try again shortly.", s.RetryAfterSeconds), StatusCodes.Status503ServiceUnavailable, DashboardTones.Danger, s.Code),
+        ServerFailure s => new("Something went wrong", s.OutcomeUnknown ? CheckOutcome : "Please try again shortly.", StatusCodes.Status502BadGateway, DashboardTones.Danger, s.Code),
+        UnexpectedResponse u => new("Something went wrong", CheckOutcome, StatusCodes.Status502BadGateway, DashboardTones.Danger, u.Code),
+        TransportFailure t => new("Connection interrupted", t.OutcomeUnknown ? CheckOutcome : "Check your connection and try again.", StatusCodes.Status503ServiceUnavailable, DashboardTones.Danger, "transport_failure"),
+        RequestTimedOut t => new("Request timed out", t.OutcomeUnknown ? CheckOutcome : "Please try again shortly.", StatusCodes.Status504GatewayTimeout, DashboardTones.Danger, "timeout"),
+    };
+
+    private const string CheckOutcome = "We couldn’t confirm the result. Refresh and check your changes before trying again.";
+
+    private static string Describe(string code, string fallback) => code switch
+    {
+        ApiErrorCodes.InvalidCredentials => "The email or password is incorrect.",
+        ApiErrorCodes.InvalidMfaCode => "Check your authentication code and try again.",
+        ApiErrorCodes.InvalidMfaChallenge => "Your verification expired. Sign in again to continue.",
+        ApiErrorCodes.InvalidToken or ApiErrorCodes.InvalidGrant => "This link or code is invalid or expired. Request a new one.",
+        ApiErrorCodes.EmailUnverified => "Verify your email address to continue.",
+        ApiErrorCodes.InviteEmailMismatch => "Sign in with the email address that received this invitation.",
+        ApiErrorCodes.LastAuthMethod => "Add another sign-in method before removing this one.",
+        ApiErrorCodes.InsufficientRole => "Ask a project administrator for access.",
+        ApiErrorCodes.OwnerSessionRequired => "Sign in as the project owner to continue.",
+        ApiErrorCodes.PreconditionFailed => "The item has changed. Refresh and review the latest version.",
+        ApiErrorCodes.UniqueViolation => "Another document already uses a value that must be unique.",
+        ApiErrorCodes.ForeignKeyViolation => "Check that the referenced documents exist and aren’t still in use.",
+        ApiErrorCodes.CollectionExists => "A collection with that name already exists.",
+        ApiErrorCodes.InvalidJson or ApiErrorCodes.InvalidDocument => "Check the document format and required fields.",
+        ApiErrorCodes.InvalidCursor => "This page has expired. Open the first page again.",
+        ApiErrorCodes.DeliveryInProgress => "A delivery is already in progress.",
+        ApiErrorCodes.FeatureUnavailable or "feature_disabled" => "This feature is currently unavailable.",
+        _ => fallback,
     };
 
     public static DatastarResponse Toast(ApiFailure failure)

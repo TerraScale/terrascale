@@ -1,12 +1,12 @@
 @inject DashboardAssets StaticAssets
 <div class="stack-lg" data-tab="databases" id="databases-tab">
-    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, multi-region placement, hot/cold S3 tiering and scheduled snapshot backups." Id="databases-header" />
+    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, multi-region placement, hot and cold storage and scheduled snapshot backups." Id="databases-header" />
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
     <div class="grid-4">
         <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="databases-count" />
         <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@SelectedSubtitle" Hue="2" Icon="Layers" Tone="@DashboardTones.Info" Id="databases-selected" />
         <StatCard Label="Storage tier" Value="@Model.TierLabel" Subtitle="@Model.CompressionLabel" Hue="3" Icon="HardDrive" Tone="@Model.TierTone" Id="databases-tier" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="databases-live" />
+        <StatCard Label="Live sync" Value="@(Model.LastEvent is null ? "Listening" : "Updated")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="databases-live" />
     </div>
     <div class="split-layout">
         <div class="split-sidebar stack">
@@ -23,18 +23,18 @@
                         <input type="hidden" name="regionsSpecified" value="1" />
                         <fieldset class="field-group" id="databases-create-regions">
                             <legend class="field-label">Regions</legend>
-                            <RegionMap Regions="@Model.Regions.Select(peer => new RegionMap.RegionMapItem(peer.Region)).ToArray()" Picker="true" Bleed="true" Compact="true" ShowCards="false" AriaLabel="Database regions" />
+                            <RegionMap Regions="@Model.Regions.Select(static region => new RegionMap.RegionMapItem(region)).ToArray()" Picker="true" Bleed="true" Compact="true" ShowCards="false" AriaLabel="Database regions" />
                             <div class="region-picker">
-                                @foreach (var peer in Model.Regions)
+                                @foreach (var region in Model.Regions)
                                 {
-                                    var meta = RegionCatalog.Resolve(peer.Region);
-                                    <label class="region-option" title="@peer.Name">
-                                        <input type="checkbox" name="regions" value="@peer.Region" checked />
+                                    var meta = RegionCatalog.Resolve(region);
+                                    <label class="region-option" title="@meta.Name">
+                                        <input type="checkbox" name="regions" value="@region" checked />
                                         @if (meta.FlagPath is { Length: > 0 } flag)
                                         {
                                             <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
                                         }
-                                        <span class="mono">@peer.Region</span>
+                                        <span class="mono">@region</span>
                                     </label>
                                 }
                             </div>
@@ -61,10 +61,6 @@
                                 <div class="ts-media">
                                     @UiIcons.Svg("Database", 15)
                                     <a class="row-link truncate" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))"><strong class="mono">@database.Name</strong></a>
-                                    @if (database.IsPlatform)
-                                    {
-                                        <Badge Tone="@DashboardTones.Accent" Dot="true" Text="Platform" Title="TerraScale platform database" />
-                                    }
                                 </div>
                                 <span class="muted ts-nowrap">@DashboardFormat.Date(database.CreatedAt)</span>
                                 @if (database.Regions is { Count: > 0 } regions)
@@ -86,13 +82,10 @@
                             </div>
                         </td>
                         <td class="ts-nowrap">
-                            @if (!database.IsPlatform)
-                            {
-                                <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Deleting '{database.Name}' permanently removes all its collections, documents and backups across every region. Applications will lose access immediately. This cannot be undone.", "Delete this database?", "Delete database")">
-                                    <input type="hidden" name="db" value="@database.Name" />
-                                    <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
-                                </form>
-                            }
+                            <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Deleting '{database.Name}' permanently removes all its collections, documents and backups across every region. Applications will lose access immediately. This cannot be undone.", "Delete this database?", "Delete database")">
+                                <input type="hidden" name="db" value="@database.Name" />
+                                <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
+                            </form>
                         </td>
                     </tr>
                 </Row>

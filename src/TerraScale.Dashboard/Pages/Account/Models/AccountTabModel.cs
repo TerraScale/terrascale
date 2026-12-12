@@ -171,10 +171,4 @@ public sealed record AccountTabModel(
 
     private static string Plural(int count, string unit) =>
         count == 1 ? $"1 {unit}" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{count} {unit}s");
-
-    public static string ShortSessionId(string id)
-    {
-        ArgumentNullException.ThrowIfNull(id);
-        return id.Length > 14 ? $"{id[..14]}…" : id;
-    }
 }

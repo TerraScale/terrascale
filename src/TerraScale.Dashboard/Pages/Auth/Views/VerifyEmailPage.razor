@@ -27,8 +27,7 @@
         "Open the link from your verification email, or send a new one from Account settings.",
         StatusCodes.Status400BadRequest,
         DashboardTones.Warn,
-        ApiErrorCodes.InvalidToken,
-        null);
+        ApiErrorCodes.InvalidToken);
 
     [Parameter, EditorRequired]
     public VerifyEmailPageModel Model { get; set; } = default!;

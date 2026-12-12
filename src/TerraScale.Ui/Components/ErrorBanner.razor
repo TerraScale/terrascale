@@ -4,10 +4,6 @@
         <div class="stack-sm">
             <strong>@error.Title</strong>
             <span>@error.Message</span>
-            @if (error.RequestId is { Length: > 0 } requestId)
-            {
-                <span class="muted mono error-request">Request @requestId · @error.Code</span>
-            }
         </div>
         @if (RetryUrl is { Length: > 0 })
         {

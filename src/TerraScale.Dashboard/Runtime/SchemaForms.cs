@@ -50,14 +50,14 @@ public static class SchemaForms
         {
             parsed = JsonSerializer.Deserialize<List<FieldDefinition>>(json, SdkJson.Options);
         }
-        catch (JsonException error)
+        catch (JsonException)
         {
-            return new SchemaInputInvalid($"Fields JSON is invalid: {error.Message}");
+            return new SchemaInputInvalid("Fields JSON is invalid.");
         }
 
         if (parsed is null || parsed.Count > MaxFields)
         {
-            return new SchemaInputInvalid($"Fields JSON must be an array of at most {MaxFields} field objects.");
+            return new SchemaInputInvalid("Fields JSON must be an array of at most {MaxFields} field objects.");
         }
 
         foreach (var field in parsed)

@@ -20,12 +20,8 @@
 <DocsHeadingAnchor Level="2" Id="use-the-http-api" Text="Use the HTTP API" />
 <p>Every SDK call is a plain HTTPS request. The walkthrough below does everything with <code>curl</code>, from registering an account to keeping a query live.</p>
 <DocsHeadingAnchor Level="3" Id="pick-a-target" Text="Pick a target" />
-<DocsCodeGroup Id="quickstart-cg-01" Tabs="@QuickstartSnippets.Group01" />
-<p>There is no prebuilt download: you build <code>terrascale</code> from a checkout of the TerraScale repository. The <strong>Docker</strong> tab builds the repository <code>Dockerfile</code>, which publishes the server into a container image. The <strong>Local binary</strong> tab runs the same <code>dotnet publish</code> yourself (it needs the .NET 11 SDK) and starts the resulting <code>./out/terrascale</code> in the background; stop it later with <code>kill %1</code>. Both run the same single process that serves <code>terrascale.tech</code>. It stores everything under <code>TS_DATA_DIR</code> (<code>/data</code> in the container) and listens on <code>TS_PORT</code> (default <code>8080</code>).</p>
-<p>The server starts in production mode unless you ask for local development. Both tabs set <code>TS_LOCAL_DEV=true</code>, which works only while the public URL is a loopback address such as the default <code>http://127.0.0.1:8080</code>. Without it, startup stops until you set an https <code>TS_PUBLIC_URL</code> and a master key. See <DocsLink Href="/docs/architecture#getting-the-binary">Getting the binary</DocsLink> and <DocsLink Href="/docs/architecture#configuration">Configuration</DocsLink> for every setting.</p>
-<p>Check that it is up:</p>
+<p>Set the base URL for the examples and check that the service responds with <code>200 OK</code>.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S01" Id="quickstart-code-01" />
-<CodeSnippet Language="JSON" Code="@QuickstartSnippets.S02" Id="quickstart-code-02" />
 <DocsHeadingAnchor Level="3" Id="register-and-sign-in" Text="Register and sign in" />
 <p>Passwords need at least 8 characters.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
@@ -44,7 +40,7 @@
 <p>From here on, every request uses the key and the short routes.</p>
 <DocsHeadingAnchor Level="3" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
-<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed SQLite columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every cluster region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
+<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed SQLite columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every available region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
 <DocsHeadingAnchor Level="3" Id="insert-documents" Text="Insert documents" />
 <p>One document:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
@@ -70,6 +66,7 @@
 <DocsHeadingAnchor Level="3" Id="keep-a-query-live" Text="Keep a query live" />
 <p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
+<p>The following event excerpts show the query results. Keep the full event ID when reconnecting.</p>
 <CodeSnippet Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
 <p>Now bump a post's views from the first terminal:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S24" Id="quickstart-code-24" />
