@@ -11,6 +11,9 @@ public static class DashboardLiveKinds
     public const string FileUploaded = "file.uploaded";
     public const string FileDeleted = "file.deleted";
     public const string BackupCompleted = "backup.completed";
+    public const string BackupFailed = "backup.failed";
+    public const string BackupRestored = "backup.restored";
+    public const string BackupDeleted = "backup.deleted";
     public const string BillingUpdated = "billing.updated";
     public const string DatabaseDeleted = "database.deleted";
     public const string ProjectDeleted = "project.deleted";

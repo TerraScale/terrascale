@@ -1,9 +1,9 @@
 @inject DashboardAssets StaticAssets
 <div class="stack-lg" data-tab="databases" id="databases-tab">
-    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, multi-region placement, hot/cold S3 tiering and scheduled snapshot backups." Id="databases-header" />
+    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Manage collections, regions, storage and backups for this project." Id="databases-header" />
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
     <div class="grid-4">
-        <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="databases-count" />
+        <StatCard Label="Databases" Value="@(Model.Error is not null && Model.Databases.Count == 0 ? "—" : DashboardFormat.Count(Model.Databases.Count))" Subtitle="In this project" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="databases-count" />
         <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@SelectedSubtitle" Hue="2" Icon="Layers" Tone="@DashboardTones.Info" Id="databases-selected" />
         <StatCard Label="Storage tier" Value="@Model.TierLabel" Subtitle="@Model.CompressionLabel" Hue="3" Icon="HardDrive" Tone="@Model.TierTone" Id="databases-tier" />
         <StatCard Label="Live sync" Value="@(Model.LastEvent?.Kind ?? "Listening")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="databases-live" />
@@ -12,7 +12,7 @@
         <div class="split-sidebar stack">
             <section class="card stack" id="databases-create">
                 <h3 class="card-title">Create database</h3>
-                <form action="@Model.ActionUrl("create")" method="post" class="stack-sm" id="@DatabasesRoutes.CreateFormId" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+                <form action="@Model.ActionUrl("create")" method="post" class="stack-sm" id="@DatabasesRoutes.FormId(DatabasesRoutes.CreateFormId, Model.ProjectId)" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
                     <input type="hidden" name="db" value="@Model.Detail?.Name" />
                     <div class="inline-form">
                         <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
@@ -43,19 +43,19 @@
                         </fieldset>
                     }
                 </form>
-                <span class="field-hint">Lowercase letters, digits and underscores.</span>
+                <span class="field-hint">Start with a lowercase letter. Use up to 63 lowercase letters, digits or underscores.</span>
             </section>
             @if (Model.Databases.Count > 0)
             {
                 <TableFilter Signal="@FilterSignal" TableId="databases-table" Placeholder="Filter databases…" Label="Filter databases" />
             }
-            <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Caption="Databases" EmptyTitle="No databases yet" EmptyMessage="Create a database or seed the starter demo from Projects.">
+            <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Caption="Databases" EmptyTitle="@(Model.Error is null ? "No databases yet" : "No databases to show")" EmptyMessage="@(Model.Error is null ? "Use the form above to create your first database." : "Check the error above and try again.")">
                 <Header>
-                    <th>Database</th>
-                    <th><span class="sr-only">Actions</span></th>
+                    <th scope="col">Database</th>
+                    <th scope="col"><span class="sr-only">Actions</span></th>
                 </Header>
                 <Row Context="database">
-                    <tr data-database="@database.Name" class="@(Model.IsSelected(database) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(database) ? "true" : "false")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
+                    <tr id="@($"database-row-{database.Id}")" data-database="@database.Name" class="@(Model.IsSelected(database) ? "selectable active" : "selectable")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
                         <td>
                             <div class="stack-sm">
                                 <div class="ts-media">
@@ -88,7 +88,7 @@
                         <td class="ts-nowrap">
                             @if (!database.IsPlatform)
                             {
-                                <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Deleting '{database.Name}' permanently removes all its collections, documents and backups across every region. Applications will lose access immediately. This cannot be undone.", "Delete this database?", "Delete database")">
+                                <form id="@($"database-delete-{database.Id}")" action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Deleting '{database.Name}' in project '{Model.ProjectId}' permanently removes all its collections, documents and backups across every region. Applications will lose access immediately. This cannot be undone.", "Delete this database?", "Delete database")">
                                     <input type="hidden" name="db" value="@database.Name" />
                                     <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
                                 </form>
@@ -103,9 +103,11 @@
             {
                 <DatabaseDetailPanel Model="@Model" Detail="@detail" />
             }
-            else
+            else if (Model.Error is null)
             {
-                <EmptyState Title="Pick a database" Message="Select a database to manage its collections, region placement, storage tier and backups." Icon="Database" />
+                <EmptyState Title="Try the starter demo" Message="Explore orders linked to customers and inspect signup events in a separate starter database." Icon="Layers">
+                    <a class="btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
+                </EmptyState>
             }
         </div>
     </div>

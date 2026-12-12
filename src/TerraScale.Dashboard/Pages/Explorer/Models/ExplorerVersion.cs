@@ -14,8 +14,6 @@ public static class ExplorerVersion
 
     public const string OriginalFieldName = "original";
 
-    public static string EditorId(string collection, string documentId) => $"doceditor-{collection}-{documentId}";
-
     public static string Format(DateTimeOffset updatedAt) => updatedAt.ToString("O", CultureInfo.InvariantCulture);
 
     public static ExplorerVersionInput Parse(string raw)
@@ -36,7 +34,7 @@ public static class ExplorerVersion
         {
             Title = "Document changed elsewhere",
             Message = summary is { } changed
-                ? $"{collection}/{documentId} was changed by another client after you opened it, so nothing was saved. They changed {Describe(changed.Theirs)}. Your edits were re-applied on top of the latest version{(changed.Both.Count > 0 ? $"; {Describe(changed.Both)} changed on both sides and keeps your value" : string.Empty)}. Review the editor and save again; only the fields you changed are sent."
+                ? $"{collection}/{documentId} was changed by another client after you opened it, so nothing was saved. They changed {Describe(changed.Theirs)}. Your edits were re-applied on top of the latest version{(changed.Both.Count > 0 ? $"; {Describe(changed.Both)} changed on both sides and keeps your value" : string.Empty)}. Review your edits and write mode before saving again."
                 : $"{collection}/{documentId} was changed or deleted by another client after you opened it, so nothing was saved. Reload the Explorer to edit the latest version.",
             StatusCode = StatusCodes.Status409Conflict,
             Tone = DashboardTones.Warn,

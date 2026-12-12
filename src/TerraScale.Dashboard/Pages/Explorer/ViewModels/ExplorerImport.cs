@@ -13,9 +13,59 @@ public static class ExplorerImport
 
     public const string FieldName = "documents";
 
-    private static readonly JsonDocumentOptions ParseOptions = new() { MaxDepth = 64 };
+    public const string SourceField = "importSource";
 
-    public static ImportInput Parse(string text)
+    public const string PlainSource = "plain";
+
+    public const string ExportSource = "export";
+
+    private static readonly JsonDocumentOptions ParseOptions = new() { MaxDepth = 64, AllowDuplicateProperties = false };
+
+    public static ImportInput Parse(string text, string source)
+    {
+        if (source is not ("" or PlainSource or ExportSource))
+        {
+            return new DocumentInputInvalid("Choose Plain documents or TerraScale export as the source.");
+        }
+
+        return ParseDocuments(text) switch
+        {
+            ImportBatch batch => source == ExportSource ? UnwrapExport(batch) : batch,
+            DocumentInputInvalid invalid => invalid,
+        };
+    }
+
+    private static ImportInput UnwrapExport(ImportBatch batch)
+    {
+        var documents = new JsonElement[batch.Documents.Count];
+        for (var index = 0; index < documents.Length; index++)
+        {
+            var row = batch.Documents[index];
+            if (!row.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || !ExplorerRoutes.IsDocumentId(id.GetString()!)
+                || !row.TryGetProperty("createdAt", out var created) || created.ValueKind != JsonValueKind.String || !created.TryGetDateTimeOffset(out _)
+                || !row.TryGetProperty("updatedAt", out var updated) || updated.ValueKind != JsonValueKind.String || !updated.TryGetDateTimeOffset(out _)
+                || !row.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
+                || row.GetPropertyCount() != 4)
+            {
+                return new DocumentInputInvalid($"Item {Position(index)} must contain only a valid id, createdAt, updatedAt and a data object. Choose Plain documents for other inputs.");
+            }
+
+            var fields = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["id"] = id };
+            foreach (var property in data.EnumerateObject())
+            {
+                if (property.Name is "createdAt" or "updatedAt" || !fields.TryAdd(property.Name, property.Value))
+                {
+                    return new DocumentInputInvalid($"Item {Position(index)} contains a reserved or duplicate field in data.");
+                }
+            }
+
+            documents[index] = JsonSerializer.SerializeToElement(fields, DashboardJson.Options);
+        }
+
+        return new ImportBatch(documents, $"TerraScale export ({batch.Format})");
+    }
+
+    private static ImportInput ParseDocuments(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {

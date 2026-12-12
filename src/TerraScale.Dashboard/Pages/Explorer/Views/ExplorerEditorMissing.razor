@@ -1,13 +1,10 @@
-<div class="stack-sm" id="@ExplorerVersion.EditorId(Collection, DocumentId)" data-ignore-morph data-editor-pending>
+<div class="stack-sm" id="@EditorId" data-ignore-morph data-editor-pending>
     <div class="alert alert-warn" role="alert" data-editor-unavailable>@Message</div>
 </div>
 
 @code {
     [Parameter, EditorRequired]
-    public string Collection { get; set; } = string.Empty;
-
-    [Parameter, EditorRequired]
-    public string DocumentId { get; set; } = string.Empty;
+    public string EditorId { get; set; } = string.Empty;
 
     [Parameter, EditorRequired]
     public string Message { get; set; } = string.Empty;

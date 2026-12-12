@@ -51,7 +51,7 @@ public static class ExplorerSamples
                 : "Schemaless: any JSON object is accepted.";
     }
 
-    public static DocumentInput Parse(string text)
+    public static DocumentInput Parse(string text, bool preserveId = false)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -66,7 +66,7 @@ public static class ExplorerSamples
         JsonNode? node;
         try
         {
-            node = JsonNode.Parse(text);
+            node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
         }
         catch (JsonException error)
         {
@@ -80,7 +80,10 @@ public static class ExplorerSamples
 
         foreach (var system in ExplorerRoutes.System)
         {
-            document.Remove(system);
+            if (!preserveId || system != "id")
+            {
+                document.Remove(system);
+            }
         }
 
         return document;
@@ -96,14 +99,13 @@ public static class ExplorerSamples
         return WorkspaceJson.Format(values);
     }
 
-    public static JsonObject EditableObject(StoredDocument document, IReadOnlyList<string> include)
+    public static JsonObject EditableObject(StoredDocument document)
     {
         ArgumentNullException.ThrowIfNull(document);
-        ArgumentNullException.ThrowIfNull(include);
         var editable = new JsonObject();
         foreach (var (key, value) in document.Data)
         {
-            if (!include.Contains(key, StringComparer.Ordinal) && !ExplorerRoutes.System.Contains(key, StringComparer.Ordinal))
+            if (!ExplorerRoutes.System.Contains(key, StringComparer.Ordinal))
             {
                 editable[key] = JsonNode.Parse(value.GetRawText());
             }

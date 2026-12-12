@@ -1,11 +1,11 @@
-<div class="stack-sm" id="@ExplorerVersion.EditorId(State.Collection, Editor.Document.Id)" data-ignore-morph data-live-unsaved="@Unsaved">
+<div class="stack-sm" id="@State.EditorId(ProjectId, Editor.Document.Id)" data-ignore-morph data-live-unsaved="@Unsaved">
     <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Editor.Document.UpdatedAt)" />
     <input type="hidden" name="@ExplorerVersion.OriginalFieldName" value="@Original" />
     @if (Editor.Conflict is { } conflict)
     {
         <div class="alert alert-warn stack-sm" role="alert" data-conflict>
             <strong>Changed by someone else while you edited</strong>
-            <span>The editor now holds the latest version with your edits applied on top. Saving sends only the fields you changed.</span>
+            <span>The editor now holds the latest version with your edits applied on top. Review the merged document and the selected write mode before saving again.</span>
             <span>Their changes: @Paths(conflict.Theirs)</span>
             <span>Your changes: @Paths(conflict.Yours)</span>
             @if (conflict.Both.Count > 0)
@@ -14,7 +14,7 @@
             }
         </div>
     }
-    <textarea class="textarea mono" name="json" rows="6" required aria-label="@($"Document {Editor.Document.Id} JSON")">@(Editor.EditorJson ?? Original)</textarea>
+    <textarea class="textarea mono" spellcheck="false" name="json" rows="6" required data-attr:readonly="@($"${UpdateBusy}")" aria-label="@($"Document {Editor.Document.Id} JSON")">@(Editor.EditorJson ?? Original)</textarea>
     <div><SubmitButton Busy="@UpdateBusy" Class="btn btn-secondary btn-sm">Save changes</SubmitButton></div>
 </div>
 
@@ -32,11 +32,11 @@
 
     private string Original { get; set; } = string.Empty;
 
-    protected override void OnParametersSet() => Original = ExplorerSamples.Editable(Editor.Document, State.Include);
+    protected override void OnParametersSet() => Original = ExplorerSamples.Editable(Editor.Document, []);
 
     private bool Unsaved => Editor.EditorJson is { } edited && !string.Equals(edited, Original, StringComparison.Ordinal);
 
-    private string UpdateBusy => ExplorerRoutes.Busy(ProjectId, "update", Editor.Document.Id);
+    private string UpdateBusy => State.UpdateBusy(ProjectId, Editor.Document.Id);
 
     private static string Paths(IReadOnlyList<string> paths) => paths.Count == 0
         ? "none"

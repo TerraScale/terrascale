@@ -32,6 +32,7 @@ internal static class ExplorerRenderer
         string projectId,
         ExplorerState state,
         ExplorerEditorState editor,
+        bool pendingOnly,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -42,7 +43,7 @@ internal static class ExplorerRenderer
                 (nameof(ExplorerDocumentEditor.ProjectId), projectId),
                 (nameof(ExplorerDocumentEditor.State), state),
                 (nameof(ExplorerDocumentEditor.Editor), editor)),
-            $"#{ExplorerVersion.EditorId(state.Collection, editor.Document.Id)}",
+            $"#{state.EditorId(projectId, editor.Document.Id)}{(pendingOnly ? "[data-editor-pending]" : string.Empty)}",
             DatastarPatchMode.Replace,
             cancellationToken);
     }
@@ -57,20 +58,21 @@ internal static class ExplorerRenderer
                 (nameof(LiveRowView.ProjectId), projectId),
                 (nameof(LiveRowView.State), state),
                 (nameof(LiveRowView.Flash), "a")),
-            $"#{ExplorerRoutes.RowViewId(document.Id)}",
+            $"#{ExplorerRoutes.RowId(document.Id)}[data-target='{state.TargetKey(projectId)}'] > #{ExplorerRoutes.RowViewId(document.Id)}",
             DatastarPatchMode.Replace,
             cancellationToken);
     }
 
-    public static ValueTask PatchInsertBodyAsync(DatastarWriter writer, ExplorerState state, CollectionDefinition definition, CancellationToken cancellationToken)
+    public static ValueTask PatchInsertBodyAsync(DatastarWriter writer, string projectId, ExplorerState state, CollectionDefinition definition, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(state);
         return writer.PatchComponentAsync<ExplorerInsertBody>(
             DashboardResponses.Parameters(
+                (nameof(ExplorerInsertBody.ProjectId), projectId),
                 (nameof(ExplorerInsertBody.State), state),
                 (nameof(ExplorerInsertBody.Definition), definition)),
-            $"#{state.InsertBodyId}",
+            $"#{state.InsertBodyId(projectId)}",
             DatastarPatchMode.Replace,
             cancellationToken);
     }

@@ -1,20 +1,23 @@
-<section class="card stack-sm" id="@($"{State.FeedId}-panel")" data-ignore-morph data-collection="@State.Collection" data-signals="{_explorerFeedStatus: 'Connecting to the SDK change feed…'}">
+<section class="card stack-sm" id="@($"{FeedId}-panel")" data-ignore-morph data-collection="@State.Collection" data-signals="{_explorerFeedGap: false, _explorerFeedRetrying: false, _explorerFeedStatus: 'Connecting to the SDK change feed…'}">
     <div class="row-between">
         <div>
             <h3 class="card-title">Realtime change feed</h3>
-            <p class="card-sub">Opened server-side with <span class="mono">Collection("@State.Collection").SubscribeAsync()</span> from the TerraScale SDK.</p>
+            <p class="card-sub">Showing up to @ExplorerRoutes.MaxFeedItems changes to <span class="mono">@State.Database.@State.Collection</span>, newest first.</p>
         </div>
         <span class="badge badge-muted" data-class:badge-ok="@($"${ExplorerRoutes.FeedIndicatorSignal}")" data-preserve-attr="class" role="status">
             <span class="badge-dot" aria-hidden="true"></span>
-            <span id="@($"{State.FeedId}-status")" data-text="@($"${ExplorerRoutes.FeedStatusSignal}")">Connecting to the SDK change feed…</span>
+            <span id="@($"{FeedId}-status")" data-text="$_explorerFeedRetrying ? 'Reconnecting… ' + ($_explorerFeedStatus.startsWith('Feed ') ? $_explorerFeedStatus : '') : $_explorerFeedStatus">Connecting to the SDK change feed…</span>
         </span>
     </div>
-    <LiveRegion Id="@State.FeedId" StreamUrl="@State.LiveUrl(ProjectId)" IndicatorSignal="@ExplorerRoutes.FeedIndicatorSignal" Class="explorer-live-feed">
-        <p class="muted" id="@($"{State.FeedId}-empty")">Changes to @State.Database.@State.Collection appear here the moment they commit.</p>
+    <p class="alert alert-warn" role="status" style="display: none" data-show="$_explorerFeedGap">The feed reconnected before it received a checkpoint. Some changes may be missing.</p>
+    <LiveRegion Id="@FeedId" StreamUrl="@State.LiveUrl(ProjectId)" IndicatorSignal="@ExplorerRoutes.FeedIndicatorSignal" FailedSignal="_explorerFeedRetrying" Class="explorer-live-feed">
+        <p class="muted" id="@($"{FeedId}-empty")">Changes to @State.Database.@State.Collection appear here the moment they commit.</p>
     </LiveRegion>
 </section>
 
 @code {
+    private string FeedId => State.FeedId(ProjectId);
+
     [Parameter, EditorRequired]
     public string ProjectId { get; set; } = string.Empty;
 

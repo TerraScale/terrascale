@@ -27,7 +27,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
 
     private async ValueTask<DatastarResponse> OpenAsync(DashboardTabScope scope, ExplorerState state, CancellationToken cancellationToken)
     {
-        if (scope.ProjectId is not { Length: > 0 } projectId || state.Database.Length == 0 || state.Collection.Length == 0)
+        if (scope.ProjectId is not { Length: > 0 } projectId || !ExplorerRoutes.IsTarget(state) || state.Collection.Length == 0)
         {
             return WorkspaceResponses.Invalid("Choose a project, database and collection to follow live results.");
         }
@@ -37,24 +37,30 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return WorkspaceResponses.Invalid(invalid);
         }
 
-        var target = await ExplorerLive.OpenTargetAsync(scope.Client, projectId, state, cancellationToken);
-        var definition = target.Definition;
-        if (definition is null && state.FilterField.Length == 0)
+        var database = scope.Client.Database(projectId, state.Database);
+        return await database.GetCollectionAsync(state.Collection, cancellationToken) switch
         {
-            definition = await target.Database.GetCollectionAsync(state.Collection, cancellationToken) switch
-            {
-                CollectionDefinition found => found,
-                ApiFailure => null,
-            };
-        }
+            CollectionDefinition definition => Stream(scope, projectId, database, state, definition),
+            ApiFailure when state.FilterField.Length == 0 => Stream(scope, projectId, database, state, null),
+            ApiFailure failure => DatastarResults.Stream((writer, ct) =>
+                StatusAsync(writer, false, $"Filter unavailable · {DashboardErrorMapper.Map(failure).Message}", ct)),
+        };
+    }
 
+    private DatastarResponse Stream(
+        DashboardTabScope scope,
+        string projectId,
+        DatabaseClient database,
+        ExplorerState state,
+        CollectionDefinition? definition)
+    {
         var view = View(projectId, state);
         return DatastarResults.Stream(async (writer, ct) =>
         {
             var list = new DatastarLiveList<LiveRows, LiveRowView>(writer, view, timeProvider);
             var grid = new LiveGrid(writer, state, definition);
             DatastarLiveListOutcome outcome;
-            await using (var session = ExplorerLive.OpenSession(target.Database))
+            await using (var session = ExplorerLive.OpenSession(database))
             {
                 using var query = ExplorerLive.OpenQuery(session, state, definition);
                 using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -73,7 +79,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             await (outcome switch
             {
                 DatastarLiveListCompleted => ValueTask.CompletedTask,
-                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, list, grid, target.Database.Collection(state.Collection), state, definition, rejected.Error, ct),
+                DatastarLiveListRejected rejected => FallbackAsync(writer, scope, list, grid, database.Collection(state.Collection), state, definition, rejected.Error, ct),
             });
         });
     }
@@ -94,7 +100,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return;
         }
 
-        await StatusAsync(writer, null, $"Live · change feed ({error.Code})", cancellationToken);
+        await StatusAsync(writer, true, $"Live · change feed ({error.Code})", cancellationToken);
         await feed.FollowAsync(
             writer,
             scope,
@@ -108,7 +114,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 }
                 else
                 {
-                    await StatusAsync(target, null, $"Refresh failed · {result.Error?.Message}", ct);
+                    await StatusAsync(target, false, $"Refresh failed · {result.Error?.Message}", ct);
                 }
             },
             live => ExplorerRoutes.Touches(live, state),
@@ -132,18 +138,17 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
                 (nameof(LiveRow.State), state),
                 (nameof(LiveRow.Flash), flash)),
             ExplorerRoutes.LiveTotalSignal,
-            ExplorerRoutes.LiveStatusSignal);
+            ExplorerRoutes.LiveStatusSignal,
+            ExplorerRoutes.LiveActiveSignal);
 
-    private static ValueTask StatusAsync(DatastarWriter writer, long? total, string status, CancellationToken cancellationToken)
-    {
-        var signals = new Dictionary<string, object?>(StringComparer.Ordinal) { [ExplorerRoutes.LiveStatusSignal] = status };
-        if (total is { } count)
-        {
-            signals[ExplorerRoutes.LiveTotalSignal] = count;
-        }
-
-        return writer.PatchSignalsAsync(DashboardResponses.Signals(signals), cancellationToken: cancellationToken);
-    }
+    private static ValueTask StatusAsync(DatastarWriter writer, bool active, string status, CancellationToken cancellationToken) =>
+        writer.PatchSignalsAsync(
+            DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                [ExplorerRoutes.LiveStatusSignal] = status,
+                [ExplorerRoutes.LiveActiveSignal] = active,
+            }),
+            cancellationToken: cancellationToken);
 
     private sealed class LiveGrid(DatastarWriter writer, ExplorerState state, CollectionDefinition? definition)
     {

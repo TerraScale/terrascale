@@ -11,7 +11,7 @@
             {
                 <button type="button" class="btn btn-ghost btn-sm copy-btn" data-on:click="@CopyJson" aria-label="Copy document JSON">Copy JSON</button>
             }
-            <form action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), $"Document '{Document.Id}' will be permanently deleted from '{State.Collection}'.", "Delete this document?", "Delete document")">
+            <form id="@($"docdelete-{State.TargetKey(ProjectId)}-{Document.Id}-{Document.UpdatedAt.UtcTicks}")" action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), $"Document '{Document.Id}' will be permanently deleted from '{State.Database}.{State.Collection}' in project '{ProjectId}'.", "Delete this document?", "Delete document")">
                 <ExplorerTargetFields State="@State" /><input type="hidden" name="id" value="@Document.Id" /><input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Document.UpdatedAt)" />@if (State.IsFirstPage)
                 {<input type="hidden" name="@ExplorerRoutes.LiveField" data-attr:value="@LiveValue" />}
                 <SubmitButton Busy="@DeleteBusy" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete document {Document.Id}")">Delete</SubmitButton>
@@ -55,7 +55,7 @@
 
     private string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
 
-    private string DeleteBusy => ExplorerRoutes.Busy(ProjectId, "delete", Document.Id);
+    private string DeleteBusy => ExplorerRoutes.Busy(ProjectId, "delete", State.Database, State.Collection, Document.Id);
 
     private string CopyId => DashboardResponses.CopyString(DashboardJson.JsString(Document.Id), "Copy ID");
 

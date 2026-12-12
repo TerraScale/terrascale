@@ -8,11 +8,14 @@ else
         <div class="card-header row-between">
             <div>
                 <h3 class="card-title">Backups</h3>
-                <p class="card-sub">Consistent Zstd snapshots with SHA-256 checksums. Restoring bumps the restore epoch and replays from the snapshot.</p>
+                @if (CanCreate)
+                {
+                    <p class="card-sub">Restoring a snapshot replaces all data in <strong class="mono">@Detail.Name</strong>. Create a backup first to keep the current data.</p>
+                }
             </div>
-            @if (!IsPlatform)
+            @if (CanCreate)
             {
-                <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" id="@DatabasesRoutes.BackupFormId" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
+                <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" id="@DatabasesRoutes.FormId(DatabasesRoutes.BackupFormId, Model.ProjectId, Detail.Name)" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
                     <input type="hidden" name="db" value="@Detail.Name" />
                     <input class="input" name="label" placeholder="before-migration" maxlength="120" aria-label="Backup label" />
                     <SubmitButton Busy="@Model.Busy("backup", Detail.Name)" Class="btn btn-primary btn-sm">Create backup</SubmitButton>
@@ -26,7 +29,11 @@ else
                 <span>The internal system database is excluded from project snapshots and automatic schedules.</span>
             </div>
         }
-        else
+        else if (!CanCreate)
+        {
+            <p class="alert alert-muted" role="status">Backups are disabled on this deployment.</p>
+        }
+        else if (Detail.BackupsError is null)
         {
             <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "alert alert-ok backup-schedule" : "alert alert-muted backup-schedule")" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
                 <Badge Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")" />
@@ -34,7 +41,7 @@ else
             </div>
         }
         <ErrorBanner Error="@Detail.BackupsError" />
-        @if (!IsPlatform || Detail.Backups.Count > 0)
+        @if (Detail.BackupsError is null && (CanCreate || Detail.Backups.Count > 0))
         {
             <style>
                 #backups-table .table { font-size: 13px; }
@@ -51,7 +58,7 @@ else
                     <th scope="col" style="text-align: right">Actions</th>
                 </Header>
                 <Row Context="backup">
-                    <tr data-backup-id="@backup.Id">
+                    <tr id="@($"backup-row-{backup.Id}")" data-backup-id="@backup.Id">
                         <td style="overflow-wrap: anywhere">
                             <div class="stack-xs">
                                 @if (backup.Label is { Length: > 0 } label)
@@ -59,6 +66,7 @@ else
                                     <strong>@label</strong>
                                 }
                                 <span class="mono" style="font-size: 12px" title="@backup.Id">@backup.Id</span>
+                                <span class="muted">Sequence @DashboardFormat.Count(backup.LastSeq)</span>
                                 <time class="muted" datetime="@backup.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(backup.CreatedAt)</time>
                             </div>
                         </td>
@@ -81,19 +89,26 @@ else
                         <td><Badge Tone="@(backup.Status == BackupStatuses.Completed ? DashboardTones.Ok : DashboardTones.Danger)" Dot="true" Text="@backup.Status" /></td>
                         <td>
                             <div class="ts-row-actions">
-                                <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
-                                @if (!IsPlatform)
+                                @if (backup is { Status: BackupStatuses.Completed, CompressedBytes: > 0, CompressedSha256.Length: > 0 })
                                 {
-                                    <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"Restoring backup {backup.Id} created {backup.CreatedAt.UtcDateTime:yyyy-MM-dd HH:mm:ss.FFFFFFF} UTC will overwrite all current data in '{Detail.Name}'. All changes made after this snapshot will be lost.", "Restore from backup?", "Restore backup")">
-                                        <input type="hidden" name="db" value="@Detail.Name" />
-                                        <input type="hidden" name="backupId" value="@backup.Id" />
-                                        <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
-                                    </form>
+                                    <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download aria-label="@($"Download backup {backup.Id} of {Detail.Name}")">Download</a>
+                                    @if (!IsPlatform)
+                                    {
+                                        <form id="@($"backup-restore-{backup.Id}")" action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"Backup {backup.Id} was created at {backup.CreatedAt.UtcDateTime:yyyy-MM-dd HH:mm:ss.FFFFFFF} UTC, sequence {backup.LastSeq}. This will replace all data in '{Detail.Name}' in project '{Model.ProjectId}'. Changes since the snapshot will be lost.", "Overwrite this database?", "Overwrite database")">
+                                            <input type="hidden" name="db" value="@Detail.Name" />
+                                            <input type="hidden" name="backupId" value="@backup.Id" />
+                                            <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm" AriaLabel="@($"Restore backup {backup.Id} over {Detail.Name}")">Restore</SubmitButton>
+                                        </form>
+                                    }
                                 }
-                                <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"Backup {backup.Id} of '{Detail.Name}' will be permanently deleted and can no longer be restored.", "Delete this backup?", "Delete backup")">
+                                else
+                                {
+                                    <span class="muted">Snapshot unavailable</span>
+                                }
+                                <form id="@($"backup-delete-{backup.Id}")" action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"This permanently deletes backup {backup.Id} of '{Detail.Name}' in project '{Model.ProjectId}'. The current database will stay unchanged.", "Delete this backup?", "Delete backup")">
                                     <input type="hidden" name="db" value="@Detail.Name" />
                                     <input type="hidden" name="backupId" value="@backup.Id" />
-                                    <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
+                                    <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete backup {backup.Id} of {Detail.Name}")">Delete</SubmitButton>
                                 </form>
                             </div>
                         </td>
@@ -112,4 +127,6 @@ else
     public DatabaseDetail Detail { get; set; } = default!;
 
     private bool IsPlatform => Model.IsPlatform(Detail.Name);
+
+    private bool CanCreate => !IsPlatform && Model.Capabilities?.Backups.Enabled != false;
 }

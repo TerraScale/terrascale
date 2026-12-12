@@ -64,7 +64,12 @@ public static class SchemaForms
         {
             if (field is null || !IsFieldName(field.Name))
             {
-                return new SchemaInputInvalid("Every field needs a valid name such as full_name.");
+                return new SchemaInputInvalid("Use lowercase field names such as full_name. The name id is reserved.");
+            }
+
+            if (!Enum.IsDefined(field.Type) || !Enum.IsDefined(field.OnDelete))
+            {
+                return new SchemaInputInvalid($"Check the type and onDelete action for field '{field.Name}'.");
             }
 
             if (field.Type == FieldType.Ref && field.RefCollection is not { Length: > 0 })
@@ -82,7 +87,7 @@ public static class SchemaForms
         var name = form["name"];
         if (!IsFieldName(name))
         {
-            return new SchemaInputInvalid("Enter a field name that starts with a letter, such as status.");
+            return new SchemaInputInvalid("Use a lowercase field name such as status. The name id is reserved.");
         }
 
         if (!Enum.TryParse<FieldType>(form["type"], ignoreCase: true, out var type) || !Enum.IsDefined(type))
@@ -90,12 +95,18 @@ public static class SchemaForms
             return new SchemaInputInvalid("Choose a field type.");
         }
 
-        if (!TryReal(form["min"], out var min) || !TryReal(form["max"], out var max))
+        var numeric = type is FieldType.Whole or FieldType.Real;
+        double? min = null;
+        double? max = null;
+        if (numeric && (!TryReal(form["min"], out min) || !TryReal(form["max"], out max)))
         {
             return new SchemaInputInvalid("Min and max must be numbers.");
         }
 
-        if (!TryLength(form["minLength"], out var minLength) || !TryLength(form["maxLength"], out var maxLength))
+        var text = type == FieldType.Text;
+        int? minLength = null;
+        int? maxLength = null;
+        if (text && (!TryLength(form["minLength"], out minLength) || !TryLength(form["maxLength"], out maxLength)))
         {
             return new SchemaInputInvalid("Min and max length must be whole numbers of zero or more.");
         }
@@ -109,18 +120,29 @@ public static class SchemaForms
         var onDelete = Enum.TryParse<OnDeleteAction>(form["onDelete"], ignoreCase: true, out var parsedOnDelete) && Enum.IsDefined(parsedOnDelete)
             ? parsedOnDelete
             : OnDeleteAction.Restrict;
-        var numeric = type is FieldType.Whole or FieldType.Real;
-        var text = type == FieldType.Text;
         var allowed = text ? form["allowedValues"].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : [];
-        var defaultValue = type is FieldType.Ref or FieldType.Json ? string.Empty : form["defaultValue"];
+        var defaultValue = type == FieldType.Ref ? string.Empty
+            : text ? form.Raw("defaultValue")
+            : form["defaultValue"];
+        var required = Flag(form, "required");
+        if (required && type == FieldType.Ref)
+        {
+            return new SchemaInputInvalid("Reference fields added to an existing collection must be optional.");
+        }
+
+        if (required && defaultValue.Length == 0)
+        {
+            return new SchemaInputInvalid("Provide a default value for a required field on an existing collection.");
+        }
+
         return CollectionSchemaBuilder.DefineField(name, type, field =>
         {
             var configured = field
-                .Required(Flag(form, "required"))
+                .Required(required)
                 .Unique(Flag(form, "unique"))
-                .Searchable(text && Flag(form, "searchable"))
-                .Range(numeric ? min : null, numeric ? max : null)
-                .Length(text ? minLength : null, text ? maxLength : null)
+                .Searchable(Flag(form, "searchable"))
+                .Range(min, max)
+                .Length(minLength, maxLength)
                 .AllowedValues(allowed)
                 .DefaultValue(defaultValue.Length > 0 ? defaultValue : null);
             return type == FieldType.Ref ? configured.RefCollection(refCollection, onDelete) : configured;
@@ -137,13 +159,15 @@ public static class SchemaForms
         return string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static bool IsFieldName(string? value) =>
-        value is { Length: > 0 and <= 63 }
-        && char.IsAsciiLetter(value[0])
-        && value.All(static c => char.IsAsciiLetterOrDigit(c) || c == '_');
+    public static bool IsFieldName(string? value) => value is not null and not "id" && IsName(value);
 
     private static CollectionInput Apply(CollectionSchemaBuilder builder, IReadOnlyList<FieldDefinition> fields, bool searchableText, CollectionMode mode)
     {
+        if (mode == CollectionMode.Schemaless && fields.Count > 0)
+        {
+            return new SchemaInputInvalid("Choose Schema or Hybrid to declare fields, or clear the fields JSON for Schemaless mode.");
+        }
+
         if (mode == CollectionMode.Schema && fields.Count == 0)
         {
             return new SchemaInputInvalid("Schema-full collections need at least one field in the fields JSON.");

@@ -12,11 +12,12 @@ public static class ExplorerLive
         TerraScaleClient sdk,
         string projectId,
         ExplorerState state,
+        string? lastEventId,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(state);
-        return sdk.Database(projectId, state.Database).Collection(state.Collection).SubscribeAsync(SubscribeOptions, cancellationToken);
+        return sdk.Database(projectId, state.Database).Collection(state.Collection).SubscribeAsync(SubscribeOptions with { LastEventId = lastEventId }, cancellationToken);
     }
 
     public static string SubscriptionEndReason(SubscriptionEnd end) => end switch
@@ -24,25 +25,6 @@ public static class ExplorerLive
         SubscriptionClosed closed => closed.Reason,
         ApiFailure failure => DashboardErrorMapper.Map(failure).Message,
     };
-
-    public static async ValueTask<ExplorerLiveQueryTarget> OpenTargetAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        ExplorerState state,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        ArgumentNullException.ThrowIfNull(state);
-        var database = sdk.Database(projectId, state.Database);
-        CollectionDefinition? definition = state.FilterField.Length == 0
-            ? null
-            : await database.GetCollectionAsync(state.Collection, cancellationToken) switch
-            {
-                CollectionDefinition found => found,
-                ApiFailure => null,
-            };
-        return new ExplorerLiveQueryTarget(database, definition);
-    }
 
     public static LiveClient OpenSession(DatabaseClient database)
     {

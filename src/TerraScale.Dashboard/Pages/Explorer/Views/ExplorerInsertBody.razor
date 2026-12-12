@@ -1,5 +1,8 @@
-<textarea class="textarea mono" id="@State.InsertBodyId" name="json" rows="9" required data-ignore-morph aria-label="@($"JSON body for {State.Collection}")">@ExplorerSamples.For(Definition)</textarea>
+<textarea class="textarea mono" spellcheck="false" id="@State.InsertBodyId(ProjectId)" name="json" rows="9" required data-ignore-morph data-attr:readonly="@($"${State.InsertBusy(ProjectId)}")" aria-label="@($"JSON body for {State.Collection}")">@ExplorerSamples.For(Definition)</textarea>
 @code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
     [Parameter, EditorRequired]
     public ExplorerState State { get; set; } = default!;
 

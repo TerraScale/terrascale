@@ -23,6 +23,7 @@ public static class DashboardErrorMapper
         PlanLimitExceeded p => new("Plan limit reached", $"{p.Message} Upgrade your plan from Billing to continue.", StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code, p.RequestId),
         Forbidden f => new("Access denied", f.Message, StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code, f.RequestId),
         NotFound n => new("Not found", n.Message, StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code, n.RequestId),
+        Conflict { Code: ApiErrorCodes.BackupConflict } c => new("Backup conflict", c.Message, StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code, c.RequestId),
         Conflict c => new("Already exists", c.Message, StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code, c.RequestId),
         PayloadTooLarge p => new("Too large", p.Message, StatusCodes.Status413PayloadTooLarge, DashboardTones.Warn, p.Code, p.RequestId),
         RateLimited r => new("Slow down", RetryMessage("Too many attempts.", r.RetryAfterSeconds), StatusCodes.Status429TooManyRequests, DashboardTones.Warn, r.Code, r.RequestId),

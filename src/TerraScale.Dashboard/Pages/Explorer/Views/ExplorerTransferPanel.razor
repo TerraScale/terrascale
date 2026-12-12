@@ -1,7 +1,7 @@
 <section class="card stack-sm" id="explorer-transfer">
     <div class="stack-sm">
         <strong>Import &amp; export</strong>
-        <span class="field-hint">Exports stream the documents matching the current filter and sort through <span class="mono">GET …/collections/@Model.State.Collection/export</span>, up to the limit you set (at most @DashboardFormat.Count(CollectionExportOptions.MaxLimit)). Exported documents are stored documents only: relation includes are not expanded.</span>
+        <span class="field-hint">Export matching documents in the current sort order, up to @DashboardFormat.Count(CollectionExportOptions.MaxLimit). Each row includes its ID, timestamps and data. Related documents are excluded.</span>
     </div>
     <form method="get" action="@ExplorerRoutes.ExportRoute" class="inline-form" id="explorer-export" data-signals="@ExportSignals">
         <input type="hidden" name="projectId" value="@Model.ProjectId" />
@@ -23,18 +23,30 @@
     }
     <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
         <summary class="btn btn-secondary btn-sm">@UiIcons.Svg("Upload", 13) Import JSON / NDJSON</summary>
-        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@ExplorerRoutes.ImportFormId" data-indicator="@ImportBusy" data-on:submit__prevent="@ImportSubmit">
+        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@Model.State.ImportFormId(Model.ProjectId)" data-indicator="@ImportBusy" data-attr:inert="@($"${ImportBusy}")" data-preserve-attr="inert" data-on:submit__prevent="@ImportSubmit">
             <ExplorerStateFields State="@Model.State" />
-            <label class="field">
-                <span class="field-label">Load a file</span>
-                <input class="input" type="file" accept=".json,.ndjson,.jsonl,application/json,application/x-ndjson" data-on:change="@LoadFile" />
-            </label>
-            <label class="field">
-                <span class="field-label">Documents · JSON array or one JSON object per line</span>
-                <textarea class="textarea mono" name="@ExplorerImport.FieldName" rows="8" required data-ignore-morph placeholder="@Placeholder"></textarea>
-            </label>
-            <div class="alert alert-warn" role="alert" data-import-too-large hidden>@TooLarge</div>
-            <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 1.9 MiB per import. Every document is inserted in one atomic bulk insert: all succeed or none are written.</span>
+            <div class="stack-sm" data-ignore-morph>
+                <label class="field">
+                    <span class="field-label">Document source</span>
+                    <select class="select" name="@ExplorerImport.SourceField" required>
+                        <option value="">Choose a source</option>
+                        <option value="@ExplorerImport.PlainSource">Plain documents</option>
+                        <option value="@ExplorerImport.ExportSource">TerraScale export</option>
+                    </select>
+                    <span class="field-hint">For a TerraScale export, import the original IDs and fields inside data. The server assigns new timestamps.</span>
+                </label>
+                <label class="field">
+                    <span class="field-label">Load a file</span>
+                    <input class="input" type="file" accept=".json,.ndjson,.jsonl,application/json,application/x-ndjson" data-on:change="@LoadFile" />
+                </label>
+                <label class="field">
+                    <span class="field-label">Documents · JSON array or one JSON object per line</span>
+                    <textarea class="textarea mono" spellcheck="false" name="@ExplorerImport.FieldName" rows="8" required data-on:input="@EditText" placeholder="@Placeholder"></textarea>
+                </label>
+                <span class="field-hint" role="status" data-import-read></span>
+                <div class="alert alert-warn" role="alert" data-import-too-large hidden>@TooLarge</div>
+            </div>
+            <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 1.9 MiB per import. All documents are inserted together into <strong class="mono">@Model.State.Database.@Model.State.Collection</strong>. If one fails, none are saved.</span>
             <div><SubmitButton Busy="@ImportBusy" Class="btn btn-primary btn-sm">Import documents</SubmitButton></div>
         </form>
     </details>
@@ -45,12 +57,22 @@
 
     private const string TooLarge = "This import is larger than 1.9 MiB, so the server would reject it. Split the file and import it in parts.";
 
-    private const string Warning = "el.form.querySelector('[data-import-too-large]')";
-
     private static readonly string Limit = ExplorerImport.MaxBytes.ToString(CultureInfo.InvariantCulture);
 
+    private const string EditText =
+        "el.form.querySelector('input[type=file]').value = ''; el.form.querySelector('[data-import-read]').textContent = ''; "
+        + "el.form.querySelector('[data-import-too-large]').hidden = true";
+
     private static readonly string LoadFile =
-        $"const file = evt.target.files && evt.target.files[0]; if (file) {{ {Warning}.hidden = file.size <= {Limit}; file.size <= {Limit} && file.text().then(text => {{ const area = el.form.querySelector('textarea'); area.value = text; {Warning}.hidden = {SentBytes}(area.value) <= {Limit} }}) }}";
+        "const file = el.files[0]; const area = el.form.querySelector('textarea'); "
+        + "const status = el.form.querySelector('[data-import-read]'); const warning = el.form.querySelector('[data-import-too-large]'); "
+        + "area.value = ''; status.textContent = ''; warning.hidden = true; if (!file) return; "
+        + $"if (file.size > {Limit}) {{ warning.hidden = false; return }} "
+        + "status.textContent = 'Reading file…'; file.arrayBuffer().then(bytes => { "
+        + "if (!el.isConnected || el.files[0] !== file) return; "
+        + "area.value = new TextDecoder('utf-8', {fatal: true}).decode(bytes); status.textContent = ''; "
+        + $"warning.hidden = {SentBytes}(area.value) <= {Limit}; "
+        + "}).catch(() => { if (el.isConnected && el.files[0] === file) status.textContent = 'Could not read this file. Choose a UTF-8 file or paste the documents.' })";
 
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;

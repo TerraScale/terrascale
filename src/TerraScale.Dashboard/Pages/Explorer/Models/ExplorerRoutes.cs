@@ -27,7 +27,6 @@ public static class ExplorerRoutes
     public const int MaxFeedItems = 40;
     public const string LiveQueryName = "explorer";
     public const string FilterOpSignal = "_filterOp";
-    public const string ImportFormId = "explorer-import";
     public const string PatchMode = "patch";
     public const string ReplaceMode = "replace";
 

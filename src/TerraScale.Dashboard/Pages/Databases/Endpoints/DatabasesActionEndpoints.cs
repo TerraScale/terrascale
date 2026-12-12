@@ -31,11 +31,13 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
                 mutated.Title,
                 mutated.Message,
                 DatabasesRenderer.For(viewModel, scope, mutated.SelectedDatabase, collection),
-                mutated.ResetFormId),
+                DatabasesRoutes.FormId(mutated.ResetFormId, projectId, mutated.SelectedDatabase, collection)),
             DatabaseValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
-            DatabaseApiFailed failed => WorkspaceResponses.Failure(
-                failed.Failure,
-                DatabasesRenderer.For(viewModel, scope, failed.SelectedDatabase, collection)),
+            DatabaseApiFailed failed => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create"
+                ? DashboardErrorMapper.Toast(failed.Failure)
+                : WorkspaceResponses.Failure(
+                    failed.Failure,
+                    DatabasesRenderer.For(viewModel, scope, failed.SelectedDatabase, collection)),
         };
     }
 

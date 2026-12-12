@@ -3,20 +3,31 @@
 @if (Header)
 {
     <tr>
-        <th>ID</th>
+        <th scope="col">ID</th>
         @foreach (var column in Columns)
         {
-            <th class="mono">@column</th>
+            <th scope="col" class="mono">@column</th>
         }
-        <th>Updated</th>
-        <th><span class="sr-only">Actions</span></th>
+        <th scope="col">Updated</th>
+        <th scope="col"><span class="sr-only">Actions</span></th>
     </tr>
 }
 else if (Items.Count == 0)
 {
     <tr>
         <td colspan="@(Columns.Count + 3)">
-            <EmptyState Title="No documents match" Message="Adjust your query filters or insert a new document above." Icon="Table" />
+            @if (!State.CanQuery)
+            {
+                <EmptyState Title="Check the query" Message="Correct the fields above or reset the query." Icon="Search" />
+            }
+            else if (State.Offset > 0)
+            {
+                <EmptyState Title="No documents on this page" Message="Use the page controls below to return to earlier results." Icon="Table" />
+            }
+            else
+            {
+                <EmptyState Title="No documents match" Message="Adjust your query filters or insert a new document above." Icon="Table" />
+            }
         </td>
     </tr>
 }

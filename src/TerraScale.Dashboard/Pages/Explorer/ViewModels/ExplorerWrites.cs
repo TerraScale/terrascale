@@ -42,7 +42,7 @@ public static class ExplorerWrites
             return MissingTarget;
         }
 
-        return ExplorerSamples.Parse(jsonRaw) switch
+        return ExplorerSamples.Parse(jsonRaw, preserveId: true) switch
         {
             JsonObject document => await InsertedAsync(collection, document, cancellationToken),
             DocumentInputInvalid invalid => new ExplorerValidationFailed(invalid.Message),
@@ -62,15 +62,15 @@ public static class ExplorerWrites
             return MissingTarget;
         }
 
-        if (input.DocumentId.Length == 0)
+        if (!ExplorerRoutes.IsDocumentId(input.DocumentId))
         {
             return new ExplorerValidationFailed("Choose a document to update.");
         }
 
         return ExplorerVersion.Parse(input.VersionRaw) switch
         {
-            DateTimeOffset version => await ExplorerDocumentSave.SaveAsync(collection, state.Include, input, version, cancellationToken),
-            ExplorerVersionAbsent => await ExplorerDocumentSave.SaveAsync(collection, state.Include, input, null, cancellationToken),
+            DateTimeOffset version => await ExplorerDocumentSave.SaveAsync(collection, input, version, cancellationToken),
+            ExplorerVersionAbsent => new ExplorerValidationFailed("The document version is missing. Copy your edits before reloading the Explorer."),
             ExplorerVersionInvalid invalid => new ExplorerValidationFailed(invalid.Message),
         };
     }
@@ -88,7 +88,7 @@ public static class ExplorerWrites
             return MissingTarget;
         }
 
-        if (documentId.Length == 0)
+        if (!ExplorerRoutes.IsDocumentId(documentId))
         {
             return new ExplorerValidationFailed("Choose a document to delete.");
         }
@@ -110,6 +110,7 @@ public static class ExplorerWrites
         string projectId,
         ExplorerState state,
         string rawDocuments,
+        string source,
         CancellationToken cancellationToken)
     {
         if (Target(sdk, projectId, state) is not { } collection)
@@ -117,7 +118,7 @@ public static class ExplorerWrites
             return MissingTarget;
         }
 
-        return ExplorerImport.Parse(rawDocuments) switch
+        return ExplorerImport.Parse(rawDocuments, source) switch
         {
             ImportBatch batch => await collection.BulkInsertAsync(batch.Documents, cancellationToken) switch
             {
@@ -153,13 +154,22 @@ public static class ExplorerWrites
             return new ExplorerExportInvalid(ExplorerRoutes.ExportSearchNote);
         }
 
-        CollectionDefinition? definition = state.FilterField.Length == 0
-            ? null
+        return state.FilterField.Length == 0
+            ? await DownloadAsync(collection, state, null, request, cancellationToken)
             : await collection.GetDefinitionAsync(cancellationToken) switch
             {
-                CollectionDefinition found => found,
-                ApiFailure => null,
+                CollectionDefinition found => await DownloadAsync(collection, state, found, request, cancellationToken),
+                ApiFailure failure => new ExplorerExportFailed(DashboardErrorMapper.Map(failure)),
             };
+    }
+
+    private static async ValueTask<ExplorerExportOutcome> DownloadAsync(
+        CollectionClient collection,
+        ExplorerState state,
+        CollectionDefinition? definition,
+        ExplorerExportRequest request,
+        CancellationToken cancellationToken)
+    {
         var options = ExplorerQuery.Export(ExplorerQuery.Spec(state, definition), request.Format, request.Limit);
         return await collection.ExportStreamAsync(options, cancellationToken) switch
         {
@@ -232,7 +242,8 @@ public static class ExplorerWrites
         return await collection.GetAsync(documentId, cancellationToken) switch
         {
             StoredDocument latest => new ExplorerDeleteConflict(ExplorerVersion.DeleteConflictError(failure, collection.Name, documentId), latest),
-            ApiFailure => AlreadyDeleted(collection, documentId),
+            ApiFailure { StatusCode: StatusCodes.Status404NotFound } => AlreadyDeleted(collection, documentId),
+            ApiFailure readFailure => new ExplorerApiFailed(readFailure),
         };
     }
 
