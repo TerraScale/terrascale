@@ -245,13 +245,8 @@ export class Transport {
     return this.#filesRoot;
   }
 
-  get token(): string | null {
-    return this.#auth.token;
-  }
-
-  get refreshable(): boolean {
-    return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined;
-  }
+  get token(): string | null { return this.#auth.token; }
+  get refreshable(): boolean { return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined; }
 
   setToken(token: string | null): void {
     if (token !== this.#auth.token) {
