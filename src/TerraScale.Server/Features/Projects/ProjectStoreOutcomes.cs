@@ -8,6 +8,6 @@ public readonly union ApiKeyPageOutcome(ItemPage<ApiKeyInfo>, SystemStorageError
 
 public readonly union DatabasePageOutcome(ItemPage<DatabaseInfo>, SystemStorageError);
 
-public readonly union ApiKeyRotateOutcome(CreatedApiKeyResponse, SystemNotFound, SystemStorageError);
+public readonly union ApiKeyRotateOutcome(CreatedApiKeyResponse, SystemNotFound, SystemConflict, SystemStorageError);
 
 public readonly union DatabaseDeleteOutcome(bool, SystemNotFound, SystemConflict, SystemBusy, SystemStorageError);

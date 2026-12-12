@@ -1,6 +1,8 @@
+using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -23,8 +25,7 @@ public sealed partial class ProjectTeamStore(
             SystemStorageError failure => new StartupFailed("Project team store", failure.Message),
         };
     public const string InvitesCollection = "project_invites";
-    public const int MaxMembers = 250;
-    public const int MaxMembershipsPerUser = 500;
+    private const int MembershipPageSize = 500;
 
     private const string UsersCollection = "users";
     private const string GrantField = "grant_id";
@@ -80,53 +81,40 @@ public sealed partial class ProjectTeamStore(
         };
     }
 
-    public async ValueTask<UserMembershipsOutcome> ListMembershipsForUserAsync(string userId, CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            MembersCollection,
-            new QueryRequest(
-                Where: Eq("user_id", userId),
-                Sort: [new SortSpec("created_at"), new SortSpec("id")],
-                Limit: MaxMembershipsPerUser,
-                IncludeTotal: false),
-            cancellationToken);
-        return res switch
+    public async ValueTask<UserMembershipsOutcome> ListMembershipsForUserAsync(string userId, CancellationToken cancellationToken) =>
+        await ActiveMembershipsAsync(Eq("user_id", userId), cancellationToken) switch
         {
-            QueryResponse r => await ActiveOnlyAsync(r.Items.Select(ToMembership).ToArray(), cancellationToken) switch
-            {
-                ProjectMembership[] active => active,
-                SystemStorageError s => s,
-            },
-            CollectionNotFound nf => Missing(nf),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
+            ProjectMembership[] active => active,
+            SystemStorageError s => s,
         };
-    }
 
     public async ValueTask<TeamMembersOutcome> ListMembersAsync(ProjectInfo project, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(project);
-        var res = await engine.QueryAsync(
-            SystemStore.SystemDb,
+        var members = await ActiveMembershipsAsync(Eq("project_id", project.Id), cancellationToken);
+        return members switch
+        {
+            ProjectMembership[] active => await WithUsersAsync(project, active, cancellationToken),
+            SystemStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ActiveMembershipsOutcome> ActiveMembershipsAsync(FilterNode filter, CancellationToken cancellationToken)
+    {
+        var memberships = new List<ProjectMembership>();
+        var failure = await SystemDocuments.CollectAsync(
+            engine,
             MembersCollection,
             new QueryRequest(
-                Where: Eq("project_id", project.Id),
+                Where: filter,
                 Sort: [new SortSpec("created_at"), new SortSpec("id")],
-                Limit: MaxMembers,
+                Limit: MembershipPageSize,
                 IncludeTotal: false),
+            memberships,
+            ToMembership,
+            maxRows: null,
             cancellationToken);
-        return res switch
-        {
-            QueryResponse r => await ActiveOnlyAsync(r.Items.Select(ToMembership).ToArray(), cancellationToken) switch
-            {
-                ProjectMembership[] active => await WithUsersAsync(project, active, cancellationToken),
-                SystemStorageError s => s,
-            },
-            CollectionNotFound nf => Missing(nf),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
+        return failure is { } error ? error : await ActiveOnlyAsync([.. memberships], cancellationToken);
     }
 
     public async ValueTask<MemberUpdateOutcome> UpdateRoleAsync(ProjectMembership membership, ProjectRole role, CancellationToken cancellationToken)
@@ -269,24 +257,41 @@ public sealed partial class ProjectTeamStore(
         return [.. members];
     }
 
-    private async ValueTask<UserLookupOutcome> LoadUsersAsync(IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    private async ValueTask<UserLookupOutcome> LoadUsersAsync(List<string> ids, CancellationToken cancellationToken)
     {
-        var values = SystemDocuments.BuildJson(new Dictionary<string, object?> { ["ids"] = ids.Distinct(StringComparer.Ordinal).ToArray() });
-        var res = await engine.QueryAsync(
-            SystemStore.SystemDb,
-            UsersCollection,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.In, "id", values.GetProperty("ids")),
-                Limit: MaxMembers + 1,
-                IncludeTotal: false),
-            cancellationToken);
-        return res switch
+        var users = new Dictionary<string, StoredDocument>(ids.Count, StringComparer.Ordinal);
+        foreach (var batch in ids.Distinct(StringComparer.Ordinal).Chunk(QueryLimits.MaxInValues))
         {
-            QueryResponse r => r.Items.ToDictionary(static doc => doc.Id, StringComparer.Ordinal),
-            CollectionNotFound nf => Missing(nf),
-            EngineValidationFailure v => new SystemStorageError(v.Message),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
+            var filter = new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(batch, ServerJson.Options));
+            var result = await engine.QueryAsync(
+                SystemStore.SystemDb,
+                UsersCollection,
+                new QueryRequest(Where: filter, Limit: batch.Length, IncludeTotal: false),
+                cancellationToken);
+            var failure = result switch
+            {
+                QueryResponse page => AppendUsers(page),
+                CollectionNotFound nf => Missing(nf),
+                EngineValidationFailure v => new SystemStorageError(v.Message),
+                StorageFailure s => new SystemStorageError(s.Detail),
+            };
+            if (failure is { } error)
+            {
+                return error;
+            }
+        }
+
+        return users;
+
+        SystemStorageError? AppendUsers(QueryResponse page)
+        {
+            foreach (var user in page.Items)
+            {
+                users[user.Id] = user;
+            }
+
+            return null;
+        }
     }
 
     private static ProjectMemberInfo ToMember(
