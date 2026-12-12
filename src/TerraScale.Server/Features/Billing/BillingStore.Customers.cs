@@ -126,7 +126,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<AccountCustomersOutcome> RowCustomersAsync(string userId, string? documentCustomer, DateTimeOffset? storedBefore, CancellationToken cancellationToken)
     {
-        var rows = await ReadEventDocumentsAsync(Eq(RowUserField, userId), null, [], cancellationToken);
+        var rows = await ReadEventDocumentsAsync(Eq(RowUserField, userId), cancellationToken);
         return rows switch
         {
             IReadOnlyList<StoredDocument> docs => new AccountCustomers(

@@ -32,7 +32,7 @@ public sealed partial class BillingStore
             LogBridgeNotStored(logger, userId, bridge.SubscriptionId ?? string.Empty, reason);
         }
 
-        return sources with { Rows = [.. sources.Rows, bridge] };
+        return sources with { Rows = [.. sources.Rows, bridge], Cacheable = failure is null };
     }
 
     private static EventRow? BridgeRow(string userId, AccountSources sources)
@@ -49,8 +49,11 @@ public sealed partial class BillingStore
         }
 
         var plans = PlansById(sources.Plans);
+        var legacyPlan = OptionalString(account.Data, "plan_id") is { } id && plans.GetValueOrDefault(id) is { Slug: not FreePlanSlug } plan
+            ? plan
+            : null;
         var needsStatus = !own.Any(static row => IsStatusRow(row.EventType));
-        var needsPlan = legacy.Plan is not null && !own.Any(row => row.PlanId is { } planId && plans.ContainsKey(planId));
+        var needsPlan = legacyPlan is not null && !own.Any(row => row.PlanId is { } planId && plans.ContainsKey(planId));
         return needsStatus || needsPlan
             ? new EventRow(
                 $"tsbridge_{RowHash(userId, legacy.SubscriptionId)}",
@@ -61,7 +64,7 @@ public sealed partial class BillingStore
                 userId,
                 legacy.Status,
                 legacy.PeriodEnd,
-                legacy.Plan?.Id,
+                legacyPlan?.Id,
                 legacy.CancelAtPeriodEnd,
                 null,
                 false)

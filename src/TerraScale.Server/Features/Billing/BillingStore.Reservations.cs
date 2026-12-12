@@ -122,7 +122,7 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         out StorageReservationOutcome outcome)
     {
-        if (!_cache.TryGetEffectivePlan(ownerId, out var plan)
+        if (_cache.FindAccount(ownerId, out _) is not { Effective: { } plan }
             || !_cache.TryGetOwnerStorage(ownerId, out var ownerStorage))
         {
             outcome = default;
@@ -151,7 +151,7 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         out UploadStorageReservationOutcome outcome)
     {
-        if (!_cache.TryGetEffectivePlan(ownerId, out var plan)
+        if (_cache.FindAccount(ownerId, out _) is not { Effective: { } plan }
             || !_cache.TryGetOwnerStorage(ownerId, out var ownerStorage))
         {
             outcome = default;
@@ -179,7 +179,7 @@ public sealed partial class BillingStore : IDisposable
         CancellationToken cancellationToken)
     {
         await using var lease = await _storageGates.AcquireAsync(ownerId, cancellationToken);
-        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
+        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
             PlanInfo info => Reserve(ownerId, info, bytes, releasedBytes, await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken)),
@@ -197,7 +197,7 @@ public sealed partial class BillingStore : IDisposable
         CancellationToken cancellationToken)
     {
         await using var lease = await _storageGates.AcquireAsync(ownerId, cancellationToken);
-        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
+        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
             PlanInfo info => ReserveForUpload(

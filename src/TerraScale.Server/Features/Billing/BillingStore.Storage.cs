@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -19,8 +18,6 @@ public readonly record struct StorageBreakdownBytes(long ObjectBytes, long Datab
 
 public sealed partial class BillingStore
 {
-    private const int DocPageSize = 500;
-
     private readonly record struct CachedOwnerStorage(string[] ProjectIds, long DatabaseBytes, long BackupBytes);
 
     private readonly union OwnerStorageOutcome(CachedOwnerStorage, BillingStorageError);
@@ -29,15 +26,10 @@ public sealed partial class BillingStore
 
     private readonly union GroupedTotalsOutcome(Dictionary<string, long>, BillingStorageError);
 
-    private readonly union DocListOutcome(List<StoredDocument>, BillingStorageError);
-
     private readonly union ColdBytesOutcome(Dictionary<string, long>, BillingStorageError);
-
-    private readonly union PageOutcome(QueryResponse, BillingStorageError);
 
     private sealed class BillingStorageCache : IDisposable
     {
-        private const int MaxPlans = 64;
         private const int MaxOwners = 16_384;
         private const int MaxDbOwnerEntries = 65_536;
 
@@ -60,8 +52,10 @@ public sealed partial class BillingStore
         }
 
         private readonly TimeProvider _timeProvider;
-        private readonly EventInvalidatedCache<string, PlanInfo> _planBySlug = new(MaxPlans, StringComparer.Ordinal);
-        private readonly EventInvalidatedCache<string, PlanInfo> _effectivePlans = new(MaxOwners, StringComparer.Ordinal);
+        private readonly Lock _billingGate = new();
+        private readonly Dictionary<string, AccountBilling> _accounts = new(StringComparer.Ordinal);
+        private IReadOnlyList<PlanInfo>? _plans;
+        private long _billingEpoch;
         private readonly EventInvalidatedCache<string, CachedOwnerStorage> _ownerStorage = new(MaxOwners, StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, string> _ownerByDbKey = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<(string OwnerId, string ProjectId), CachedQuota> _requestQuota =
@@ -85,27 +79,73 @@ public sealed partial class BillingStore
             _deletedSub = engine.AddDatabaseDeletedListener(OnDatabaseDeleted);
         }
 
-        public long CapturePlanBySlugEpoch() => _planBySlug.CaptureEpoch();
-
-        public long CaptureEffectivePlanEpoch() => _effectivePlans.CaptureEpoch();
-
         public long CaptureOwnerStorageEpoch() => _ownerStorage.CaptureEpoch();
 
         public long CaptureRequestQuotaEpoch() => Interlocked.Read(ref _requestQuotaEpoch);
 
         public long CaptureStorageQuotaEpoch() => Interlocked.Read(ref _storageQuotaEpoch);
 
-        public bool TryGetPlanBySlug(string slug, [NotNullWhen(true)] out PlanInfo? plan) =>
-            _planBySlug.TryGet(slug, out plan);
+        public IReadOnlyList<PlanInfo>? FindPlans(out long epoch)
+        {
+            lock (_billingGate)
+            {
+                epoch = _billingEpoch;
+                return _plans;
+            }
+        }
 
-        public void SetPlanBySlug(string slug, PlanInfo plan, long epoch) =>
-            _planBySlug.Set(slug, plan, epoch);
+        public IReadOnlyList<PlanInfo> RememberPlans(IReadOnlyList<PlanInfo> plans, long epoch)
+        {
+            lock (_billingGate)
+            {
+                if (epoch == _billingEpoch)
+                {
+                    _plans = plans;
+                }
+            }
 
-        public bool TryGetEffectivePlan(string userId, [NotNullWhen(true)] out PlanInfo? plan) =>
-            _effectivePlans.TryGet(userId, out plan);
+            return plans;
+        }
 
-        public void SetEffectivePlan(string userId, PlanInfo plan, long epoch) =>
-            _effectivePlans.Set(userId, plan, epoch);
+        public AccountBilling? FindAccount(string userId, out long epoch)
+        {
+            lock (_billingGate)
+            {
+                epoch = _billingEpoch;
+                return _accounts.GetValueOrDefault(userId);
+            }
+        }
+
+        public AccountBilling RememberAccount(AccountBilling account, long epoch)
+        {
+            lock (_billingGate)
+            {
+                if (epoch == _billingEpoch && account.LiveSubscriptions.Count <= 1)
+                {
+                    if (_accounts.Count >= MaxOwners)
+                    {
+                        _accounts.Clear();
+                    }
+
+                    _accounts[account.Subscription.UserId] = account;
+                }
+            }
+
+            return account;
+        }
+
+        private void ClearBilling(bool clearPlans)
+        {
+            lock (_billingGate)
+            {
+                _billingEpoch++;
+                _accounts.Clear();
+                if (clearPlans)
+                {
+                    _plans = null;
+                }
+            }
+        }
 
         public bool TryGetOwnerStorage(string ownerId, out CachedOwnerStorage storage) =>
             _ownerStorage.TryGet(ownerId, out storage);
@@ -265,14 +305,9 @@ public sealed partial class BillingStore
                 }
             }
 
-            if (clearPlans)
-            {
-                _planBySlug.Clear();
-            }
-
             if (clearEffective)
             {
-                _effectivePlans.Clear();
+                ClearBilling(clearPlans);
                 ClearRequestQuotas();
                 ClearStorageQuotas();
             }
@@ -325,8 +360,7 @@ public sealed partial class BillingStore
 
         private void ClearAll()
         {
-            _planBySlug.Clear();
-            _effectivePlans.Clear();
+            ClearBilling(clearPlans: true);
             _ownerStorage.Clear();
             _ownerByDbKey.Clear();
             ClearRequestQuotas();
@@ -408,7 +442,7 @@ public sealed partial class BillingStore
     private async ValueTask<OwnerStorageOutcome> ComputeOwnerStorageAsync(string ownerId, CancellationToken cancellationToken)
     {
         var epoch = _cache.CaptureOwnerStorageEpoch();
-        var projects = await ListAllIdsAsync(ProjectsCol, CustomerProjectsOwnedBy(ownerId), [], cancellationToken);
+        var projects = await ListCustomerProjectIdsAsync(ownerId, cancellationToken);
         return projects switch
         {
             string[] { Length: 0 } => CacheEmptyOwnerStorage(ownerId, epoch),
@@ -500,7 +534,7 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var databases = await ListAllDocsAsync(DatabasesCol, inProjects, ["project_id", "name"], cancellationToken);
-        if (databases is not List<StoredDocument> databaseDocs)
+        if (databases is not IReadOnlyList<StoredDocument> databaseDocs)
         {
             return databases is BillingStorageError failure ? failure : 0L;
         }
@@ -530,17 +564,17 @@ public sealed partial class BillingStore
         var states = await ListAllDocsAsync(
             TieredStorageStore.Collection,
             new FilterNode(FilterOperator.And, Children: [inProjects, Eq("tier", StorageTier.Cold)]),
-            null,
+            ["database_key", "raw_bytes", "compressed_bytes"],
             cancellationToken,
             missingIsEmpty: true);
         return states switch
         {
-            List<StoredDocument> docs => DeduplicateColdBytes(docs),
+            IReadOnlyList<StoredDocument> docs => DeduplicateColdBytes(docs),
             BillingStorageError s => s,
         };
     }
 
-    private static Dictionary<string, long> DeduplicateColdBytes(List<StoredDocument> docs)
+    private static Dictionary<string, long> DeduplicateColdBytes(IReadOnlyList<StoredDocument> docs)
     {
         var result = new Dictionary<string, long>(StringComparer.Ordinal);
         for (var i = 0; i < docs.Count; i++)
@@ -554,49 +588,6 @@ public sealed partial class BillingStore
         }
 
         return result;
-    }
-
-    private async ValueTask<DocListOutcome> ListAllDocsAsync(
-        string collection,
-        FilterNode filter,
-        string[]? select,
-        CancellationToken cancellationToken,
-        bool missingIsEmpty = false)
-    {
-        var collected = new List<StoredDocument>();
-        while (true)
-        {
-            var res = await engine.QueryAsync(
-                Db,
-                collection,
-                new QueryRequest(
-                    Where: filter,
-                    Sort: [new SortSpec("id")],
-                    Select: select,
-                    Limit: DocPageSize,
-                    Offset: collected.Count,
-                    IncludeTotal: false),
-                cancellationToken);
-            PageOutcome outcome = res switch
-            {
-                QueryResponse r => r,
-                CollectionNotFound when missingIsEmpty => new QueryResponse([], 0, DocPageSize, 0),
-                CollectionNotFound nf => Failed(nf),
-                EngineValidationFailure v => Failed(v),
-                StorageFailure s => Failed(s),
-            };
-            if (outcome is BillingStorageError failure)
-            {
-                return failure;
-            }
-
-            var page = outcome is QueryResponse response ? response : new QueryResponse([], 0, DocPageSize, 0);
-            collected.AddRange(page.Items);
-            if (page.Items.Count < DocPageSize)
-            {
-                return collected;
-            }
-        }
     }
 
     private async ValueTask<GroupedTotalsOutcome> SumByProjectAsync(

@@ -117,7 +117,7 @@ public sealed partial class BillingStore
 
         var epoch = _cache.CaptureRequestQuotaEpoch();
         var now = timeProvider.GetUtcNow();
-        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
+        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         var outcome = plan switch
         {
             PlanInfo info => Evaluate(

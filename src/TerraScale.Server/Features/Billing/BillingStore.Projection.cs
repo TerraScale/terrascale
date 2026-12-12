@@ -39,7 +39,7 @@ public sealed partial class BillingStore
     private static bool ProjectionDiffers(StoredDocument account, AccountView view)
     {
         var info = view.Billing.Subscription;
-        return (IncludedPlan(account)?.Id ?? OptionalString(account.Data, "plan_id")) != view.ShownPlan.Id
+        return OptionalString(account.Data, "plan_id") != view.ShownPlan.Id
             || OptionalString(account.Data, "status") != DocumentStatus(info.Status)
             || OptionalString(account.Data, "stripe_subscription_id") != info.StripeSubscriptionId
             || OptionalDate(account.Data, "current_period_end") != info.CurrentPeriodEnd

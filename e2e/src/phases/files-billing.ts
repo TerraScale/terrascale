@@ -180,7 +180,9 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectJson(await http.send("POST", "/billing/webhook", { body: unpaid, contentType: "application/json", headers: { "stripe-signature": signStripe(unpaid) } }), 200, "unpaid webhook");
     equal(expectJson(await http.get("/billing/subscription", { token: user.token }), 200, "sub after unpaid")["planSlug"], "free", "stays free on unpaid");
     const paid = checkoutPayload(user.id, "paid");
-    expectJson(await http.send("POST", "/billing/webhook", { body: paid, contentType: "application/json", headers: { "stripe-signature": signStripe(paid) } }), 200, "paid webhook");
+    const delivery = { body: paid, contentType: "application/json", headers: { "stripe-signature": signStripe(paid) } };
+    const receipts = await Promise.all([http.send("POST", "/billing/webhook", delivery), http.send("POST", "/billing/webhook", delivery)]);
+    equal(receipts.map((r) => expectJson(r, 200, "paid webhook")["duplicate"]).sort(), [false, true], "only one concurrent delivery applies");
     equal(expectJson(await http.get("/billing/subscription", { token: user.token }), 200, "sub after paid")["planSlug"], "pro", "upgrades to pro");
     expectJson(await http.post("/projects", { name: "q4" }, { token: user.token }), 201, "fourth project after pro upgrade");
   });

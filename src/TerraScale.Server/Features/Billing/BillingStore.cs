@@ -47,6 +47,7 @@ public sealed partial class BillingStore(
     TimeProvider timeProvider,
     ILogger<BillingStore> logger)
 {
+    private const int ScanPageSize = 1000;
     private const string Db = SystemStore.SystemDb;
     private const string UsersCol = "users";
     private const string ProjectsCol = "projects";
@@ -56,7 +57,6 @@ public sealed partial class BillingStore(
     private const string SubscriptionsCol = "subscriptions";
     private const string BillingEventsCol = "billing_events";
     private const string FreePlanSlug = "free";
-    private const string PlanIncludeName = "plan";
     private const string ActiveStatus = "active";
     private const string TrialingStatus = "trialing";
     private const string PastDueStatus = "past_due";
@@ -73,12 +73,19 @@ public sealed partial class BillingStore(
     private const string InvoicePaidEvent = "invoice.paid";
     private const string InvoicePaymentSucceededEvent = "invoice.payment_succeeded";
 
+    private readonly union DocumentsOutcome(IReadOnlyList<StoredDocument>, BillingStorageError);
+
     private readonly union SubscriptionDocOutcome(StoredDocument, BillingNotFound, BillingStorageError);
 
     private readonly BillingStorageCache _cache = new(engine, timeProvider);
 
     public async ValueTask<PlanListOutcome> ListPlansAsync(CancellationToken cancellationToken)
     {
+        if (_cache.FindPlans(out var epoch) is { } cached)
+        {
+            return (PlanListOutcome)cached;
+        }
+
         var res = await engine.QueryAsync(
             Db,
             PlansCol,
@@ -86,56 +93,17 @@ public sealed partial class BillingStore(
             cancellationToken);
         return res switch
         {
-            QueryResponse r => (IReadOnlyList<PlanInfo>)[.. r.Items.Select(PlanFromDocument).OfType<PlanInfo>()],
+            QueryResponse r => (PlanListOutcome)_cache.RememberPlans(r.Items.Select(PlanFromDocument).OfType<PlanInfo>().ToList().AsReadOnly(), epoch),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => Failed(v),
             StorageFailure s => Failed(s),
         };
     }
 
-    public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken)
-    {
-        if (_cache.TryGetPlanBySlug(slug, out var cached))
-        {
-            return ValueTask.FromResult<PlanLookupOutcome>(cached);
-        }
-
-        return GetPlanBySlugSlowAsync(slug, cancellationToken);
-    }
-
-    private async ValueTask<PlanLookupOutcome> GetPlanBySlugSlowAsync(string slug, CancellationToken cancellationToken)
-    {
-        var epoch = _cache.CapturePlanBySlugEpoch();
-        var lookup = await FindPlanAsync("slug", slug, cancellationToken);
-        if (lookup is PlanInfo plan)
-        {
-            _cache.SetPlanBySlug(slug, plan, epoch);
-        }
-
-        return lookup;
-    }
-
-    private ValueTask<PlanLookupOutcome> ResolveEffectivePlanCachedAsync(string userId, CancellationToken cancellationToken)
-    {
-        if (_cache.TryGetEffectivePlan(userId, out var cached))
-        {
-            return ValueTask.FromResult<PlanLookupOutcome>(cached);
-        }
-
-        return ResolveEffectivePlanSlowAsync(userId, cancellationToken);
-    }
-
-    private async ValueTask<PlanLookupOutcome> ResolveEffectivePlanSlowAsync(string userId, CancellationToken cancellationToken)
-    {
-        var epoch = _cache.CaptureEffectivePlanEpoch();
-        var lookup = await ResolveEffectivePlanAsync(userId, cancellationToken);
-        if (lookup is PlanInfo plan)
-        {
-            _cache.SetEffectivePlan(userId, plan, epoch);
-        }
-
-        return lookup;
-    }
+    public ValueTask<PlanLookupOutcome> GetPlanBySlugAsync(string slug, CancellationToken cancellationToken) =>
+        _cache.FindPlans(out _)?.FirstOrDefault(plan => plan.Slug == slug) is { } cached
+            ? ValueTask.FromResult<PlanLookupOutcome>(cached)
+            : FindPlanAsync("slug", slug, cancellationToken);
 
     public async ValueTask<SubscriptionOutcome> GetOrCreateSubscriptionAsync(string userId, CancellationToken cancellationToken) =>
         ToSubscriptionOutcome(await GetAccountBillingAsync(userId, provision: true, cancellationToken));
@@ -169,11 +137,7 @@ public sealed partial class BillingStore(
         var res = await engine.QueryAsync(
             Db,
             SubscriptionsCol,
-            new QueryRequest(
-                Where: Eq(field, value),
-                Include: [new IncludeSpec("plan_id", As: PlanIncludeName)],
-                Limit: 1,
-                IncludeTotal: false),
+            new QueryRequest(Where: Eq(field, value), Limit: 1, IncludeTotal: false),
             cancellationToken);
         return res switch
         {
@@ -219,7 +183,7 @@ public sealed partial class BillingStore(
         var inserted = await engine.InsertDocumentAsync(Db, SubscriptionsCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument => await FindSubscriptionDocAsync("user_id", userId, cancellationToken),
+            StoredDocument doc => doc,
             UniqueConstraintFailure => await FindSubscriptionDocAsync("user_id", userId, cancellationToken),
             ForeignKeyFailure => new BillingNotFound($"User '{userId}' not found."),
             CollectionNotFound nf => Failed(nf),
@@ -247,22 +211,6 @@ public sealed partial class BillingStore(
             ForeignKeyFailure fk => Failed(fk),
             StorageFailure s => Failed(s),
         };
-    }
-
-    private static PlanInfo? IncludedPlan(StoredDocument subscription)
-    {
-        if (!subscription.Data.TryGetValue(PlanIncludeName, out var planElement) || planElement.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var data = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        foreach (var property in planElement.EnumerateObject())
-        {
-            data[property.Name] = property.Value;
-        }
-
-        return OptionalString(data, "id") is { } id ? ToPlanInfo(id, data) : null;
     }
 
     private static PlanInfo? PlanFromDocument(StoredDocument doc) =>
@@ -319,8 +267,69 @@ public sealed partial class BillingStore(
     private static string? NullIfEmpty(string value) =>
         value.Length > 0 ? value : null;
 
+    private async ValueTask<DocumentsOutcome> ListAllDocsAsync(
+        string collection,
+        FilterNode filter,
+        IReadOnlyList<string> select,
+        CancellationToken cancellationToken,
+        bool missingIsEmpty = false)
+    {
+        List<StoredDocument>? collected = null;
+        var where = filter;
+        while (true)
+        {
+            var page = await QueryPageAsync(collection, where, [new SortSpec("id")], select, cancellationToken, missingIsEmpty);
+            var items = page switch
+            {
+                IReadOnlyList<StoredDocument> rows => rows,
+                BillingStorageError => null,
+            };
+            if (items is null || (collected is null && items.Count < ScanPageSize))
+            {
+                return page;
+            }
+
+            (collected ??= []).AddRange(items);
+            if (items.Count < ScanPageSize)
+            {
+                return collected;
+            }
+
+            where = new FilterNode(FilterOperator.And, Children: [filter, Gt("id", items[^1].Id)]);
+        }
+    }
+
+    private async ValueTask<DocumentsOutcome> QueryPageAsync(
+        string collection,
+        FilterNode where,
+        IReadOnlyList<SortSpec> sort,
+        IReadOnlyList<string> select,
+        CancellationToken cancellationToken,
+        bool missingIsEmpty = false)
+    {
+        var res = await engine.QueryAsync(
+            Db,
+            collection,
+            new QueryRequest(Where: where, Sort: sort, Select: select, Limit: ScanPageSize, IncludeTotal: false),
+            cancellationToken);
+        return res switch
+        {
+            QueryResponse r => r.Items,
+            CollectionNotFound when missingIsEmpty => (IReadOnlyList<StoredDocument>)[],
+            CollectionNotFound nf => Failed(nf),
+            EngineValidationFailure v => Failed(v),
+            StorageFailure s => Failed(s),
+        };
+    }
+
+    private static FilterNode Gt(string field, string value) =>
+        new(FilterOperator.Gt, field, BuildElement(writer => writer.WriteStringValue(value)));
+
     private static FilterNode Eq(string field, string value) =>
         new(FilterOperator.Eq, field, BuildElement(writer => writer.WriteStringValue(value)));
+
+    private static FilterNode Neq(string field, string value) =>
+        new(FilterOperator.Neq, field, BuildElement(writer => writer.WriteStringValue(value)));
 
     private static JsonElement BuildObject(Action<Utf8JsonWriter> writeFields) =>
         BuildElement(writer =>

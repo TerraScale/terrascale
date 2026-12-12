@@ -15,7 +15,7 @@ public sealed partial class StripeWebhookEndpoint(
     TimeProvider timeProvider,
     ILogger<StripeWebhookEndpoint> logger) : EndpointWithoutRequest<IResult>
 {
-    public const int MaxBodyBytes = 256 * 1024;
+    public const int MaxBodyBytes = (int)RequestBodyLimits.StripeWebhookBytes;
 
     private const string SignatureHeader = "Stripe-Signature";
 
@@ -55,12 +55,13 @@ public sealed partial class StripeWebhookEndpoint(
             return TooLarge();
         }
 
-        if (HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeFeature)
+        if (HttpContext.Request.ContentLength is null
+            && HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } sizeFeature)
         {
-            sizeFeature.MaxRequestBodySize = MaxBodyBytes + 1;
+            sizeFeature.MaxRequestBodySize = RequestBodyLimits.UploadBytes(MaxBodyBytes);
         }
 
-        var body = await ReadBoundedAsync(HttpContext.Request.Body, cancellationToken);
+        var body = await ReadBoundedAsync(HttpContext.Request, cancellationToken);
         return body switch
         {
             string rawBody => await VerifyAsync(rawBody, signature, cancellationToken),
@@ -74,13 +75,14 @@ public sealed partial class StripeWebhookEndpoint(
             "payload_too_large",
             $"Stripe webhook payloads must not exceed {MaxBodyBytes} bytes.");
 
-    private static async ValueTask<BodyReadOutcome> ReadBoundedAsync(Stream body, CancellationToken cancellationToken)
+    private static async ValueTask<BodyReadOutcome> ReadBoundedAsync(HttpRequest request, CancellationToken cancellationToken)
     {
-        var buffer = new ArrayBufferWriter<byte>(16 * 1024);
+        var buffer = new ArrayBufferWriter<byte>((int)(request.ContentLength ?? 8192) + 1);
         while (true)
         {
-            var memory = buffer.GetMemory(8 * 1024);
-            var read = await body.ReadAsync(memory, cancellationToken);
+            var memory = buffer.GetMemory();
+            var capacity = Math.Min(memory.Length, MaxBodyBytes + 1 - buffer.WrittenCount);
+            var read = await request.Body.ReadAsync(memory[..capacity], cancellationToken);
             if (read == 0)
             {
                 return Encoding.UTF8.GetString(buffer.WrittenSpan);

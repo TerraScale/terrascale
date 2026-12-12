@@ -60,7 +60,7 @@ public sealed partial class BillingStore
 
     private async ValueTask<ReconcileOwnerOutcome> GoneOwnerAsync(string userId, CancellationToken cancellationToken)
     {
-        var rows = await ReadEventDocumentsAsync(Eq(RowUserField, userId), null, [], cancellationToken);
+        var rows = await ReadEventDocumentsAsync(Eq(RowUserField, userId), cancellationToken);
         return rows switch
         {
             IReadOnlyList<StoredDocument> docs => new ReconcileOwnerGone(

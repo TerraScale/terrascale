@@ -19,8 +19,6 @@ public sealed partial class BillingStore
     public const string StorageResource = "storage_bytes";
     public const string MembersResource = "members";
 
-    private const int IdPageSize = 1000;
-
     private const string PlatformPlanSlug = "platform";
 
     private readonly union CountOutcome(long, BillingStorageError);
@@ -104,7 +102,7 @@ public sealed partial class BillingStore
 
     public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaAsync(string ownerId, CancellationToken cancellationToken)
     {
-        var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
+        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
             PlanInfo info => EvaluateStorage(info, await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken), ReservedBytes(ownerId)),
@@ -117,7 +115,7 @@ public sealed partial class BillingStore
         new(resource, PlatformPlanSlug, long.MaxValue, 0);
 
     private static FilterNode CustomerProjectsOwnedBy(string ownerId) =>
-        new(FilterOperator.And, Children: [Eq("owner_id", ownerId), Eq("id", PlatformIdentity.ProjectId) with { Op = FilterOperator.Neq }]);
+        new(FilterOperator.And, Children: [Eq("owner_id", ownerId), Neq("id", PlatformIdentity.ProjectId)]);
 
     private static QuotaCheckOutcome EvaluateStorage(PlanInfo plan, StorageSumOutcome storage, long reserved) =>
         storage switch
@@ -162,40 +160,12 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<IdListOutcome> ListAllIdsAsync(
-        string collection,
-        FilterNode filter,
-        List<string> collected,
-        CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(
-            Db,
-            collection,
-            new QueryRequest(Where: filter, Limit: IdPageSize, Offset: collected.Count),
-            cancellationToken);
-        return res switch
+    private async ValueTask<IdListOutcome> ListCustomerProjectIdsAsync(string ownerId, CancellationToken cancellationToken) =>
+        await ListAllDocsAsync(ProjectsCol, CustomerProjectsOwnedBy(ownerId), ["id"], cancellationToken) switch
         {
-            QueryResponse r => await AppendIdPageAsync(collection, filter, collected, r, cancellationToken),
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
+            IReadOnlyList<StoredDocument> docs => docs.Select(static doc => doc.Id).ToArray(),
+            BillingStorageError s => s,
         };
-    }
-
-    private async ValueTask<IdListOutcome> AppendIdPageAsync(
-        string collection,
-        FilterNode filter,
-        List<string> collected,
-        QueryResponse page,
-        CancellationToken cancellationToken)
-    {
-        collected.AddRange(page.Items.Select(static doc => doc.Id));
-        if (page.Items.Count < IdPageSize || collected.Count >= page.Total)
-        {
-            return collected.ToArray();
-        }
-        return await ListAllIdsAsync(collection, filter, collected, cancellationToken);
-    }
 
     private static QuotaCheckOutcome Evaluate(string resource, PlanInfo plan, long limit, CountOutcome used) =>
         used switch

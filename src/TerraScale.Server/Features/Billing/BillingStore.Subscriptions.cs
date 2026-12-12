@@ -17,7 +17,6 @@ public sealed partial class BillingStore
 {
     private const string PausedStripeStatus = "paused";
     private const string IncompleteExpiredStripeStatus = "incomplete_expired";
-    private const int RowPageSize = 1000;
     private const int MaxInValues = 500;
 
     private sealed record SubscriptionState(
@@ -33,14 +32,12 @@ public sealed partial class BillingStore
         string? LatestStatusEventId = null,
         bool StripeKnown = false);
 
-    private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows, IReadOnlySet<string>? Shared = null)
+    private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows, IReadOnlySet<string>? Shared = null, bool Cacheable = true)
     {
         public bool SharedCustomer(string? customerId) => customerId is { } id && Shared is { } shared && shared.Contains(id);
     }
 
     private readonly union AccountSourcesOutcome(AccountSources, BillingStorageError);
-
-    private readonly union DocumentsOutcome(IReadOnlyList<StoredDocument>, BillingStorageError);
 
     private readonly record struct Derived(SubscriptionState? Effective, SubscriptionState? Shown, IReadOnlyList<SubscriptionState> Granting, IReadOnlyList<SubscriptionState> All);
 
@@ -48,42 +45,46 @@ public sealed partial class BillingStore
 
     private readonly union AccountViewOutcome(AccountView, BillingStorageError);
 
-    public async ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken)
+    private enum MissingSubscription { Provision, Derive, NotFound }
+
+    public ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken) =>
+        LoadAccountBillingAsync(userId, provision ? MissingSubscription.Provision : MissingSubscription.NotFound, cancellationToken);
+
+    public ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken) =>
+        LoadAccountBillingAsync(userId, MissingSubscription.Derive, cancellationToken);
+
+    private async ValueTask<AccountBillingOutcome> LoadAccountBillingAsync(string userId, MissingSubscription missing, CancellationToken cancellationToken)
     {
-        var account = provision
+        if (_cache.FindAccount(userId, out var epoch) is { } cached
+            && (cached.Subscription.Id.Length > 0 || missing == MissingSubscription.Derive))
+        {
+            return cached;
+        }
+
+        var account = missing == MissingSubscription.Provision
             ? await EnsureSubscriptionDocAsync(userId, cancellationToken)
             : await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
         return account switch
         {
-            StoredDocument doc => await ToAccountBillingAsync(userId, doc, cancellationToken),
+            StoredDocument doc => await ToAccountBillingAsync(userId, doc, epoch, cancellationToken),
+            BillingNotFound when missing == MissingSubscription.Derive => await ToAccountBillingAsync(userId, null, epoch, cancellationToken),
             BillingNotFound nf => nf,
             BillingStorageError s => s,
         };
     }
 
-    public async ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken)
-    {
-        var account = await FindSubscriptionDocAsync("user_id", userId, cancellationToken);
-        return account switch
-        {
-            StoredDocument doc => await ToAccountBillingAsync(userId, doc, cancellationToken),
-            BillingNotFound => await ToAccountBillingAsync(userId, null, cancellationToken),
-            BillingStorageError s => s,
-        };
-    }
-
-    private async ValueTask<AccountBillingOutcome> ToAccountBillingAsync(string userId, StoredDocument? account, CancellationToken cancellationToken)
+    private async ValueTask<AccountBillingOutcome> ToAccountBillingAsync(string userId, StoredDocument? account, long epoch, CancellationToken cancellationToken)
     {
         var sources = await ReadAccountSourcesAsync(userId, account, cancellationToken);
-        var view = sources switch
+        return sources switch
         {
-            AccountSources found => View(userId, found, Derive(userId, found, null)),
-            BillingStorageError s => s,
-        };
-        return view switch
-        {
-            AccountView ready when account is { } doc && ProjectionDiffers(doc, ready) => await ReprojectAsync(userId, ready.Billing, cancellationToken),
-            AccountView ready => ready.Billing,
+            AccountSources found => View(userId, found, Derive(userId, found, null)) switch
+            {
+                AccountView ready when account is { } doc && ProjectionDiffers(doc, ready) => await ReprojectAsync(userId, ready.Billing, cancellationToken),
+                AccountView ready when found.Cacheable => _cache.RememberAccount(ready.Billing, epoch),
+                AccountView ready => ready.Billing,
+                BillingStorageError s => s,
+            },
             BillingStorageError s => s,
         };
     }
@@ -193,7 +194,7 @@ public sealed partial class BillingStore
         IReadOnlyList<PlanInfo> plans,
         CancellationToken cancellationToken)
     {
-        var direct = await ReadEventDocumentsAsync(Eq(RowUserField, userId), null, [], cancellationToken);
+        var direct = await ReadEventDocumentsAsync(Eq(RowUserField, userId), cancellationToken);
         return direct switch
         {
             IReadOnlyList<StoredDocument> docs => await ReadCustomerRowsAsync(userId, account, plans, docs, cancellationToken),
@@ -213,14 +214,19 @@ public sealed partial class BillingStore
             return await ReadForeignRowsAsync(userId, account, plans, [.. direct.Select(RowFromDocument).OfType<EventRow>()], cancellationToken);
         }
 
-        var byCustomer = await ReadEventDocumentsAsync(Eq(RowCustomerField, customer), null, [], cancellationToken);
+        var remaining = new FilterNode(FilterOperator.And, Children:
+        [
+            Eq(RowCustomerField, customer),
+            Neq(RowUserField, userId),
+        ]);
+        var byCustomer = await ReadEventDocumentsAsync(remaining, cancellationToken);
         return byCustomer switch
         {
             IReadOnlyList<StoredDocument> docs => await ReadForeignRowsAsync(
                 userId,
                 account,
                 plans,
-                [.. direct.Concat(docs).DistinctBy(static doc => doc.Id, StringComparer.Ordinal).Select(RowFromDocument).OfType<EventRow>()],
+                [.. direct.Concat(docs).Select(RowFromDocument).OfType<EventRow>()],
                 cancellationToken),
             BillingStorageError s => s,
         };
@@ -259,7 +265,13 @@ public sealed partial class BillingStore
 
             writer.WriteEndArray();
         });
-        var more = await ReadEventDocumentsAsync(new FilterNode(FilterOperator.In, RowSubscriptionField, values), null, [], cancellationToken);
+        var remaining = new FilterNode(FilterOperator.And, Children:
+        [
+            new FilterNode(FilterOperator.In, RowSubscriptionField, values),
+            Neq(RowUserField, userId),
+            .. customer is null ? Array.Empty<FilterNode>() : [Neq(RowCustomerField, customer)],
+        ]);
+        var more = await ReadEventDocumentsAsync(remaining, cancellationToken);
         return more switch
         {
             IReadOnlyList<StoredDocument> docs => await ReadUnextractedRowsAsync(
@@ -282,11 +294,11 @@ public sealed partial class BillingStore
         var res = await engine.QueryAsync(
             Db,
             BillingEventsCol,
-            new QueryRequest(Where: Unextracted(), Sort: [new SortSpec("id", SortDirection.Desc)], Limit: RowPageSize, IncludeTotal: false),
+            new QueryRequest(Where: Unextracted(), Sort: [new SortSpec("id", SortDirection.Desc)], Limit: ScanPageSize, IncludeTotal: false),
             cancellationToken);
-        if (res is QueryResponse { Items.Count: RowPageSize } && FirstLimitHit($"unextracted:{userId}"))
+        if (res is QueryResponse { Items.Count: ScanPageSize } && FirstLimitHit($"unextracted:{userId}"))
         {
-            LogUnextractedLimit(logger, userId, RowPageSize);
+            LogUnextractedLimit(logger, userId, ScanPageSize);
         }
 
         return res switch
@@ -321,29 +333,8 @@ public sealed partial class BillingStore
         ];
     }
 
-    private async ValueTask<DocumentsOutcome> ReadEventDocumentsAsync(
-        FilterNode filter,
-        string? after,
-        IReadOnlyList<StoredDocument> collected,
-        CancellationToken cancellationToken)
-    {
-        var where = after is { } cursor
-            ? new FilterNode(FilterOperator.And, Children: [filter, new FilterNode(FilterOperator.Gt, "id", BuildElement(writer => writer.WriteStringValue(cursor)))])
-            : filter;
-        var res = await engine.QueryAsync(
-            Db,
-            BillingEventsCol,
-            new QueryRequest(Where: where, Sort: [new SortSpec("id")], Select: RowFields, Limit: RowPageSize, IncludeTotal: false),
-            cancellationToken);
-        return res switch
-        {
-            QueryResponse { Items.Count: RowPageSize } r => await ReadEventDocumentsAsync(filter, r.Items[^1].Id, [.. collected, .. r.Items], cancellationToken),
-            QueryResponse r => (IReadOnlyList<StoredDocument>)[.. collected, .. r.Items],
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
-        };
-    }
+    private ValueTask<DocumentsOutcome> ReadEventDocumentsAsync(FilterNode filter, CancellationToken cancellationToken) =>
+        ListAllDocsAsync(BillingEventsCol, filter, RowFields, cancellationToken);
 
     private static Derived Derive(string userId, AccountSources sources, string? excludedEventId)
     {
@@ -353,7 +344,7 @@ public sealed partial class BillingStore
             .Where(row => row.SubscriptionId is not null && row.EventId != excludedEventId)
             .GroupBy(static row => row.SubscriptionId!, StringComparer.Ordinal)
             .Where(group => Belongs(group, userId, customer, sources))
-            .Select(group => FromRows(group.Key, [.. group], plans))
+            .Select(group => FromRows(group.Key, group, plans))
             .OrderBy(static state => state.Created)
             .ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal)
             .ToArray();
@@ -371,20 +362,20 @@ public sealed partial class BillingStore
         rows.Any(row => row.UserId == userId)
         || (customer is not null && !sources.SharedCustomer(customer) && rows.All(static row => row.UserId is null) && rows.Any(row => row.CustomerId == customer));
 
-    private static SubscriptionState FromRows(string subscriptionId, IReadOnlyList<EventRow> rows, Dictionary<string, PlanInfo> plans)
+    private static SubscriptionState FromRows(string subscriptionId, IEnumerable<EventRow> rows, Dictionary<string, PlanInfo> plans)
     {
         var final = rows.Any(static row => IsTerminalStatus(row.Status));
-        var statusRows = rows
+        var latest = rows
             .Where(static row => IsStatusRow(row.EventType))
             .OrderByDescending(static row => row.Created)
             .ThenByDescending(static row => EventRank(row.EventType))
             .ThenBy(static row => IsReconcileRow(row))
             .ThenByDescending(static row => GrantsPaidPlan(MapStripeStatus(row.Status)))
             .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
-            .ToArray();
-        var latest = statusRows.FirstOrDefault();
+            .FirstOrDefault();
         var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
-        var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
+        var heard = rows.Where(static row => row.EventType != BridgedEvent);
+        var created = heard.Min(static row => row.SubscriptionCreated ?? (long?)row.Created);
         var status = final
             ? CanceledStatus
             : latest is { } current
@@ -396,21 +387,20 @@ public sealed partial class BillingStore
             !final && latest?.CancelAtPeriodEnd == true,
             planned is { PlanId: { } resolved } ? plans[resolved] : null,
             rows.Max(static row => row.PeriodEnd),
-            heard.Length > 0 ? heard.Min(static row => row.SubscriptionCreated ?? row.Created) : 0,
+            created ?? 0,
             rows.Select(static row => row.CustomerId).FirstOrDefault(static id => id is not null),
-            heard.Length > 0 ? heard.Max(static row => row.Created) : 0,
-            TieAt(statusRows),
+            heard.Max(static row => (long?)row.Created) ?? 0,
+            TieAt(heard, latest),
             latest?.EventId,
-            heard.Length > 0);
+            created.HasValue);
     }
 
-    private static long? TieAt(EventRow[] newestFirst)
+    private static long? TieAt(IEnumerable<EventRow> heard, EventRow? latest)
     {
-        var heard = newestFirst.Where(static row => row.EventType != BridgedEvent).ToArray();
-        return heard is [var newest, ..]
-            && heard
-                .TakeWhile(row => row.Created == newest.Created && EventRank(row.EventType) == EventRank(newest.EventType))
-                .Any(row => !SameFacts(row, newest))
+        var newest = latest?.EventType == BridgedEvent ? Latest(heard.Where(static row => IsStatusRow(row.EventType))) : latest;
+        return newest is not null
+            && heard.Any(row => row.Created == newest.Created && IsStatusRow(row.EventType)
+                && EventRank(row.EventType) == EventRank(newest.EventType) && !SameFacts(row, newest))
                 ? newest.Created
                 : null;
     }
@@ -440,7 +430,7 @@ public sealed partial class BillingStore
                 subscriptionId,
                 OptionalString(account.Data, "status"),
                 OptionalBool(account.Data, "cancel_at_period_end") ?? false,
-                IncludedPlan(account) is { Slug: not FreePlanSlug } plan ? plan : null,
+                null,
                 OptionalDate(account.Data, "current_period_end"),
                 0,
                 OptionalString(account.Data, "stripe_customer_id"))

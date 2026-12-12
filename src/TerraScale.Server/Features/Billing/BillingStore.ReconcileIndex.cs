@@ -6,7 +6,6 @@ namespace TerraScale.Server.Features.Billing;
 
 public sealed partial class BillingStore
 {
-    private const int ScanPageSize = 1000;
     private const int ChangeReadBatch = 200;
     private const int MaxTrackedChanges = 10_000;
 
@@ -482,37 +481,13 @@ public sealed partial class BillingStore
 
     private async ValueTask<RowsOutcome> ReadSubscriptionRowsAsync(string subscriptionId, CancellationToken cancellationToken)
     {
-        var docs = await ReadEventDocumentsAsync(Eq(RowSubscriptionField, subscriptionId), null, [], cancellationToken);
+        var docs = await ReadEventDocumentsAsync(Eq(RowSubscriptionField, subscriptionId), cancellationToken);
         return docs switch
         {
             IReadOnlyList<StoredDocument> items => items.Select(RowFromDocument).OfType<EventRow>().ToArray(),
             BillingStorageError s => s,
         };
     }
-
-    private async ValueTask<DocumentsOutcome> QueryPageAsync(
-        string collection,
-        FilterNode where,
-        IReadOnlyList<SortSpec> sort,
-        IReadOnlyList<string> select,
-        CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(
-            Db,
-            collection,
-            new QueryRequest(Where: where, Sort: sort, Select: select, Limit: ScanPageSize, IncludeTotal: false),
-            cancellationToken);
-        return res switch
-        {
-            QueryResponse r => r.Items,
-            CollectionNotFound nf => Failed(nf),
-            EngineValidationFailure v => Failed(v),
-            StorageFailure s => Failed(s),
-        };
-    }
-
-    private static FilterNode Gt(string field, string value) =>
-        new(FilterOperator.Gt, field, BuildElement(writer => writer.WriteStringValue(value)));
 
     private static FilterNode InIds(string[] ids) =>
         new(FilterOperator.In, "id", BuildElement(writer =>

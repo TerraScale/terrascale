@@ -58,7 +58,7 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var period = CurrentPeriod();
-        var projects = await ListAllIdsAsync(ProjectsCol, CustomerProjectsOwnedBy(userId), [], cancellationToken);
+        var projects = await ListCustomerProjectIdsAsync(userId, cancellationToken);
         if (projects is not string[] projectIds)
         {
             return projects is BillingStorageError projectFailure ? projectFailure : new BillingStorageError("Project listing failed.");
