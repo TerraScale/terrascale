@@ -185,7 +185,7 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .confirm-dialog-danger {
-  border-color: color-mix(in oklab, var(--danger) 42%, transparent);
+  border-color: color-mix(in oklab, var(--warn) 42%, transparent);
 }
 
 .confirm-icon {
@@ -202,8 +202,8 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .confirm-dialog-danger .confirm-icon {
-  background: var(--danger-soft);
-  color: var(--danger-text);
+  background: var(--warn-soft);
+  color: var(--warn);
 }
 
 .confirm-copy {
@@ -235,7 +235,7 @@ body:has(.modal-backdrop) .toast-region {
 }
 
 .confirm-actions .btn-danger:focus-visible {
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 35%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--link) 35%, transparent);
 }
 
 @keyframes confirm-in {
@@ -411,31 +411,6 @@ body:has(.modal-backdrop) .toast-region {
   box-shadow: 0 0 0 0 currentColor;
 }
 
-.live-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--warn);
-  font-size: 12px;
-  font-weight: 600;
-  transition: color var(--transition), border-color var(--transition), background var(--transition);
-}
-
-.live-pill > span:last-child {
-  color: var(--text-secondary);
-}
-
-.live-pill-on {
-  border-color: color-mix(in oklab, var(--ok) 38%, transparent);
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-
-.live-pill-on .live-dot,
 .status-ok .live-dot {
   animation: live-pulse 2s ease-out infinite;
 }
@@ -965,7 +940,7 @@ ts-chart-group[data-inspecting] .chart-time {
 }
 
 .btn-danger:focus-visible {
-  box-shadow: 0 0 0 3px color-mix(in oklab, var(--danger) 35%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--link) 35%, transparent);
 }
 
 [aria-busy="true"] {
@@ -1127,7 +1102,6 @@ ts-chart-group[data-inspecting] .chart-time {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-pill-on .live-dot,
   .status-ok .live-dot,
   .skeleton,
   .live-region-progress::after,
@@ -1273,57 +1247,12 @@ ts-chart-group[data-inspecting] .chart-time {
 }
 
 
-[data-tone="violet"],
-[data-tone="indigo"] {
-  --tone: #a78bfa;
-}
-
-[data-tone="blue"],
-[data-tone="sky"] {
-  --tone: var(--link);
-}
-
-[data-tone="cyan"],
-[data-tone="teal"],
-[data-tone="emerald"] {
-  --tone: #2dd4bf;
-}
-
-[data-tone="amber"],
-[data-tone="orange"] {
-  --tone: #fbbf24;
-}
-
-[data-tone="pink"],
-[data-tone="fuchsia"] {
-  --tone: #e293c0;
-}
-
-[data-theme="light"] [data-tone="violet"],
-[data-theme="light"] [data-tone="indigo"] {
-  --tone: #6d28d9;
-}
-
-[data-theme="light"] [data-tone="blue"],
-[data-theme="light"] [data-tone="sky"] {
-  --tone: #1d4ed8;
-}
-
-[data-theme="light"] [data-tone="cyan"],
-[data-theme="light"] [data-tone="teal"],
-[data-theme="light"] [data-tone="emerald"] {
-  --tone: #0f766e;
-}
-
-[data-theme="light"] [data-tone="amber"],
-[data-theme="light"] [data-tone="orange"] {
-  --tone: #b45309;
-}
-
-[data-theme="light"] [data-tone="pink"],
-[data-theme="light"] [data-tone="fuchsia"] {
-  --tone: #be185d;
-}
+[data-tone="violet"] { --tone: #793ce8; }
+[data-tone="indigo"] { --tone: #5346df; }
+[data-tone="blue"] { --tone: #2158e8; }
+[data-tone="cyan"] { --tone: #00c6f2; --tone-ink: #041827; }
+[data-tone="teal"] { --tone: #14d5be; --tone-ink: #022421; }
+[data-tone="emerald"] { --tone: #16cf88; --tone-ink: #002518; }
 
 .stat-top {
   display: flex;
@@ -1360,7 +1289,7 @@ ts-chart-group[data-inspecting] .chart-time {
 .stat-hue-1 { background: #4a7dff; }
 .stat-hue-2 { background: #2dd4bf; }
 .stat-hue-3 { background: #a78bfa; }
-.stat-hue-4 { background: #fbbf24; }
+.stat-hue-4 { background: #16cf88; }
 .stat-hue-5 { background: #38bdf8; }
 
 .chart-summary {

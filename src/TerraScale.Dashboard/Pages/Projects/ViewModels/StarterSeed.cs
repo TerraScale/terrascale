@@ -40,10 +40,10 @@ public static class StarterSeed
         var customers = Classify(await db.CreateCollectionAsync(Customers, CustomerSchema(), cancellationToken));
         if (customers.Failure is { } customersFailure)
         {
-            return new StarterSeedFailed("create schema-full 'customers'", customersFailure);
+            return new StarterSeedFailed("create the 'customers' collection", customersFailure);
         }
 
-        Track(created, customers, "schema-full customers");
+        Track(created, customers, "customers collection");
         var orders = Classify(await db.CreateCollectionAsync(Orders, OrderSchema(), cancellationToken));
         if (orders.Failure is { } ordersFailure)
         {

@@ -373,7 +373,7 @@ internal static partial class SdkTypeScriptSnippets
         }
 
         const hits = unwrap(
-          await postsCol.search('hybrid sqlite', {
+          await postsCol.search('hybrid documents', {
             where: { published: true },
             include: ['author'],
             select: ['title', 'views'],
@@ -403,7 +403,7 @@ internal static partial class SdkTypeScriptSnippets
         )
         const drafts = live.query('posts', { where: { published: false }, sort: ['-updatedAt'], limit: 50, total: true })
         const one = live.doc(postsCol, 'live-queries', { select: ['title', 'views'] })
-        const hits = live.search(postsCol, 'hybrid sqlite', { where: { published: true }, limit: 10 })
+        const hits = live.search(postsCol, 'hybrid documents', { where: { published: true }, limit: 10 })
         const byAuthor = live.aggregate(postsCol, {
           where: { published: true },
           groupBy: ['author_id'],

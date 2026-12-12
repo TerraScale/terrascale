@@ -1,0 +1,14 @@
+@inject DashboardAssets StaticAssets
+@if (Meta.FlagPath is { Length: > 0 } path)
+{
+    <img class="region-flag" src="@StaticAssets[path]" alt="@Meta.Country" width="16" height="12" />
+}
+else
+{
+    <span class="region-flag" aria-hidden="true">@UiIcons.Svg("Globe", 14)</span>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public RegionMeta Meta { get; set; } = default!;
+}

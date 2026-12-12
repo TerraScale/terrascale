@@ -1,4 +1,10 @@
-<div class="stack-lg" data-tab="account" id="account-tab">
+<div class="stack-lg" data-tab="account" id="account-tab" data-signals__ifmissing="{_accountSection: 'profile'}">
+    @if (string.IsNullOrEmpty(Tab.ProjectId))
+    {
+        <div>
+            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("ArrowLeft", 14) Continue setup</a>
+        </div>
+    }
     <ErrorBanner Error="@Tab.Error" Id="account-error" />
     <EmailVerificationBanner Model="@Tab.Verification" />
 
@@ -21,38 +27,39 @@
     </section>
 
     <nav class="ts-tabs" aria-label="Account sections">
-        <a class="ts-tab active" href="#account-profile" aria-current="location">Profile &amp; Email</a>
-        <a class="ts-tab" href="#account-security">Security &amp; 2FA</a>
-        <a class="ts-tab" href="#account-sessions">Sessions <span class="ts-tab-count">@SessionCount</span></a>
-        <a class="ts-tab" href="#account-export">Export &amp; Danger</a>
+        @foreach (var (id, label) in Sections)
+        {
+            <button class="ts-tab" type="button" data-on:click="@($"$_accountSection = '{id}'")" data-attr:aria-current="@($"$_accountSection === '{id}' ? 'page' : false")">
+                @label
+                @if (id == "sessions")
+                {
+                    <span class="ts-tab-count">@SessionCount</span>
+                }
+            </button>
+        }
     </nav>
 
-    <div class="grid-4">
-        <StatCard Label="Two-factor" Value="@MfaValue" Subtitle="@MfaSubtitle" Hue="@(Tab.Mfa.Status is { Enabled: true } ? 2 : 4)" Icon="ShieldCheck" Tone="@(Tab.Mfa.Status is null ? DashboardTones.Muted : Tab.Mfa.Status.Enabled ? DashboardTones.Ok : DashboardTones.Warn)" Id="account-mfa-stat" />
-        <StatCard Label="Passkeys" Value="@PasskeysValue" Subtitle="@PasskeysSubtitle" Hue="1" Icon="KeyRound" Tone="@(Tab.Passkeys.Passkeys is { Count: > 0 } ? DashboardTones.Accent : DashboardTones.Muted)" Id="account-passkeys-count" />
-        <StatCard Label="Connected accounts" Value="@ConnectedValue" Subtitle="@ConnectedSubtitle" Hue="5" Icon="Link" Tone="@(Tab.Social.Social is { Items.Count: > 0 } ? DashboardTones.Info : DashboardTones.Muted)" Id="account-social-count" />
-        <StatCard Label="Active sessions" Value="@SessionCount" Subtitle="@(Model.SessionsError is null ? $"{Tab.OtherSessions} besides this browser" : "Unavailable")" Hue="3" Icon="Clock" Tone="@(Model.SessionsError is not null ? DashboardTones.Muted : Tab.OtherSessions > 0 ? DashboardTones.Warn : DashboardTones.Ok)" Id="account-sessions-count" />
-    </div>
-
-    <div class="ts-profile-settings">
+    <div class="ts-profile-settings" data-show="$_accountSection === 'profile'">
         <div class="ts-settings-row" id="account-profile">
             <div class="ts-settings-info">
                 <h2>Profile details</h2>
-                <p>Your display name appears in the console header, team member lists, and OAuth consent screens.</p>
+                <p>Your display name appears in the console, team member lists and OAuth consent screens.</p>
             </div>
-            <section class="card stack">
-                <form action="@Tab.ProfileUrl" method="post" class="stack-sm" data-indicator="@Tab.Busy("profile")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.ProfileUrl)">
-                    <label class="field">
-                        <span class="field-label">Display name</span>
-                        <input class="input" name="name" value="@Tab.User.Info.Name" maxlength="@AccountRoutes.MaxNameLength" required autocomplete="name" />
-                    </label>
-                    <label class="field">
-                        <span class="field-label">Current sign-in email</span>
-                        <input class="input" type="email" value="@Tab.User.Email" readonly aria-readonly="true" />
-                    </label>
-                    <div><SubmitButton Busy="@Tab.Busy("profile")" Class="btn btn-primary btn-sm">Save profile</SubmitButton></div>
-                </form>
-            </section>
+            <div class="row">
+                <ActionDialog Id="profile-edit" Title="Edit profile" Label="Edit profile">
+                    <form action="@Tab.ProfileUrl" method="post" class="stack-sm" data-indicator="@Tab.Busy("profile")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.ProfileUrl)">
+                        <label class="field">
+                            <span class="field-label">Display name</span>
+                            <input class="input" name="name" value="@Tab.User.Info.Name" maxlength="@AccountRoutes.MaxNameLength" required autocomplete="name" />
+                        </label>
+                        <label class="field">
+                            <span class="field-label">Current sign-in email</span>
+                            <input class="input" type="email" value="@Tab.User.Email" readonly aria-readonly="true" />
+                        </label>
+                        <div><SubmitButton Busy="@Tab.Busy("profile")" Class="btn btn-primary btn-sm">Save profile</SubmitButton></div>
+                    </form>
+                </ActionDialog>
+            </div>
         </div>
 
         <div class="ts-settings-row" id="account-email-change">
@@ -60,8 +67,8 @@
                 <h2>Change sign-in email</h2>
                 <p>Sends a 6-digit confirmation code to your new address (valid 10 minutes) and notifies your current email. Confirming signs out all other sessions.</p>
             </div>
-            <section class="card stack">
-                <div class="stack">
+            <div class="row">
+                <ActionDialog Id="email-edit" Title="Change email" Label="Change email">
                     <form action="@Tab.EmailChangeUrl" method="post" class="stack-sm" id="@AccountRoutes.EmailChangeFormId" data-indicator="@Tab.Busy("email-change")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.EmailChangeUrl)">
                         <label class="field">
                             <span class="field-label">New email address</span>
@@ -70,7 +77,8 @@
                         <StepUpFields Model="@Tab.EmailChangeStepUp" />
                         <div><SubmitButton Busy="@Tab.Busy("email-change")" Class="btn btn-primary btn-sm" Disabled="@Tab.EmailChangeBlocked">Send confirmation code</SubmitButton></div>
                     </form>
-                    <hr class="ts-divider" />
+                </ActionDialog>
+                <ActionDialog Id="email-confirm" Title="Enter confirmation code" Label="Enter confirmation code">
                     <form action="@Tab.EmailChangeConfirmUrl" method="post" class="stack-sm" id="@AccountRoutes.EmailChangeConfirmFormId" data-indicator="@Tab.Busy("email-confirm")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.EmailChangeConfirmUrl)">
                         <label class="field">
                             <span class="field-label">6-digit confirmation code</span>
@@ -79,10 +87,13 @@
                         </label>
                         <div><SubmitButton Busy="@Tab.Busy("email-confirm")" Class="btn btn-secondary btn-sm">Confirm new email</SubmitButton></div>
                     </form>
-                </div>
-            </section>
+                </ActionDialog>
+                <ErrorBanner Error="@Tab.EmailChangeStepUp.Error" />
+            </div>
         </div>
+    </div>
 
+    <div class="ts-profile-settings" data-show="$_accountSection === 'security'">
         <div class="ts-settings-row" id="account-security">
             <div class="ts-settings-info">
                 <h2>Password</h2>
@@ -95,38 +106,42 @@
                     <p>Changing your password signs out every other session while keeping this browser active.</p>
                 }
             </div>
-            <section class="card stack" id="account-password">
+            <div class="row">
                 @if (Tab.Passwordless)
                 {
-                    <form action="@DashboardUrls.ForgotPassword" method="post" class="stack-sm">
-                        <input type="hidden" name="email" value="@Tab.User.Email" />
-                        <span>Request a link at @Tab.User.Email to set your first password.</span>
-                        <div><button type="submit" class="btn btn-primary btn-sm">Email me a link</button></div>
-                    </form>
+                    <ActionDialog Id="account-password" Title="Set password" Label="Set password">
+                        <form action="@DashboardUrls.ForgotPassword" method="post" class="stack-sm">
+                            <input type="hidden" name="email" value="@Tab.User.Email" />
+                            <span>Request a link at @Tab.User.Email to set your first password.</span>
+                            <div><button type="submit" class="btn btn-primary btn-sm">Email me a link</button></div>
+                        </form>
+                    </ActionDialog>
                 }
                 else
                 {
-                    <form action="@Tab.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Tab.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.PasswordUrl)">
-                        <label class="field">
-                            <span class="field-label">Current password</span>
-                            <input class="input" type="password" name="current" autocomplete="current-password" required />
-                        </label>
-                        <div class="form-grid-2">
+                    <ActionDialog Id="account-password" Title="Change password" Label="Change password">
+                        <form action="@Tab.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Tab.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.PasswordUrl)">
                             <label class="field">
-                                <span class="field-label">New password</span>
-                                <input class="input" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                                <span class="field-label">Current password</span>
+                                <input class="input" type="password" name="current" autocomplete="current-password" required />
                             </label>
-                            <label class="field">
-                                <span class="field-label">Confirm new password</span>
-                                <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
-                            </label>
-                        </div>
-                        <span class="field-hint">@PasswordPolicy.Hint</span>
-                        <div><SubmitButton Busy="@Tab.Busy("password")" Class="btn btn-primary btn-sm">Change password</SubmitButton></div>
-                    </form>
-                    <a href="@DashboardUrls.ForgotPassword">Forgot your password?</a>
+                            <div class="form-grid-2">
+                                <label class="field">
+                                    <span class="field-label">New password</span>
+                                    <input class="input" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                                </label>
+                                <label class="field">
+                                    <span class="field-label">Confirm new password</span>
+                                    <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                                </label>
+                            </div>
+                            <span class="field-hint">@PasswordPolicy.Hint</span>
+                            <div><SubmitButton Busy="@Tab.Busy("password")" Class="btn btn-primary btn-sm">Change password</SubmitButton></div>
+                        </form>
+                        <a href="@DashboardUrls.ForgotPassword">Forgot your password?</a>
+                    </ActionDialog>
                 }
-            </section>
+            </div>
         </div>
 
         <div class="ts-settings-row">
@@ -149,8 +164,8 @@
         </div>
     </div>
 
-    <section class="card stack" id="account-sessions">
-        <SectionHeader Title="Active sessions" Kicker="Security" Subtitle="Every browser or SDK client signed in to your account, newest first. Signing out sessions does not revoke project API keys.">
+    <section class="stack" id="account-sessions" data-show="$_accountSection === 'sessions'">
+        <SectionHeader Title="Active sessions" Subtitle="Newest first. Signing out sessions does not revoke project API keys.">
             <Actions>
                 <form action="@Tab.RevokeOtherSessionsUrl" method="post" data-indicator="@Tab.Busy("revoke-others")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Tab.RevokeOtherSessionsUrl, "Every other device signed in to your account is signed out. This browser stays signed in and API keys keep working.", "Sign out other sessions?", "Sign out others", danger: false)">
                     <SubmitButton Busy="@Tab.Busy("revoke-others")" Class="btn btn-secondary btn-sm" Disabled="@(Tab.OtherSessions == 0)">Sign out other sessions</SubmitButton>
@@ -204,22 +219,27 @@
         }
     </section>
 
-    <div class="grid-2 ts-align-start">
-        <section class="card stack" id="account-export">
-            <SectionHeader Title="Export your data" Kicker="Privacy (GDPR / LGPD)" Subtitle="Download a portable JSON archive of your account, sessions, owned projects, keys, databases, buckets, webhooks and usage. Secrets and password hashes are excluded." />
+    <div class="ts-profile-settings" data-show="$_accountSection === 'privacy'">
+        <div class="ts-settings-row" id="account-export">
+            <div class="ts-settings-info">
+                <h2>Export your data</h2>
+                <p>A portable JSON archive of your account, sessions, owned projects, keys, databases, buckets, webhooks and usage. Secrets and password hashes are excluded (GDPR / LGPD).</p>
+            </div>
             <form action="@Tab.ExportUrl" method="post" class="stack-sm" id="@AccountRoutes.ExportFormId" data-indicator="@Tab.Busy("export")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.ExportUrl)">
                 <StepUpFields Model="@Tab.ExportStepUp" />
                 <div><SubmitButton Busy="@Tab.Busy("export")" Class="btn btn-secondary btn-sm" Disabled="@Tab.ExportBlocked">@UiIcons.Svg("Download", 14) Export account data (JSON)</SubmitButton></div>
             </form>
-        </section>
+        </div>
 
-        <section class="card stack danger-zone" id="account-delete" data-signals__ifmissing="@($"{{{AccountRoutes.DeleteConfirmSignal}: ''}}")">
-            <SectionHeader Title="Delete account" Kicker="Danger zone" Subtitle="Permanent removal of your account and owned infrastructure." />
-            <ul class="danger-list muted">
-                <li>Every project you own and all databases, collections and documents are permanently erased across regions.</li>
-                <li>All object storage buckets, uploaded files, API keys, OAuth clients and webhooks are revoked and removed.</li>
-                <li>Active paid subscriptions are canceled immediately without refund.</li>
-            </ul>
+        <div class="ts-settings-row danger-zone" id="account-delete" data-signals__ifmissing="@($"{{{AccountRoutes.DeleteConfirmSignal}: ''}}")">
+            <div class="ts-settings-info">
+                <h2 class="card-title">Delete account</h2>
+                <ul class="danger-list muted">
+                    <li>Every project you own and all databases, collections and documents are permanently erased across regions.</li>
+                    <li>All object storage buckets, uploaded files, API keys, OAuth clients and webhooks are revoked and removed.</li>
+                    <li>Active paid subscriptions are canceled immediately without refund.</li>
+                </ul>
+            </div>
             <form action="@Tab.DeleteUrl" method="post" class="stack-sm" id="@AccountRoutes.DeleteFormId" data-indicator="@Tab.Busy("delete")" data-on:submit__prevent="@($"!({Tab.DeleteGuard}) && {ConsoleActions.ConfirmSubmit(Tab.DeleteUrl, "Your account, every project you own and all of their databases, files, keys and webhooks are permanently deleted. This cannot be undone.", "Delete your account?", "Delete my account")}")">
                 <label class="field">
                     <span class="field-label">Type <span class="mono">@Tab.User.Email</span> to confirm</span>
@@ -228,7 +248,7 @@
                 <StepUpFields Model="@Tab.DeleteStepUp" />
                 <div><SubmitButton Busy="@Tab.Busy("delete")" Class="btn btn-danger btn-sm" Disabled="@Tab.DeleteBlocked" DisabledWhen="@Tab.DeleteGuard">@UiIcons.Svg("Trash2", 14) Delete my account</SubmitButton></div>
             </form>
-        </section>
+        </div>
     </div>
 </div>
 
@@ -242,23 +262,11 @@
 
     private string MfaBadge => Tab.Mfa.Status is null ? "2FA status unavailable" : Tab.Mfa.Status.Enabled ? "2FA enabled" : "2FA off";
 
-    private string MfaValue => Tab.Mfa.Status is { Enabled: true } ? "Enabled" : Tab.Mfa.Status is not null ? "Off" : "—";
-
-    private string MfaSubtitle => Tab.Mfa.Status is { Enabled: true } mfa
-        ? MfaPanelModel.RecoveryText(mfa.RecoveryCodesRemaining)
-        : Tab.Mfa.Status is null ? "Status unavailable" : "Authenticator app (TOTP)";
-
-    private string PasskeysValue => Tab.Passkeys.Passkeys is { } passkeys ? DashboardFormat.Count(passkeys.Count) : "—";
-
-    private string PasskeysSubtitle => Tab.Passkeys.Passkeys is { Count: > 0 } ? "Hardware & device keys" : "None registered yet";
-
-    private string ConnectedValue => Tab.Social.Social is { } social ? DashboardFormat.Count(social.Items.Count) : "—";
-
-    private string ConnectedSubtitle => Tab.Social.Social switch
-    {
-        { Items.Count: > 0 } social => string.Join(", ", social.Items.Select(static item => ConnectedAccountsPanelModel.Label(item.Provider))),
-        { AvailableProviders.Count: > 0 } => "Available to link",
-        not null => "Not configured",
-        null => "Unavailable",
-    };
+    private static readonly (string Id, string Label)[] Sections =
+    [
+        ("profile", "Profile & email"),
+        ("security", "Security & 2FA"),
+        ("sessions", "Sessions"),
+        ("privacy", "Export & deletion"),
+    ];
 }

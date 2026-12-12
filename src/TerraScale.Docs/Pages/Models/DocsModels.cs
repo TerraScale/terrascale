@@ -10,11 +10,14 @@ public sealed record DocsPageEntry(
     string Title,
     string Section,
     string Summary,
-    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType)
+    [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] Type ComponentType,
+    string? Label = null)
 {
+    public string NavLabel => Label ?? Title;
+
     public string Href => Slug.Length == 0 ? DashboardUrls.Docs : $"{DashboardUrls.Docs}/{Slug}";
 
-    public string DocumentTitle => Slug.Length == 0 ? "TerraScale Docs" : $"{Title} · TerraScale Docs";
+    public string DocumentTitle => Slug.Length == 0 ? "TerraScale Docs: hosted document database" : $"{Title} · TerraScale Docs";
 }
 
 public sealed record DocsSectionGroup(string Name, IReadOnlyList<DocsPageEntry> Pages);

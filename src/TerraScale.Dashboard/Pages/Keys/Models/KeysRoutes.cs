@@ -17,9 +17,9 @@ public static class KeysRoutes
 
     public static readonly IReadOnlyList<(string Scope, string Description)> ApiKeyScopeDescriptions =
     [
-        (ApiKeyScopes.Read, "Query and read documents, files and analytics."),
-        (ApiKeyScopes.Write, "Insert, update and delete documents and objects."),
-        (ApiKeyScopes.Admin, "Create and drop databases, collections, indexes and buckets; manage webhooks and backups; read the audit log."),
+        (ApiKeyScopes.Read, "View documents, files and analytics."),
+        (ApiKeyScopes.Write, "Create, update and delete documents and files."),
+        (ApiKeyScopes.Admin, "Manage databases, collections, indexes, buckets, webhooks and backups. View the audit log."),
     ];
 
     public static string SubmitWithScope(string url) =>
@@ -52,7 +52,7 @@ public static class KeysRoutes
     }
 
     public static string ActionUrl(string action, string projectId) =>
-        ConsoleActions.Url(Key, action, projectId);
+        ConsoleActions.Url(Key, action, projectId, ("section", action.StartsWith("oauth/", StringComparison.Ordinal) ? "oauth" : null));
 
     public static bool TryExpiry(string raw, DateTimeOffset now, out DateTimeOffset? expiresAt)
     {

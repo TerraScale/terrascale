@@ -52,7 +52,7 @@ internal static partial class SdkDotnetSnippets
             .SortByDesc("views")
             .FirstAsync();
 
-        var found = await posts.Search("hybrid sqlite")
+        var found = await posts.Search("hybrid documents")
             .Where("published", true)
             .Include("author")
             .Limit(20)

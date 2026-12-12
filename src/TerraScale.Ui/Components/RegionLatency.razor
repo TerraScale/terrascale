@@ -1,0 +1,21 @@
+<span class="region-latency" data-region-ping="@Url" data-ping-state="pending">
+    @if (Region is { } meta)
+    {
+        <RegionFlag Meta="@meta" />
+        <span class="region-code">@meta.Code</span>
+    }
+    <span data-ping-text>@(string.IsNullOrEmpty(Url) ? "—" : "…")</span>
+</span>
+
+@code {
+    [Parameter]
+    public RegionMeta? Region { get; set; }
+
+    [Parameter]
+    public string? Url { get; set; }
+
+    public static string? HealthUrl(string? endpoint) =>
+        Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
+            ? $"{uri.GetLeftPart(UriPartial.Authority)}/health"
+            : null;
+}

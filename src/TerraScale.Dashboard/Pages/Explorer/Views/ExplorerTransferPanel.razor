@@ -1,18 +1,45 @@
-<section class="card stack-sm" id="explorer-transfer">
-    <div class="stack-sm">
-        <strong>Import &amp; export</strong>
-        <span class="field-hint">Export matching documents in the current sort order, up to @DashboardFormat.Count(CollectionExportOptions.MaxLimit). Each row includes its ID, timestamps and data. Related documents are excluded.</span>
+<section class="stack-xs ts-transfer-section" id="explorer-transfer">
+    <div class="ts-transfer-bar">
+        <form method="get" action="@ExplorerRoutes.ExportRoute" class="ts-export-form" id="explorer-export" data-signals="@ExportSignals">
+            <input type="hidden" name="projectId" value="@Model.ProjectId" />
+            <ExplorerStateFields State="@Model.State" />
+            <span class="ts-fact-label">Transfer</span>
+            <label class="ts-inline-limit">
+                <span class="muted">Max</span>
+                <input class="input input-sm mono" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" data-bind="@ExportLimitSignal" aria-label="Max documents to export" />
+            </label>
+            <button type="submit" class="btn btn-ghost btn-sm" name="@ExplorerRoutes.FormatQuery" value="ndjson" disabled="@Model.State.IsSearch" data-export-format="ndjson" title="Export matching documents as NDJSON (stored fields only)">@UiIcons.Svg("Download", 13) NDJSON</button>
+            <button type="submit" class="btn btn-ghost btn-sm" name="@ExplorerRoutes.FormatQuery" value="json" disabled="@Model.State.IsSearch" data-export-format="json" title="Export matching documents as JSON (stored fields only)">@UiIcons.Svg("Download", 13) JSON</button>
+        </form>
+        <ActionDialog Id="explorer-import-panel" Label="Import JSON / NDJSON" Title="Import documents" Wide="true">
+            <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@Model.State.ImportFormId(Model.ProjectId)" data-indicator="@ImportBusy" data-attr:inert="@($"${ImportBusy}")" data-preserve-attr="inert" data-on:submit__prevent="@ImportSubmit">
+                <ExplorerStateFields State="@Model.State" />
+                <div class="stack-sm" data-ignore-morph>
+                    <label class="field">
+                        <span class="field-label">Document source</span>
+                        <select class="select" name="@ExplorerImport.SourceField" required>
+                            <option value="">Choose a source</option>
+                            <option value="@ExplorerImport.PlainSource">Plain documents</option>
+                            <option value="@ExplorerImport.ExportSource">TerraScale export</option>
+                        </select>
+                        <span class="field-hint">For a TerraScale export, import the original IDs and fields inside data. The server assigns new timestamps.</span>
+                    </label>
+                    <label class="field">
+                        <span class="field-label">Load a file</span>
+                        <input class="input" type="file" accept=".json,.ndjson,.jsonl,application/json,application/x-ndjson" data-on:change="@LoadFile" />
+                    </label>
+                    <label class="field">
+                        <span class="field-label">Documents · JSON array or one JSON object per line</span>
+                        <textarea class="textarea mono" spellcheck="false" name="@ExplorerImport.FieldName" rows="8" required data-on:input="@EditText" placeholder="@Placeholder"></textarea>
+                    </label>
+                    <span class="field-hint" role="status" data-import-read></span>
+                    <div class="alert alert-warn" role="alert" data-import-too-large hidden>@TooLarge</div>
+                </div>
+                <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 1.9 MiB per import. All documents are inserted together into <strong class="mono">@Model.State.Database.@Model.State.Collection</strong>. If one fails, none are saved.</span>
+                <div><SubmitButton Busy="@ImportBusy" Class="btn btn-primary btn-sm">Import documents</SubmitButton></div>
+            </form>
+        </ActionDialog>
     </div>
-    <form method="get" action="@ExplorerRoutes.ExportRoute" class="inline-form" id="explorer-export" data-signals="@ExportSignals">
-        <input type="hidden" name="projectId" value="@Model.ProjectId" />
-        <ExplorerStateFields State="@Model.State" />
-        <label class="field">
-            <span class="field-label">Max documents</span>
-            <input class="input input-sm" type="number" name="@ExplorerRoutes.ExportLimitQuery" min="1" max="@CollectionExportOptions.MaxLimit" value="@CollectionExportOptions.DefaultLimit" disabled="@Model.State.IsSearch" data-bind="@ExportLimitSignal" />
-        </label>
-        <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="ndjson" disabled="@Model.State.IsSearch" data-export-format="ndjson">Export NDJSON</button>
-        <button type="submit" class="btn btn-secondary btn-sm" name="@ExplorerRoutes.FormatQuery" value="json" disabled="@Model.State.IsSearch" data-export-format="json">Export JSON</button>
-    </form>
     @if (Model.State.IsSearch)
     {
         <span class="field-hint" data-export-search-note>@ExplorerRoutes.ExportSearchNote</span>
@@ -21,35 +48,6 @@
     {
         <div class="alert alert-warn" role="status" data-export-cut-note data-show="@($"{Matches} > {ExportCap}")" style="@(CutAtRender ? null : "display: none")" data-text="@CutText">@CutMessage(Model.Page?.Total ?? 0, CollectionExportOptions.DefaultLimit)</div>
     }
-    <details class="inline-edit" id="explorer-import-panel" data-preserve-attr="open">
-        <summary class="btn btn-secondary btn-sm">@UiIcons.Svg("Upload", 13) Import JSON / NDJSON</summary>
-        <form action="@Model.ActionUrl("import")" method="post" enctype="multipart/form-data" class="stack-sm" id="@Model.State.ImportFormId(Model.ProjectId)" data-indicator="@ImportBusy" data-attr:inert="@($"${ImportBusy}")" data-preserve-attr="inert" data-on:submit__prevent="@ImportSubmit">
-            <ExplorerStateFields State="@Model.State" />
-            <div class="stack-sm" data-ignore-morph>
-                <label class="field">
-                    <span class="field-label">Document source</span>
-                    <select class="select" name="@ExplorerImport.SourceField" required>
-                        <option value="">Choose a source</option>
-                        <option value="@ExplorerImport.PlainSource">Plain documents</option>
-                        <option value="@ExplorerImport.ExportSource">TerraScale export</option>
-                    </select>
-                    <span class="field-hint">For a TerraScale export, import the original IDs and fields inside data. The server assigns new timestamps.</span>
-                </label>
-                <label class="field">
-                    <span class="field-label">Load a file</span>
-                    <input class="input" type="file" accept=".json,.ndjson,.jsonl,application/json,application/x-ndjson" data-on:change="@LoadFile" />
-                </label>
-                <label class="field">
-                    <span class="field-label">Documents · JSON array or one JSON object per line</span>
-                    <textarea class="textarea mono" spellcheck="false" name="@ExplorerImport.FieldName" rows="8" required data-on:input="@EditText" placeholder="@Placeholder"></textarea>
-                </label>
-                <span class="field-hint" role="status" data-import-read></span>
-                <div class="alert alert-warn" role="alert" data-import-too-large hidden>@TooLarge</div>
-            </div>
-            <span class="field-hint">Up to @ExplorerImport.MaxDocuments documents and 1.9 MiB per import. All documents are inserted together into <strong class="mono">@Model.State.Database.@Model.State.Collection</strong>. If one fails, none are saved.</span>
-            <div><SubmitButton Busy="@ImportBusy" Class="btn btn-primary btn-sm">Import documents</SubmitButton></div>
-        </form>
-    </details>
 </section>
 
 @code {

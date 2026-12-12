@@ -15,72 +15,116 @@
     }
     else
     {
-        <SectionHeader Title="@(Model.Apps.Count == 0 ? "No apps deployed yet" : "Deployed apps")" Subtitle="@(Model.CanManage ? null : "Only project owners and admins can deploy apps and roll back releases.")">
-            <Actions>
-                <button type="button" class="btn btn-secondary btn-sm" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">@UiIcons.Svg("RefreshCw", 14) Refresh</button>
-            </Actions>
-        </SectionHeader>
-        @if (Model.CanManage)
+        <div class="ts-toolbar">
+            <div class="ts-toolbar-meta">
+                <h2 class="card-title">Apps</h2>
+                <span class="ts-tab-count">@DashboardFormat.Count(Model.Apps.Count)</span>
+                @if (!Model.CanManage)
+                {
+                    <span class="ts-sep" aria-hidden="true">·</span>
+                    <span class="muted ts-meta-text">Read-only · owners and admins can deploy or roll back</span>
+                }
+            </div>
+            <div class="ts-toolbar-actions">
+                <button type="button" class="btn btn-ghost btn-sm" data-on:click="@ConsoleActions.Get(Model.RefreshUrl)">@UiIcons.Svg("RefreshCw", 14) Refresh</button>
+                @if (Model.CanManage && Model.Apps.Count > 0)
+                {
+                    <AppUpload Model="@Model" />
+                }
+            </div>
+        </div>
+        @if (Model.Apps.Count == 0)
         {
-            <AppUpload Model="@Model" />
+            <EmptyState Icon="Globe" Title="No apps deployed yet" Message="Deploy a C# WebAssembly app with the TerraScale CLI or upload a built .wasm component.">
+                @if (Model.CanManage)
+                {
+                    <AppUpload Model="@Model" />
+                }
+            </EmptyState>
         }
         @foreach (var app in Model.Apps)
         {
-            <section class="stack-sm" id="@($"app-{app.Name}")">
-                <div class="stack-xs" style="overflow-wrap: anywhere">
-                    <h3 class="card-title">@app.Name</h3>
-                    <a href="@app.Url" target="_blank" rel="noopener noreferrer">@app.Url @UiIcons.Svg("ExternalLink", 13)</a>
+            <section class="stack-sm ts-app-section" id="@($"app-{app.Name}")">
+                <div class="ts-toolbar">
+                    <div class="ts-media">
+                        <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Globe", 16)</span>
+                        <div class="stack-xs ts-break">
+                            <div class="ts-toolbar-meta">
+                                <h3 class="card-title">@app.Name</h3>
+                                <span class="ts-tab-count">@app.Releases.Count @(app.Releases.Count == 1 ? "release" : "releases")</span>
+                            </div>
+                            <a class="ts-app-url mono" href="@app.Url" target="_blank" rel="noopener noreferrer">@app.Url @UiIcons.Svg("ExternalLink", 12)</a>
+                        </div>
+                    </div>
+                    @if (Model.CanManage)
+                    {
+                        <AppUpload Model="@Model" Current="@app" />
+                    }
                 </div>
-                @if (Model.CanManage)
-                {
-                    <AppUpload Model="@Model" Current="@app" />
-                }
                 <DataTable TItem="AppRelease" Items="@app.Releases" Caption="@($"Releases for {app.Name}")">
                     <Header>
                         <th scope="col">Version</th>
                         <th scope="col">Created</th>
-                        <th scope="col">Size</th>
+                        <th scope="col" class="ts-grid-cell-num">Size</th>
                         <th scope="col">Database</th>
-                        <th scope="col">Deployment</th>
+                        <th scope="col"><span class="sr-only">Deployment</span></th>
                     </Header>
                     <Row Context="release">
-                        <tr>
+                        <tr class="@(release.Version == app.Version ? "ts-row-active" : null)">
                             <td><CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" /></td>
-                            <td>@DashboardFormat.Date(release.CreatedAt)</td>
-                            <td>@DashboardFormat.Bytes(release.Bytes)</td>
-                            <td>@(release.Database is { } access ? $"{access.Name} · {(access.ReadOnly ? "read only" : "read and write")}" : "None")</td>
+                            <td class="muted ts-nowrap mono ts-date" title="@DashboardFormat.Date(release.CreatedAt)">@DashboardFormat.Date(release.CreatedAt)</td>
+                            <td class="ts-grid-cell-num ts-nowrap">@DashboardFormat.Bytes(release.Bytes)</td>
                             <td>
-                                @if (release.Version == app.Version)
+                                @if (release.Database is { } access)
                                 {
-                                    <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
-                                }
-                                else if (Model.CanManage)
-                                {
-                                    var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, app.Name, release.Version);
-                                    <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(app, release)">
-                                        <input type="hidden" name="app" value="@app.Name" />
-                                        <input type="hidden" name="version" value="@release.Version" />
-                                        <input type="hidden" name="expectedVersion" value="@app.Version" />
-                                        <SubmitButton Busy="@busy" Class="btn btn-secondary btn-sm" AriaLabel="@($"Roll back {app.Name} to {AppsTabModel.ShortVersion(release.Version)}")">Roll back</SubmitButton>
-                                    </form>
+                                    <span class="ts-toolbar-meta">
+                                        <span class="mono">@access.Name</span>
+                                        <Badge Tone="@(access.ReadOnly ? DashboardTones.Muted : DashboardTones.Info)" Text="@(access.ReadOnly ? "Read only" : "Read / write")" />
+                                    </span>
                                 }
                                 else
                                 {
-                                    <Badge Text="Previous" />
+                                    <span class="muted">None</span>
                                 }
+                            </td>
+                            <td>
+                                <div class="ts-row-actions">
+                                    @if (release.Version == app.Version)
+                                    {
+                                        <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
+                                    }
+                                    else if (Model.CanManage)
+                                    {
+                                        var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, app.Name, release.Version);
+                                        <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(app, release)">
+                                            <input type="hidden" name="app" value="@app.Name" />
+                                            <input type="hidden" name="version" value="@release.Version" />
+                                            <input type="hidden" name="expectedVersion" value="@app.Version" />
+                                            <SubmitButton Busy="@busy" Class="btn btn-ghost btn-sm" AriaLabel="@($"Roll back {app.Name} to {AppsTabModel.ShortVersion(release.Version)}")">Roll back</SubmitButton>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <Badge Text="Previous" />
+                                    }
+                                </div>
                             </td>
                         </tr>
                     </Row>
                 </DataTable>
             </section>
         }
-        <details class="card" id="apps-getting-started" open="@(Model.Apps.Count == 0)">
-            <summary class="card-title" style="cursor: pointer">Deploy a C# app with the TerraScale CLI</summary>
-            <ol class="stack-sm">
-                <li>Run <code>ts new my-app</code> to create a starter app.</li>
-                <li>Run <code>cd my-app</code> and <code>ts dev</code> to preview it locally.</li>
-                <li>Stop the preview and configure the CLI for project <CopyPill Value="@Model.ProjectId" Label="project ID" />.</li>
-                <li>Run <code>ts deploy --preview</code> for the saved preview or <code>ts deploy</code> to rebuild from source. Refresh Apps to see the release.</li>
+        <details id="apps-getting-started" class="ts-disclosure" data-preserve-attr="open" open="@(Model.Apps.Count == 0)">
+            <summary class="ts-disclosure-summary">
+                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span class="card-title">Deploy with the TerraScale CLI</span>
+                <span class="muted ts-meta-text">ts new · ts dev · ts deploy</span>
+            </summary>
+            <ol class="ts-cli-steps">
+                <li>Run <code>ts new my-app</code> to scaffold a starter app.</li>
+                <li>Run <code>cd my-app &amp;&amp; ts dev</code> to preview it locally.</li>
+                <li>Point the CLI at project <CopyPill Value="@Model.ProjectId" Label="project ID" />.</li>
+                <li>Run <code>ts deploy --preview</code> or <code>ts deploy</code>, then refresh Apps to see the release.</li>
             </ol>
         </details>
     }

@@ -1,106 +1,73 @@
-@inject DashboardAssets StaticAssets
 <div class="stack-lg" data-tab="databases" id="databases-tab">
-    <SectionHeader Title="Databases, tiered storage & backups" Kicker="Workspace" Subtitle="Schema-full, hybrid and schemaless collections with relations and indexes, multi-region placement, hot and cold storage and scheduled snapshot backups." Id="databases-header" />
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
-    <div class="grid-4">
-        <StatCard Label="Databases" Value="@DashboardFormat.Count(Model.Databases.Count)" Subtitle="In this project" Hue="1" Icon="Database" Tone="@DashboardTones.Accent" Id="databases-count" />
-        <StatCard Label="Selected" Value="@(Model.Detail?.Name ?? "None")" Subtitle="@SelectedSubtitle" Hue="2" Icon="Layers" Tone="@DashboardTones.Info" Id="databases-selected" />
-        <StatCard Label="Storage tier" Value="@Model.TierLabel" Subtitle="@Model.CompressionLabel" Hue="3" Icon="HardDrive" Tone="@Model.TierTone" Id="databases-tier" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent is null ? "Listening" : "Updated")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="databases-live" />
-    </div>
-    <div class="split-layout">
-        <div class="split-sidebar stack">
-            <section class="card stack" id="databases-create">
-                <h3 class="card-title">Create database</h3>
-                <form action="@Model.ActionUrl("create")" method="post" class="stack-sm" id="@DatabasesRoutes.CreateFormId" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
-                    <input type="hidden" name="db" value="@Model.Detail?.Name" />
-                    <div class="inline-form">
-                        <input class="input" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Database name" />
-                        <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
-                    </div>
-                    @if (Model.Regions.Count > 1)
-                    {
-                        <fieldset class="field-group" id="databases-create-regions">
-                            <legend class="field-label">Regions</legend>
-                            <RegionMap Regions="@Model.Regions.Select(static region => new RegionMap.RegionMapItem(region, false)).ToArray()" Picker="true" Bleed="true" Compact="true" ShowCards="false" AriaLabel="Database regions" />
-                            <div class="region-picker">
-                                @foreach (var region in Model.Regions)
-                                {
-                                    var meta = RegionCatalog.Resolve(region);
-                                    <label class="region-option" title="@meta.Name">
-                                        <input type="checkbox" name="regions" value="@region" />
-                                        @if (meta.FlagPath is { Length: > 0 } flag)
+    @if (Model.Databases.Count == 0)
+    {
+        <EmptyState Title="No databases yet" Message="Create a database or seed the starter demo from Projects." Icon="Database">
+            <CreateDatabaseDialog Model="@Model" />
+        </EmptyState>
+    }
+    else
+    {
+        <div class="split-layout database-layout">
+            <aside class="split-sidebar">
+                <div class="row-between">
+                    <span id="databases-count" class="muted">@DashboardFormat.Count(Model.Databases.Count) @(Model.Databases.Count == 1 ? "database" : "databases")</span>
+                    <select class="select input-sm db-mobile-select" aria-label="Database" data-on:change="@DashboardNav.SelectedPage">
+                        @foreach (var database in Model.Databases)
+                        {
+                            <option value="@database.Name" data-url="@Model.SelectUrl(database.Name)" selected="@Model.IsSelected(database)">@database.Name</option>
+                        }
+                    </select>
+                    <CreateDatabaseDialog Model="@Model" />
+                </div>
+                @if (Model.Databases.Count > 4)
+                {
+                    <TableFilter Signal="@FilterSignal" TableId="databases-table" Placeholder="Find database" Label="Filter databases" />
+                }
+                <table id="databases-table" aria-label="Databases">
+                    <tbody>
+                        @foreach (var database in Model.Databases)
+                        {
+                            <tr data-database="@database.Name" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@(Model.Databases.Count > 4 ? FilterShow : null)">
+                                <td>
+                                    <a class="db-select" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))">
+                                        <span class="ts-media">
+                                            @UiIcons.Svg("Database", 15)
+                                            <strong class="mono truncate">@database.Name</strong>
+                                            @if (database.IsPlatform)
+                                            {
+                                                <Badge Tone="@DashboardTones.Accent" Text="Platform" />
+                                            }
+                                        </span>
+                                        @if (database.Regions is { Count: > 0 } regions)
                                         {
-                                            <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
-                                        }
-                                        <span class="mono">@region</span>
-                                    </label>
-                                }
-                            </div>
-                            <span class="field-hint">Leave blank for the plan default. Free and Hobby use one region. Pro defaults to all regions.</span>
-                            <span class="field-hint">Hosted backups and cold storage use São Paulo. <a href="/docs/operations#hosted-storage">Storage details</a></span>
-                        </fieldset>
-                    }
-                </form>
-                <span class="field-hint">Lowercase letters, digits and underscores.</span>
-            </section>
-            @if (Model.Databases.Count > 0)
-            {
-                <TableFilter Signal="@FilterSignal" TableId="databases-table" Placeholder="Filter databases…" Label="Filter databases" />
-            }
-            <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Caption="Databases" EmptyTitle="No databases yet" EmptyMessage="Create a database or seed the starter demo from Projects.">
-                <Header>
-                    <th>Database</th>
-                    <th><span class="sr-only">Actions</span></th>
-                </Header>
-                <Row Context="database">
-                    <tr data-database="@database.Name" class="@(Model.IsSelected(database) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(database) ? "true" : "false")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
-                        <td>
-                            <div class="stack-sm">
-                                <div class="ts-media">
-                                    @UiIcons.Svg("Database", 15)
-                                    <a class="row-link truncate" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))"><strong class="mono">@database.Name</strong></a>
-                                </div>
-                                <span class="muted ts-nowrap">@DashboardFormat.Date(database.CreatedAt)</span>
-                                @if (database.Regions is { Count: > 0 } regions)
-                                {
-                                    <div class="ts-db-regions">
-                                        @foreach (var code in regions)
-                                        {
-                                            var meta = RegionCatalog.Resolve(code);
-                                            <span class="ts-region-chip" title="@($"{meta.Code} · {meta.Name}")">
-                                                @if (meta.FlagPath is { Length: > 0 } flag)
+                                            <span class="ts-db-regions">
+                                                @foreach (var code in regions)
                                                 {
-                                                    <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
+                                                    var meta = RegionCatalog.Resolve(code);
+                                                    <span class="ts-region-chip" title="@meta.Name"><RegionFlag Meta="@meta" />@meta.Code</span>
                                                 }
-                                                @meta.Code
                                             </span>
                                         }
-                                    </div>
-                                }
-                            </div>
-                        </td>
-                        <td class="ts-nowrap">
-                            <form action="@Model.ActionUrl("delete")" method="post" data-indicator="@Model.Busy("delete", database.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("delete"), $"Deleting '{database.Name}' permanently removes all its collections, documents and backups across every region. Applications will lose access immediately. This cannot be undone.", "Delete this database?", "Delete database")">
-                                <input type="hidden" name="db" value="@database.Name" />
-                                <SubmitButton Busy="@Model.Busy("delete", database.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete database {database.Name}")">Delete</SubmitButton>
-                            </form>
-                        </td>
-                    </tr>
-                </Row>
-            </DataTable>
+                                    </a>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </aside>
+            <div class="split-main stack-lg">
+                @if (Model.Detail is { } detail)
+                {
+                    <DatabaseDetailPanel Model="@Model" Detail="@detail" />
+                }
+                else
+                {
+                    <EmptyState Title="Pick a database" Message="Select a database to manage its collections, region placement, storage tier and backups." Icon="Database" />
+                }
+            </div>
         </div>
-        <div class="split-main stack-lg">
-            @if (Model.Detail is { } detail)
-            {
-                <DatabaseDetailPanel Model="@Model" Detail="@detail" />
-            }
-            else
-            {
-                <EmptyState Title="Pick a database" Message="Select a database to manage its collections, region placement, storage tier and backups." Icon="Database" />
-            }
-        </div>
-    </div>
+    }
 </div>
 
 @code {
@@ -108,14 +75,6 @@
     public DatabasesModel Model { get; set; } = default!;
 
     private const string FilterSignal = "_databasesFilter";
-
-    private string SelectedSubtitle => Model.Detail switch
-    {
-        null => "No database selected",
-        { Cold: true } => "Cold · hydrate to browse",
-        { Browsable: false } => "Collections hidden",
-        { } detail => $"{detail.Collections.Count} collections",
-    };
 
     private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
 }

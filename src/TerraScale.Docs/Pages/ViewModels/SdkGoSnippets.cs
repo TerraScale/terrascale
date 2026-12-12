@@ -580,7 +580,7 @@ internal static partial class SdkGoSnippets
             terrascale.Eq("published", true),
             terrascale.Or(terrascale.Gte("views", 1000), terrascale.ArrayContains("tags", "featured")),
             terrascale.Not(terrascale.InOf("status", []string{"draft", "review"})),
-            terrascale.IContains("title", "sqlite"),
+            terrascale.IContains("title", "documents"),
             terrascale.IsNotNull("author_id"),
             terrascale.Relation("writer", terrascale.Ptr(terrascale.EndsWith("email", "@example.com"))),
         )
@@ -721,7 +721,7 @@ internal static partial class SdkGoSnippets
             fmt.Println(row["author_id"], row["posts"], row["total_views"], row["avg_views"])
         }
 
-        hits, err := posts.Search(ctx, "hybrid sqlite", &terrascale.SearchOptions{
+        hits, err := posts.Search(ctx, "hybrid documents", &terrascale.SearchOptions{
             Where:  terrascale.Ptr(terrascale.Eq("published", true)),
             Limit:  terrascale.Int(10),
             Select: []string{"title"},

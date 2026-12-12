@@ -439,13 +439,15 @@ textarea {
   transform: translateY(1px);
 }
 
-.btn-secondary {
+.btn-secondary,
+.btn-danger {
   border-color: var(--ts-control-line);
   background: var(--surface-2);
   color: var(--text);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover,
+.btn-danger:hover {
   border-color: var(--ts-control-line-hover);
   background: var(--surface-3);
   color: var(--text);
@@ -459,18 +461,6 @@ textarea {
 .btn-ghost:hover {
   background: var(--surface-2);
   color: var(--text);
-}
-
-.btn-danger {
-  border-color: color-mix(in oklab, var(--danger) 24%, transparent);
-  background: color-mix(in oklab, var(--danger) 12%, var(--surface));
-  color: var(--danger);
-}
-
-.btn-danger:hover {
-  border-color: var(--danger-strong);
-  background: var(--danger-strong);
-  color: #ffffff;
 }
 
 .btn-sm {

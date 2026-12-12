@@ -58,7 +58,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        hits, err := session.Search("posts", "sqlite", &terrascale.LiveSearchOptions{Limit: terrascale.Int(10)})
+        hits, err := session.Search("posts", "documents", &terrascale.LiveSearchOptions{Limit: terrascale.Int(10)})
         if err != nil {
             return err
         }

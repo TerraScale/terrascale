@@ -53,10 +53,12 @@ else
                     <td class="@CellClass(value)">@FormatCell(value)</td>
                 }
             }
-            <td class="muted ts-nowrap">@DashboardFormat.Date(doc.UpdatedAt)</td>
-            <td class="ts-nowrap">
-                <button type="button" class="btn btn-ghost btn-sm" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">Edit</button>
-                <button type="button" class="btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson"><span data-copy-label>Copy JSON</span></button>
+            <td class="muted mono ts-nowrap ts-date">@DashboardFormat.Date(doc.UpdatedAt)</td>
+            <td>
+                <div class="ts-row-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">@UiIcons.Svg("Pencil", 13) Edit</button>
+                    <button type="button" class="btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson"><span data-copy-label>Copy JSON</span></button>
+                </div>
             </td>
         </tr>
     }
@@ -79,8 +81,7 @@ else
         "const id = el.closest('tr').dataset.gridRowId; $_explorerView = 'cards'; "
         + "requestAnimationFrame(() => { const list = document.getElementById('explorer-documents'); if (!list) return; "
         + "const open = () => { const card = document.getElementById('doc-' + id); if (card?.parentElement !== list) return false; "
-        + "const editor = card.querySelector('details'); editor.open = true; editor.querySelector('summary')?.focus({preventScroll: true}); "
-        + "editor.scrollIntoView({block: 'center'}); return true; }; "
+        + "card.querySelector('[data-action-open]')?.click(); return true; }; "
         + "if (!open()) { const observer = new MutationObserver(() => { if (!list.getClientRects().length || open()) observer.disconnect(); }); "
         + "observer.observe(list, {childList: true}); setTimeout(() => observer.disconnect(), 3000); } })";
 

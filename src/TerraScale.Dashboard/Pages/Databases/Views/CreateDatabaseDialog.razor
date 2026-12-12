@@ -1,0 +1,72 @@
+<ActionDialog Id="databases-create" Title="@(First ? "Create your first database" : "Create database")" Label="New database" Primary="true" Wide="true">
+    <form action="@Model.ActionUrl("create")" method="post" class="stack ts-db-create-form @(First ? "ts-db-first" : null)" id="@DatabasesRoutes.CreateFormId"
+          data-wait-for-result data-indicator="@Busy" data-attr:aria-busy="@($"${Busy} ? 'true' : 'false'")" data-attr:inert="@($"${Busy}")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+        <input type="hidden" name="db" value="@Model.Detail?.Name" />
+        <div class="ts-db-create-top">
+            <label class="field">
+                <span class="field-label">Database name</span>
+                <input class="input" name="name" placeholder="app_main" required autofocus autocomplete="off" spellcheck="false" maxlength="63" pattern="[a-z][a-z0-9_]{0,62}" />
+                <span class="field-hint">Use lowercase letters, numbers and underscores. Start with a letter.</span>
+            </label>
+            <div class="ts-db-create-headline" aria-hidden="true">
+                <span class="ts-db-create-mark">@UiIcons.Svg("Database", 20)</span>
+                <strong>Creating database</strong>
+            </div>
+        </div>
+        @if (Regions.Count > 0)
+        {
+            <input type="hidden" name="regionsSpecified" value="1" />
+            <fieldset class="field-group" id="databases-create-regions">
+                <legend class="field-label">Regions</legend>
+                <ts-region-picker id="@PickerId" data-ignore-morph>
+                    <div class="placement-heading">
+                        <span>Choose one or more locations on the map.</span>
+                        <strong role="status" data-region-status>@Regions.Count of @Regions.Count selected</strong>
+                    </div>
+                    <RegionMap Regions="@Regions" Picker="true" Bleed="true" ShowCards="false" AriaLabel="Database regions" />
+                    @foreach (var region in Regions)
+                    {
+                        <input type="hidden" name="regions" value="@region.Code" />
+                    }
+                    <div class="placement-summary" aria-label="Selected locations">
+                        @foreach (var region in Regions)
+                        {
+                            var meta = RegionCatalog.Resolve(region.Code);
+                            <span data-location="@meta.Code"><RegionFlag Meta="@meta" /> @meta.Name</span>
+                        }
+                    </div>
+                    <span class="field-hint">Hosted backups and cold storage use <RegionFlag Meta="@RegionCatalog.Resolve("gru")" /> São Paulo. <a href="/docs/operations#hosted-storage">Storage details</a></span>
+                </ts-region-picker>
+            </fieldset>
+        }
+        else
+        {
+            <span class="field-hint">Region discovery is unavailable. The server will use its default placement.</span>
+        }
+        <div class="row db-create-actions">
+            <button class="btn btn-ghost" type="button" data-action-close>Cancel</button>
+            <SubmitButton Busy="@Busy" Class="btn btn-primary">Create database</SubmitButton>
+        </div>
+    </form>
+    <span class="sr-only" role="status" data-text="@($"${Busy} ? 'Creating database.' : ''")"></span>
+</ActionDialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    private bool First => Model.Databases.Count == 0 && Model.Error is null;
+    private string Busy => Model.Busy("create");
+    private string PickerId => Model.Busy("region-picker", string.Join('|', Regions.Select(static region => region.Code + region.PingUrl)));
+    private IReadOnlyList<RegionMap.RegionMapItem> Regions { get; set; } = [];
+
+    protected override void OnParametersSet()
+    {
+        Regions = Model.Regions
+            .Select(static peer => peer.Region.Trim())
+            .Where(static code => code.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(code => new RegionMap.RegionMapItem(code, PingUrl: Model.PingUrl(code)))
+            .ToArray();
+    }
+}

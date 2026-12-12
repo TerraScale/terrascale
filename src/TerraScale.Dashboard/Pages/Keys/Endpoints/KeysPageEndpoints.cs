@@ -12,6 +12,7 @@ internal static class KeysRenderer
         KeysViewModel viewModel,
         DatastarWriter writer,
         DashboardTabScope scope,
+        WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
@@ -22,7 +23,10 @@ internal static class KeysRenderer
         }
 
         var model = await viewModel.LoadAsync(scope.Client, projectId, trigger, cancellationToken);
-        await scope.PatchTabAsync<KeysTab>(writer, DashboardResponses.Parameters((nameof(KeysTab.Model), model)), cancellationToken);
+        await scope.PatchTabAsync<KeysTab>(
+            writer,
+            DashboardResponses.Parameters((nameof(KeysTab.Model), model), (nameof(KeysTab.OAuth), view["section"] == "oauth")),
+            cancellationToken);
     }
 }
 
@@ -31,7 +35,7 @@ public sealed class KeysTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
     protected override string TabKey => KeysRoutes.Key;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        KeysRenderer.RenderAsync(viewModel, writer, scope, null, cancellationToken);
+        KeysRenderer.RenderAsync(viewModel, writer, scope, view, null, cancellationToken);
 }
 
 public sealed class KeysStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, KeysViewModel viewModel) : WorkspaceStreamEndpoint(scopes, live)
@@ -46,5 +50,5 @@ public sealed class KeysStreamEndpoint(DashboardTabScopes scopes, DashboardLiveF
         WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken) =>
-        KeysRenderer.RenderAsync(viewModel, writer, scope, trigger, cancellationToken);
+        KeysRenderer.RenderAsync(viewModel, writer, scope, view, trigger, cancellationToken);
 }

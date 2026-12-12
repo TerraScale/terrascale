@@ -45,7 +45,7 @@ public static class ExplorerSamples
     {
         ArgumentNullException.ThrowIfNull(definition);
         return definition.Mode == CollectionMode.Schema
-            ? "Schema-full: only declared fields are accepted and every constraint is enforced."
+            ? "Schema mode accepts only declared fields and validates every constraint."
             : definition.Mode == CollectionMode.Hybrid
                 ? "Hybrid: declared fields are validated, extra fields are stored as-is."
                 : "Schemaless: any JSON object is accepted.";

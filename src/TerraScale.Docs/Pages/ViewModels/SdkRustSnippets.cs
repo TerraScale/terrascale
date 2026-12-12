@@ -426,7 +426,7 @@ internal static partial class SdkRustSnippets
             Filter::eq("published", true),
             Filter::or([Filter::gte("views", 1000), Filter::array_contains("tags", "featured")]),
             Filter::not(Filter::in_list("status", ["draft", "review"])),
-            Filter::i_contains("title", "sqlite"),
+            Filter::i_contains("title", "documents"),
             Filter::is_not_null("author_id"),
             Filter::relation("writer", Some(Filter::ends_with("email", "@example.com"))),
         ]);
@@ -553,7 +553,7 @@ internal static partial class SdkRustSnippets
             select: vec!["title".into()],
             ..SearchOptions::default()
         };
-        let hits = posts.search("hybrid sqlite", Some(&options)).await?;
+        let hits = posts.search("hybrid documents", Some(&options)).await?;
         for hit in hits.items {
             println!("{} {}", hit.id, hit.data.title);
         }

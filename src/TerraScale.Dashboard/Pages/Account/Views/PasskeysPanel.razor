@@ -1,15 +1,20 @@
-<section class="card stack" id="account-passkeys">
-    <SectionHeader Title="Passkeys" Kicker="Security" Subtitle="Use your device or a security key. If your key already has a passkey for this account, choose a different device or key." />
-    <form class="row" data-passkey-register id="account-passkey-add-form">
-        <label class="field" style="flex: 1 1 220px;">
-            <span class="field-label">Passkey label</span>
-            <input class="input" name="name" maxlength="80" placeholder="MacBook Pro, YubiKey, Phone" />
-        </label>
-        <div style="align-self: flex-end;">
-            <button type="submit" class="btn btn-primary btn-sm">Add passkey</button>
-        </div>
-    </form>
-    <p id="account-passkey-status" class="auth-passkey-status" role="alert" hidden></p>
+<section class="stack" id="account-passkeys">
+    <SectionHeader Title="Passkeys" Subtitle="Use your device or a security key. If your key already has a passkey for this account, choose a different device or key.">
+        <Actions>
+            <ActionDialog Id="passkey-create" Title="Add passkey" Label="Add passkey">
+                <form class="row" data-passkey-register id="account-passkey-add-form">
+                    <label class="field" style="flex: 1 1 220px;">
+                        <span class="field-label">Passkey label</span>
+                        <input class="input" name="name" maxlength="80" placeholder="MacBook Pro, YubiKey, Phone" />
+                    </label>
+                    <div style="align-self: flex-end;">
+                        <button type="submit" class="btn btn-primary btn-sm">Add passkey</button>
+                    </div>
+                </form>
+                <p id="account-passkey-status" class="auth-passkey-status" role="alert" hidden></p>
+            </ActionDialog>
+        </Actions>
+    </SectionHeader>
     @if (Model.Passkeys is not { } items)
     {
         <span class="muted">Passkey list is unavailable right now. Reload the page to try again.</span>
@@ -25,11 +30,16 @@
             {
                 <li class="ts-account-list-item" data-passkey-id="@key.Id">
                     <div class="stack-sm" style="width: 100%;">
-                        <form action="@Model.RenameUrl" method="post" class="ts-role-form" data-indicator="@Model.RenameBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RenameUrl)">
-                            <input type="hidden" name="passkeyId" value="@key.Id" />
-                            <input class="input input-sm" style="flex: 1 1 160px; width: auto;" name="name" value="@key.Name" maxlength="80" required aria-label="Passkey name" />
-                            <SubmitButton Busy="@Model.RenameBusy(key.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
-                        </form>
+                        <div class="row-between">
+                            <strong class="ts-break">@key.Name</strong>
+                            <ActionDialog Id="@($"passkey-edit-{key.Id}")" Title="@($"Rename {key.Name}")" Label="Rename">
+                                <form action="@Model.RenameUrl" method="post" class="stack" data-indicator="@Model.RenameBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RenameUrl)">
+                                    <input type="hidden" name="passkeyId" value="@key.Id" />
+                                    <input class="input input-sm" name="name" value="@key.Name" maxlength="80" required aria-label="Passkey name" />
+                                    <SubmitButton Busy="@Model.RenameBusy(key.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
+                                </form>
+                            </ActionDialog>
+                        </div>
                         <div class="row-between">
                             <span class="muted">Added @DashboardFormat.Date(key.CreatedAt) · Last used @(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</span>
                             <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey will no longer sign in to your account.", "Remove passkey?", "Remove")">

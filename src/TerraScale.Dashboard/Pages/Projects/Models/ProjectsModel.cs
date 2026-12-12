@@ -7,7 +7,9 @@ public sealed record ProjectsModel(
     string? ActiveProjectId,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
-    DashboardLiveEvent? LastEvent)
+    DashboardLiveEvent? LastEvent,
+    DashboardUser? User = null,
+    AccountSummary? Summary = null)
 {
     public ProjectInfo? Active => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 

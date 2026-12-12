@@ -16,9 +16,9 @@ public sealed class LandingViewModel(
 
     public static readonly IReadOnlyList<LandingFeature> Features =
     [
-        new("Database", "Schema-full collections", "Typed fields, required and unique constraints, allowed values, ranges and indexes validated on every write."),
+        new("Database", "Schema collections", "Typed fields, required and unique constraints, allowed values, ranges and indexes validated on every write."),
         new("Layers", "Relations", "Ref fields with cascade, restrict or set-null deletes, plus relation includes in a single query."),
-        new("Braces", "Schemaless documents", "Store any JSON when you are still discovering the shape, then promote fields to a hybrid schema."),
+        new("Braces", "Schemaless documents", "Use Schemaless for flexible JSON or Hybrid to validate selected fields and keep additional data."),
         new("FolderOpen", "Files", "Buckets and objects with SHA-256 integrity, served from the same project and quota."),
         new("KeyRound", "Auth & OAuth", "Email, Google and GitHub sign-in, scoped project API keys, and Sign in with TerraScale for third-party apps."),
         new("LineChart", "Live queries & analytics", "Live queries with optimistic writes, change streams over SSE, webhooks and per-project request analytics."),

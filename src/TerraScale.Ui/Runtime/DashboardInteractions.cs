@@ -21,7 +21,6 @@ public static class DashboardNav
     public static readonly string ProjectChange =
         $"const target = '/app/' + ${DashboardTabs.TabSignal} + '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent(el.value); el.value = ${DashboardTabs.ProjectSignal}; "
         + $"${DashboardTabs.NavSignal} = false; ${DashboardTabs.LoadingSignal} = true; history.pushState(null, '', target); {NavigateTo("target")}";
-
     public static string InTab(string fragmentUrl)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fragmentUrl);
@@ -64,7 +63,9 @@ public static class DashboardConfirm
         + "try { form.requestSubmit(submitter && submitter.isConnected && submitter.form === form ? submitter : undefined); } finally { form.__tsConfirmed = false; } }";
 
     public static readonly string Dismiss =
-        $"${OpenSignal} = false; const back = window.__tsPending?.submitter; window.__tsPending = null; "
+        $"${OpenSignal} = false; const pending = window.__tsPending; window.__tsPending = null; "
+        + "const back = pending?.submitter, dialog = pending?.form?.closest('dialog.action-dialog'); "
+        + "if (dialog?.isConnected) { dialog.returnValue = ''; dialog.showModal(); } "
         + $"requestAnimationFrame(() => (back && back.isConnected && back.getClientRects().length ? back : document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}))?.focus())";
 
     public static readonly string Escape = $"${OpenSignal} && evt.key === 'Escape' && (evt.preventDefault(), {Wrap(Dismiss)})";
@@ -85,7 +86,7 @@ public static class DashboardConfirm
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(postExpression);
         return $"(el.__tsConfirmed ? (el.__tsConfirmed = false, {postExpression}) : "
-            + $"(window.__tsPending = {{ form: el, submitter: evt.submitter, target: ({Target})(el) }}, "
+            + $"(el.closest('dialog.action-dialog')?.close('submitted'), window.__tsPending = {{ form: el, submitter: evt.submitter || null, target: ({Target})(el) }}, "
             + $"${TitleSignal} = {DashboardJson.JsString(title)}, ${MessageSignal} = {DashboardJson.JsString(message)}, "
             + $"${LabelSignal} = {DashboardJson.JsString(label)}, ${DangerSignal} = {(danger ? "true" : "false")}, ${OpenSignal} = true))";
     }

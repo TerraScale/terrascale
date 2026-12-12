@@ -1,0 +1,43 @@
+<section class="stack ts-onboarding" aria-labelledby="onboarding-title">
+    <SectionHeader Title="@($"Welcome, {User.DisplayName}")" Id="onboarding-title" />
+    <ol class="ts-steps">
+        <li class="ts-step">
+            <span class="ts-step-num" aria-hidden="true">1</span>
+            <div class="ts-step-body">
+                <h3 class="card-title">Account information</h3>
+                <div class="row">
+                    <span class="muted ts-break">@User.Email</span>
+                    <Badge Tone="@(User.Info.EmailVerified ? DashboardTones.Ok : DashboardTones.Warn)" Text="@(User.Info.EmailVerified ? "Verified" : "Verification pending")" />
+                </div>
+            </div>
+            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("account", null)" data-on:click="@DashboardNav.Page">Review account</a>
+        </li>
+        <li class="ts-step">
+            <span class="ts-step-num" aria-hidden="true">2</span>
+            <div class="ts-step-body">
+                <h3 class="card-title">Choose your plan</h3>
+                <p class="muted">@(Summary is { } plan ? $"Continue with {plan.PlanName} or choose another plan in Billing." : "Check your current plan and usage limits in Billing.")</p>
+            </div>
+            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("billing", null)" data-on:click="@DashboardNav.Page">Compare plans</a>
+        </li>
+        <li class="ts-step">
+            <span class="ts-step-num" aria-hidden="true">3</span>
+            <div class="ts-step-body">
+                <h3 class="card-title">Create your first project and database</h3>
+                <p class="muted">Choose a database name and deployment regions.</p>
+            </div>
+            <div class="ts-step-action">@ChildContent</div>
+        </li>
+    </ol>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public RenderFragment ChildContent { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DashboardUser User { get; set; } = default!;
+
+    [Parameter]
+    public AccountSummary? Summary { get; set; }
+}

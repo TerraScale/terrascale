@@ -16,7 +16,7 @@ internal static class ProjectsRenderer
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
-        var model = await viewModel.LoadAsync(scope.Client, scope.ProjectId, trigger, actionError, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, trigger, actionError, cancellationToken);
         await scope.PatchTabAsync<ProjectsTab>(
             writer,
             DashboardResponses.Parameters((nameof(ProjectsTab.Model), model)),
@@ -57,4 +57,27 @@ public sealed class ProjectsStreamEndpoint(DashboardTabScopes scopes, DashboardL
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken) =>
         ProjectsRenderer.RenderAsync(viewModel, writer, scope, trigger, null, cancellationToken);
+}
+
+public sealed class ConnectTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : WorkspaceTabEndpoint(scopes, live)
+{
+    protected override string TabKey => "connect";
+
+    protected override async ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            await ConsoleActions.PatchNoProjectAsync(writer, scope.Tab, cancellationToken);
+            return;
+        }
+
+        var outcome = await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken);
+        await (outcome switch
+        {
+            ProjectInfo project => DashboardResponses.PatchTabAsync<ConnectTab>(
+                writer, DashboardResponses.Parameters((nameof(ConnectTab.Project), project)), cancellationToken),
+            ApiFailure failure => DashboardResponses.TabFailedAsync(
+                writer, DashboardErrorMapper.Map(failure), DashboardTabs.PageUrl(TabKey, projectId), false, cancellationToken),
+        });
+    }
 }

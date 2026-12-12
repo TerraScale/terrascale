@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.Models;
@@ -35,7 +36,81 @@ public sealed record DatabasesModel(
     bool? BackupsEnabled,
     IReadOnlyList<string>? AvailableRegions = null)
 {
-    public IReadOnlyList<string> Regions => AvailableRegions ?? [];
+    public IReadOnlyList<RegionPeer> Regions =>
+        (AvailableRegions ?? []).Select(static code => new RegionPeer(code, RegionCatalog.Resolve(code).Name, string.Empty, string.Empty)).ToArray();
+
+    public string? PingUrl(string code)
+    {
+        var trimmed = code?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        var peerUrl = Regions.FirstOrDefault(peer => string.Equals(peer.Region.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))?.Url;
+        return RegionLatency.HealthUrl(string.IsNullOrWhiteSpace(peerUrl) ? $"https://{trimmed.ToLowerInvariant()}.terrascale.tech" : peerUrl);
+    }
+
+    private static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
+        StringComparer.Ordinal,
+        "users",
+        "sessions",
+        "projects",
+        "api_keys",
+        "api_key_ledger",
+        "auth_ledger",
+        "auth_features",
+        "databases",
+        "buckets",
+        "objects",
+        "project_members",
+        "project_invites",
+        "audit_logs",
+        "signing_keys",
+        "oauth_clients",
+        "oauth_codes",
+        "oauth_refresh_tokens",
+        "social_accounts",
+        "social_states",
+        "oauth_consumed_consents",
+        "email_verification_tokens",
+        "password_reset_tokens",
+        "login_codes",
+        "magic_link_tokens",
+        "email_change_tokens",
+        "passkeys",
+        "passkey_challenges",
+        "user_mfa",
+        "mfa_challenges",
+        "plans",
+        "subscriptions",
+        "billing_events",
+        "invoice_reviews",
+        "usage",
+        "usage_requests",
+        "backups",
+        "db_restore_epochs",
+        "pending_s3_purges",
+        "db_storage_residency",
+        "db_storage_state",
+        "webhooks",
+        "webhook_deliveries",
+        "mail_outbox");
+
+    public bool IsPlatform(string database) =>
+        Databases.Any(d => d.IsPlatform && string.Equals(d.Name, database, StringComparison.Ordinal));
+
+    public bool IsProtectedCollection(string database, string collection) =>
+        IsPlatform(database) && CoreSystemCollections.Contains(collection);
+
+    public IReadOnlyList<CollectionDefinition> MutableCollections(DatabaseDetail detail)
+    {
+        ArgumentNullException.ThrowIfNull(detail);
+        return !IsPlatform(detail.Name)
+            ? detail.Collections
+            : [.. detail.Collections.Where(c => !IsProtectedCollection(detail.Name, c.Name))];
+    }
+
     public static bool CanEvict(DatabaseStorageStatus? storage) =>
         storage is { TieringEnabled: true } && !string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 

@@ -1,67 +1,50 @@
 <main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression">
     <header class="workspace-header" id="ts-header">
         <div class="workspace-heading">
-            @if (Tab.ProjectScoped && ActiveProject is { } activeCtx)
+            <h1 class="sr-only">@Tab.Label</h1>
+            @if (Projects.Count > 0)
             {
-                <span class="ts-topbar-context">
-                    <span class="ts-context-dot" data-tone="@RegionCatalog.ToneFor(activeCtx.Id)" aria-hidden="true"></span>
-                    <span class="ts-topbar-project truncate">@activeCtx.Name</span>
-                    <span class="ts-topbar-sep" aria-hidden="true">/</span>
-                </span>
+                <ProjectSwitcher Projects="@Projects" Active="@ActiveProject" Tab="@Tab" />
             }
-            <h1 class="workspace-title">@Tab.Label</h1>
-            <p class="workspace-sub">@Tab.Description</p>
+            else
+            {
+                <a class="btn btn-secondary btn-sm" href="/app/projects#projects-create" data-on:click="@DashboardNav.Page">New project</a>
+            }
         </div>
         <button id="ts-search-toggle" type="button" class="ts-search-trigger" aria-label="Search console" aria-keyshortcuts="Meta+K Control+K">
             @UiIcons.Svg("Search", 14)
-            <span class="ts-search-trigger-label">Search…</span>
+            <span class="ts-search-trigger-label">Search console…</span>
             <kbd class="ts-kbd">⌘K</kbd>
         </button>
         <div class="row workspace-actions">
             <details class="ts-quick-create">
-                <summary class="btn btn-secondary btn-sm ts-quick-create-btn" aria-label="Quick create">
-                    @UiIcons.Svg("Plus", 14)
+                <summary class="ts-quick-create-btn" aria-label="Quick create">
+                    @UiIcons.Svg("Plus", 16)
                     <span class="ts-quick-create-label">New</span>
+                    @UiIcons.Svg("ChevronDown", 14, "ts-create-chevron")
                 </summary>
-                <div class="ts-quick-create-menu" role="menu">
+                <div class="ts-quick-create-menu" role="menu" aria-label="Quick create">
                     @{ var activeProject = ActiveProject; }
+                    @if (activeProject is { } project && CreateActions.Any(a => a.Tab != "projects" && a.AvailableTo(project)))
+                    {
+                        <div class="create-target">
+                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
+                            <span class="truncate">Create in <strong>@project.Name</strong></span>
+                        </div>
+                    }
                     @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject)))
                     {
                         @if (action.Tab == "projects" && activeProject?.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member)
                         {
                             <hr class="ts-menu-sep" />
                         }
-                        <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page" role="menuitem">@UiIcons.Svg(action.Icon, 15) @action.Label</a>
+                        <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 16) @action.MenuLabel @UiIcons.Svg("ArrowRight", 14, "menu-trailing")</a>
                     }
                 </div>
             </details>
-            <select class="select input-sm theme-picker" aria-label="Theme" title="Color theme">
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
-                <option value="system">System</option>
-            </select>
-            @if (NeedsProject)
-            {
-                <span class="live-pill" role="status">
-                    <span class="live-dot" aria-hidden="true"></span>
-                    <span>Idle</span>
-                </span>
-            }
-            else if (!Tab.Live)
-            {
-                <span class="live-pill" role="status" title="This view shows what was true when it loaded. Reload the page to refresh it.">
-                    <span class="live-dot" aria-hidden="true"></span>
-                    <span>Not live</span>
-                </span>
-            }
-            else
-            {
-                <span class="live-pill" data-class:live-pill-on="@($"${DashboardTabs.LiveSignal}")" role="status">
-                    <span class="live-dot" aria-hidden="true"></span>
-                    <span data-text="@($"${DashboardTabs.LiveSignal} ? 'Live' : ${DashboardLiveFeed.PausedSignal} ? 'Paused' : 'Connecting…'")">Connecting…</span>
-                </span>
-            }
+            <AccountMenu User="@User" Options="@Options" Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
         </div>
+        <div class="workspace-progress" aria-hidden="true" data-class:running="@($"${DashboardTabs.LoadingSignal}")"></div>
     </header>
     <div class="workspace-body" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
         <div id="ts-alerts" class="workspace-alerts">
@@ -82,14 +65,8 @@
                     </div>
                     <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
                 </div>
-                <div class="tab-loading" aria-busy="true" data-show="@($"!${DashboardTabs.FailedSignal}")">
-                    <div class="skeleton skeleton-title"></div>
-                    <div class="grid-3">
-                        <div class="skeleton skeleton-card"></div>
-                        <div class="skeleton skeleton-card"></div>
-                        <div class="skeleton skeleton-card"></div>
-                    </div>
-                    <div class="skeleton skeleton-table"></div>
+                <div class="workspace-loading" role="status" data-show="@($"!${DashboardTabs.FailedSignal}")">
+                    <span aria-hidden="true"></span> Loading @Tab.Label…
                 </div>
             }
         </LiveRegion>
@@ -97,8 +74,12 @@
 </main>
 
 @code {
-    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords)
+    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Resource, string Keywords)
     {
+        public string Label => $"New {Resource}";
+
+        public string MenuLabel => Tab == "projects" ? Label : char.ToUpperInvariant(Resource[0]) + Resource[1..];
+
         public bool AvailableTo(ProjectInfo? project) =>
             Tab == "projects"
             || (Tab == "keys"
@@ -113,14 +94,20 @@
 
     internal static IReadOnlyList<CreateAction> CreateActions { get; } =
     [
-        new("databases", "#databases-create", "Database", "New database", "create database schema collection"),
-        new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
-        new("keys", "#keys-api-form", "KeyRound", "New API key", "create api key token oauth client secret"),
-        new("webhooks", "#webhooks-create", "RadioTower", "New webhook", "add webhook endpoint deliveries event"),
-        new("projects", "#projects-create", "FolderKanban", "New project", "create project"),
+        new("databases", "#databases-create", "Database", "database", "create database schema collection"),
+        new("files", "#files-create", "FolderOpen", "bucket", "create storage bucket upload file object storage"),
+        new("keys", "#keys-api", "KeyRound", "API key", "create api key token oauth client secret"),
+        new("webhooks", "#webhooks-create", "RadioTower", "webhook", "add webhook endpoint deliveries event"),
+        new("projects", "#projects-create", "FolderKanban", "project", "create project"),
     ];
 
     public static readonly string InertExpression = $"${DashboardConfirm.OpenSignal} || ${DashboardTabs.DialogSignal}";
+
+    [Parameter, EditorRequired]
+    public DashboardUser User { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DashboardOptions Options { get; set; } = default!;
 
     [Parameter, EditorRequired]
     public DashboardTab Tab { get; set; } = DashboardTabs.Default;

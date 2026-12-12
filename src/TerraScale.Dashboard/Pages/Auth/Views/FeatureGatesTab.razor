@@ -1,4 +1,5 @@
 <div class="stack-lg feature-gates" data-tab="auth" data-project="@Model.ProjectId">
+    <AuthNavigation ProjectId="@Model.ProjectId" Selected="auth" />
     @if (Model.Error is { NeedsAdminRole: true })
     {
         <AdminRoleNotice Id="features-admin-only" What="Feature gates and tenant overrides" />
@@ -23,32 +24,33 @@
     }
     else
     {
-        <section class="card stack">
-            <SectionHeader Title="Feature gates" Subtitle="Set a default for all tenants, then open a gate to make exceptions. Your backend checks the key before allowing access." />
-            <form class="inline-form" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
-                <input type="hidden" name="operation" value="create" />
-                <div class="field">
-                    <label class="field-label" for="feature-key">Feature key</label>
-                    <input id="feature-key" name="key" class="input mono" placeholder="beta-search" autocomplete="off" spellcheck="false" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores or hyphens." />
+        <section class="stack" id="feature-gates-list">
+            <div class="ts-toolbar">
+                <span class="muted">@($"{DashboardFormat.Count(Model.Gates.Count)} {(Model.Gates.Count == 1 ? "gate" : "gates")}")</span>
+                <div class="ts-toolbar-actions">
+                    @if (Model.Gates.Count > 0)
+                    {
+                        <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" />
+                    }
+                    <ActionDialog Id="gate-create" Title="Create gate" Label="Create gate" Primary="true">
+                        <form class="stack" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+                            <input type="hidden" name="operation" value="create" />
+                            <div class="field">
+                                <label class="field-label" for="feature-key">Feature key</label>
+                                <input id="feature-key" name="key" class="input mono" placeholder="beta-search" autocomplete="off" spellcheck="false" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores or hyphens." />
+                            </div>
+                            <div class="field feature-state">
+                                <label class="field-label" for="feature-default">Project default</label>
+                                <select id="feature-default" name="enabled" class="select">
+                                    <option value="false" selected>Disabled</option>
+                                    <option value="true">Enabled</option>
+                                </select>
+                            </div>
+                            <SubmitButton Busy="@Model.Busy("create")">@UiIcons.Svg("Plus", 14) Create gate</SubmitButton>
+                        </form>
+                    </ActionDialog>
                 </div>
-                <div class="field feature-state">
-                    <label class="field-label" for="feature-default">Project default</label>
-                    <select id="feature-default" name="enabled" class="select">
-                        <option value="false" selected>Disabled</option>
-                        <option value="true">Enabled</option>
-                    </select>
-                </div>
-                <SubmitButton Busy="@Model.Busy("create")">@UiIcons.Svg("Plus", 14) Create gate</SubmitButton>
-            </form>
-        </section>
-        <section class="stack">
-            @if (Model.Gates.Count > 0)
-            {
-                <div class="row-between">
-                    <h2 class="card-title">Configured gates <span class="ts-tab-count">@Model.Gates.Count</span></h2>
-                    <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" />
-                </div>
-            }
+            </div>
             <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Caption="Configured feature gates" EmptyTitle="No gates configured" EmptyMessage="Create a disabled gate to try a feature with selected tenants first.">
                 <Header>
                     <th>Feature key</th>

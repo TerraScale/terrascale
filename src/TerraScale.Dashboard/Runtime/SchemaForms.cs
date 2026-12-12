@@ -170,7 +170,7 @@ public static class SchemaForms
 
         if (mode == CollectionMode.Schema && fields.Count == 0)
         {
-            return new SchemaInputInvalid("Schema-full collections need at least one field in the fields JSON.");
+            return new SchemaInputInvalid("Schema collections need at least one field in the fields JSON.");
         }
 
         foreach (var field in fields)

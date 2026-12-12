@@ -1,4 +1,4 @@
-<section class="card stack">
+<section class="stack">
     <div class="row-between">
         <h2 class="card-title mono">@Gate.Key</h2>
         <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("delete")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, "This removes the gate and all tenant overrides. The feature will evaluate as disabled for everyone.", $"Delete {Gate.Key}?", "Delete gate")">
@@ -24,25 +24,30 @@
         </form>
     </div>
 </section>
-<section class="card stack">
-    <SectionHeader Title="Tenant overrides" Subtitle="Use the tenant ID your trusted backend supplies when checking this feature. An override takes priority over the project default." />
-    <form class="inline-form" id="@FeatureGatesModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
-        <input type="hidden" name="operation" value="override" />
-        <input type="hidden" name="key" value="@Gate.Key" />
-        <div class="field">
-            <label class="field-label" for="feature-tenant">Tenant ID</label>
-            <input id="feature-tenant" class="input mono" name="tenantId" placeholder="org:acme" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores, hyphens or colons." />
-        </div>
-        <div class="field feature-state">
-            <label class="field-label" for="feature-access">Override</label>
-            <select id="feature-access" name="enabled" class="select" required>
-                <option value="">Choose a state</option>
-                <option value="true">Enabled</option>
-                <option value="false">Disabled</option>
-            </select>
-        </div>
-        <SubmitButton Busy="@Model.Busy("save")">Save override</SubmitButton>
-    </form>
+<section class="stack">
+    <SectionHeader Title="Tenant overrides" Subtitle="Use the tenant ID your trusted backend supplies when checking this feature. An override takes priority over the project default.">
+        <Actions>
+            <ActionDialog Id="override-create" Title="Add override" Label="Add override" Primary="true">
+                <form class="stack" id="@FeatureGatesModel.OverrideForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("save")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+                    <input type="hidden" name="operation" value="override" />
+                    <input type="hidden" name="key" value="@Gate.Key" />
+                    <div class="field">
+                        <label class="field-label" for="feature-tenant">Tenant ID</label>
+                        <input id="feature-tenant" class="input mono" name="tenantId" placeholder="org:acme" autocomplete="off" spellcheck="false" required maxlength="128" pattern="[a-zA-Z0-9][a-zA-Z0-9._:\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores, hyphens or colons." />
+                    </div>
+                    <div class="field feature-state">
+                        <label class="field-label" for="feature-access">Override</label>
+                        <select id="feature-access" name="enabled" class="select" required>
+                            <option value="">Choose a state</option>
+                            <option value="true">Enabled</option>
+                            <option value="false">Disabled</option>
+                        </select>
+                    </div>
+                    <SubmitButton Busy="@Model.Busy("save")">Save override</SubmitButton>
+                </form>
+            </ActionDialog>
+        </Actions>
+    </SectionHeader>
     @if (Gate.Overrides.Count > 0)
     {
         <TableFilter Signal="@Model.Filter" TableId="feature-overrides" Placeholder="Filter by tenant ID…" Label="Filter overrides by tenant ID" />
@@ -59,7 +64,7 @@
                 <td><FeatureState Enabled="@item.Enabled" /></td>
                 <td>
                     <div class="ts-row-actions">
-                        <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("toggle", item.TenantId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+                        <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("toggle", item.TenantId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ChangeUrl, $"{ActionFor(item.Enabled)} {Gate.Key} for {item.TenantId}?", "Change tenant override?", ActionFor(item.Enabled), danger: item.Enabled)">
                             <input type="hidden" name="operation" value="override" />
                             <input type="hidden" name="key" value="@Gate.Key" />
                             <input type="hidden" name="tenantId" value="@item.TenantId" />

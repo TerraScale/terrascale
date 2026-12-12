@@ -88,10 +88,12 @@
         e.preventDefault();
         openPalette();
       } else if (e.key === 'Escape' && !e.defaultPrevented && !modalOpen()) {
-        var menu = document.querySelector('details.ts-quick-create[open]');
-        if (menu) {
-          if (menu.contains(document.activeElement)) menu.querySelector('summary').focus();
-          menu.open = false;
+        var menus = document.querySelectorAll('details:is(.ts-quick-create, .account-menu)[open]');
+        if (menus.length) {
+          menus.forEach(function (d) {
+            if (d.contains(document.activeElement)) d.querySelector('summary').focus();
+            d.removeAttribute('open');
+          });
           return;
         }
         var toggle = document.querySelector('.sidebar-toggle[aria-expanded="true"]');
@@ -103,21 +105,62 @@
     });
   }
 
+  function showAction(dialog) {
+    if (!dialog || dialog.open) return;
+    dialog.returnValue = '';
+    dialog.showModal();
+    dialog.dispatchEvent(new Event('actionopen'));
+    const input = dialog.querySelector('input:enabled:not([type=hidden]), textarea:enabled, select:enabled');
+    if (input) input.focus({ preventScroll: true });
+  }
+
+  function initActionDialogs() {
+    document.addEventListener('click', function (event) {
+      const item = event.target.closest('.ts-menu-item');
+      if (!item?.hasAttribute('data-copy-value')) item?.closest('[popover]')?.hidePopover();
+      const opener = event.target.closest('[data-action-open]');
+      if (opener) showAction(document.getElementById(opener.dataset.actionOpen));
+      const closer = event.target.closest('[data-action-close]');
+      if (closer) closer.closest('dialog').close();
+    });
+    document.addEventListener('datastar-fetch', function (event) {
+      const { el, type } = event.detail;
+      if (!el || !el.matches('form')) return;
+      const dialog = el.closest('dialog.action-dialog');
+      if (!dialog || !dialog.open) return;
+      if (type === (el.hasAttribute('data-wait-for-result') ? 'finished' : 'started')) {
+        dialog.close('submitted');
+      }
+    });
+    document.addEventListener('close', function (event) {
+      const dialog = event.target;
+      if (!dialog.matches('dialog.action-dialog')) return;
+      if (dialog.returnValue !== 'submitted') {
+        dialog.querySelectorAll('form').forEach(function (form) { form.reset(); });
+      }
+      if (dialog.closest('[data-live-gone]')) dialog.closest('[data-live-gone]').remove();
+    }, true);
+  }
+
+  var createHashes = ['#projects-create', '#databases-create', '#schema-collection-dialog', '#files-create', '#keys-api', '#webhooks-create'];
   var focusHashes = ['#projects-create', '#projects-seed', '#databases-create', '#files-create', '#keys-api-form', '#webhooks-create'];
   var pendingHash = '';
 
   function requestSection() {
     pendingHash = location.hash;
+    if (!pendingHash && location.pathname === '/app/databases' && new URLSearchParams(location.search).get('onboarding') === '1') {
+      pendingHash = '#databases-create';
+    }
     requestAnimationFrame(syncSection);
   }
 
   function syncSection() {
     var hash = location.hash;
-    var section = hash ? document.getElementById(hash.slice(1)) : null;
+    var hashSection = hash ? document.getElementById(hash.slice(1)) : null;
     var tabs = Array.from(document.querySelectorAll('#ts-tab nav.ts-tabs a.ts-tab[href^="#"]'));
     var active = tabs.find(function (tab) {
       var target = document.getElementById(tab.hash.slice(1));
-      return target && section && target.contains(section);
+      return target && hashSection && target.contains(hashSection);
     });
     tabs.forEach(function (tab) {
       var current = tab === (active || tabs[0]);
@@ -125,8 +168,22 @@
       if (current && tab.getAttribute('aria-current') !== 'location') tab.setAttribute('aria-current', 'location');
       else if (!current) tab.removeAttribute('aria-current');
     });
-    if (!section || pendingHash !== hash || section.closest('[inert], [aria-busy="true"]')) return;
-    if (!focusHashes.includes(hash)) {
+    if (!pendingHash) return;
+    var section = document.getElementById(pendingHash.slice(1));
+    if (!section || section.closest('[inert], [aria-busy="true"]')) return;
+    var onboarding = pendingHash !== hash && pendingHash === '#databases-create' &&
+      new URLSearchParams(location.search).get('onboarding') === '1' && section.querySelector('.ts-db-first');
+    if (pendingHash !== hash && !onboarding) return;
+    if (onboarding || createHashes.includes(pendingHash)) {
+      var target = section.querySelector('#keys-api-form') || section;
+      var dialog = target.closest('dialog.action-dialog') || target.querySelector('dialog.action-dialog');
+      if (dialog) {
+        pendingHash = '';
+        showAction(dialog);
+        return;
+      }
+    }
+    if (!focusHashes.includes(pendingHash)) {
       if (active) section.scrollIntoView({ block: 'start' });
       pendingHash = '';
       return;
@@ -146,6 +203,45 @@
   }
 
   function initMenusAndTabs() {
+    function filterProjects(input) {
+      const menu = input.closest('.project-switcher');
+      const query = input.value.trim().toLowerCase();
+      let matches = 0;
+      for (const link of menu.querySelectorAll('[data-project-search]')) {
+        link.hidden = !link.dataset.projectSearch.toLowerCase().includes(query);
+        if (!link.hidden) matches++;
+      }
+      menu.querySelector('.project-no-results').hidden = matches > 0;
+    }
+
+    document.addEventListener('input', event => {
+      if (event.target.matches('.project-filter input')) filterProjects(event.target);
+    });
+    document.addEventListener('beforetoggle', event => {
+      if (event.newState !== 'open' || !event.target.matches('.project-switcher')) return;
+      const input = event.target.querySelector('input');
+      input.value = '';
+      filterProjects(input);
+    }, true);
+    document.addEventListener('keydown', event => {
+      const menu = event.target.closest('.project-switcher, .project-actions, .account-popover, .ts-quick-create-menu');
+      if (!menu) return;
+      const search = menu.querySelector('input[type=search]');
+      if (event.target === search && event.key === 'Enter') {
+        event.preventDefault();
+        menu.querySelector('[data-project-search]:not([hidden])')?.click();
+        return;
+      }
+      if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+      if (event.target === search && (event.key === 'Home' || event.key === 'End')) return;
+      const items = [...menu.querySelectorAll('input, .ts-menu-item')].filter(item => item.getClientRects().length && !item.disabled);
+      if (!items.length) return;
+      event.preventDefault();
+      const index = items.indexOf(event.target);
+      const offset = event.key === 'ArrowDown' ? 1 : -1;
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + offset + items.length) % items.length;
+      items[next].focus();
+    });
     window.addEventListener('hashchange', requestSection);
     window.addEventListener('popstate', requestSection);
     requestSection();
@@ -155,7 +251,7 @@
       if (link && link.hash && link.href === location.href && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         requestSection();
       }
-      document.querySelectorAll('details.ts-quick-create[open]').forEach(function (d) {
+      document.querySelectorAll('details:is(.ts-quick-create, .account-menu)[open]').forEach(function (d) {
         if (!d.contains(target) || (target && target.closest && target.closest('a.ts-menu-item'))) {
           d.removeAttribute('open');
         }
@@ -353,6 +449,7 @@
   function boot() {
     initCommandPalette();
     initMenusAndTabs();
+    initActionDialogs();
     initCopyButtons();
     initDropzones();
     var observer = new MutationObserver(function () {

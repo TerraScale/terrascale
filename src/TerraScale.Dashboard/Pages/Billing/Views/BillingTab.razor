@@ -1,4 +1,10 @@
 <div class="stack-lg" data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
+    @if (string.IsNullOrEmpty(Model.ProjectId))
+    {
+        <div>
+            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("projects", null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("ArrowLeft", 14) Continue setup</a>
+        </div>
+    }
     @if (Model.Suspended)
     {
         <div class="alert alert-danger error-banner" role="alert" id="billing-suspended">
@@ -17,79 +23,48 @@
     }
     <ErrorBanner Error="@Model.SubscriptionError" />
 
-    <section class="ts-billing-hero" id="billing-subscription">
-        <div class="card stack">
-            <div class="row-between">
-                <div class="row">
-                    <span class="ts-icon-tile ts-icon-tile-lg" aria-hidden="true">@UiIcons.Svg("CreditCard", 20)</span>
-                    <div class="stack-sm">
-                        <div class="row">
-                            <h2 class="card-title" id="billing-subscribed-plan">@Model.SubscribedName</h2>
-                            <span id="billing-status"><Badge Tone="@StatusTone" Text="@StatusText" Dot="true" /></span>
-                        </div>
-                        <span class="muted">Applies to every project you own · @Model.LiveLabel</span>
-                    </div>
-                </div>
-                <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                    <SubmitButton Busy="@PortalBusy" Class="btn btn-secondary btn-sm" Disabled="@(!Model.CanOpenPortal)" Title="@Model.PortalBlocked" Id="billing-portal">Manage billing in Stripe</SubmitButton>
-                </form>
-            </div>
-            <dl class="ts-billing-facts ts-billing-facts-2">
-                <div>
-                    <dt>Monthly price</dt>
-                    <dd class="mono">@Price(Model.SubscribedSlug)</dd>
-                </div>
-                <div>
-                    <dt>Limits in effect</dt>
-                    <dd id="billing-effective-plan">@Model.EffectiveName</dd>
-                </div>
-                <div>
-                    <dt>Renewal / cycle</dt>
-                    <dd>@StatusDetail</dd>
-                </div>
-                <div>
-                    <dt>Stripe customer</dt>
-                    <dd id="billing-stripe">@(Model.HasStripeCustomer ? "Linked" : "Not linked")</dd>
-                </div>
-            </dl>
-            @if (Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
-            {
-                <span class="field-hint" id="billing-portal-hint">Billing portal: @portalHint</span>
-            }
-        </div>
-
-        <div class="card stack">
-            <div class="row-between">
-                <div>
-                    <h3 class="card-title">This billing period</h3>
-                    <p class="card-sub">@Period · @EffectiveDetail</p>
-                </div>
+    <section class="ts-billing-summary" id="billing-subscription">
+        <div class="ts-billing-summary-head">
+            <div class="row">
+                <h2 class="card-title" id="billing-subscribed-plan">@Model.SubscribedName</h2>
+                <span id="billing-status"><Badge Tone="@StatusTone" Text="@StatusText" Dot="true" /></span>
                 <Badge Tone="@DashboardTones.Info" Text="@(Model.StripeEnabled ? "Online billing" : "Billing unavailable")" />
+                <span class="muted">Applies to every project you own · @Model.LiveLabel</span>
             </div>
-            <dl class="ts-billing-facts ts-billing-facts-3">
-                <div>
-                    <dt>Total storage</dt>
-                    <dd class="mono">@(Model.Account is { } a1 ? Bytes(a1.StorageBytes) : "—")</dd>
-                </div>
-                <div>
-                    <dt>Monthly origin requests</dt>
-                    <dd class="mono">@(Model.Account is { } a2 ? Compact(a2.MonthlyRequests) : "—")</dd>
-                </div>
-                <div>
-                    <dt>Owned projects</dt>
-                    <dd class="mono">@(Model.Account is { } a3 ? Of(a3.ProjectsCount, a3.Limits.MaxProjects) : "—")</dd>
-                </div>
-            </dl>
-            @if (Model.Account?.EstimatedMonthlyCostCents is { } estimate)
-            {
-                <p>Estimated monthly cost <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including requests so far and a full month at current storage. Final usage is invoiced separately.</p>
-            }
-            <span class="field-hint" id="billing-live-label">Shared projects run on their owner's plan limits.</span>
+            <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                <SubmitButton Busy="@PortalBusy" Class="btn btn-secondary btn-sm" Disabled="@(!Model.CanOpenPortal)" Title="@Model.PortalBlocked" Id="billing-portal">Manage billing in Stripe</SubmitButton>
+            </form>
         </div>
+        <dl class="ts-billing-facts">
+            <div>
+                <dt>Monthly price</dt>
+                <dd class="mono">@Price(Model.SubscribedSlug)</dd>
+            </div>
+            <div>
+                <dt>Limits in effect</dt>
+                <dd id="billing-effective-plan" title="@EffectiveDetail">@Model.EffectiveName</dd>
+            </div>
+            <div>
+                <dt>Renewal / cycle</dt>
+                <dd>@StatusDetail</dd>
+            </div>
+            <div>
+                <dt>Stripe customer</dt>
+                <dd id="billing-stripe">@(Model.HasStripeCustomer ? "Linked" : "Not linked")</dd>
+            </div>
+        </dl>
+        @if (Model.Account?.EstimatedMonthlyCostCents is { } estimate)
+        {
+            <p>Estimated monthly cost <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including requests so far and a full month at current storage. Final usage is invoiced separately.</p>
+        }
+        @if (Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
+        {
+            <span class="field-hint" id="billing-portal-hint">Billing portal: @portalHint</span>
+        }
     </section>
 
-    <section class="card stack" id="billing-account-usage">
-        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Kicker="@Period" Subtitle="Storage and project counts are account-wide. Monthly request limits apply separately to each project." />
+    <section class="ts-flat-section" id="billing-account-usage">
+        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Subtitle="@($"{Period} · storage and project counts are account-wide, request limits apply per project")" />
         <ErrorBanner Error="@Model.AccountError" />
         @if (Model.Account is { } account)
         {
@@ -102,8 +77,8 @@
                     </div>
                 </div>
             }
-            <div class="ts-usage-meters">
-                <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
+            <div class="ts-usage-meters ts-metric-strip">
+                <UsageMeter Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
                 <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
                 <UsageMeter Label="Origin requests this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || account.Limits.MaxMonthlyRequests <= 0 ? null : Compact(account.Limits.MaxMonthlyRequests))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, account.Limits.MaxMonthlyRequests))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
                 @if (account.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes })
@@ -115,17 +90,22 @@
                 <UsageMeter Label="Data transferred" Value="@Bytes(account.MonthlyBytesIn + account.MonthlyBytesOut)" Limit="@null" Ratio="@null" Meta="@($"{Bytes(account.MonthlyBytesIn)} in · {Bytes(account.MonthlyBytesOut)} out")" />
                 <UsageMeter Label="Total resources" Value="@($"{Count(account.DatabasesCount)} DBs · {Count(account.BucketsCount)} buckets")" Limit="@null" Ratio="@null" Meta="@($"{Count(account.ApiKeysCount)} keys · {Count(account.ObjectsCount)} stored objects")" />
             </div>
+            <span class="field-hint" id="billing-live-label">Shared projects run on their owner's plan limits.</span>
             @if (Model.ProjectId is not { Length: > 0 })
             {
                 <span class="field-hint" id="billing-select-project">@(account.ProjectsCount > 0 ? "Select a project in the sidebar to see its databases, buckets and share of account usage." : "You own no projects yet. Create one from Projects; it starts on the limits above.")</span>
             }
         }
+        else
+        {
+            <span class="field-hint" id="billing-live-label">Shared projects run on their owner's plan limits.</span>
+        }
     </section>
 
     @if (Model.ProjectId is { Length: > 0 })
     {
-        <section class="card stack" id="billing-project-usage">
-            <SectionHeader Title="Selected project allowance" Kicker="@Period" Subtitle="@(Model.Project is { Owned: false } ? "Shared with you. Its limits come from the owner's plan." : "This project contributes to your account totals.")" />
+        <section class="ts-flat-section" id="billing-project-usage">
+            <SectionHeader Title="Selected project allowance" Subtitle="@(Model.Project is { Owned: false } ? "Shared with you. Its limits come from the owner's plan." : "This project contributes to your account totals.")" />
             <ErrorBanner Error="@Model.ProjectError" />
             @if (Model.Project is { } project)
             {
@@ -136,13 +116,13 @@
                         <span>@SharedMessage(usage)</span>
                     </div>
                 }
-                <div class="ts-usage-meters">
-                    <UsageMeter Wide="true" Label="Project origin requests" Value="@Compact(usage.MonthlyRequests)" Limit="@(usage.EffectivePlanSlug == "scale" ? Compact(usage.Limits.MaxMonthlyRequests) : null)" Ratio="@(usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
+                <div class="ts-usage-meters ts-metric-strip">
+                    <UsageMeter Label="Project origin requests" Value="@Compact(usage.MonthlyRequests)" Limit="@(usage.EffectivePlanSlug == "scale" ? Compact(usage.Limits.MaxMonthlyRequests) : null)" Ratio="@(usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
                     <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" />
                     <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" />
                     <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@null" Ratio="@null" Meta="@ProjectStorageDetail(project)" />
                 </div>
-                <div class="@(usage.Limits.MaxMembersPerProject is not null ? "grid-3" : "grid-2")">
+                <div class="ts-metric-strip ts-metric-strip-compact">
                     <StatCard Label="Objects" Value="@DashboardFormat.Count(usage.ObjectsCount)" Subtitle="Files across all buckets" Icon="FolderOpen" Tone="@DashboardTones.Info" Id="billing-usage-objects" />
                     <StatCard Label="API keys" Value="@DashboardFormat.Count(usage.ApiKeysCount)" Subtitle="Active project keys" Icon="KeyRound" Tone="@DashboardTones.Info" Id="billing-usage-keys" />
                     @if (usage.Limits.MaxMembersPerProject is { } seats)
@@ -154,96 +134,162 @@
         </section>
     }
 
-    <section class="stack" id="billing-plans">
-        <SectionHeader Title="Available plans" Kicker="Pricing" Subtitle="@(Model.HasLiveSubscription ? "You have a Stripe subscription. Change or cancel it in the Stripe billing portal." : "Upgrade through Stripe Checkout. Plan changes and cancellations happen in the Stripe billing portal.")">
+    <section class="ts-flat-section" id="billing-plans">
+        <SectionHeader Title="Available plans" Subtitle="@(Model.HasLiveSubscription ? "Change or cancel your subscription in the Stripe billing portal." : "Upgrade through Stripe Checkout. Changes and cancellations happen in the Stripe billing portal.")">
             <Actions>
                 <a class="btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/auth-and-billing#billing")" target="_blank" rel="noopener">How billing works @UiIcons.Svg("ArrowUpRight", 13)</a>
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
         <p class="field-hint"><strong>Free repeat reads.</strong> Once an eligible read fills the CDN cache, every cache hit is free. Cache misses and reads with a consistency bookmark use origin requests.</p>
-        <div class="ts-billing-grid">
-            @foreach (var plan in Model.Plans)
-            {
-                var card = Model.Card(plan);
-                var isCurrent = string.Equals(plan.Slug, Model.SubscribedSlug, StringComparison.Ordinal);
-                <article class="@(isCurrent ? "ts-plan ts-plan-current" : "ts-plan")" data-plan-slug="@plan.Slug" id="@($"billing-plan-{plan.Slug}")">
-                    <div class="row-between">
-                        <strong class="card-title">@plan.Name</strong>
-                        @if (card.Badge is { } badge)
-                        {
-                            <Badge Tone="@card.BadgeTone" Text="@badge" Dot="true" />
-                        }
-                    </div>
-                    <div class="ts-plan-price">
-                        <strong>@DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency)</strong>
-                    </div>
-                    <ul class="ts-plan-features">
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>1 owner-only Personal Project</li>
-                        @if (plan.Limits.MaxProjects > 1)
-                        {
-                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxProjects - 1) team projects</li>
-                        }
-                        @if (plan.Slug == "enterprise")
-                        {
-                            <li>@DashboardFormat.UsageRates(plan)</li>
-                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span><a href="/docs/auth-and-billing#enterprise-options">Enterprise only · BYOK, BYOS and certification documents by agreement</a></li>
-                        }
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
-                        @if (plan.Limits.MaxMembersPerProject is > 0 and var seats)
-                        {
-                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@seats seats per team project</li>
-                        }
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Slug == "enterprise" ? "Metered origin requests" : $"{Compact(plan.Limits.MaxMonthlyRequests)} origin requests / month")</li>
-                        @if (plan.Limits is { IncludedMonthlyRowsRead: { } rowReads, IncludedMonthlyRowsWritten: { } rowWrites })
-                        {
-                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(rowReads) row reads · @Compact(rowWrites) row writes / month</li>
-                        }
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxRegionsPerDatabase == 1 ? "One region per database" : "Multi-region replication"), live queries &amp; webhooks</li>
-                    </ul>
-                    @switch (card.Action)
-                    {
-                        case BillingPlanAction.Sales:
-                            <a class="btn btn-secondary btn-block" href="@DashboardUrls.Support">@card.Label</a>
-                            break;
-                        case BillingPlanAction.Checkout:
-                            <form method="post" action="@Model.CheckoutUrl" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
-                                <input type="hidden" name="planSlug" value="@plan.Slug" />
-                                <SubmitButton Busy="@BusyFor("checkout", plan.Slug)" Class="btn btn-primary btn-block" Disabled="@(card.Hint is not null)">@card.Label</SubmitButton>
-                            </form>
-                            break;
-                        case BillingPlanAction.Portal:
-                            <form method="post" action="@Model.PortalUrl" data-indicator="@BusyFor("portal", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                                <SubmitButton Busy="@BusyFor("portal", plan.Slug)" Class="btn btn-secondary btn-block" Disabled="@(card.Hint is not null)">@card.Label</SubmitButton>
-                            </form>
-                            break;
-                        default:
-                            <button type="button" class="btn btn-secondary btn-block" disabled>@card.Label</button>
-                            break;
-                    }
-                    @if (card.Hint is { } hint)
-                    {
-                        <span class="field-hint">
-                            @hint
-                            @if (card.HintUrl is { } hintUrl)
+        @if (Model.Plans.Count > 0)
+        {
+            var cards = Model.Plans.Select(plan => (Plan: plan, Card: Model.Card(plan), Current: string.Equals(plan.Slug, Model.SubscribedSlug, StringComparison.Ordinal))).ToList();
+            var hasSeats = Model.Plans.Any(static plan => plan.Limits.MaxMembersPerProject is not null);
+            var hasRows = Model.Plans.Any(static plan => plan.Limits.IncludedMonthlyRowsRead is not null);
+            <div class="table-wrap ts-plan-table" tabindex="0" role="region" aria-label="Plan comparison">
+                <table class="table">
+                    <caption class="sr-only">Plan comparison</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col"><span class="sr-only">Limit</span></th>
+                            @foreach (var item in cards)
                             {
-                                @(" ")<a href="@hintUrl">Open account settings</a>
+                                <th scope="col" class="@(item.Current ? "ts-plan-current" : null)" data-plan-slug="@item.Plan.Slug" id="@($"billing-plan-{item.Plan.Slug}")">
+                                    <div class="ts-plan-head">
+                                        <div class="row">
+                                            <strong>@item.Plan.Name</strong>
+                                            @if (item.Card.Badge is { } badge)
+                                            {
+                                                <Badge Tone="@item.Card.BadgeTone" Text="@badge" Dot="true" />
+                                            }
+                                        </div>
+                                        <span class="ts-plan-price"><strong>@DashboardFormat.MonthlyPrice(item.Plan.MonthlyPriceCents, item.Plan.Currency)</strong></span>
+                                        @if (item.Plan.Slug == "enterprise")
+                                        {
+                                            <span class="field-hint">@DashboardFormat.UsageRates(item.Plan)</span>
+                                            <span class="field-hint"><a href="/docs/auth-and-billing#enterprise-options">Enterprise only · BYOK, BYOS and certification documents by agreement</a></span>
+                                        }
+                                    </div>
+                                </th>
                             }
-                        </span>
-                    }
-                </article>
-            }
-        </div>
-        <article class="ts-plan-enterprise">
-            <div class="stack-sm">
-                <strong class="card-title">Enterprise service agreement</strong>
-                <span class="muted">Dedicated regions, custom limits, SLA commitments and invoice billing. Usage is billed separately from the monthly fee.</span>
-                <span class="muted">Ask sales to confirm which customer-managed encryption keys, storage providers and compliance reports your agreement covers.</span>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <th scope="row">Projects</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@(item.Plan.Limits.MaxProjects > 1 ? $"1 personal + {item.Plan.Limits.MaxProjects - 1} team" : "1 personal")</td>
+                            }
+                        </tr>
+                        <tr>
+                            <th scope="row">Storage across all projects</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@Limit(item.Plan.Limits.MaxStorageBytes, Bytes)</td>
+                            }
+                        </tr>
+                        <tr>
+                            <th scope="row">Databases per project</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@Limit(item.Plan.Limits.MaxDatabasesPerProject, Count)</td>
+                            }
+                        </tr>
+                        <tr>
+                            <th scope="row">Buckets per project</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@Limit(item.Plan.Limits.MaxBucketsPerProject, Count)</td>
+                            }
+                        </tr>
+                        @if (hasSeats)
+                        {
+                            <tr>
+                                <th scope="row">Team seats per project</th>
+                                @foreach (var item in cards)
+                                {
+                                    <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@(item.Plan.Limits.MaxMembersPerProject is > 0 and var seats ? Count(seats) : "Owner only")</td>
+                                }
+                            </tr>
+                        }
+                        <tr>
+                            <th scope="row">Origin requests / month</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@(item.Plan.Slug == "enterprise" ? "Metered" : Compact(item.Plan.Limits.MaxMonthlyRequests))</td>
+                            }
+                        </tr>
+                        @if (hasRows)
+                        {
+                            <tr>
+                                <th scope="row">Included rows / month</th>
+                                @foreach (var item in cards)
+                                {
+                                    <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@(item.Plan.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes } ? $"{Compact(reads)} read · {Compact(writes)} write" : "Metered")</td>
+                                }
+                            </tr>
+                        }
+                        <tr>
+                            <th scope="row">Regions per database</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current" : null)">@(item.Plan.Limits.MaxRegionsPerDatabase == 1 ? "One region" : "Multi-region")</td>
+                            }
+                        </tr>
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <th scope="row"><span class="sr-only">Action</span></th>
+                            @foreach (var item in cards)
+                            {
+                                var plan = item.Plan;
+                                var card = item.Card;
+                                <td class="@(item.Current ? "ts-plan-current" : null)">
+                                    <div class="stack-xs">
+                                        @switch (card.Action)
+                                        {
+                                            case BillingPlanAction.Sales:
+                                                <a class="btn btn-secondary btn-sm btn-block" href="@DashboardUrls.Support">@card.Label</a>
+                                                break;
+                                            case BillingPlanAction.Checkout:
+                                                <form method="post" action="@Model.CheckoutUrl" data-indicator="@BusyFor("checkout", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.CheckoutUrl)">
+                                                    <input type="hidden" name="planSlug" value="@plan.Slug" />
+                                                    <SubmitButton Busy="@BusyFor("checkout", plan.Slug)" Class="btn btn-primary btn-sm btn-block" Disabled="@(card.Hint is not null)" AriaLabel="@($"{card.Label}: {plan.Name}")">@card.Label</SubmitButton>
+                                                </form>
+                                                break;
+                                            case BillingPlanAction.Portal:
+                                                <form method="post" action="@Model.PortalUrl" data-indicator="@BusyFor("portal", plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
+                                                    <SubmitButton Busy="@BusyFor("portal", plan.Slug)" Class="btn btn-secondary btn-sm btn-block" Disabled="@(card.Hint is not null)" AriaLabel="@($"{card.Label}: {plan.Name}")">@card.Label</SubmitButton>
+                                                </form>
+                                                break;
+                                            default:
+                                                <button type="button" class="btn btn-secondary btn-sm btn-block" disabled aria-label="@($"{card.Label}: {plan.Name}")">@card.Label</button>
+                                                break;
+                                        }
+                                        @if (card.Hint is { } hint)
+                                        {
+                                            <span class="field-hint">
+                                                @hint
+                                                @if (card.HintUrl is { } hintUrl)
+                                                {
+                                                    @(" ")<a href="@hintUrl">Open account settings</a>
+                                                }
+                                            </span>
+                                        }
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    </tfoot>
+                </table>
             </div>
-            <a class="btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
-        </article>
+        }
+        <div class="ts-plan-enterprise">
+            <span class="muted">Enterprise service agreement: dedicated regions, custom limits, SLA commitments and invoice billing. Usage is billed separately from the monthly fee. Ask sales to confirm which customer-managed encryption keys, storage providers and compliance reports your agreement covers.</span>
+            <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
+        </div>
     </section>
 </div>
 
@@ -350,8 +396,6 @@
     private static string Bytes(long value) => DashboardFormat.Bytes(value);
 
     private static string Compact(long value) => DashboardFormat.Compact(value);
-
-    private static string Of(long used, long limit) => $"{DashboardFormat.Count(used)} / {Limit(limit, Count)}";
 
     private static string Limit(long limit, Func<long, string> format) => limit > 0 ? format(limit) : "Unlimited";
 

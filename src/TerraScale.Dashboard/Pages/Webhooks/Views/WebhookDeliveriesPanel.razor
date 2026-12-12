@@ -1,5 +1,5 @@
-<section class="card stack" id="webhook-deliveries" data-webhook-id="@Model.Webhook?.Id">
-    <SectionHeader Title="Delivery log" Kicker="@(Model.Webhook is not null ? "Selected endpoint" : "No webhook selected")" Subtitle="@($"Signed attempts with retries, HTTP status and duration, newest first, {WebhooksRoutes.DeliveryLimit} per page. Updates live as deliveries land.")">
+<section class="ts-flat-section" id="webhook-deliveries" data-webhook-id="@Model.Webhook?.Id">
+    <SectionHeader Title="Delivery log" Subtitle="@($"Newest first · {WebhooksRoutes.DeliveryLimit} per page · updates live")">
         <Actions>
             @if (Model.Webhook is not null)
             {
@@ -16,14 +16,16 @@
     }
     else
     {
-        <div class="row">
-            <span class="muted">Endpoint</span>
-            <span class="mono">@WebhooksRoutes.HostLabel(Model.Webhook.Url)</span>
+        <div class="ts-toolbar">
+            <div class="row">
+                <span class="muted">Endpoint</span>
+                <span class="mono">@WebhooksRoutes.HostLabel(Model.Webhook.Url)</span>
+            </div>
+            @if (Model.Deliveries.Count > 0)
+            {
+                <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by ID, status, event, or HTTP code…" Label="Filter deliveries on this page" />
+            }
         </div>
-        @if (Model.Deliveries.Count > 0)
-        {
-            <TableFilter Signal="@DeliveriesFilter" TableId="webhook-deliveries-table" Placeholder="Filter by ID, status, event, or HTTP code…" Label="Filter deliveries on this page" />
-        }
         <DataTable TItem="WebhookDeliveryInfo" Items="@Model.Deliveries" Id="webhook-deliveries-table" Caption="Webhook deliveries" EmptyTitle="@(Model.LinkExpired ? "This page link is no longer valid" : "No deliveries yet")" EmptyMessage="@(Model.LinkExpired ? "The deliveries this page started from are gone. Open the newest page instead." : "Send a test ping or trigger a subscribed event.")">
             <EmptyActions>
                 @if (Model.LinkExpired)

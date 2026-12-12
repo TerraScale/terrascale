@@ -8,25 +8,59 @@
     {
         <div class="ts-region-stage">
             <img class="ts-region-art" src="@StaticAssets["assets/world-map.svg"]" alt="" width="1190" height="600" />
-            <div class="ts-region-echo" aria-hidden="true">
-                <div class="ts-region-waves"><span></span><span></span></div>
-            </div>
+            @if (Picker)
+            {
+                <canvas class="ts-region-links" width="1190" height="600" aria-hidden="true"></canvas>
+            }
+            else
+            {
+                <div class="ts-region-echo" aria-hidden="true">
+                    <div class="ts-region-waves"><span></span><span></span></div>
+                </div>
+            }
             @foreach (var item in Placed)
             {
                 var meta = item.Meta;
                 <button type="button" class="ts-region-pin @(item.Active ? "active" : "")" value="@meta.Code"
                         style="left: @F(meta.MapX * 100 / 119)%; top: @F(meta.MapY * 100 / 60)%"
-                        aria-label="@meta.Name" title="@meta.Name" aria-pressed="@(Picker && item.Active ? "true" : "false")">
-                    @if (!ShowCards && !Picker)
+                        aria-label="@meta.Name" title="@(item.PingUrl is null && !Picker ? meta.Name : null)" aria-pressed="@(Picker && item.Active ? "true" : "false")">
+                    @if (!NamedPins && (Picker || item.PingUrl is not null || ShowCards))
+                    {
+                        <RegionLatency Region="@meta" Url="@item.PingUrl" />
+                    }
+                    else
                     {
                         <span class="ts-region-label">
                             @if (meta.FlagPath is { Length: > 0 } flag)
                             {
                                 <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
                             }
-                            @meta.Code
+                            @if (NamedPins)
+                            {
+                                <span class="pin-city">@(meta.Code == "sjc" ? "Bay Area" : meta.Name)</span>
+                                <span class="pin-code">@meta.Code</span>
+                                @if (ShowPings && item.PingUrl is not null)
+                                {
+                                    <RegionLatency Url="@item.PingUrl" />
+                                }
+                            }
+                            else
+                            {
+                                @meta.Code
+                            }
                         </span>
                     }
+                </button>
+            }
+        </div>
+    }
+    @if (Picker && Items.Count > Placed.Count)
+    {
+        <div class="placement-unmapped">
+            @foreach (var item in Items.Where(static item => !item.HasCoords))
+            {
+                <button type="button" class="btn btn-sm ts-region-name" value="@item.Meta.Code" aria-pressed="@(item.Active ? "true" : "false")">
+                    <RegionFlag Meta="@item.Meta" /> @item.Meta.Name <RegionLatency Url="@item.PingUrl" />
                 </button>
             }
         </div>
@@ -63,7 +97,14 @@
                                 <span class="ts-region-detail truncate">@detail</span>
                             }
                         </span>
-                        @if (item.Status is { Length: > 0 } status)
+                        @if (ShowPings && item.PingUrl is { Length: > 0 } ping)
+                        {
+                            <span class="ts-region-ping" data-region-ping="@ping" data-ping-state="pending">
+                                <span class="ts-region-ping-dot" aria-hidden="true"></span>
+                                <span data-ping-text>Measuring…</span>
+                            </span>
+                        }
+                        else if (item.Status is { Length: > 0 } status)
                         {
                             <Badge Text="@status" Tone="@item.StatusTone" Dot="true" />
                         }
@@ -80,7 +121,8 @@
         bool Active = true,
         string? Detail = null,
         string? Status = null,
-        string StatusTone = DashboardTones.Ok);
+        string StatusTone = DashboardTones.Ok,
+        string? PingUrl = null);
 
     private sealed record ResolvedItem(
         RegionMeta Meta,
@@ -88,6 +130,7 @@
         string? Detail,
         string? Status,
         string StatusTone,
+        string? PingUrl,
         bool HasCoords);
 
     [Parameter]
@@ -103,7 +146,13 @@
     public bool Picker { get; set; }
 
     [Parameter]
+    public bool NamedPins { get; set; }
+
+    [Parameter]
     public bool Compact { get; set; }
+
+    [Parameter]
+    public bool ShowPings { get; set; } = true;
 
     [Parameter]
     public bool ShowCards { get; set; } = true;
@@ -128,7 +177,7 @@
         foreach (var item in source)
         {
             var meta = RegionCatalog.Resolve(item.Code);
-            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, RegionCatalog.HasKnownCoordinates(item.Code)));
+            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, item.PingUrl, RegionCatalog.HasKnownCoordinates(item.Code)));
         }
 
         Items = resolved;

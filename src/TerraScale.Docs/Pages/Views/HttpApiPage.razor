@@ -1,0 +1,60 @@
+<h1>HTTP walkthrough</h1>
+<p class="docs-lead">Every SDK call is a plain HTTPS request. This walkthrough does everything with <code>curl</code>, from registering an account to keeping a query live, so you can see exactly what goes over the wire.</p>
+<DocsHeadingAnchor Level="2" Id="check-readiness" Text="Check readiness" />
+<p>Point <code>TS_URL</code> at the hosted API and confirm the cluster responds with <code>200</code>:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S01" Id="quickstart-code-01" />
+<DocsHeadingAnchor Level="2" Id="register-and-sign-in" Text="Register and sign in" />
+<p>Passwords need at least 8 characters.</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S04" Id="quickstart-code-04" />
+<p>Registering also signs you in. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
+<CodeSnippet Title="Terminal" Language="Shell" Code="@QuickstartSnippets.S05" Id="quickstart-code-05" />
+<p>Browsers receive the same token in the HTTP-only <code>ts_session</code> cookie, so the web console at <code>https://terrascale.tech/app</code> needs no extra setup.</p>
+<DocsHeadingAnchor Level="2" Id="create-a-project-and-a-key-over-http" Text="Create a project and a key" />
+<p>Creating projects and API keys needs the session token, so these two calls use the <code>/projects/...</code> routes.</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S06" Id="quickstart-code-06" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S07" Id="quickstart-code-07" />
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S08" Id="quickstart-code-08" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S09" Id="quickstart-code-09" />
+<p>The <code>secret</code> is shown once. Use it as a Bearer token from your servers; it can only reach this project. A key created without <code>scopes</code> has full access, including the <code>admin</code> scope the next step needs. Pass <code>"scopes": ["read"]</code> or <code>["read","write"]</code>, and optionally <code>"expiresAt"</code>, to issue a narrower key; see <DocsLink Href="/docs/auth-and-billing#api-keys">API keys</DocsLink>.</p>
+<CodeSnippet Title="Terminal" Language="Shell" Code="@QuickstartSnippets.S10" Id="quickstart-code-10" />
+<p>From here on, every request uses the key and the short routes.</p>
+<DocsHeadingAnchor Level="2" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
+<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed fields and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every cluster region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data model</DocsLink>.</p>
+<DocsHeadingAnchor Level="2" Id="insert-documents" Text="Insert documents" />
+<p>One document:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S12" Id="quickstart-code-12" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S13" Id="quickstart-code-13" />
+<p>Up to 250 at once, atomically (every document is created or none are):</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S14" Id="quickstart-code-14" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S15" Id="quickstart-code-15" />
+<p>Pass your own <code>id</code> in a document (or use <code>PUT .../documents/{id}</code>) to control identifiers. IDs match <code>^[a-zA-Z0-9_-]{1,128}$</code>.</p>
+<DocsHeadingAnchor Level="2" Id="read-with-plain-gets" Text="Read with plain GETs" />
+<p>List with a shorthand <code>where</code>, a <code>-</code> prefixed <code>sort</code>, a field <code>select</code> and a <code>limit</code>. <code>curl -G --data-urlencode</code> takes care of the URL encoding:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S16" Id="quickstart-code-16" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S17" Id="quickstart-code-17" />
+<p>Count matches without fetching them:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S18" Id="quickstart-code-18" />
+<CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S19" Id="quickstart-code-19" />
+<p>Fetch one document, with related documents embedded through <code>include</code> once you add <DocsLink Href="/docs/data-model#relations">relations</DocsLink>:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S20" Id="quickstart-code-20" />
+<p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. Canonical <code>GET</code> reads (documents, lists, counts and search) participate in the hosted <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink> via <code>v0.</code> edge read tokens and bypass the cache automatically whenever <code>X-TerraScale-Bookmark</code> is sent. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
+<DocsHeadingAnchor Level="2" Id="query-with-a-json-body" Text="Query with a JSON body" />
+<p><code>POST .../query</code> takes the same shorthand in a body, which suits larger filters and nested includes:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S21" Id="quickstart-code-21" />
+<p>The response is the same <code>QueryResponse</code> as the <code>GET</code>. To page through large result sets, send the returned <code>nextCursor</code> back as <code>cursor</code>; see <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
+<DocsHeadingAnchor Level="2" Id="keep-a-query-live" Text="Keep a query live" />
+<p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
+<CodeSnippet Title="Second terminal" Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
+<CodeSnippet Title="Stream" Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
+<p>Now bump a post's views from the first terminal:</p>
+<CodeSnippet Title="First terminal" Language="Shell" Code="@QuickstartSnippets.S24" Id="quickstart-code-24" />
+<p>The live stream sends only what changed: the new field value and the row's new position.</p>
+<CodeSnippet Title="Stream" Language="Text" Code="@QuickstartSnippets.S25" Id="quickstart-code-25" />
+<p>Up to 16 queries, documents, searches and aggregates share one stream. The protocol, resume and the Datastar patterns are in <DocsLink Href="/docs/realtime">Realtime</DocsLink>. For an audit feed of every insert, update and delete, the raw change stream is still there:</p>
+<CodeSnippet Title="Request" Language="Shell" Code="@QuickstartSnippets.S26" Id="quickstart-code-26" />
+<DocsHeadingAnchor Level="2" Id="explore-the-api" Text="Explore the API" />
+<p>Every route, including both the short and the <code>/projects/{projectId}/...</code> form, is in the interactive Scalar reference at <a href="@DashboardUrls.ApiDocs"><code>/api/docs</code></a>. Paste your key once and call any endpoint from the browser, or copy the generated <code>curl</code>.</p>
+<p>The machine-readable OpenAPI 3.1 document is served at <code>/openapi/terrascale.json</code>, with <code>/openapi.json</code> as an alias, for code generators and API clients:</p>
+<CodeSnippet Title="Terminal" Language="Shell" Code="@QuickstartSnippets.S27" Id="quickstart-code-27" />

@@ -37,12 +37,13 @@ public static class DashboardTabs
     public static IReadOnlyList<DashboardTab> All { get; } =
     [
         new("projects", "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false),
-        new("databases", "Databases & Schema", WorkspaceSection, "Database", "Schema-full, hybrid and schemaless collections with relations and indexes.", true),
+        new("connect", "Connect", WorkspaceSection, "Terminal", "Connection details and SDK setup for the selected project.", true, Live: false),
+        new("databases", "Databases", WorkspaceSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
         new("explorer", "Document Explorer", WorkspaceSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
         new("apps", "Apps", WorkspaceSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
         new("files", "Files", WorkspaceSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
         new("keys", "API Keys & OAuth", WorkspaceSection, "KeyRound", "Project API keys and OAuth applications.", true),
-        new("auth", "Auth", WorkspaceSection, "ShieldCheck", "Manage feature gates and tenant overrides.", true, Live: false),
+        new("auth", "Auth", WorkspaceSection, "ShieldCheck", "API keys, OAuth, members, invites, audit and feature gates.", true, Live: false),
         new(Team, "Team & Audit", WorkspaceSection, "Users", "Project members, roles, invites and the audit log.", true),
         new("billing", "Billing & Usage", PlatformSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
         new("analytics", "Analytics", PlatformSection, "LineChart", "Request volume, latency and error rates per project.", true),

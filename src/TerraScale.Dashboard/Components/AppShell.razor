@@ -1,4 +1,5 @@
 @inject DashboardAssets StaticAssets
+@inject DashboardOptions Options
 <DocumentShell Title="@DashboardTabs.Title(Tab)" BodyClass="app-page">
     <HeadContent>
         <link rel="stylesheet" href="@StaticAssets["console.css"]" />
@@ -14,23 +15,19 @@
                     <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="22" height="25" />
                     <span class="sidebar-brand-word">TerraScale</span>
                 </a>
-                <form method="post" action="@DashboardUrls.Logout" class="sidebar-logout-form">
-                    <button type="submit" class="btn btn-secondary btn-sm">@UiIcons.Svg("LogOut", 14) Sign out</button>
-                </form>
                 <button type="button" class="btn btn-ghost btn-sm sidebar-toggle" aria-controls="ts-sidebar-menu" aria-expanded="false" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
                     @UiIcons.Svg("Menu", 16)
                     <span data-text="@($"${DashboardTabs.NavSignal} ? 'Close' : 'Menu'")">Menu</span>
                 </button>
             </div>
             <div class="sidebar-menu" id="ts-sidebar-menu" data-class:sidebar-menu-open="@($"${DashboardTabs.NavSignal}")">
-                <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
                 <nav class="sidebar-nav" aria-label="Console">
                     @foreach (var section in Sections)
                     {
                         <div class="sidebar-section">@section</div>
-                        @foreach (var item in DashboardTabs.All.Where(t => t.Section == section))
+                        @foreach (var item in Navigation.Where(t => t.Section == section))
                         {
-                            <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(item.Key == Tab.Key ? "page" : null)" data-class:active="@DashboardNav.IsTab(item.Key)" data-attr:aria-current="@($"{DashboardNav.IsTab(item.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
+                            <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" aria-current="@(IsCurrent(item) ? "page" : null)" data-class:active="@ActiveExpression(item)" data-attr:aria-current="@($"{ActiveExpression(item)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
                                 <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                                 <span class="nav-label">@item.Label</span>
                                 @if (item.Key == "projects")
@@ -40,40 +37,32 @@
                             </a>
                         }
                     }
-                    <div class="sidebar-section">Developers</div>
-                    <a class="nav-item" href="@DashboardUrls.Docs" target="_blank" rel="noopener">
-                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("BookOpen", 16)</span>
-                        <span class="nav-label">Documentation</span>
-                        <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
-                    </a>
-                    <a class="nav-item" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener">
-                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Terminal", 16)</span>
-                        <span class="nav-label">API Reference</span>
-                        <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
-                    </a>
-                    <a class="nav-item" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener">
-                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Braces", 16)</span>
-                        <span class="nav-label">OpenAPI document</span>
-                        <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
-                    </a>
-                    <a class="nav-item" href="@DashboardUrls.Support">
-                        <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("HelpCircle", 16)</span>
-                        <span class="nav-label">Contact support</span>
-                    </a>
+                    <details class="sidebar-resources" data-preserve-attr="open">
+                        <summary class="nav-item"><span class="nav-icon">@UiIcons.Svg("BookOpen", 16)</span><span class="nav-label">Developer resources</span>@UiIcons.Svg("ChevronRight", 14)</summary>
+                        <a class="nav-item" href="@DashboardUrls.Docs" target="_blank" rel="noopener">
+                            <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("BookOpen", 16)</span>
+                            <span class="nav-label">Documentation</span>
+                            <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
+                        </a>
+                        <a class="nav-item" href="@DashboardUrls.ApiDocs" target="_blank" rel="noopener">
+                            <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Terminal", 16)</span>
+                            <span class="nav-label">API Reference</span>
+                            <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
+                        </a>
+                        <a class="nav-item" href="@DashboardUrls.OpenApi" target="_blank" rel="noopener">
+                            <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("Braces", 16)</span>
+                            <span class="nav-label">OpenAPI document</span>
+                            <span class="nav-external" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
+                        </a>
+                        <a class="nav-item" href="@DashboardUrls.Support">
+                            <span class="nav-icon" aria-hidden="true">@UiIcons.Svg("HelpCircle", 16)</span>
+                            <span class="nav-label">Contact support</span>
+                        </a>
+                    </details>
                 </nav>
-                <div class="sidebar-footer">
-                    <a class="user-chip user-chip-link" href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("account")" data-tab="account" data-on:click="@DashboardNav.Page">
-                        <span class="avatar" data-tone="@RegionCatalog.ToneFor(User.Id)" aria-hidden="true">@User.Initials</span>
-                        <div class="user-meta"><strong class="truncate">@User.DisplayName</strong><span class="truncate">@User.Email</span></div>
-                        <span class="user-chip-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
-                    </a>
-                    <div class="sidebar-footer-row">
-                        <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
-                    </div>
-                </div>
             </div>
         </aside>
-        <WorkspaceMain Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@StreamUrl" />
+        <WorkspaceMain User="@User" Options="@Options" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@StreamUrl" />
     </div>
     <dialog id="ts-search-dialog" class="ts-search-dialog" aria-label="Command palette">
         <div class="ts-search-dialog-inner">
@@ -84,7 +73,7 @@
             </div>
             <div id="ts-search-results" class="ts-search-results" role="listbox" aria-label="Search results">
                 @{ var commandIndex = 0; }
-                @foreach (var item in DashboardTabs.All)
+                @foreach (var item in DashboardTabs.All.Where(t => t.Key != "explorer"))
                 {
                     <a class="ts-search-item" id="@($"ts-cmd-item-{commandIndex++}")" role="option" tabindex="-1" aria-selected="false" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page" data-search-item data-search-text="@($"{item.Label} {item.Description} {item.Section} {item.Key}")">
                         <span class="ts-search-item-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
@@ -167,5 +156,21 @@
         }
     }
 
-    private string NavClass(DashboardTab item) => item.Key == Tab.Key ? "nav-item active" : "nav-item";
+    private static readonly DashboardTab[] Navigation = DashboardTabs.All.Where(t => t.Key is not ("explorer" or "team" or "keys")).ToArray();
+
+    private bool IsCurrent(DashboardTab item) => item.Key == (Tab.Key switch
+    {
+        "explorer" => "databases",
+        "keys" or "team" => "auth",
+        _ => Tab.Key,
+    });
+
+    private static string ActiveExpression(DashboardTab item) => item.Key switch
+    {
+        "databases" => $"({DashboardNav.IsTab("databases")} || {DashboardNav.IsTab("explorer")})",
+        "auth" => $"({DashboardNav.IsTab("auth")} || {DashboardNav.IsTab("keys")} || {DashboardNav.IsTab("team")})",
+        _ => DashboardNav.IsTab(item.Key),
+    };
+
+    private string NavClass(DashboardTab item) => IsCurrent(item) ? "nav-item active" : "nav-item";
 }

@@ -44,7 +44,7 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
                         (nameof(FilesReplacePrompt.Bucket), overwrite.Bucket),
                         (nameof(FilesReplacePrompt.Key), overwrite.Key)),
                     $"#{FilesRoutes.UploadFormId(projectId, overwrite.Bucket)} #{FilesRoutes.ReplaceSlotId}",
-                    DatastarPatchMode.Replace,
+                    DatastarPatchMode.Inner,
                     ct);
                 await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, $"{overwrite.Key} already exists in {overwrite.Bucket}. Nothing was uploaded.", "Object exists", ct);
             }),

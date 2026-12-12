@@ -399,7 +399,7 @@ internal static partial class SdkDotnetSnippets
             }
         }
 
-        var hits = await posts.SearchAsync("hybrid sqlite", limit: 20);
+        var hits = await posts.SearchAsync("hybrid documents", limit: 20);
         """;
 
     public const string S37 = """

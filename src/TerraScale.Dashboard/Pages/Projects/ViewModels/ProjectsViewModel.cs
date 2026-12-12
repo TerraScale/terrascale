@@ -1,27 +1,44 @@
 using TerraScale.Dashboard.Pages.Projects.Models;
-using TerraScale.Dashboard.Runtime;
 using TerraScale.Dashboard.Pages.Shell.ViewModels;
+using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Projects.ViewModels;
 
 public sealed class ProjectsViewModel(TimeProvider timeProvider)
 {
     public async ValueTask<ProjectsModel> LoadAsync(
-        TerraScaleClient sdk,
-        string? requestedProjectId,
+        DashboardTabScope scope,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(scope);
         var now = timeProvider.GetUtcNow();
-        var (projects, error) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(sdk, cancellationToken));
-        return new ProjectsModel(projects, ActiveOf(projects, requestedProjectId), error ?? actionError, now, trigger);
+        var (projects, error) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(scope.Client, cancellationToken));
+        if (error is not null)
+        {
+            return new ProjectsModel([], scope.ProjectId, error, now, trigger);
+        }
+
+        if (projects.Count == 0)
+        {
+            return new ProjectsModel(
+                [],
+                null,
+                actionError,
+                now,
+                trigger,
+                scope.User,
+                ShellViewModel.SummaryOf(await scope.Client.Auth.GetSummaryAsync(cancellationToken)));
+        }
+
+        return new ProjectsModel(projects, ActiveOf(projects, scope.ProjectId), actionError, now, trigger);
     }
 
     public static async ValueTask<ProjectCommandOutcome> CreateAsync(
         TerraScaleClient sdk,
         string name,
+        bool onboarding,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
@@ -33,7 +50,10 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
 
         return await sdk.Projects.CreateAsync(name, cancellationToken) switch
         {
-            ProjectInfo project => new ProjectRedirected(ProjectsRoutes.PageUrl(project.Id), project.Id, false),
+            ProjectInfo project => new ProjectRedirected(
+                onboarding ? DashboardUrls.Append(DashboardTabs.PageUrl("databases", project.Id), "onboarding", "1") : ProjectsRoutes.PageUrl(project.Id),
+                project.Id,
+                false),
             ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
         };
     }

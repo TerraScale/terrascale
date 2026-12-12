@@ -4,9 +4,9 @@ internal static class DataModelSnippets
 {
     public const string S01 = """
         project
-        └── database          one SQLite file (WAL, FTS5, foreign_keys = ON)
-            └── collection    one table + one FTS5 index
-                └── document  one row
+        └── database          collections replicated and backed up together
+            └── collection    Schema, Schemaless or Hybrid
+                └── document  JSON fields and a unique ID
         """;
 
     public const string S02 = """

@@ -4,6 +4,9 @@
         <StatCard Label="TerraScale" Value="@Model.Label" Subtitle="@(Model.Limited ? "Some features may be unavailable." : Model.Available ? "Ready to receive requests" : "We couldn’t confirm availability. We’ll check again shortly.")" Hue="2" Icon="Activity" Tone="@Model.Tone" Id="health-status" />
         <StatCard Label="Last check" Value="@DashboardFormat.Time(Model.CheckedAt)" Subtitle="Service availability" Hue="1" Icon="Clock" Tone="@DashboardTones.Muted" Id="health-refresh" />
     </div>
+    <section id="health-region-map">
+        <RegionMap UseDefaultRegions="true" ShowCards="true" Bleed="true" AriaLabel="Global deployment regions" />
+    </section>
 </div>
 
 @code {

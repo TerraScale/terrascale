@@ -17,6 +17,10 @@ public sealed record LandingPageModel(
 
     public string TypeScriptSnippet => LandingSnippets.TypeScript(PublicUri);
 
+    public string GoSnippet => LandingSnippets.Go(PublicUri);
+
+    public string RustSnippet => LandingSnippets.Rust(PublicUri);
+
     public string StartingPrice => Plans.Count == 0
         ? "Free"
         : DashboardFormat.MonthlyPrice(Plans.Min(static plan => plan.MonthlyPriceCents), Plans[0].Currency);

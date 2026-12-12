@@ -3,7 +3,7 @@
         <input type="hidden" name="userId" value="@Preview.UserId" />
         <div class="modal-header">
             <strong id="team-remove-title">@(Preview.Self ? "Leave this project?" : $"Remove {Who}?")</strong>
-            <Badge Tone="@DashboardTones.Danger" Text="Cannot be undone" Dot="true" />
+            <Badge Tone="@DashboardTones.Warn" Text="Cannot be undone" Dot="true" />
         </div>
         <div class="modal-body stack-sm" id="team-remove-message">
             <span>@(Preview.Self ? "You lose" : $"{Who} loses") access to this project immediately. Databases, documents and files stay.</span>

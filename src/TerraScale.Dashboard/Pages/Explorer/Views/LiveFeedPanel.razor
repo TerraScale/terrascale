@@ -1,8 +1,8 @@
-<section class="card stack-sm" id="@($"{FeedId}-panel")" data-ignore-morph data-collection="@State.Collection" data-signals="{_explorerFeedGap: false, _explorerFeedRetrying: false, _explorerFeedStatus: 'Connecting to the SDK change feed…'}">
-    <div class="row-between">
-        <div>
-            <h3 class="card-title">Realtime change feed</h3>
-            <p class="card-sub">Showing up to @ExplorerRoutes.MaxFeedItems changes to <span class="mono">@State.Database.@State.Collection</span>, newest first.</p>
+<section class="ts-feed-panel stack-sm" id="@($"{FeedId}-panel")" data-ignore-morph data-collection="@State.Collection" data-signals="{_explorerFeedGap: false, _explorerFeedRetrying: false, _explorerFeedStatus: 'Connecting to the SDK change feed…'}">
+    <div class="ts-toolbar">
+        <div class="ts-toolbar-meta">
+            <strong class="card-title">Change feed</strong>
+            <span class="muted mono ts-meta-text">@State.Collection</span>
         </div>
         <span class="badge badge-muted" data-class:badge-ok="@($"${ExplorerRoutes.FeedIndicatorSignal}")" data-preserve-attr="class" role="status">
             <span class="badge-dot" aria-hidden="true"></span>
@@ -11,7 +11,7 @@
     </div>
     <p class="alert alert-warn" role="status" style="display: none" data-show="$_explorerFeedGap">The feed reconnected before it received a checkpoint. Some changes may be missing.</p>
     <LiveRegion Id="@FeedId" StreamUrl="@State.LiveUrl(ProjectId)" IndicatorSignal="@ExplorerRoutes.FeedIndicatorSignal" FailedSignal="_explorerFeedRetrying" Class="explorer-live-feed">
-        <p class="muted" id="@($"{FeedId}-empty")">Changes to @State.Database.@State.Collection appear here the moment they commit.</p>
+        <p class="muted ts-meta-text" id="@($"{FeedId}-empty")">Changes to @State.Database.@State.Collection appear here the moment they commit.</p>
     </LiveRegion>
 </section>
 

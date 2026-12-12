@@ -1,0 +1,32 @@
+@{
+    var creating = Project is null;
+    var id = creating ? "projects-create" : $"project-rename-{Project!.Id}";
+    var action = Model.ActionUrl(creating ? "create" : "rename");
+    var busy = creating ? Model.CreateBusy : ProjectsRoutes.Busy("rename", Project!.Id);
+}
+<ActionDialog Id="@($"{id}-dialog")" Title="@(creating ? "Create project" : $"Rename {Project!.Name}")" Label="@(creating ? "New project" : "Rename")" Primary="@creating" ShowTrigger="@creating">
+    <form action="@action" method="post" class="stack" id="@id" data-indicator="@busy" data-on:submit__prevent="@ConsoleActions.Submit(action)">
+        @if (Project is { } project)
+        {
+            <input type="hidden" name="target" value="@project.Id" />
+        }
+        else if (Model.User is not null && Model.Projects.Count == 0)
+        {
+            <input type="hidden" name="onboarding" value="1" />
+        }
+        <label class="field">
+            <span class="field-label">Project name</span>
+            <input class="input" name="name" value="@Project?.Name" placeholder="acme_production" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autofocus autocomplete="off" spellcheck="false" />
+            <span class="field-hint">Start with a lowercase letter. Use lowercase letters, numbers and underscores.</span>
+        </label>
+        <SubmitButton Busy="@busy" Class="btn btn-primary btn-sm">@(creating ? "Create project" : "Save changes")</SubmitButton>
+    </form>
+</ActionDialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public ProjectsModel Model { get; set; } = default!;
+
+    [Parameter]
+    public ProjectInfo? Project { get; set; }
+}

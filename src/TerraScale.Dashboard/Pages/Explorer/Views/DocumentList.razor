@@ -2,11 +2,11 @@
     <div data-live-empty hidden="@(Items is { Count: > 0 })">
         @if (Items is null)
         {
-            <EmptyState Title="No results" Message="Fix the query above or reset it to list the newest documents." Icon="⌕" Id="explorer-documents-empty" />
+            <EmptyState Title="No results" Message="Fix the query above or reset it to list the newest documents." Icon="Search" Id="explorer-documents-empty" />
         }
         else
         {
-            <EmptyState Title="No documents match" Message="Insert a document or loosen the filter. New documents appear here live." Icon="▤" Id="explorer-documents-empty" />
+            <EmptyState Title="No documents match" Message="Insert a document or loosen the filter. New documents appear here live." Icon="Layers" Id="explorer-documents-empty" />
         }
     </div>
     @if (Items is { } items)

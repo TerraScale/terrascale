@@ -49,6 +49,8 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         var navigation = viewModel.BuildNavigation(tab, target, state);
         var main = DashboardResponses.Parameters(
+            (nameof(WorkspaceMain.User), user),
+            (nameof(WorkspaceMain.Options), sdk.Options),
             (nameof(WorkspaceMain.Tab), navigation.Tab),
             (nameof(WorkspaceMain.Projects), navigation.State.Projects),
             (nameof(WorkspaceMain.ActiveProjectId), navigation.State.ActiveProject?.Id),

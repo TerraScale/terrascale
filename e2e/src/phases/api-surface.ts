@@ -317,9 +317,9 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     } finally {
       live.close();
     }
-    const [download, keysTab, analyticsTab, serviceTab, databasesTab] = await Promise.all([
+    const [download, connectTab, analyticsTab, serviceTab, databasesTab] = await Promise.all([
       http.get(`/app/_/explorer/export?${query}&field=status&op=eq&value=open&format=ndjson`, { headers: { cookie } }),
-      http.get(`/app/_/tabs/keys?projectId=${projectId}`, { headers: { cookie } }),
+      http.get(`/app/_/tabs/connect?projectId=${projectId}`, { headers: { cookie } }),
       http.get(`/app/_/tabs/analytics?projectId=${projectId}&db=${db}&range=7d&sort=errors`, { headers: { cookie } }),
       http.get("/app/_/tabs/health", { headers: { cookie } }),
       http.get(`/app/_/tabs/databases?projectId=${projectId}&db=${db}`, { headers: { cookie } }),
@@ -327,8 +327,8 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(serviceTab, 200, "service status");
     expectStatus(databasesTab, 200, "database storage");
     ok(serviceTab.text.includes("Operational") && databasesTab.text.includes("database-storage"), "service and storage views render");
-    for (const tab of [serviceTab, databasesTab, analyticsTab, keysTab]) {
-      ok(![serverIdentity.node, "data-node=", "data-region-ping", "restore epoch", "S3 object key", "health-peers"].some(value => tab.text.includes(value)), "console fragments omit operator details");
+    for (const tab of [serviceTab, databasesTab, analyticsTab, connectTab]) {
+      ok(![serverIdentity.node, "data-node=", "restore epoch", "S3 object key", "health-peers"].some(value => tab.text.includes(value)), "console fragments omit operator details");
     }
     expectStatus(analyticsTab, 200, "GET /app/_/tabs/analytics");
     ok(analyticsTab.text.includes('data-range="7d"') && analyticsTab.text.includes('id="analytics-traffic-chart"'), "weekly database traffic renders");
@@ -336,9 +336,9 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(download, 200, "GET /app/_/explorer/export");
     ok((download.headers.get("content-disposition") ?? "").startsWith("attachment"), `explorer export must be an attachment (got ${download.headers.get("content-disposition")})`);
     equal(download.text.split("\n").filter((line) => line.length > 0).length, 2, "explorer export honors the explorer filter");
-    expectStatus(keysTab, 200, "GET /app/_/tabs/keys");
-    ok(keysTab.text.includes(`data-quick-connect="${projectId}"`), "keys tab must render Quick Connect for the active project");
-    ok(keysTab.text.includes(`/projects/${projectId}/databases`) && keysTab.text.includes("YOUR_API_KEY"), "Quick Connect snippets must be prefilled with the project id and key placeholder");
+    expectStatus(connectTab, 200, "GET /app/_/tabs/connect");
+    ok(connectTab.text.includes(`data-quick-connect="${projectId}"`), "Connect tab must render Quick Connect for the active project");
+    ok(connectTab.text.includes(`/projects/${projectId}/databases`) && connectTab.text.includes("YOUR_API_KEY"), "Quick Connect snippets must be prefilled with the project id and key placeholder");
     const update = `/app/_/explorer/update?projectId=${projectId}`;
     const fields = { db, col, id: "i1", mode: "patch" };
     const headers = { cookie, origin: http.baseUrl };

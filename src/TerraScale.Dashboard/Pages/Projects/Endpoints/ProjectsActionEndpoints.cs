@@ -76,7 +76,7 @@ public sealed class ProjectsCreateEndpoint(DashboardTabScopes scopes, ProjectsVi
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        ProjectsViewModel.CreateAsync(scope.Client, form["name"], cancellationToken);
+        ProjectsViewModel.CreateAsync(scope.Client, form["name"], form["onboarding"] == "1", cancellationToken);
 }
 
 public sealed class ProjectsRenameEndpoint(DashboardTabScopes scopes, ProjectsViewModel viewModel) : ProjectsActionEndpoint(scopes, viewModel)

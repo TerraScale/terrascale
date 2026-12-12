@@ -27,7 +27,7 @@ public static class StorageText
         : DashboardTones.Muted;
 
     public static string ModeLabel(CollectionMode mode) =>
-        mode == CollectionMode.Schema ? "Schema-full"
+        mode == CollectionMode.Schema ? "Schema"
         : mode == CollectionMode.Hybrid ? "Hybrid"
         : "Schemaless";
 

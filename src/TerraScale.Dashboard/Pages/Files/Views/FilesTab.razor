@@ -1,75 +1,71 @@
-<div class="stack-lg" data-tab="files" id="files-tab">
-    <SectionHeader Title="Files & storage" Kicker="Workspace" Subtitle="@(Model.CanWrite ? "Manage buckets, upload files and filter objects by prefix." : "Browse buckets, filter objects by prefix and download files.")" Id="files-header" />
+<div class="stack" data-tab="files" id="files-tab">
     <ErrorBanner Error="@Model.Error" Id="files-error" />
-    <div class="grid-4">
-        <StatCard Label="Buckets" Value="@DashboardFormat.Count(Model.Buckets.Count)" Subtitle="In this project" Hue="1" Icon="FolderOpen" Tone="@DashboardTones.Accent" Id="files-buckets" />
-        <StatCard Label="Objects" Value="@(Model.Detail?.CountValue ?? "0")" Subtitle="@(Model.Detail?.CountSubtitle ?? "Select a bucket")" Hue="2" Icon="FileText" Tone="@DashboardTones.Info" Id="files-objects" />
-        <StatCard Label="Stored" Value="@DashboardFormat.Bytes(Model.Detail?.PageBytes ?? 0)" Subtitle="@(Model.Detail?.BytesSubtitle ?? "Select a bucket")" Hue="3" Icon="HardDrive" Tone="@DashboardTones.Ok" Id="files-bytes" />
-        <StatCard Label="Live sync" Value="@(Model.LastEvent is null ? "Listening" : "Updated")" Subtitle="@($"Rendered {DashboardFormat.Time(Model.RenderedAt)}")" Hue="5" Icon="Activity" Tone="@DashboardTones.Ok" Id="files-live" />
-    </div>
-    <div class="split-layout">
-        <div class="split-sidebar stack">
-            <section class="card stack" id="files-create">
-                @if (Model.CanWrite)
+    @if (Model.Buckets.Count == 0)
+    {
+        <EmptyState Title="No buckets yet" Message="@(Model.CanWrite ? "Create a bucket to upload, serve, and manage files for this project." : Model.Role == ProjectRoles.Viewer ? "You need the member role or higher to create buckets." : "There are no buckets to browse in this project.")" Icon="FolderOpen">
+            @if (Model.CanWrite)
+            {
+                <BucketCreateDialog Model="@Model" />
+            }
+        </EmptyState>
+    }
+    else
+    {
+        <div class="split-layout">
+            <div class="split-sidebar stack-sm">
+                <div class="ts-toolbar">
+                    <div class="ts-toolbar-meta">
+                        <h2 class="card-title" title="@ConsoleActions.LiveLabel(Model.LastEvent, Model.RenderedAt)">Buckets</h2>
+                        <span class="ts-tab-count">@DashboardFormat.Count(Model.Buckets.Count)</span>
+                    </div>
+                    @if (Model.CanWrite)
+                    {
+                        <BucketCreateDialog Model="@Model" />
+                    }
+                </div>
+                <DataTable TItem="BucketInfo" Items="@Model.Buckets" Id="buckets-table" Caption="Buckets" EmptyTitle="No buckets yet" EmptyMessage="@(Model.CanWrite ? "Create a bucket to start uploading files." : "There are no buckets to browse in this project.")">
+                    <Header>
+                        <th>Bucket</th>
+                        <th><span class="sr-only">Actions</span></th>
+                    </Header>
+                    <Row Context="bucket">
+                        <tr id="@($"files-bucket-{Model.ProjectId}-{bucket.Name}")" data-bucket="@bucket.Name" class="@(Model.IsSelected(bucket) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(bucket) ? "true" : "false")">
+                            <td>
+                                <div class="stack-xs">
+                                    <div class="ts-media">
+                                        @UiIcons.Svg("FolderOpen", 14)
+                                        <a class="row-link truncate" href="@Model.SelectUrl(bucket.Name)" aria-current="@(Model.IsSelected(bucket) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))"><strong class="mono">@bucket.Name</strong></a>
+                                    </div>
+                                    <span class="muted ts-nowrap ts-date" title="@DashboardFormat.Date(bucket.CreatedAt)">@bucket.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)</span>
+                                </div>
+                            </td>
+                            <td class="ts-nowrap">
+                                @if (Model.CanWrite)
+                                {
+                                    <div class="ts-row-actions">
+                                        <form action="@Model.ActionUrl("buckets/delete")" method="post" data-indicator="@Model.Busy("delete", bucket.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{bucket.Name}' and every object inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
+                                            <input type="hidden" name="bucket" value="@bucket.Name" />
+                                            <SubmitButton Busy="@Model.Busy("delete", bucket.Name)" Class="btn btn-ghost btn-sm ts-icon-btn ts-icon-danger" Title="Delete bucket" AriaLabel="@($"Delete bucket {bucket.Name}")">@UiIcons.Svg("Trash2", 14)</SubmitButton>
+                                        </form>
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    </Row>
+                </DataTable>
+            </div>
+            <div class="split-main">
+                @if (Model.Detail is { } detail)
                 {
-                    <h3 class="card-title" id="files-create-bucket">Create bucket</h3>
-                    <form action="@Model.ActionUrl("buckets/create")" method="post" class="inline-form" id="files-create-bucket-form" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
-                        <input class="input" name="name" placeholder="avatars" required pattern="[a-z][a-z0-9_]{0,62}" aria-label="Bucket name" />
-                        <SubmitButton Busy="@Model.Busy("create")" Class="btn btn-primary btn-sm">Create</SubmitButton>
-                    </form>
-                    <span class="field-hint">Lowercase letters, digits and underscores.</span>
-                }
-                else if (Model.Role == ProjectRoles.Viewer)
-                {
-                    <h3 class="card-title">Read-only access</h3>
-                    <p class="card-sub">You need the member role or higher to change buckets or files.</p>
+                    <BucketObjectsPanel Model="@Model" Detail="@detail" />
                 }
                 else
                 {
-                    <h3 class="card-title">Project role unavailable</h3>
-                    <p class="card-sub">Reload the page to check whether you can change buckets or files.</p>
+                    <EmptyState Title="Select a bucket" Message="@(Model.CanWrite ? "Choose a bucket on the left to browse, upload, or delete objects." : "Choose a bucket on the left to browse and download objects.")" Icon="FolderOpen" />
                 }
-            </section>
-            <DataTable TItem="BucketInfo" Items="@Model.Buckets" Id="buckets-table" Caption="Buckets" EmptyTitle="No buckets yet" EmptyMessage="@(Model.CanWrite ? "Create a bucket to start uploading files." : "There are no buckets to browse in this project.")">
-                <Header>
-                    <th>Bucket</th>
-                    <th><span class="sr-only">Actions</span></th>
-                </Header>
-                <Row Context="bucket">
-                    <tr id="@($"files-bucket-{Model.ProjectId}-{bucket.Name}")" data-bucket="@bucket.Name" class="@(Model.IsSelected(bucket) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(bucket) ? "true" : "false")">
-                        <td>
-                            <div class="stack-sm">
-                                <div class="ts-media">
-                                    @UiIcons.Svg("FolderOpen", 15)
-                                    <a class="row-link truncate" href="@Model.SelectUrl(bucket.Name)" aria-current="@(Model.IsSelected(bucket) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))"><strong class="mono">@bucket.Name</strong></a>
-                                </div>
-                                <span class="muted ts-nowrap">@DashboardFormat.Date(bucket.CreatedAt)</span>
-                            </div>
-                        </td>
-                        <td class="ts-nowrap">
-                            @if (Model.CanWrite)
-                            {
-                                <form action="@Model.ActionUrl("buckets/delete")" method="post" data-indicator="@Model.Busy("delete", bucket.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{bucket.Name}' and every object inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
-                                    <input type="hidden" name="bucket" value="@bucket.Name" />
-                                    <SubmitButton Busy="@Model.Busy("delete", bucket.Name)" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete bucket {bucket.Name}")">Delete</SubmitButton>
-                                </form>
-                            }
-                        </td>
-                    </tr>
-                </Row>
-            </DataTable>
+            </div>
         </div>
-        <div class="split-main">
-            @if (Model.Detail is { } detail)
-            {
-                <BucketObjectsPanel Model="@Model" Detail="@detail" />
-            }
-            else
-            {
-                <EmptyState Title="Pick a bucket" Message="@(Model.CanWrite ? "Select or create a bucket to upload and manage objects." : "Select a bucket to browse and download files.")" Icon="FolderOpen" />
-            }
-        </div>
-    </div>
+    }
 </div>
 
 @code {

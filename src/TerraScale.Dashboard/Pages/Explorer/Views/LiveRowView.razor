@@ -1,11 +1,10 @@
 <div class="stack-sm" id="@ExplorerRoutes.RowViewId(Document.Id)" data-live-view data-row-flash="@Flash">
-    <div class="row-between">
-        <div class="row">
-            <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@($"id {Document.Id}")" />
-            <Badge Tone="@DashboardTones.Muted" Mono="true" Title="createdAt" Text="@($"createdAt {DashboardFormat.Date(Document.CreatedAt)}")" />
-            <Badge Tone="@DashboardTones.Info" Mono="true" Title="updatedAt" Text="@($"updatedAt {DashboardFormat.Date(Document.UpdatedAt)}")" />
+    <div class="ts-toolbar">
+        <div class="ts-toolbar-meta">
+            <Badge Tone="@DashboardTones.Accent" Mono="true" Text="@Document.Id" />
+            <span class="muted mono ts-date" title="@($"Created {DashboardFormat.Date(Document.CreatedAt)} · Updated {DashboardFormat.Date(Document.UpdatedAt)}")">updated @DashboardFormat.Date(Document.UpdatedAt)</span>
         </div>
-        <div class="row live-row-actions">
+        <div class="ts-row-actions live-row-actions">
             <button type="button" class="btn btn-ghost btn-sm copy-btn" data-on:click="@CopyId" aria-label="@($"Copy document id {Document.Id}")">Copy ID</button>
             @if (Body.Complete)
             {
@@ -14,7 +13,7 @@
             <form id="@($"docdelete-{State.TargetKey(ProjectId)}-{Document.Id}-{Document.UpdatedAt.UtcTicks}")" action="@ActionUrl("delete")" method="post" data-indicator="@DeleteBusy" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ActionUrl("delete"), $"Document '{Document.Id}' will be permanently deleted from '{State.Database}.{State.Collection}' in project '{ProjectId}'.", "Delete this document?", "Delete document")">
                 <ExplorerTargetFields State="@State" /><input type="hidden" name="id" value="@Document.Id" /><input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Document.UpdatedAt)" />@if (State.IsFirstPage)
                 {<input type="hidden" name="@ExplorerRoutes.LiveField" data-attr:value="@LiveValue" />}
-                <SubmitButton Busy="@DeleteBusy" Class="btn btn-danger btn-sm" AriaLabel="@($"Delete document {Document.Id}")">Delete</SubmitButton>
+                <SubmitButton Busy="@DeleteBusy" Class="btn btn-ghost btn-sm ts-icon-btn ts-icon-danger" Title="Delete document" AriaLabel="@($"Delete document {Document.Id}")">@UiIcons.Svg("Trash2", 14)</SubmitButton>
             </form>
         </div>
     </div>

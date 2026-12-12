@@ -15,6 +15,5 @@
     private string Tone =>
         Change.EventType == ChangeEventTypes.Insert ? DashboardTones.Ok
         : Change.EventType == ChangeEventTypes.Update ? DashboardTones.Info
-        : Change.EventType == ChangeEventTypes.Delete ? DashboardTones.Danger
-        : DashboardTones.Warn;
+        : DashboardTones.Muted;
 }

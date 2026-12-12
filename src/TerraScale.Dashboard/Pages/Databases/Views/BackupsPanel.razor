@@ -4,21 +4,21 @@
 }
 else
 {
-    <section class="card stack" id="database-backups" data-database="@Detail.Name">
-        <div class="card-header row-between">
+    <section class="stack" id="database-backups" data-database="@Detail.Name">
+        <div class="row-between">
             <div>
                 <h3 class="card-title">Backups</h3>
-                <p class="card-sub">Download a snapshot or restore this database to an earlier point in time. Restoring replaces the current data.</p>
             </div>
-            <form action="@Model.ActionUrl("backups/create")" method="post" class="inline-form" id="@DatabasesRoutes.BackupFormId" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
-                <input type="hidden" name="db" value="@Detail.Name" />
-                <input class="input" name="label" placeholder="before-migration" maxlength="120" aria-label="Backup label" />
-                <SubmitButton Busy="@Model.Busy("backup", Detail.Name)" Class="btn btn-primary btn-sm">Create backup</SubmitButton>
-            </form>
-        </div>
-        <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "alert alert-ok backup-schedule" : "alert alert-muted backup-schedule")" role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
-            <Badge Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")" />
-            <span>@Model.BackupScheduleText(Detail)</span>
+            @if (!IsPlatform)
+            {
+                <ActionDialog Id="database-backup-create" Label="Create backup" Title="@($"Create backup · {Detail.Name}")" Primary="true">
+                    <form action="@Model.ActionUrl("backups/create")" method="post" class="stack" id="@DatabasesRoutes.BackupFormId" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <label class="field"><span class="field-label">Backup label (optional)</span><input class="input" name="label" placeholder="before-migration" maxlength="120" /></label>
+                        <SubmitButton Busy="@Model.Busy("backup", Detail.Name)" Class="btn btn-primary btn-sm">Create backup</SubmitButton>
+                    </form>
+                </ActionDialog>
+            }
         </div>
         <ErrorBanner Error="@Detail.BackupsError" />
         <style>
@@ -90,4 +90,6 @@ else
 
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
+
+    private bool IsPlatform => Model.IsPlatform(Detail.Name);
 }

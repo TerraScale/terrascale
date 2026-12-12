@@ -9,15 +9,14 @@
         Current == null ? "Deploy a new app?" : $"Deploy to {Current.Name}?", "Deploy", danger: false);
 }
 
-<details class="card">
-    <summary class="card-title" style="cursor: pointer">@(Current == null ? "Deploy a new app" : "Deploy a release")</summary>
+<ActionDialog Id="@($"{AppsTabModel.UploadId(Current?.Name)}-dialog")" Title="@(Current is null ? "Deploy a new app" : $"Deploy to {Current.Name}")" Label="@(Current is null ? "New app" : "Deploy release")" Primary="@(Current is null)">
     <form id="@AppsTabModel.UploadId(Current?.Name)" method="post" action="@Model.DeployUrl" class="stack"
           enctype="multipart/form-data" data-indicator="@busy" data-on:submit__prevent="@confirmation">
         @if (Current is null)
         {
             <input type="hidden" name="mode" value="create" />
-            <label class="stack-xs">
-                App name
+            <label class="field">
+                <span class="field-label">App name</span>
                 <input class="input mono" name="app" placeholder="my-app" required maxlength="32" autocomplete="off" spellcheck="false" />
                 <span class="field-hint">Start with a lowercase letter. Use lowercase letters, numbers and hyphens.</span>
             </label>
@@ -28,19 +27,19 @@
             <input type="hidden" name="app" value="@Current.Name" />
             <input type="hidden" name="expectedVersion" value="@Current.Version" />
         }
-        <label class="stack-xs">
-            Wasm component
-            <input type="file" name="component" accept=".wasm,application/wasm" required />
-            <span class="field-hint">Run <code>ts build</code> and choose its .wasm file. Up to 4 MiB before compression and 1 MiB after.</span>
+        <label class="field">
+            <span class="field-label">Wasm component</span>
+            <input class="input" type="file" name="component" accept=".wasm,application/wasm" required />
+            <span class="field-hint">Run <code>ts build</code> and choose its .wasm file (up to 4 MiB uncompressed, 1 MiB compressed).</span>
         </label>
-        <div class="row">
-            <label class="stack-xs">
-                Project database (optional)
-                <input class="input mono" name="database" value="@access?.Name" autocomplete="off" spellcheck="false" />
+        <div class="form-grid-2">
+            <label class="field">
+                <span class="field-label">Database (optional)</span>
+                <input class="input mono" name="database" value="@access?.Name" placeholder="main" autocomplete="off" spellcheck="false" />
             </label>
-            <label class="stack-xs">
-                Database access
-                <select class="input" name="access">
+            <label class="field">
+                <span class="field-label">Database access</span>
+                <select class="select" name="access">
                     <option value="none" selected="@(access == null)">No access</option>
                     <option value="read" selected="@(access?.ReadOnly == true)">Read only</option>
                     <option value="write" selected="@(access?.ReadOnly == false)">Read and write</option>
@@ -52,7 +51,7 @@
             <SubmitButton Busy="@busy" Class="btn btn-primary btn-sm">Deploy</SubmitButton>
         </div>
     </form>
-</details>
+</ActionDialog>
 
 @code {
     [Parameter, EditorRequired]

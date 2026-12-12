@@ -1,0 +1,47 @@
+<button id="ts-top-project" type="button" class="project-trigger" popovertarget="ts-project-menu" aria-label="@($"Switch project, current project {Active?.Name ?? "none"}")">
+    @if (Active is { } current)
+    {
+        <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(current.Id)" aria-hidden="true">@RegionCatalog.InitialOf(current.Name)</span>
+        <span class="truncate">@current.Name</span>
+    }
+    else
+    {
+        <span>Choose project</span>
+    }
+    @UiIcons.Svg("ChevronsUpDown", 15)
+</button>
+<div id="ts-project-menu" class="project-switcher" popover="auto" aria-label="Switch project">
+    <label class="project-filter">
+        @UiIcons.Svg("Search", 15)
+        <input type="search" placeholder="Find a project…" aria-label="Find a project" autocomplete="off" spellcheck="false" autofocus />
+        <span class="ts-tab-count">@Projects.Count</span>
+    </label>
+    <nav class="project-options" aria-label="Projects">
+        @foreach (var project in Projects)
+        {
+            <a class="ts-menu-item" href="@DashboardTabs.PageUrl(Tab.Key == "explorer" ? "databases" : Tab.Key, project.Id)" data-on:click="@DashboardNav.Page" aria-current="@(Active?.Id == project.Id ? "true" : null)" data-project-search="@($"{project.Name} {project.Id}")">
+                <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
+                <span class="truncate" title="@project.Name">@project.Name</span>
+                @if (Active?.Id == project.Id)
+                {
+                    @UiIcons.Svg("Check", 16, "menu-trailing")
+                }
+            </a>
+        }
+        <span class="project-no-results muted" role="status" hidden>No matching projects</span>
+    </nav>
+    <hr class="ts-menu-sep" />
+    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("projects", Active?.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("FolderKanban", 16) All projects</a>
+    <a class="ts-menu-item" href="@(DashboardTabs.PageUrl("projects", Active?.Id) + "#projects-create")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 16) New project</a>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ProjectInfo> Projects { get; set; } = [];
+
+    [Parameter]
+    public ProjectInfo? Active { get; set; }
+
+    [Parameter, EditorRequired]
+    public DashboardTab Tab { get; set; } = DashboardTabs.Default;
+}

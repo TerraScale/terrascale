@@ -1,0 +1,27 @@
+<nav class="ts-tabs" aria-label="Auth sections">
+    @foreach (var (section, tab, label) in Sections)
+    {
+        var current = section == Selected;
+        var page = DashboardTabs.PageUrl(tab, ProjectId);
+        var url = section == tab ? page : DashboardUrls.Append(page, "section", section);
+        <a class="@(current ? "ts-tab active" : "ts-tab")" href="@url" aria-current="@(current ? "page" : null)" data-on:click="@DashboardNav.Page">@label</a>
+    }
+</nav>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Selected { get; set; } = string.Empty;
+
+    private static readonly (string Section, string Tab, string Label)[] Sections =
+    [
+        ("team", "team", "Members"),
+        ("invites", "team", "Invitations"),
+        ("keys", "keys", "API keys"),
+        ("oauth", "keys", "OAuth applications"),
+        ("auth", "auth", "Feature gates"),
+        ("audit", "team", "Audit log"),
+    ];
+}

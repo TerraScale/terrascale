@@ -49,7 +49,7 @@ internal static partial class SdkRustSnippets
                 ..LiveAggregateOptions::default()
             },
         );
-        let hits = session.search::<Post>("posts", "sqlite", LiveSearchOptions { limit: Some(10), ..LiveSearchOptions::default() });
+        let hits = session.search::<Post>("posts", "documents", LiveSearchOptions { limit: Some(10), ..LiveSearchOptions::default() });
 
         let mut rx = feed.receiver();
         tokio::spawn(async move {

@@ -45,11 +45,11 @@
 }
 
 [data-accent="amber"] {
-  --accent: light-dark(#8b5000, #ffca62);
+  --accent: light-dark(#00658a, #3bd4ff);
 }
 
 [data-accent="rose"] {
-  --accent: light-dark(#b21c53, #ff97bb);
+  --accent: light-dark(#5b31bb, #a78bfa);
 }
 
 [data-accent="blue"] {

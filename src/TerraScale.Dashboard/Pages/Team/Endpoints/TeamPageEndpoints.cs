@@ -23,7 +23,18 @@ internal static class TeamRenderer
         }
 
         var model = await viewModel.LoadAsync(scope.Client, projectId, scope.User.Id, TeamRoutes.ActionOf(view), TeamRoutes.CursorOf(view), trigger, cancellationToken);
-        await scope.PatchTabAsync<TeamTab>(writer, DashboardResponses.Parameters((nameof(TeamTab.Model), model)), cancellationToken);
+        var section = view["section"] switch
+        {
+            "invites" => "invites",
+            "audit" => "audit",
+            _ => model.ActionFilter.Length > 0 || !model.IsFirstAuditPage ? "audit" : "team",
+        };
+        await scope.PatchTabAsync<TeamTab>(
+            writer,
+            DashboardResponses.Parameters(
+                (nameof(TeamTab.Model), model),
+                (nameof(TeamTab.Section), section)),
+            cancellationToken);
     }
 }
 

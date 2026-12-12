@@ -239,7 +239,7 @@ internal static class QueryingSnippets
 
     public const string S23 = """
         {
-          "query": "hybrid sqlite",
+          "query": "hybrid documents",
           "where": { "published": true },
           "include": ["author"],
           "select": ["title", "views"],
@@ -252,7 +252,7 @@ internal static class QueryingSnippets
     public const string S24 = """
         curl -s -G "$TS_URL/databases/main/collections/posts/search" \
           -H "Authorization: Bearer $TS_KEY" \
-          --data-urlencode 'q=hybrid sqlite' \
+          --data-urlencode 'q=hybrid documents' \
           --data-urlencode 'where={"published":true}' \
           --data-urlencode 'include=author' \
           --data-urlencode 'select=title,views' \

@@ -147,9 +147,79 @@ public static class LandingSnippets
         board.subscribe(() => console.log(board.get().items.length, "open orders"));
         """;
 
+    private const string GoTemplate = """
+        package main
+
+        import (
+            "context"
+            "fmt"
+            "os"
+
+            ts "github.com/TerraScale/terrascale/sdk/go"
+        )
+
+        func main() {
+            ctx := context.Background()
+            client, _ := ts.NewClient(ts.ClientOptions{
+                URL:    "__TERRASCALE_URL__",
+                APIKey: os.Getenv("TERRASCALE_API_KEY"),
+            })
+
+            db := client.DB("main")
+            orders := ts.CollectionOf[map[string]any](db, "orders")
+
+            page, err := orders.Query().
+                WhereEq("status", "paid").
+                Where("total_amount", ts.OpGte, 100).
+                Include("customer").
+                SortDesc("created_at").
+                Limit(25).
+                Execute(ctx)
+            if err != nil {
+                fmt.Println(ts.ErrorCode(err))
+                return
+            }
+            fmt.Printf("%d paid orders over $100\n", page.Total)
+        }
+        """;
+
+    private const string RustTemplate = """
+        use serde_json::Value;
+        use terrascale_sdk::{ClientOptions, Filter, TerraScaleClient};
+
+        #[tokio::main]
+        async fn main() -> Result<(), Box<dyn std::error::Error>> {
+            let client = TerraScaleClient::new(ClientOptions {
+                url: "__TERRASCALE_URL__".into(),
+                api_key: std::env::var("TERRASCALE_API_KEY").ok(),
+                ..ClientOptions::default()
+            })?;
+
+            let db = client.db("main");
+            let orders = db.collection::<Value>("orders");
+
+            let page = orders
+                .query()
+                .filter(Filter::eq("status", "paid"))
+                .filter(Filter::gte("total_amount", 100))
+                .include("customer")
+                .sort_desc("created_at")
+                .limit(25)
+                .execute()
+                .await?;
+
+            println!("{} paid orders over $100", page.total);
+            Ok(())
+        }
+        """;
+
     public static string Dotnet(Uri publicUri) => Render(DotnetTemplate, publicUri);
 
     public static string TypeScript(Uri publicUri) => Render(TypeScriptTemplate, publicUri);
+
+    public static string Go(Uri publicUri) => Render(GoTemplate, publicUri);
+
+    public static string Rust(Uri publicUri) => Render(RustTemplate, publicUri);
 
     private static string Render(string template, Uri publicUri)
     {

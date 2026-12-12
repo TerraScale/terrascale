@@ -1,7 +1,7 @@
 (function () {
   if (!window.PublicKeyCredential || !navigator.credentials) {
     var style = document.createElement('style');
-    style.textContent = '[data-passkey-login], [data-passkey-register] { display: none !important; }'
+    style.textContent = '[data-passkey-login], [data-passkey-register], [data-action-open="passkey-create"] { display: none !important; }'
       + '.auth-alt-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }';
     document.head.appendChild(style);
     return;
