@@ -207,10 +207,7 @@ internal static partial class OpLogApplier
             return new RemoteOpDeferred(entry.OpId, $"Referenced collection '{missing}' does not exist yet.");
         }
 
-        List<FieldDefinition> nextFields = [.. schema.Fields, payload.Field];
-        var validated = SchemaCompiler.Validate(
-            new CreateCollectionRequest(schema.Name, schema.Mode, nextFields, schema.Indexes, schema.Relations),
-            schemas);
+        var validated = DocumentEngine.ValidateAddField(schemas, schema, payload.Field);
         return validated switch
         {
             SchemaValidationError err => Invalid(entry, err.Message),

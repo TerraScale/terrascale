@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
@@ -8,7 +9,7 @@ public sealed partial class DocumentEngine
 {
     private const string FtsRowidLinkedMetaKey = "fts_rowid_linked";
 
-    private const long CurrentSchemaVersion = 1;
+    private const long CurrentSchemaVersion = 2;
 
     private static readonly (string CountSql, string AlterSql)[] AddedColumns =
     [
@@ -31,6 +32,39 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<StorageFailure?> RunMigrationsAsync(SqliteConnection conn, CancellationToken cancellationToken)
     {
+        if (await MigrateSchemaAsync(conn, cancellationToken).ConfigureAwait(false) is { } migrationFailure)
+        {
+            return migrationFailure;
+        }
+
+        if (await RollbackSafeParkedAttemptsIfNeededAsync(conn, cancellationToken).ConfigureAwait(false) is { } attemptsFailure)
+        {
+            return attemptsFailure;
+        }
+
+        if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
+        {
+            return seedFailure;
+        }
+
+        if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } loadFailure)
+        {
+            return loadFailure;
+        }
+
+        return await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<SqliteStorageFailure?> PrepareSnapshotSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        const string bootstrap = $"{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}\n{ReplicationSchema.BootstrapSql}";
+        var boot = await SqliteAdapter.ExecuteAsync(conn, null, bootstrap, [], cancellationToken).ConfigureAwait(false);
+        var failure = MapReplicationWriteFailure(boot) ?? await MigrateSchemaAsync(conn, cancellationToken).ConfigureAwait(false);
+        return failure is { } failed ? new SqliteStorageFailure(failed.Detail) : null;
+    }
+
+    private static async ValueTask<StorageFailure?> MigrateSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
         var versionRead = await SqliteAdapter.ScalarAsync(conn, transaction: null, "PRAGMA user_version;", [], cancellationToken).ConfigureAwait(false);
         if (MapScalarFailure(versionRead) is { } versionFailure)
         {
@@ -40,24 +74,19 @@ public sealed partial class DocumentEngine
         var schemaVersion = versionRead is SqliteScalarValue { Value: long parsedVersion } ? parsedVersion : 0L;
         if (schemaVersion >= CurrentSchemaVersion)
         {
-            if (await RollbackSafeParkedAttemptsIfNeededAsync(conn, cancellationToken).ConfigureAwait(false) is { } attemptsFailure)
-            {
-                return attemptsFailure;
-            }
-
-            if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } seedFailure)
-            {
-                return seedFailure;
-            }
-
-            if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } loadFailure)
-            {
-                return loadFailure;
-            }
-
-            return await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false);
+            return null;
         }
 
+        if (schemaVersion < 1 && await MigrateInitialSchemaAsync(conn, cancellationToken).ConfigureAwait(false) is { } initialFailure)
+        {
+            return initialFailure;
+        }
+
+        return await MigrateCollectionIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<StorageFailure?> MigrateInitialSchemaAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
         for (var i = 0; i < AddedColumns.Length; i++)
         {
             if (await EnsureColumnAsync(conn, AddedColumns[i].CountSql, AddedColumns[i].AlterSql, cancellationToken).ConfigureAwait(false) is { } columnFailure)
@@ -66,47 +95,7 @@ public sealed partial class DocumentEngine
             }
         }
 
-        if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(conn, transaction: null, ReplicationSchema.DeferredIndexesSql, [], cancellationToken).ConfigureAwait(false)) is { } indexFailure)
-        {
-            return indexFailure;
-        }
-
-        if (MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
-                conn,
-                transaction: null,
-                ReplicationSchema.RollbackSafeParkedAttemptsSql,
-                [("@attempts", RollbackSafeParkAttempts)],
-                cancellationToken).ConfigureAwait(false)) is { } fullAttemptsFailure)
-        {
-            return fullAttemptsFailure;
-        }
-
-        if (await QueueUncoveredRemoteTombstonesAsync(conn, cancellationToken).ConfigureAwait(false) is { } fullSeedFailure)
-        {
-            return fullSeedFailure;
-        }
-
-        if (await LoadPendingRemoteDeletesAsync(conn, cancellationToken).ConfigureAwait(false) is { } fullLoadFailure)
-        {
-            return fullLoadFailure;
-        }
-
-        if (await LoadBacklogRegistryAsync(conn, cancellationToken).ConfigureAwait(false) is { } registryFailure)
-        {
-            return registryFailure;
-        }
-
-        if (await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false) is { } relinkFailure)
-        {
-            return relinkFailure;
-        }
-
-        return MapReplicationWriteFailure(await SqliteAdapter.ExecuteAsync(
-            conn,
-            transaction: null,
-            $"PRAGMA user_version = {CurrentSchemaVersion};",
-            [],
-            cancellationToken).ConfigureAwait(false));
+        return await RelinkFtsRowidsAsync(conn, cancellationToken).ConfigureAwait(false);
     }
 
     private static async ValueTask<StorageFailure?> RollbackSafeParkedAttemptsIfNeededAsync(SqliteConnection conn, CancellationToken cancellationToken)
