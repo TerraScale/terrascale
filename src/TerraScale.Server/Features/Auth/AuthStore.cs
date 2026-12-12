@@ -51,10 +51,6 @@ public readonly record struct SocialLastAuthMethod(string Provider);
 
 public readonly union SocialUnlinkOutcome(SocialIdentityUnlinkedResponse, SocialIdentityNotLinked, SocialLastAuthMethod, UserNotFound, SystemStorageError);
 
-public readonly record struct OidcUserClaims(UserInfo User, bool EmailVerified);
-
-public readonly union AuthUserClaimsOutcome(OidcUserClaims, UserNotFound, SystemStorageError);
-
 public sealed partial class AuthStore(
     DocumentEngine engine,
     CryptoService crypto,
@@ -207,19 +203,6 @@ public sealed partial class AuthStore(
         return await MigrateAsync(cancellationToken);
     }
 
-    public async ValueTask<AuthUserClaimsOutcome> GetUserClaimsAsync(string userId, CancellationToken cancellationToken)
-    {
-        var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
-        return found switch
-        {
-            StoredDocument doc => await ClaimsUnlessDeletedAsync(doc, cancellationToken),
-            DocumentNotFound => new UserNotFound(userId),
-            EngineValidationFailure => new UserNotFound(userId),
-            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
-            StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
-
     public async ValueTask<AuthUserLookupOutcome> GetUserByIdAsync(string userId, CancellationToken cancellationToken)
     {
         var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
@@ -233,14 +216,6 @@ public sealed partial class AuthStore(
         };
     }
 
-    private async ValueTask<AuthUserClaimsOutcome> ClaimsUnlessDeletedAsync(StoredDocument doc, CancellationToken cancellationToken) =>
-        await ledger.IsUserDeletedAsync(doc.Id, cancellationToken) switch
-        {
-            bool gone when gone => new UserNotFound(doc.Id),
-            bool => new OidcUserClaims(ToUserInfo(doc), GetOptionalBool(doc, "email_verified")),
-            SystemStorageError s => s,
-        };
-
     private async ValueTask<AuthUserLookupOutcome> UserUnlessDeletedAsync(StoredDocument doc, CancellationToken cancellationToken) =>
         await ledger.IsUserDeletedAsync(doc.Id, cancellationToken) switch
         {
@@ -251,7 +226,7 @@ public sealed partial class AuthStore(
 
     public async ValueTask<SigningKeyListOutcome> ListActiveSigningKeysAsync(CancellationToken cancellationToken)
     {
-        var found = await FindManyAsync(SigningKeysCol, new QueryRequest(Where: Eq("active", true), Limit: 50), cancellationToken);
+        var found = await FindManyAsync(SigningKeysCol, new QueryRequest(Where: Eq("active", true), Limit: 50, IncludeTotal: false), cancellationToken);
         return found switch
         {
             IReadOnlyList<StoredDocument> docs => (IReadOnlyList<StoredSigningKey>)docs
@@ -291,7 +266,7 @@ public sealed partial class AuthStore(
 
     private async ValueTask<FindOneResult> FindOneAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1), cancellationToken);
+        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r when r.Items.Count == 1 => r.Items[0],

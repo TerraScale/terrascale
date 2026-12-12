@@ -135,24 +135,24 @@ public sealed partial class AuthLedger
         };
     }
 
-    public async ValueTask<LedgerDenyOutcome> IsUserDeletedAsync(string userId, CancellationToken cancellationToken)
-    {
-        var rows = await QueryAsync(IdIn([DeletedPrefix + userId]), 1, cancellationToken);
-        return rows switch
+    public async ValueTask<LedgerDenyOutcome> IsUserDeletedAsync(string userId, CancellationToken cancellationToken) =>
+        await UserDeletionAsync(userId, cancellationToken) switch
         {
-            IReadOnlyList<StoredDocument> found => found.Count > 0,
+            UserDeletedAt => true,
+            UserNotDeleted => false,
             SystemStorageError failure => failure,
         };
-    }
 
     public async ValueTask<UserDeletionOutcome> UserDeletionAsync(string userId, CancellationToken cancellationToken)
     {
-        var rows = await QueryAsync(IdIn([DeletedPrefix + userId]), 1, cancellationToken);
-        return rows switch
+        var found = await engine.GetDocumentAsync(SystemDb, Collection, DeletedPrefix + userId, cancellationToken: cancellationToken);
+        return found switch
         {
-            IReadOnlyList<StoredDocument> { Count: > 0 } found => new UserDeletedAt(found[0].CreatedAt),
-            IReadOnlyList<StoredDocument> => new UserNotDeleted(),
-            SystemStorageError failure => failure,
+            StoredDocument row => new UserDeletedAt(row.CreatedAt),
+            DocumentNotFound => new UserNotDeleted(),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 

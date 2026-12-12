@@ -60,11 +60,11 @@ public sealed class InviteProjectMemberEndpoint(
 
         if (mailOutbox.IsConfigured)
         {
-            var claims = await authStore.GetUserClaimsAsync(granted.User.UserId, cancellationToken);
+            var claims = await authStore.GetUserByIdAsync(granted.User.UserId, cancellationToken);
             var blocked = claims switch
             {
-                OidcUserClaims { EmailVerified: true } => null,
-                OidcUserClaims => RequestAuth.ErrorResult(
+                UserInfo { EmailVerified: true } => null,
+                UserInfo => RequestAuth.ErrorResult(
                     StatusCodes.Status403Forbidden,
                     "email_unverified",
                     "Verify your email address before inviting project members."),

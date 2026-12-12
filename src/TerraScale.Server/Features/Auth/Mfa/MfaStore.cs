@@ -255,7 +255,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<FindOneResult> FindOneAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1), cancellationToken);
+        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r when r.Items.Count == 1 => r.Items[0],
@@ -268,7 +268,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<FindManyResult> FindManyAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: PageSize), cancellationToken);
+        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: PageSize, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r => r.Items,

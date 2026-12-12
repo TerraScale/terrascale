@@ -320,7 +320,7 @@ public sealed partial class SystemStore(
         var result = await engine.QueryAsync(
             SystemDb,
             UsersCol,
-            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "email", ToElement(normalized)), Limit: 1),
+            new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "email", ToElement(normalized)), Limit: 1, IncludeTotal: false),
             cancellationToken);
         return result switch
         {

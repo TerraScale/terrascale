@@ -49,23 +49,23 @@ public sealed partial class OAuthUserInfoEndpoint(
 
     private async ValueTask<IResult> UserInfoAsync(string userId, string scope, CancellationToken cancellationToken)
     {
-        var lookup = await authStore.GetUserClaimsAsync(userId, cancellationToken);
+        var lookup = await authStore.GetUserByIdAsync(userId, cancellationToken);
         return lookup switch
         {
-            OidcUserClaims user => Results.Json(ToResponse(user, scope), ServerJson.Options),
+            UserInfo user => Results.Json(ToResponse(user, scope), ServerJson.Options),
             UserNotFound => BearerError(StatusCodes.Status401Unauthorized, "invalid_token", "The token subject no longer exists."),
             SystemStorageError s => StorageError(s),
         };
     }
 
-    private static OidcUserInfoResponse ToResponse(OidcUserClaims user, string scope)
+    private static OidcUserInfoResponse ToResponse(UserInfo user, string scope)
     {
         var includeEmail = OAuthScopes.Includes(scope, OAuthScopes.Email);
         return new OidcUserInfoResponse(
-            user.User.Id,
-            includeEmail ? user.User.Email : null,
+            user.Id,
+            includeEmail ? user.Email : null,
             includeEmail ? user.EmailVerified : null,
-            OAuthScopes.Includes(scope, OAuthScopes.Profile) ? user.User.Name : null);
+            OAuthScopes.Includes(scope, OAuthScopes.Profile) ? user.Name : null);
     }
 
     private IResult BearerError(int statusCode, string code, string message)

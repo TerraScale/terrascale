@@ -467,7 +467,7 @@ public sealed partial class AuthStore
 
     private async ValueTask<RefreshTokenRevokeOutcome> RevokeMatchingAsync(FilterNode filter, CancellationToken cancellationToken)
     {
-        var family = await FindManyAsync(RefreshTokensCol, new QueryRequest(Where: filter, Limit: MaxFamilyTokensRevoked), cancellationToken);
+        var family = await FindManyAsync(RefreshTokensCol, new QueryRequest(Where: filter, Select: ["id"], Limit: MaxFamilyTokensRevoked, IncludeTotal: false), cancellationToken);
         if (family is SystemStorageError familyFailure)
         {
             return familyFailure;

@@ -22,11 +22,11 @@ public sealed class CheckoutGate(AuthStore authStore, MailOutbox mailOutbox, Ser
             return new CheckoutEmailVerified();
         }
 
-        var claims = await authStore.GetUserClaimsAsync(userId, cancellationToken);
+        var claims = await authStore.GetUserByIdAsync(userId, cancellationToken);
         return claims switch
         {
-            OidcUserClaims { EmailVerified: true } => new CheckoutEmailVerified(),
-            OidcUserClaims => new CheckoutEmailUnverified(),
+            UserInfo { EmailVerified: true } => new CheckoutEmailVerified(),
+            UserInfo => new CheckoutEmailUnverified(),
             UserNotFound nf => nf,
             SystemStorageError s => s,
         };

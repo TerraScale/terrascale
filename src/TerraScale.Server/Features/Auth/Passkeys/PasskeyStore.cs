@@ -88,7 +88,12 @@ public sealed class PasskeyStore(
     {
         var found = await QueryManyAsync(
             PasskeysCol,
-            new QueryRequest(Where: Eq("user_id", userId), Sort: [new SortSpec("created_at", SortDirection.Desc)], Limit: MaxPasskeysPerUser),
+            new QueryRequest(
+                Where: Eq("user_id", userId),
+                Sort: [new SortSpec("created_at", SortDirection.Desc)],
+                Select: ["name", "created_at", "last_used_at"],
+                Limit: MaxPasskeysPerUser,
+                IncludeTotal: false),
             cancellationToken);
         return found switch
         {
@@ -97,12 +102,15 @@ public sealed class PasskeyStore(
         };
     }
 
+    private ValueTask<QueryManyOutcome> ListDescriptorsAsync(string userId, CancellationToken cancellationToken) =>
+        QueryManyAsync(
+            PasskeysCol,
+            new QueryRequest(Where: Eq("user_id", userId), Select: ["credential_id", "transports_json"], Limit: MaxPasskeysPerUser, IncludeTotal: false),
+            cancellationToken);
+
     public async ValueTask<PasskeyRegisterOptionsOutcome> CreateRegisterOptionsAsync(UserInfo user, CancellationToken cancellationToken)
     {
-        var existing = await QueryManyAsync(
-            PasskeysCol,
-            new QueryRequest(Where: Eq("user_id", user.Id), Limit: MaxPasskeysPerUser),
-            cancellationToken);
+        var existing = await ListDescriptorsAsync(user.Id, cancellationToken);
         if (existing is SystemStorageError listFailure)
         {
             return listFailure;
@@ -131,7 +139,7 @@ public sealed class PasskeyStore(
         PasskeyRegisterVerifyRequest request,
         CancellationToken cancellationToken)
     {
-        var existing = await QueryManyAsync(PasskeysCol, new QueryRequest(Where: Eq("user_id", userId), Limit: MaxPasskeysPerUser), cancellationToken);
+        var existing = await QueryManyAsync(PasskeysCol, new QueryRequest(Where: Eq("user_id", userId), Select: ["id"], Limit: MaxPasskeysPerUser, IncludeTotal: false), cancellationToken);
         if (existing is SystemStorageError countFailure)
         {
             return countFailure;
@@ -247,7 +255,7 @@ public sealed class PasskeyStore(
             if (foundUser is UserInfo user)
             {
                 userId = user.Id;
-                var listed = await QueryManyAsync(PasskeysCol, new QueryRequest(Where: Eq("user_id", user.Id), Limit: MaxPasskeysPerUser), cancellationToken);
+                var listed = await ListDescriptorsAsync(user.Id, cancellationToken);
                 if (listed is SystemStorageError listFailure)
                 {
                     return listFailure;
@@ -458,7 +466,7 @@ public sealed class PasskeyStore(
         var purged = 0;
         for (var page = 0; page < 100; page++)
         {
-            var found = await QueryManyAsync(ChallengesCol, new QueryRequest(Where: filter, Limit: 200, IncludeTotal: false), cancellationToken);
+            var found = await QueryManyAsync(ChallengesCol, new QueryRequest(Where: filter, Select: ["id"], Limit: 200, IncludeTotal: false), cancellationToken);
             if (found is not IReadOnlyList<StoredDocument> docs || docs.Count == 0)
             {
                 return purged;

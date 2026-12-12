@@ -77,7 +77,7 @@ public sealed class OidcKeyService(
     }
 
     public async ValueTask<string> CreateAccessTokenAsync(
-        OidcUserClaims user,
+        UserInfo user,
         string clientId,
         string scope,
         OAuthGrantOrigin origin,
@@ -88,7 +88,7 @@ public sealed class OidcKeyService(
         var tokenId = crypto.GenerateUrlSafeToken(16);
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["sub"] = user.User.Id,
+            ["sub"] = user.Id,
             ["scope"] = scope,
             ["client_id"] = clientId,
             [TokenIdClaim] = tokenId,
@@ -101,13 +101,13 @@ public sealed class OidcKeyService(
         return Sign(config.Oidc.Issuer, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
     }
 
-    public async ValueTask<string> CreateIdTokenAsync(OidcUserClaims user, string clientId, string scope, string? nonce, CancellationToken cancellationToken)
+    public async ValueTask<string> CreateIdTokenAsync(UserInfo user, string clientId, string scope, string? nonce, CancellationToken cancellationToken)
     {
         await ReloadIfStaleAsync(cancellationToken);
         var now = timeProvider.GetUtcNow();
         var claims = new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            ["sub"] = user.User.Id,
+            ["sub"] = user.Id,
         };
         AddScopedClaims(claims, user, scope);
         if (nonce is { Length: > 0 })
@@ -184,17 +184,17 @@ public sealed class OidcKeyService(
         };
     }
 
-    public static void AddScopedClaims(Dictionary<string, object> claims, OidcUserClaims user, string scope)
+    public static void AddScopedClaims(Dictionary<string, object> claims, UserInfo user, string scope)
     {
         ArgumentNullException.ThrowIfNull(claims);
         if (OAuthScopes.Includes(scope, OAuthScopes.Email))
         {
-            claims["email"] = user.User.Email;
+            claims["email"] = user.Email;
             claims["email_verified"] = user.EmailVerified;
         }
         if (OAuthScopes.Includes(scope, OAuthScopes.Profile))
         {
-            claims["name"] = user.User.Name;
+            claims["name"] = user.Name;
         }
     }
 

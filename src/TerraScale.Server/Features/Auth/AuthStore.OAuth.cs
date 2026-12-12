@@ -141,7 +141,7 @@ public sealed partial class AuthStore
         {
             var found = await FindManyAsync(
                 OAuthClientsCol,
-                new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: ClientPurgePageSize, Offset: clients.Count),
+                new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: ClientPurgePageSize, Offset: clients.Count, IncludeTotal: false),
                 cancellationToken);
             if (found is SystemStorageError failure)
             {
@@ -256,7 +256,7 @@ public sealed partial class AuthStore
         var ids = new List<string>();
         for (var page = 0; page < MaxClientPurgePages; page++)
         {
-            var found = await FindManyAsync(collection, new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Limit: ClientPurgePageSize, Offset: ids.Count), cancellationToken);
+            var found = await FindManyAsync(collection, new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Select: ["id"], Limit: ClientPurgePageSize, Offset: ids.Count, IncludeTotal: false), cancellationToken);
             if (found is SystemStorageError failure)
             {
                 return failure;
@@ -485,7 +485,7 @@ public sealed partial class AuthStore
         var purged = 0;
         for (var page = 0; page < MaxClientPurgePages; page++)
         {
-            var found = await FindManyAsync(collection, new QueryRequest(Where: filter, Limit: ClientPurgePageSize), cancellationToken);
+            var found = await FindManyAsync(collection, new QueryRequest(Where: filter, Select: ["id"], Limit: ClientPurgePageSize, IncludeTotal: false), cancellationToken);
             if (found is SystemStorageError failure)
             {
                 return failure;

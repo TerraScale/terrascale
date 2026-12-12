@@ -144,25 +144,25 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
 
     private async ValueTask<IResult> IssueTokensAsync(TokenGrant grant, CancellationToken cancellationToken)
     {
-        var lookup = await authStore.GetUserClaimsAsync(grant.UserId, cancellationToken);
+        var lookup = await authStore.GetUserByIdAsync(grant.UserId, cancellationToken);
         return lookup switch
         {
-            OidcUserClaims user when grant.RefreshToken is { } rotated => await TokenResultAsync(user, grant, rotated, cancellationToken),
-            OidcUserClaims user when grant.Code is { } code && OAuthScopes.Includes(grant.GrantedScope, OAuthScopes.OfflineAccess) =>
+            UserInfo user when grant.RefreshToken is { } rotated => await TokenResultAsync(user, grant, rotated, cancellationToken),
+            UserInfo user when grant.Code is { } code && OAuthScopes.Includes(grant.GrantedScope, OAuthScopes.OfflineAccess) =>
                 await IssueWithNewRefreshTokenAsync(user, grant, code, cancellationToken),
-            OidcUserClaims user => await TokenResultAsync(user, grant, refreshToken: null, cancellationToken),
+            UserInfo user => await TokenResultAsync(user, grant, refreshToken: null, cancellationToken),
             UserNotFound => AuthHttp.OAuthError(StatusCodes.Status400BadRequest, "invalid_grant", "The user for this grant no longer exists."),
             SystemStorageError s => ServerError(s.Message),
         };
     }
 
     private async ValueTask<IResult> IssueWithNewRefreshTokenAsync(
-        OidcUserClaims user,
+        UserInfo user,
         TokenGrant grant,
         AuthCodeGrant code,
         CancellationToken cancellationToken)
     {
-        var issued = await authStore.IssueRefreshTokenAsync(grant.ClientId, user.User.Id, grant.GrantedScope, code, cancellationToken);
+        var issued = await authStore.IssueRefreshTokenAsync(grant.ClientId, user.Id, grant.GrantedScope, code, cancellationToken);
         return issued switch
         {
             IssuedRefreshToken token => await TokenResultAsync(user, grant, token.Token, cancellationToken),
@@ -171,7 +171,7 @@ public sealed class OAuthTokenEndpoint(AuthStore authStore, OidcKeyService keys,
         };
     }
 
-    private async ValueTask<IResult> TokenResultAsync(OidcUserClaims user, TokenGrant grant, string? refreshToken, CancellationToken cancellationToken)
+    private async ValueTask<IResult> TokenResultAsync(UserInfo user, TokenGrant grant, string? refreshToken, CancellationToken cancellationToken)
     {
         var accessToken = await keys.CreateAccessTokenAsync(user, grant.ClientId, grant.IssuedScope, grant.Origin, cancellationToken);
         var idToken = OAuthScopes.Includes(grant.IssuedScope, OAuthScopes.OpenId)

@@ -30,18 +30,18 @@ public sealed class AccountExportBuilder(
 
     public async ValueTask<AccountExportOutcome> BuildAsync(string userId, string? currentToken, CancellationToken cancellationToken)
     {
-        var claims = await authStore.GetUserClaimsAsync(userId, cancellationToken);
-        return claims switch
+        var user = await authStore.GetUserByIdAsync(userId, cancellationToken);
+        return user switch
         {
-            OidcUserClaims found => await BuildForAsync(found, currentToken, cancellationToken),
+            UserInfo found => await BuildForAsync(found, currentToken, cancellationToken),
             UserNotFound missing => missing,
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<AccountExportOutcome> BuildForAsync(OidcUserClaims claims, string? currentToken, CancellationToken cancellationToken)
+    private async ValueTask<AccountExportOutcome> BuildForAsync(UserInfo user, string? currentToken, CancellationToken cancellationToken)
     {
-        var userId = claims.User.Id;
+        var userId = user.Id;
         var mfa = await mfaStore.IsEnabledAsync(userId, cancellationToken);
         if (mfa is SystemStorageError mfaFailure)
         {
@@ -111,7 +111,7 @@ public sealed class AccountExportBuilder(
 
         return new AccountExport(
             timeProvider.GetUtcNow(),
-            new AccountExportProfile(userId, claims.User.Email, claims.User.Name, claims.User.CreatedAt, claims.EmailVerified, mfaEnabled),
+            new AccountExportProfile(userId, user.Email, user.Name, user.CreatedAt, user.EmailVerified, mfaEnabled),
             [.. (sessions is IReadOnlyList<SessionInfo> list ? list : []).Select(static s => new AccountExportSession(s.Id, s.CreatedAt, s.ExpiresAt))],
             oauthClients,
             exportedProjects,
