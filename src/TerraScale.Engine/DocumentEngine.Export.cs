@@ -35,6 +35,7 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(destination);
+        cancellationToken.ThrowIfCancellationRequested();
         if (ValidateExportRequest(collectionName, request) is { } invalid)
         {
             return new EngineValidationFailure(invalid);
@@ -75,6 +76,15 @@ public sealed partial class DocumentEngine
         return ValidateSelect(request.Select) ?? ValidateIncludes(request.Include);
     }
 
+    private static async ValueTask<StorageFailure?> FlushExportAsync(PipeWriter destination, CancellationToken cancellationToken)
+    {
+        var flushed = await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        return flushed.IsCanceled || flushed.IsCompleted
+            ? new StorageFailure("The export destination stopped accepting data.")
+            : null;
+    }
+
     private static async ValueTask<ExportStreamOutcome> WriteEmptyExportAsync(
         bool ndjson,
         PipeWriter destination,
@@ -83,7 +93,10 @@ public sealed partial class DocumentEngine
         if (!ndjson)
         {
             destination.Write(EmptyJsonArrayBytes);
-            await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+            if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
+            {
+                return interrupted;
+            }
         }
 
         return new ExportCompleted(0);
@@ -292,8 +305,14 @@ public sealed partial class DocumentEngine
             var arrayOpen = false;
 
             int rc;
-            while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+            while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                rc = raw.sqlite3_step(stmt);
+                if (rc != raw.SQLITE_ROW)
+                {
+                    break;
+                }
                 if (!ndjson && !arrayOpen)
                 {
                     var open = destination.GetSpan(1);
@@ -337,24 +356,22 @@ public sealed partial class DocumentEngine
                 if (pendingBytes >= ExportFlushThresholdBytes)
                 {
                     pendingBytes = 0;
-                    var flushed = await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    if (flushed.IsCanceled || flushed.IsCompleted)
+                    if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
                     {
-                        return new ExportCompleted(count);
+                        return interrupted;
                     }
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (rc != raw.SQLITE_DONE)
             {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return new ExportCompleted(count);
-                }
-
                 if (pendingBytes > 0)
                 {
-                    await destination.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
+                    {
+                        return interrupted;
+                    }
                 }
 
                 return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
@@ -378,7 +395,10 @@ public sealed partial class DocumentEngine
 
             if (pendingBytes > 0)
             {
-                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
+                {
+                    return interrupted;
+                }
             }
 
             return new ExportCompleted(count);
@@ -419,7 +439,7 @@ public sealed partial class DocumentEngine
         }
 
         extraWriter.WriteStartObject();
-        WriteRawExtraProperties(extraWriter, extraSpan, excludeFields, whitelist);
+        WriteRawExtraProperties(extraWriter, extraSpan, excludeFields, whitelist, singleLine: suffixByte != 0);
         extraWriter.WriteEndObject();
         extraWriter.Flush();
 
@@ -514,18 +534,25 @@ public sealed partial class DocumentEngine
             SqliteRaw.BindNamedParameters(stmt, queryParams);
             var count = 0;
             long pendingBytes = 0;
+            long bytesAtLastFlush = 0;
             var arrayOpen = false;
 
             int rc;
-            while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+            while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                rc = raw.sqlite3_step(stmt);
+                if (rc != raw.SQLITE_ROW)
+                {
+                    break;
+                }
                 if (!ndjson && !arrayOpen)
                 {
                     writer.WriteStartArray();
                     arrayOpen = true;
                 }
 
-                WriteExportDocumentRaw(writer, compiled, projection, projectedNames, stmt);
+                WriteExportDocumentRaw(writer, compiled, projection, projectedNames, stmt, ndjson);
                 if (ndjson)
                 {
                     writer.Flush();
@@ -537,32 +564,32 @@ public sealed partial class DocumentEngine
                 }
                 count++;
 
-                if ((ndjson ? pendingBytes : writer.BytesPending) >= ExportFlushThresholdBytes)
+                var bufferedBytes = ndjson ? pendingBytes : writer.BytesCommitted + writer.BytesPending - bytesAtLastFlush;
+                if (bufferedBytes >= ExportFlushThresholdBytes)
                 {
                     if (!ndjson)
                     {
                         writer.Flush();
+                        bytesAtLastFlush = writer.BytesCommitted;
                     }
                     pendingBytes = 0;
-                    var flushed = await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-                    if (flushed.IsCanceled || flushed.IsCompleted)
+                    if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
                     {
-                        return new ExportCompleted(count);
+                        return interrupted;
                     }
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (rc != raw.SQLITE_DONE)
             {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    return new ExportCompleted(count);
-                }
-
                 if (count > 0)
                 {
                     writer.Flush();
-                    await destination.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
+                    {
+                        return interrupted;
+                    }
                 }
 
                 return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
@@ -577,11 +604,13 @@ public sealed partial class DocumentEngine
 
                 writer.WriteEndArray();
                 writer.Flush();
-                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
             }
-            else if (pendingBytes > 0)
+            if (!ndjson || pendingBytes > 0)
             {
-                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+                if (await FlushExportAsync(destination, cancellationToken).ConfigureAwait(false) is { } interrupted)
+                {
+                    return interrupted;
+                }
             }
 
             return new ExportCompleted(count);
@@ -599,7 +628,8 @@ public sealed partial class DocumentEngine
         CompiledCollection compiled,
         ProjectedSelectPlan? projection,
         JsonEncodedText[]? projectedNames,
-        sqlite3_stmt stmt)
+        sqlite3_stmt stmt,
+        bool ndjson)
     {
         writer.WriteStartObject();
         writer.WriteString("id"u8, raw.sqlite3_column_blob(stmt, 0));
@@ -613,14 +643,14 @@ public sealed partial class DocumentEngine
             var dataSpan = raw.sqlite3_column_blob(stmt, 3);
             if (projection is null)
             {
-                WriteSchemalessExportData(writer, dataSpan);
+                WriteSchemalessExportData(writer, dataSpan, ndjson);
             }
             else
             {
                 writer.WriteStartObject();
                 if (projection.ExtraWhitelist is { Count: > 0 } whitelist && !DocumentCodec.IsEmptyJsonObject(dataSpan))
                 {
-                    WriteRawExtraProperties(writer, dataSpan, excludeFields: null, whitelist);
+                    WriteRawExtraProperties(writer, dataSpan, excludeFields: null, whitelist, singleLine: ndjson);
                 }
                 writer.WriteEndObject();
             }
@@ -636,7 +666,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < fieldCount; i++)
         {
             writer.WritePropertyName(names[i]);
-            WriteRawFieldValue(writer, fields[i].Type, stmt, 3 + i);
+            WriteRawFieldValue(writer, fields[i].Type, stmt, 3 + i, singleLine: ndjson);
         }
 
         var includeExtra = projection is not null ? projection.IncludeExtra : mode == CollectionMode.Hybrid;
@@ -645,7 +675,7 @@ public sealed partial class DocumentEngine
             var extraSpan = raw.sqlite3_column_blob(stmt, 3 + fieldCount);
             if (!DocumentCodec.IsEmptyJsonObject(extraSpan))
             {
-                WriteRawExtraProperties(writer, extraSpan, compiled.FieldMap, projection?.ExtraWhitelist);
+                WriteRawExtraProperties(writer, extraSpan, compiled.FieldMap, projection?.ExtraWhitelist, singleLine: ndjson);
             }
         }
 
@@ -653,7 +683,26 @@ public sealed partial class DocumentEngine
         writer.WriteEndObject();
     }
 
-    private static void WriteSchemalessExportData(Utf8JsonWriter writer, ReadOnlySpan<byte> dataSpan)
+    private static void WriteSingleLineJson(Utf8JsonWriter writer, ReadOnlySpan<byte> utf8)
+    {
+        try
+        {
+            var reader = new Utf8JsonReader(utf8);
+            using var document = JsonDocument.ParseValue(ref reader);
+            if (!reader.Read())
+            {
+                document.RootElement.WriteTo(writer);
+                return;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        writer.WriteStringValue(utf8);
+    }
+
+    private static void WriteSchemalessExportData(Utf8JsonWriter writer, ReadOnlySpan<byte> dataSpan, bool ndjson)
     {
         if (DocumentCodec.IsEmptyJsonObject(dataSpan))
         {
@@ -666,6 +715,12 @@ public sealed partial class DocumentEngine
         {
             try
             {
+                if (ndjson && dataSpan.IndexOfAny((byte)'\r', (byte)'\n') >= 0)
+                {
+                    WriteSingleLineJson(writer, dataSpan);
+                    return;
+                }
+
                 writer.WriteRawValue(dataSpan, skipInputValidation: false);
                 return;
             }

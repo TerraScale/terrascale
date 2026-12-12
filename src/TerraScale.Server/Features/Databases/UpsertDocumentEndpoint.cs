@@ -15,9 +15,11 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Upsert document");
-        Description("Creates or fully replaces a document by id. With If-Match / expectedUpdatedAt it only replaces an existing document whose updatedAt matches. Requires the write scope for API keys.");
+        Description("Creates or fully replaces a document by id. Supplying one version via If-Match or expectedUpdatedAt restricts the write to an existing document whose updatedAt matches. Requires the write scope for API keys.");
         Produces<StoredDocument>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status412PreconditionFailed);
     }
 
     public override async ValueTask<IResult> HandleAsync(JsonElement request, CancellationToken cancellationToken)
@@ -28,11 +30,15 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await UpsertAsync(db, collection, id, request, cancellationToken),
+            AuthorizedDatabase db => Preconditions.ReadExpectedVersion(HttpContext) switch
+            {
+                DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+                DocumentPrecondition condition => await UpsertAsync(db, collection, id, request, condition, cancellationToken),
+            },
         };
     }
 
-    private async ValueTask<IResult> UpsertAsync(AuthorizedDatabase db, string collection, string id, JsonElement payload, CancellationToken cancellationToken)
+    private async ValueTask<IResult> UpsertAsync(AuthorizedDatabase db, string collection, string id, JsonElement payload, DocumentPrecondition condition, CancellationToken cancellationToken)
     {
         if (PlatformGuards.CheckDocumentUpdate(db, collection, id, payload, partial: false) is { } blocked)
         {
@@ -40,7 +46,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var dbKey = db.EngineKey;
-        if (Preconditions.ReadExpectedVersion(HttpContext) is { } expected)
+        if (condition.ExpectedUpdatedAt is { } expected)
         {
             var conditional = await engine.UpdateDocumentConditionalAsync(dbKey, collection, id, payload, partial: false, expected, cancellationToken);
             return conditional switch

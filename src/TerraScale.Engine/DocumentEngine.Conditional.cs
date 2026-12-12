@@ -208,8 +208,14 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+            {
+                return refused;
+            }
+
+            await using var tx = opened;
             var slot = _hot.Peek(databaseKey);
-            var check = CheckPreconditionOutsideTx(conn, compiled, id, expected, cancellationToken);
+            var check = CheckPreconditionInTransaction(conn, compiled, id, expected, cancellationToken);
             if (check is not StoredDocument existing)
             {
                 if (check is PreconditionFailed failed)
@@ -217,6 +223,7 @@ public sealed partial class DocumentEngine
                     ObserveWriteTimestamp(databaseKey, failed.CurrentUpdatedAt);
                 }
 
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return check switch
                 {
                     DocumentNotFound dnf => dnf,
@@ -226,12 +233,6 @@ public sealed partial class DocumentEngine
                 };
             }
 
-            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-            {
-                return refused;
-            }
-
-            await using var tx = opened;
             var written = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, payload, partial, existing, cancellationToken, databaseKey).ConfigureAwait(false);
             var committed = await CommitWriteAsync(conn, tx, databaseKey, compiled.Schema.Name, OpLogKinds.DocumentUpdate, written, cancellationToken).ConfigureAwait(false);
             return committed switch
@@ -268,10 +269,17 @@ public sealed partial class DocumentEngine
                 return new CollectionNotFound(collectionName);
             }
 
+            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
+            {
+                return refused;
+            }
+
+            await using var tx = opened;
             var slot = _hot.Peek(databaseKey);
             var fetched = FetchVersionAndRowidRaw(conn, compiled, id, cancellationToken);
             if (fetched is not VersionAndRowid versionRow)
             {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return fetched switch
                 {
                     DocumentNotFound dnf => dnf,
@@ -283,15 +291,10 @@ public sealed partial class DocumentEngine
             ObserveWriteTimestamp(databaseKey, versionRow.UpdatedAt);
             if (expected is DateTimeOffset want && !MatchesUpdatedAt(versionRow.UpdatedAt, want))
             {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return new PreconditionFailed(compiled.Schema.Name, id, versionRow.UpdatedAt);
             }
 
-            if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused))
-            {
-                return refused;
-            }
-
-            await using var tx = opened;
             var deleteHlc = Clock.Next();
             var deleted = await DeleteInTransactionAsync(conn, tx, slot, catalog, compiled, id, deleteHlc, cancellationToken, knownRowid: versionRow.Rowid, databaseKey: databaseKey).ConfigureAwait(false);
             if (deleted is not DocumentDeleted done)
@@ -320,7 +323,7 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static PreconditionCheck CheckPreconditionOutsideTx(
+    private static PreconditionCheck CheckPreconditionInTransaction(
         SqliteConnection conn,
         CompiledCollection compiled,
         string id,
