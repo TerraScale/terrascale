@@ -50,6 +50,11 @@ internal sealed partial class S3MultipartTransfer
 
             if (secondPeek == 0)
             {
+                if (firstFill.BytesRead < options.ContentLength)
+                {
+                    return StorageError.Io("Source stream ended before its declared length.");
+                }
+
                 return await PutDigestedBufferAsync(key, objectKey, first.AsMemory(0, firstFill.BytesRead), digest, options, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -120,6 +125,11 @@ internal sealed partial class S3MultipartTransfer
                 try
                 {
                     var read = await ReadFileRangeAsync(handle, buffer, 0, (int)fileLength, cancellationToken).ConfigureAwait(false);
+                    if (read != fileLength)
+                    {
+                        return StorageError.Io("Source file ended before its original length.");
+                    }
+
                     digest.Append(buffer.AsSpan(0, read));
                     return await PutDigestedBufferAsync(key, objectKey, buffer.AsMemory(0, read), digest, options, cancellationToken)
                         .ConfigureAwait(false);
@@ -257,6 +267,11 @@ internal sealed partial class S3MultipartTransfer
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (produced.TotalBytes < options.ContentLength)
+            {
+                return StorageError.Io("Source stream ended before its declared length.");
+            }
+
             var shaHex = digest.ShaHex();
             if (ChecksumMismatch(options, shaHex) is { } mismatch)
             {
@@ -270,7 +285,7 @@ internal sealed partial class S3MultipartTransfer
 
             var finished = await _transport.WithDeadlineAsync(
                 _config.TransferTimeout,
-                token => CompleteMultipartUploadAsync(objectKey, uploadId, parts, produced.TotalBytes, token),
+                token => CompleteMultipartUploadAsync(objectKey, uploadId, parts, produced.TotalBytes, shaHex, options, token),
                 cancellationToken).ConfigureAwait(false);
             completed = finished switch
             {

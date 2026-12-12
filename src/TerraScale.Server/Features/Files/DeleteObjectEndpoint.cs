@@ -22,6 +22,7 @@ public sealed class DeleteObjectEndpoint(
         Summary("Delete object");
         Description("Deletes an object by key. Requires the write scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<DeletedResponse>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status412PreconditionFailed);
     }
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
@@ -55,10 +56,11 @@ public sealed class DeleteObjectEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_key", "Object key is required.");
         }
 
-        var del = await catalog.DeleteObjectAsync(bucket.Id, key, cancellationToken);
+        var del = await catalog.DeleteObjectAsync(bucket.Id, key, ObjectHttp.WriteConditions(HttpContext.Request), cancellationToken);
         return del switch
         {
             DeletedObjectResult deleted => CompleteDelete(projectId, bucket.Name, deleted.Key),
+            FileCatalogPreconditionFailed failed => RequestAuth.ErrorResult(StatusCodes.Status412PreconditionFailed, "precondition_failed", failed.Message),
             FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "object_not_found", nf.Message),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
