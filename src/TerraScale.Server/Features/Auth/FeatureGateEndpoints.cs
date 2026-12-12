@@ -44,7 +44,7 @@ public sealed class EvaluateFeatureEndpoint(FeatureGateAccess access, FeatureGat
         AuthenticateInHandler();
         Tags("Auth");
         Summary("Evaluate a feature gate");
-        Description("Resolves a tenant override, then the project default. Missing features are disabled. Requires a read API key or a project viewer or higher. The reserved platform project requires its owner.");
+        Description("Resolves a tenant override, then the project default. Missing gates are disabled in customer projects and enabled for built-in platform features. Requires a read API key or a project viewer or higher. The reserved platform project requires its owner.");
         QueryParameter("tenantId", "Optional tenant ID supplied by your trusted application backend.");
         Produces<FeatureDecision>();
         Produces<ApiError>(StatusCodes.Status400BadRequest);

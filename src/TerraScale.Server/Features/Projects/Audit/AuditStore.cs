@@ -1,3 +1,6 @@
+using System.Buffers.Text;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -163,16 +166,64 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             return new AuditQueryInvalid($"action must be 1-{MaxActionLength} characters of a-z, 0-9, '.' or '_'.");
         }
 
-        return CursorPagination.Parse(query.Limit ?? DefaultLimit, query.Cursor) switch
+        var boundary = OlderThan(query.Cursor);
+        return CursorPagination.Parse(query.Limit ?? DefaultLimit, boundary is null ? query.Cursor : null) switch
         {
-            PageRequest page => await QueryAsync(projectId, query.Action, page, includeIp, cancellationToken),
+            PageRequest page => await QueryAsync(projectId, query.Action, boundary, page, includeIp, cancellationToken),
             PageRequestInvalid invalid => new AuditQueryInvalid(invalid.Message),
         };
+    }
+
+    private static FilterNode? OlderThan(string? cursor)
+    {
+        Span<byte> bytes = stackalloc byte[64];
+        if (cursor is not { Length: > 0 and <= 64 }
+            || !Base64Url.IsValid(cursor)
+            || !Base64Url.TryDecodeFromChars(cursor, bytes, out var written))
+        {
+            return null;
+        }
+
+        var text = Encoding.ASCII.GetString(bytes[..written]);
+        var separator = text.IndexOf(':');
+        if (separator <= 0
+            || !long.TryParse(text.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks)
+            || ticks > DateTimeOffset.MaxValue.UtcTicks)
+        {
+            return null;
+        }
+
+        var id = text[(separator + 1)..];
+        if (id.Length != 26 || !Ulid.TryParse(id, out var parsed) || parsed.ToString() != id)
+        {
+            return null;
+        }
+
+        var timestamp = SystemDocuments.ToElement(SystemDocuments.Timestamp(new DateTimeOffset(ticks, TimeSpan.Zero)));
+        return new FilterNode(FilterOperator.Or, Children:
+        [
+            new FilterNode(FilterOperator.Lt, "created_at", timestamp),
+            new FilterNode(FilterOperator.And, Children:
+            [
+                new FilterNode(FilterOperator.Eq, "created_at", timestamp),
+                new FilterNode(FilterOperator.Lt, "id", SystemDocuments.ToElement(id)),
+            ]),
+        ]);
+    }
+
+    private static ItemPage<AuditLogEntry> ToPage(QueryResponse response, int limit, bool includeIp)
+    {
+        AuditLogEntry[] items = [.. response.Items.Take(limit).Select(doc => ToEntry(doc, includeIp))];
+        var next = response.Items.Count > limit
+            ? Base64Url.EncodeToString(Encoding.ASCII.GetBytes(FormattableString.Invariant($"{items[^1].CreatedAt.UtcTicks}:{items[^1].Id}")))
+            : null;
+        return new ItemPage<AuditLogEntry>(items, next);
     }
 
     private async ValueTask<AuditPageOutcome> QueryAsync(
         string projectId,
         string? action,
+        FilterNode? boundary,
         PageRequest page,
         bool includeIp,
         CancellationToken cancellationToken)
@@ -185,20 +236,24 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
                 Children: [filter, new FilterNode(FilterOperator.Eq, "action", SystemDocuments.ToElement(action))]);
         }
 
+        if (boundary is not null)
+        {
+            filter = new FilterNode(FilterOperator.And, Children: [filter, boundary]);
+        }
+
         var res = await engine.QueryAsync(
             SystemStore.SystemDb,
             Collection,
             new QueryRequest(
                 Where: filter,
                 Sort: [new SortSpec("created_at", SortDirection.Desc), new SortSpec("id", SortDirection.Desc)],
-                Limit: page.Limit,
-                Offset: page.Offset),
+                Limit: page.Limit + 1,
+                Offset: page.Offset,
+                IncludeTotal: false),
             cancellationToken);
         return res switch
         {
-            QueryResponse r => new ItemPage<AuditLogEntry>(
-                [.. r.Items.Select(doc => ToEntry(doc, includeIp))],
-                CursorPagination.NextCursor(page, r.Items.Count, r.Total)),
+            QueryResponse r => ToPage(r, page.Limit, includeIp),
             CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),

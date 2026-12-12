@@ -29,7 +29,12 @@ public sealed class ListProjectsEndpoint(RequestAuth auth, SystemStore systemSto
                 StatusCodes.Status403Forbidden,
                 "insufficient_scope",
                 $"This API key lacks the '{ApiKeyScopePolicy.Describe(ApiKeyScopes.Read)}' scope required for this operation."),
-            AuthenticatedApiKey key => await SingleProjectForKeyAsync(key.ProjectId, cancellationToken),
+            AuthenticatedApiKey key => CursorPagination.Parse(request) switch
+            {
+                PageRequest { Offset: 0 } => await SingleProjectForKeyAsync(key.ProjectId, cancellationToken),
+                PageRequest => Results.Json(new ProjectListResponse([]), ServerJson.Options),
+                PageRequestInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
+            },
             UnauthorizedCaller u => RequestAuth.ErrorResult(StatusCodes.Status401Unauthorized, "unauthorized", u.Reason),
         };
     }

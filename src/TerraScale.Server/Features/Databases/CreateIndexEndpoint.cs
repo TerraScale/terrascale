@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<CreateIndexRequest, IResult>
+public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : Endpoint<CreateIndexRequest, IResult>
 {
     public override void Configure()
     {
@@ -40,7 +41,14 @@ public sealed class CreateIndexEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.CreateIndexAsync(db.EngineKey, collection, request, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Created(db, collection, def),
+            CollectionDefinition def => await audit.RecordedAsync(
+                HttpContext,
+                Created(db, collection, def),
+                db.Project.Id,
+                AuditActions.IndexCreated,
+                AuditTargets.Index,
+                request.Name,
+                AuditStore.Details(("database", db.Database.Name), ("collection", collection))),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             UniqueConstraintFailure u => RequestAuth.MapEngineError(u),

@@ -56,7 +56,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         return result switch
         {
             QueryResponse { Items: [var row] } => new FeatureDecision(key, IsEnabled(row), IsDefault(row) ? "default" : "tenant"),
-            QueryResponse => new FeatureDecision(key, false, "missing"),
+            QueryResponse => new FeatureDecision(key, PlatformIdentity.IsPlatformProject(projectId), "missing"),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),

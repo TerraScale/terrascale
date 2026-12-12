@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<AddRelationRequest, IResult>
+public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : Endpoint<AddRelationRequest, IResult>
 {
     public override void Configure()
     {
@@ -40,7 +41,14 @@ public sealed class AddRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         var res = await engine.AddRelationAsync(db.EngineKey, collection, relation, cancellationToken);
         return res switch
         {
-            CollectionDefinition def => Added(db, collection, def),
+            CollectionDefinition def => await audit.RecordedAsync(
+                HttpContext,
+                Added(db, collection, def),
+                db.Project.Id,
+                AuditActions.RelationAdded,
+                AuditTargets.Relation,
+                relation.Name,
+                AuditStore.Details(("database", db.Database.Name), ("collection", collection))),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             UniqueConstraintFailure u => RequestAuth.MapEngineError(u),

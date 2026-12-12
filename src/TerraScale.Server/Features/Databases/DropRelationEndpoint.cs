@@ -1,11 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
+public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, AuditStore audit, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -42,6 +43,13 @@ public sealed class DropRelationEndpoint(DatabaseAccess dbAccess, DocumentEngine
         if (res is CollectionDefinition)
         {
             purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
+            await audit.RecordAsync(
+                HttpContext,
+                db.Project.Id,
+                AuditActions.RelationDropped,
+                AuditTargets.Relation,
+                relation,
+                AuditStore.Details(("database", db.Database.Name), ("collection", collection)));
         }
 
         return SchemaChangeResults.Map(res);

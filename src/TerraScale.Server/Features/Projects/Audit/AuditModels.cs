@@ -72,6 +72,10 @@ public static class AuditActions
     public const string BucketDeleted = "bucket.deleted";
     public const string CollectionCreated = "collection.created";
     public const string CollectionDeleted = "collection.deleted";
+    public const string FieldAdded = "field.added";
+    public const string RelationAdded = "relation.added";
+    public const string RelationDropped = "relation.dropped";
+    public const string IndexCreated = "index.created";
     public const string FieldDropped = "field.dropped";
     public const string IndexDropped = "index.dropped";
 }
@@ -90,5 +94,6 @@ public static class AuditTargets
     public const string Bucket = "bucket";
     public const string Collection = "collection";
     public const string Field = "field";
+    public const string Relation = "relation";
     public const string Index = "index";
 }
