@@ -16,6 +16,8 @@ internal readonly record struct CollectionDropRecord(long Hlc, string OriginNode
 
 internal readonly union OpPresenceOutcome(bool, StorageFailure);
 
+internal readonly union ExistingOpIdsOutcome(HashSet<string>, StorageFailure);
+
 internal static partial class OpLogApplier
 {
     public static bool IsKnownKind(string? kind) =>
@@ -634,6 +636,59 @@ internal static partial class OpLogApplier
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    public static async ValueTask<ExistingOpIdsOutcome> ReadExistingOpIdsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        IReadOnlyList<OpLogEntry> entries,
+        int start,
+        int end,
+        CancellationToken cancellationToken)
+    {
+        const int chunkLimit = 400;
+        var seen = new HashSet<string>(end - start, StringComparer.Ordinal);
+        var candidates = new List<string>(end - start);
+        for (var i = start; i < end; i++)
+        {
+            if (entries[i] is { OpId.Length: > 0 } entry && seen.Add(entry.OpId))
+            {
+                candidates.Add(entry.OpId);
+            }
+        }
+
+        var existing = new HashSet<string>(StringComparer.Ordinal);
+        for (var offset = 0; offset < candidates.Count; offset += chunkLimit)
+        {
+            var count = Math.Min(chunkLimit, candidates.Count - offset);
+            var parameters = new List<(string Name, object? Value)>(count);
+            var names = new string[count];
+            for (var i = 0; i < count; i++)
+            {
+                names[i] = $"@op{i}";
+                parameters.Add((names[i], candidates[offset + i]));
+            }
+
+            var found = await SqliteAdapter.QueryAsync(
+                conn,
+                tx,
+                $"SELECT op_id FROM _ts_oplog WHERE op_id IN ({string.Join(", ", names)});",
+                parameters,
+                static reader => reader.GetString(0),
+                cancellationToken).ConfigureAwait(false);
+            switch (found)
+            {
+                case IReadOnlyList<string> rows:
+                    existing.UnionWith(rows);
+                    break;
+                case SqliteBusy b:
+                    return new StorageFailure(b.Detail);
+                case SqliteStorageFailure f:
+                    return new StorageFailure(f.Detail);
+            }
+        }
+
+        return existing;
     }
 
     private static async ValueTask<DocVersionLookupOutcome> ReadDocVersionAsync(

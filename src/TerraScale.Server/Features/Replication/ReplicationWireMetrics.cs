@@ -12,7 +12,16 @@ public sealed record ReplicationCompressionSummary(
     long UncompressedBytesReceived,
     long WireBytesReceived,
     double SentReductionPercent,
-    double ReceivedReductionPercent);
+    double ReceivedReductionPercent)
+{
+    public long BatchPushRequests { get; init; }
+
+    public long BatchPullRequests { get; init; }
+
+    public long BatchedPushItems { get; init; }
+
+    public long BatchedPullItems { get; init; }
+}
 
 public enum ReplicationWireKind
 {
@@ -30,6 +39,10 @@ public sealed class ReplicationWireMetrics
     private long _wireBytesSent;
     private long _uncompressedBytesReceived;
     private long _wireBytesReceived;
+    private long _batchPushRequests;
+    private long _batchPullRequests;
+    private long _batchedPushItems;
+    private long _batchedPullItems;
 
     public void RecordSent(ReplicationWireKind kind, long uncompressedBytes, long wireBytes)
     {
@@ -42,6 +55,18 @@ public sealed class ReplicationWireMetrics
     {
         Interlocked.Add(ref _uncompressedBytesReceived, uncompressedBytes);
         Interlocked.Add(ref _wireBytesReceived, wireBytes);
+    }
+
+    public void RecordBatchPush(int itemCount)
+    {
+        Interlocked.Increment(ref _batchPushRequests);
+        Interlocked.Add(ref _batchedPushItems, itemCount);
+    }
+
+    public void RecordBatchPull(int itemCount)
+    {
+        Interlocked.Increment(ref _batchPullRequests);
+        Interlocked.Add(ref _batchedPullItems, itemCount);
     }
 
     public ReplicationCompressionSummary Summarize()
@@ -62,7 +87,13 @@ public sealed class ReplicationWireMetrics
             uncompressedReceived,
             wireReceived,
             Reduction(uncompressedSent, wireSent),
-            Reduction(uncompressedReceived, wireReceived));
+            Reduction(uncompressedReceived, wireReceived))
+        {
+            BatchPushRequests = Interlocked.Read(ref _batchPushRequests),
+            BatchPullRequests = Interlocked.Read(ref _batchPullRequests),
+            BatchedPushItems = Interlocked.Read(ref _batchedPushItems),
+            BatchedPullItems = Interlocked.Read(ref _batchedPullItems),
+        };
     }
 
     private static double Reduction(long uncompressed, long wire) =>

@@ -1,0 +1,182 @@
+package tech.terrascale.sdk
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+enum class FilterOperator(val wireValue: String) {
+    EQ("Eq"),
+    NEQ("Neq"),
+    GT("Gt"),
+    GTE("Gte"),
+    LT("Lt"),
+    LTE("Lte"),
+    IN("In"),
+    NOT_IN("NotIn"),
+    CONTAINS("Contains"),
+    I_CONTAINS("IContains"),
+    STARTS_WITH("StartsWith"),
+    ENDS_WITH("EndsWith"),
+    ARRAY_CONTAINS("ArrayContains"),
+    IS_NULL("IsNull"),
+    EXISTS("Exists"),
+    AND("And"),
+    OR("Or"),
+    NOT("Not"),
+    RELATION("Relation"),
+}
+
+data class FilterNode(
+    val op: FilterOperator,
+    val field: String? = null,
+    val value: JsonElement? = null,
+    val children: List<FilterNode>? = null,
+    val relationName: String? = null,
+    val relationFilter: FilterNode? = null,
+) {
+    fun toJsonObject(): JsonObject {
+        val entries = LinkedHashMap<String, JsonElement>()
+        entries["op"] = JsonPrimitive(op.wireValue)
+        if (field != null) {
+            entries["field"] = JsonPrimitive(field)
+        }
+        if (value != null) {
+            entries["value"] = value
+        }
+        if (children != null) {
+            entries["children"] = JsonArray(children.map { it.toJsonObject() })
+        }
+        if (relationName != null) {
+            entries["relationName"] = JsonPrimitive(relationName)
+        }
+        if (relationFilter != null) {
+            entries["relationFilter"] = relationFilter.toJsonObject()
+        }
+        return JsonObject(entries)
+    }
+}
+
+object Filter {
+    fun eq(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.EQ, field = field, value = value)
+
+    fun eq(field: String, value: String?): FilterNode =
+        eq(field, value?.let(::JsonPrimitive) ?: JsonNull)
+
+    fun eq(field: String, value: Number): FilterNode =
+        eq(field, JsonPrimitive(value))
+
+    fun eq(field: String, value: Boolean): FilterNode =
+        eq(field, JsonPrimitive(value))
+
+    fun neq(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.NEQ, field = field, value = value)
+
+    fun neq(field: String, value: String?): FilterNode =
+        neq(field, value?.let(::JsonPrimitive) ?: JsonNull)
+
+    fun neq(field: String, value: Number): FilterNode =
+        neq(field, JsonPrimitive(value))
+
+    fun neq(field: String, value: Boolean): FilterNode =
+        neq(field, JsonPrimitive(value))
+
+    fun gt(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.GT, field = field, value = value)
+
+    fun gt(field: String, value: String): FilterNode = gt(field, JsonPrimitive(value))
+
+    fun gt(field: String, value: Number): FilterNode = gt(field, JsonPrimitive(value))
+
+    fun gte(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.GTE, field = field, value = value)
+
+    fun gte(field: String, value: String): FilterNode = gte(field, JsonPrimitive(value))
+
+    fun gte(field: String, value: Number): FilterNode = gte(field, JsonPrimitive(value))
+
+    fun lt(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.LT, field = field, value = value)
+
+    fun lt(field: String, value: String): FilterNode = lt(field, JsonPrimitive(value))
+
+    fun lt(field: String, value: Number): FilterNode = lt(field, JsonPrimitive(value))
+
+    fun lte(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.LTE, field = field, value = value)
+
+    fun lte(field: String, value: String): FilterNode = lte(field, JsonPrimitive(value))
+
+    fun lte(field: String, value: Number): FilterNode = lte(field, JsonPrimitive(value))
+
+    fun inList(field: String, values: List<JsonElement>): FilterNode =
+        FilterNode(op = FilterOperator.IN, field = field, value = JsonArray(values))
+
+    @JvmName("inStrings")
+    fun inList(field: String, values: List<String>): FilterNode =
+        inList(field, values.map(::JsonPrimitive))
+
+    fun notIn(field: String, values: List<JsonElement>): FilterNode =
+        FilterNode(op = FilterOperator.NOT_IN, field = field, value = JsonArray(values))
+
+    @JvmName("notInStrings")
+    fun notIn(field: String, values: List<String>): FilterNode =
+        notIn(field, values.map(::JsonPrimitive))
+
+    fun contains(field: String, value: String): FilterNode =
+        FilterNode(op = FilterOperator.CONTAINS, field = field, value = JsonPrimitive(value))
+
+    fun iContains(field: String, value: String): FilterNode =
+        FilterNode(op = FilterOperator.I_CONTAINS, field = field, value = JsonPrimitive(value))
+
+    fun startsWith(field: String, value: String): FilterNode =
+        FilterNode(op = FilterOperator.STARTS_WITH, field = field, value = JsonPrimitive(value))
+
+    fun endsWith(field: String, value: String): FilterNode =
+        FilterNode(op = FilterOperator.ENDS_WITH, field = field, value = JsonPrimitive(value))
+
+    fun arrayContains(field: String, value: JsonElement): FilterNode =
+        FilterNode(op = FilterOperator.ARRAY_CONTAINS, field = field, value = value)
+
+    fun arrayContains(field: String, value: String): FilterNode =
+        arrayContains(field, JsonPrimitive(value))
+
+    fun isNull(field: String): FilterNode =
+        FilterNode(op = FilterOperator.IS_NULL, field = field)
+
+    fun isNotNull(field: String): FilterNode =
+        FilterNode(op = FilterOperator.IS_NULL, field = field, value = JsonPrimitive(false))
+
+    fun exists(field: String, present: Boolean = true): FilterNode =
+        FilterNode(op = FilterOperator.EXISTS, field = field, value = JsonPrimitive(present))
+
+    fun and(vararg nodes: FilterNode): FilterNode =
+        FilterNode(op = FilterOperator.AND, children = nodes.toList())
+
+    fun and(nodes: List<FilterNode>): FilterNode =
+        FilterNode(op = FilterOperator.AND, children = nodes.toList())
+
+    fun or(vararg nodes: FilterNode): FilterNode =
+        FilterNode(op = FilterOperator.OR, children = nodes.toList())
+
+    fun or(nodes: List<FilterNode>): FilterNode =
+        FilterNode(op = FilterOperator.OR, children = nodes.toList())
+
+    fun not(node: FilterNode): FilterNode =
+        FilterNode(op = FilterOperator.NOT, children = listOf(node))
+
+    fun relation(name: String, where: FilterNode? = null): FilterNode =
+        FilterNode(op = FilterOperator.RELATION, relationName = name, relationFilter = where)
+}
+
+internal fun combineFilters(op: FilterOperator, left: FilterNode?, right: FilterNode): FilterNode {
+    if (left == null) {
+        return right
+    }
+    if (left.op == op && left.children != null) {
+        return FilterNode(op = op, children = left.children + right)
+    }
+    return FilterNode(op = op, children = listOf(left, right))
+}

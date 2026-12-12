@@ -146,11 +146,124 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         };
         if (ready)
         {
+            _engine.SweepTieringTempFiles();
             SubscribeToPlatformEvents();
             LogInitialized(_logger, IsEnabled, TieredStorageStore.CacheCapacity);
         }
 
         return initialized;
+    }
+
+    private readonly record struct ColdReuseSkipped;
+
+    private readonly union ColdReuseCheckOutcome(EvictDatabaseResponse, ColdReuseSkipped, TierEvictConflict, TierStorageFailure);
+
+    private async ValueTask<ColdReuseCheckOutcome> TryReuseColdSnapshotAsync(
+        string databaseKey,
+        string projectId,
+        string databaseName,
+        long lastSeq,
+        long maxHlc,
+        long restoreEpoch,
+        CancellationToken cancellationToken)
+    {
+        if (!IsEnabled || ValidateDatabaseKey(databaseKey) is not null)
+        {
+            return new ColdReuseSkipped();
+        }
+
+        var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
+        switch (epoch)
+        {
+            case long current when restoreEpoch < current:
+                return new TierEvictConflict(databaseKey, "This node has not adopted the latest restore yet. Retry eviction after replication catches up.");
+            case long:
+                break;
+            case TierStorageFailure failure:
+                return failure;
+        }
+
+        var tombstone = await _engine.GetDatabaseTombstoneAsync(databaseKey, cancellationToken);
+        switch (tombstone)
+        {
+            case DatabaseTombstone deleted when deleted.Hlc >= maxHlc:
+                return new TierEvictConflict(databaseKey, "The snapshot does not contain changes newer than the database deletion.");
+            case DatabaseTombstone:
+            case DatabaseTombstoneMissing:
+                break;
+            case StorageFailure failure:
+                return new TierStorageFailure($"Reading the database tombstone failed: {failure.Detail}");
+        }
+
+        var existingState = await _store.GetAsync(databaseKey, cancellationToken);
+        if (existingState is not DatabaseStorageState { Legacy: false } state
+            || !string.Equals(state.NodeId, NodeId, StringComparison.Ordinal)
+            || state.S3Key is not { Length: > 0 } snapshotKey
+            || !snapshotKey.StartsWith($"{NodePrefix(NodeId, databaseKey)}snapshots/", StringComparison.Ordinal)
+            || state.RawSha256 is not { Length: 64 } rawSha
+            || state.RawBytes <= 0
+            || state.CompressedBytes <= 0
+            || state.RestoreEpoch != restoreEpoch
+            || state.LastSeq != lastSeq
+            || state.MaxHlc != maxHlc)
+        {
+            return new ColdReuseSkipped();
+        }
+
+        var manifestRead = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        if (manifestRead is not TieredManifest manifest
+            || !string.Equals(manifest.SnapshotKey, snapshotKey, StringComparison.Ordinal)
+            || !string.Equals(manifest.RawSha256, rawSha, StringComparison.OrdinalIgnoreCase)
+            || manifest.RawBytes != state.RawBytes
+            || manifest.CompressedBytes != state.CompressedBytes
+            || manifest.RestoreEpoch != restoreEpoch
+            || manifest.LastSeq != lastSeq
+            || manifest.Hlc != maxHlc)
+        {
+            return new ColdReuseSkipped();
+        }
+
+        var headOutcome = await _s3.HeadAsync(snapshotKey, cancellationToken);
+        var objectPresent = headOutcome switch
+        {
+            ObjectHead head => head.SizeBytes == manifest.CompressedBytes,
+            ObjectNotFound => false,
+            StorageError => false,
+        };
+        if (!objectPresent)
+        {
+            return new ColdReuseSkipped();
+        }
+
+        var evictedAt = _timeProvider.GetUtcNow();
+        var updatedState = state with
+        {
+            ProjectId = projectId,
+            DatabaseName = databaseName,
+            Tier = StorageTier.Cold,
+            LastEvictedAt = evictedAt,
+            LastEvictedNode = NodeId,
+            NodeId = NodeId,
+            ManifestKey = ManifestKey(databaseKey),
+        };
+        var saved = await _store.SaveAsync(updatedState, cancellationToken);
+        return saved switch
+        {
+            TierStateSaved => new EvictDatabaseResponse(
+                databaseKey,
+                databaseName,
+                StorageTier.Cold,
+                snapshotKey,
+                lastSeq,
+                maxHlc,
+                manifest.RawBytes,
+                manifest.CompressedBytes,
+                manifest.RawSha256,
+                manifest.CompressedSha256,
+                restoreEpoch,
+                evictedAt),
+            TierStorageFailure failure => failure,
+        };
     }
 
     private async ValueTask<TierEvictOutcome> UploadSnapshotForEvictionAsync(

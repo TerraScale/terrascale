@@ -109,3 +109,8 @@ public readonly union HeadObjectOutcome(ObjectHead, ApiFailure) : ISdkOutcome<He
 {
     static HeadObjectOutcome ISdkOutcome<HeadObjectOutcome>.FromFailure(ApiFailure failure) => failure;
 }
+
+public readonly union SetRequestBudgetOutcome(RequestBudget, ApiFailure) : ISdkOutcome<SetRequestBudgetOutcome>
+{
+    static SetRequestBudgetOutcome ISdkOutcome<SetRequestBudgetOutcome>.FromFailure(ApiFailure failure) => failure;
+}

@@ -18,6 +18,12 @@ public readonly record struct ReplicationEncodingUnsupported(string Encoding);
 
 public readonly union PushBodyOutcome(ReplicationPushRequest, ReplicationBodyInvalid, ReplicationBodyTooLarge, ReplicationEncodingUnsupported);
 
+public readonly union PushBatchBodyOutcome(ReplicationPushBatchRequest, ReplicationBodyInvalid, ReplicationBodyTooLarge, ReplicationEncodingUnsupported);
+
+public readonly union PullBatchBodyOutcome(ReplicationPullBatchRequest, ReplicationBodyInvalid, ReplicationBodyTooLarge, ReplicationEncodingUnsupported);
+
+public readonly record struct EncodedReplicationPayload(byte[] RawJson, byte[] WirePayload, bool Compressed);
+
 public readonly record struct DecodedPayload(ReadOnlyMemory<byte> Body, long WireBytes);
 
 public readonly union DecodePayloadOutcome(DecodedPayload, ReplicationBodyInvalid, ReplicationBodyTooLarge);
@@ -34,11 +40,23 @@ public static class ReplicationCompression
     public const string Encoding = "zstd";
     public const string CodecName = "zstd-1";
     public const int Level = 1;
-    public const int ThresholdBytes = 2048;
+    public const int ThresholdBytes = 512;
 
     public const int SniffLength = 16;
 
     public const long MaxControlBytes = 32L * 1024 * 1024;
+
+    public const long MaxControlWireBytes = MaxControlBytes + (MaxControlBytes / 16) + 4096;
+
+    public const int MaxControlWindowLog = 25;
+
+    public const int MaxPushBatchItems = 128;
+
+    public const int MaxPushBatchEntriesTotal = 4096;
+
+    public const int MaxPullBatchItems = 64;
+
+    public const long DefaultPushBatchStoredBytes = 2L * 1024 * 1024;
 
     public const int MaxEncodedBytesPerStoredByte = 6;
 
@@ -49,8 +67,14 @@ public static class ReplicationCompression
     public static long PullPagePayloadBytes(int maxDocumentBytes) =>
         Math.Max(1, (MaxControlBytes - PullEnvelopeReserveBytes - ((long)MaxEncodedBytesPerDocumentByte * maxDocumentBytes)) / MaxEncodedBytesPerStoredByte);
 
+    public static long PushBatchStoredBytes(int maxDocumentBytes) =>
+        Math.Min(DefaultPushBatchStoredBytes, PullPagePayloadBytes(maxDocumentBytes));
+
     private const int StreamBufferBytes = 81920;
     private const int MaxPooledCompressedBytes = 4 * 1024 * 1024;
+    private const ulong MaxFastPathDecodedBytes = 4UL * 1024 * 1024;
+    private const ulong MaxFastPathExpansionRatio = 64UL;
+    private const ulong FastPathExpansionSlackBytes = 65536UL;
     private const ulong ContentSizeUnknown = unchecked((ulong)-1);
     private const ulong ContentSizeError = unchecked((ulong)-2);
     private const string IdentityEncoding = "identity";
@@ -165,6 +189,13 @@ public static class ReplicationCompression
         _ => "application/octet-stream",
     };
 
+    public static EncodedReplicationPayload EncodeJson<T>(T value)
+    {
+        var raw = JsonSerializer.SerializeToUtf8Bytes(value, ServerJson.Options);
+        var compressed = TryCompressSmaller(raw, out var wire);
+        return new EncodedReplicationPayload(raw, wire, compressed);
+    }
+
     public static bool TryCompressSmaller(byte[] payload, out byte[] compressed)
     {
         compressed = payload;
@@ -173,26 +204,41 @@ public static class ReplicationCompression
             return false;
         }
 
-        var candidate = Compress(payload);
-        if (candidate.Length >= payload.Length)
-        {
-            return false;
-        }
-
-        compressed = candidate;
-        return true;
-    }
-
-    public static byte[] Compress(ReadOnlySpan<byte> payload)
-    {
+        var maxBound = Compressor.GetCompressBound(payload.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(maxBound);
         var compressor = RentCompressor();
         try
         {
-            return compressor.Wrap(payload).ToArray();
+            var written = compressor.Wrap(payload, rented);
+            if (written >= payload.Length)
+            {
+                return false;
+            }
+
+            compressed = rented.AsSpan(0, written).ToArray();
+            return true;
         }
         finally
         {
             ReturnCompressor(compressor);
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+
+    public static byte[] Compress(ReadOnlySpan<byte> payload)
+    {
+        var maxBound = Compressor.GetCompressBound(payload.Length);
+        var rented = ArrayPool<byte>.Shared.Rent(maxBound);
+        var compressor = RentCompressor();
+        try
+        {
+            var written = compressor.Wrap(payload, rented);
+            return rented.AsSpan(0, written).ToArray();
+        }
+        finally
+        {
+            ReturnCompressor(compressor);
+            ArrayPool<byte>.Shared.Return(rented);
         }
     }
 
@@ -202,25 +248,42 @@ public static class ReplicationCompression
     public static Stream CreateDecompressionStream(Stream source) =>
         SnapshotStreamCodec.CreateBoundedDecompressionStream(source, StreamBufferBytes, leaveOpen: true);
 
+    public static Stream CreateControlDecompressionStream(Stream source)
+    {
+        var stream = new DecompressionStream(source, StreamBufferBytes, checkEndOfStream: true, leaveOpen: true);
+        stream.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxControlWindowLog);
+        return stream;
+    }
+
+    public static ValueTask<DecodePayloadOutcome> DecodeAsync(
+        Stream source,
+        bool zstdEncoded,
+        long maxDecodedBytes,
+        CancellationToken cancellationToken) =>
+        DecodeAsync(source, zstdEncoded, maxDecodedBytes, MaxControlWireBytes, cancellationToken);
+
     public static async ValueTask<DecodePayloadOutcome> DecodeAsync(
         Stream source,
         bool zstdEncoded,
         long maxDecodedBytes,
+        long maxWireBytes,
         CancellationToken cancellationToken)
     {
+        var effectiveWireLimit = zstdEncoded ? Math.Max(maxWireBytes, maxDecodedBytes) : maxDecodedBytes;
+        await using var wire = new BoundedReadStream(source, effectiveWireLimit, Timeout.InfiniteTimeSpan, TimeProvider.System);
         if (!zstdEncoded)
         {
-            return await DecodeStreamAsync(source, zstdEncoded: false, maxDecodedBytes, cancellationToken);
+            return await DecodeStreamAsync(wire, wire, zstdEncoded: false, maxDecodedBytes, cancellationToken);
         }
 
-        var maxBufferedWire = Math.Min(maxDecodedBytes, MaxPooledCompressedBytes);
+        var maxBufferedWire = Math.Min(effectiveWireLimit, MaxPooledCompressedBytes);
         var rented = ArrayPool<byte>.Shared.Rent(StreamBufferBytes);
         var compressed = new ArrayBufferWriter<byte>(Math.Min(StreamBufferBytes, (int)Math.Max(1024, Math.Min(maxBufferedWire, StreamBufferBytes))));
         try
         {
             var exceededFastBuffer = false;
             int read;
-            while ((read = await source.ReadAsync(rented.AsMemory(0, StreamBufferBytes), cancellationToken)) > 0)
+            while ((read = await wire.ReadAsync(rented.AsMemory(0, StreamBufferBytes), cancellationToken)) > 0)
             {
                 compressed.Write(rented.AsSpan(0, read));
                 if (compressed.WrittenCount > maxBufferedWire)
@@ -230,10 +293,15 @@ public static class ReplicationCompression
                 }
             }
 
+            if (wire.State is BoundedReadOverLimit over)
+            {
+                return new ReplicationBodyTooLarge(over.LimitBytes);
+            }
+
             if (exceededFastBuffer)
             {
-                await using var combined = new PrefixReadStream(compressed.WrittenMemory, source);
-                return await DecodeStreamAsync(combined, zstdEncoded: true, maxDecodedBytes, cancellationToken);
+                await using var combined = new PrefixReadStream(compressed.WrittenMemory, wire);
+                return await DecodeStreamAsync(combined, wire, zstdEncoded: true, maxDecodedBytes, cancellationToken);
             }
 
             var wireBytes = compressed.WrittenCount;
@@ -246,12 +314,8 @@ public static class ReplicationCompression
             var frameSize = Decompressor.GetDecompressedSize(compressedSpan);
             if (frameSize != ContentSizeUnknown && frameSize != ContentSizeError)
             {
-                if (frameSize > (ulong)maxDecodedBytes)
-                {
-                    return new ReplicationBodyTooLarge(maxDecodedBytes);
-                }
-
-                if (frameSize <= (ulong)Array.MaxLength)
+                var maxEagerForWire = ((ulong)wireBytes * MaxFastPathExpansionRatio) + FastPathExpansionSlackBytes;
+                if (frameSize <= (ulong)maxDecodedBytes && frameSize <= MaxFastPathDecodedBytes && frameSize <= maxEagerForWire)
                 {
                     var decompressor = RentDecompressor();
                     var returnToPool = true;
@@ -279,8 +343,8 @@ public static class ReplicationCompression
                 }
             }
 
-            await using var memory = new MemoryStream(compressedSpan.ToArray(), writable: false);
-            return await DecodeStreamAsync(memory, zstdEncoded: true, maxDecodedBytes, cancellationToken);
+            await using var replay = new PrefixReadStream(compressed.WrittenMemory, Stream.Null);
+            return await DecodeStreamAsync(replay, wire: null, zstdEncoded: true, maxDecodedBytes, cancellationToken);
         }
         finally
         {
@@ -290,6 +354,7 @@ public static class ReplicationCompression
 
     private static async ValueTask<DecodePayloadOutcome> DecodeStreamAsync(
         Stream source,
+        BoundedReadStream? wire,
         bool zstdEncoded,
         long maxDecodedBytes,
         CancellationToken cancellationToken)
@@ -298,7 +363,7 @@ public static class ReplicationCompression
         try
         {
             await using var counting = new CountingStream(source);
-            await using var decoder = zstdEncoded ? CreateDecompressionStream(counting) : null;
+            await using var decoder = zstdEncoded ? CreateControlDecompressionStream(counting) : null;
             Stream input = decoder ?? counting;
             var buffer = new ArrayBufferWriter<byte>(StreamBufferBytes);
             int read;
@@ -312,14 +377,29 @@ public static class ReplicationCompression
                 buffer.Write(rented.AsSpan(0, read));
             }
 
+            if (wire?.State is BoundedReadOverLimit over)
+            {
+                return new ReplicationBodyTooLarge(over.LimitBytes);
+            }
+
             return new DecodedPayload(buffer.WrittenMemory, counting.BytesRead);
         }
         catch (ZstdException ex)
         {
+            if (wire?.State is BoundedReadOverLimit over)
+            {
+                return new ReplicationBodyTooLarge(over.LimitBytes);
+            }
+
             return new ReplicationBodyInvalid($"Invalid zstd payload: {ex.Message}");
         }
         catch (EndOfStreamException ex)
         {
+            if (wire?.State is BoundedReadOverLimit over)
+            {
+                return new ReplicationBodyTooLarge(over.LimitBytes);
+            }
+
             return new ReplicationBodyInvalid($"Truncated zstd payload: {ex.Message}");
         }
         finally
@@ -328,9 +408,17 @@ public static class ReplicationCompression
         }
     }
 
+    public static ValueTask<PushBodyOutcome> ReadPushRequestAsync(
+        HttpRequest request,
+        ReplicationWireMetrics metrics,
+        CancellationToken cancellationToken) =>
+        ReadPushRequestAsync(request, metrics, Timeout.InfiniteTimeSpan, TimeProvider.System, cancellationToken);
+
     public static async ValueTask<PushBodyOutcome> ReadPushRequestAsync(
         HttpRequest request,
         ReplicationWireMetrics metrics,
+        TimeSpan idleReadTimeout,
+        TimeProvider timeProvider,
         CancellationToken cancellationToken)
     {
         var encoding = ParseContentEncoding(request.Headers.ContentEncoding);
@@ -339,13 +427,82 @@ public static class ReplicationCompression
             return new ReplicationEncodingUnsupported(DescribeEncoding(request.Headers.ContentEncoding));
         }
 
-        var decoded = await DecodeAsync(request.Body, encoding == WireEncoding.Zstd, MaxControlBytes, cancellationToken);
+        var decoded = await DecodeRequestBodyAsync(request.Body, encoding == WireEncoding.Zstd, MaxControlBytes, MaxControlWireBytes, idleReadTimeout, timeProvider, cancellationToken);
         return decoded switch
         {
             DecodedPayload payload => ParsePush(payload, metrics),
             ReplicationBodyInvalid invalid => invalid,
             ReplicationBodyTooLarge tooLarge => tooLarge,
         };
+    }
+
+    public static async ValueTask<PushBatchBodyOutcome> ReadPushBatchRequestAsync(
+        HttpRequest request,
+        ReplicationWireMetrics metrics,
+        TimeSpan idleReadTimeout,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var encoding = ParseContentEncoding(request.Headers.ContentEncoding);
+        if (encoding == WireEncoding.Unsupported)
+        {
+            return new ReplicationEncodingUnsupported(DescribeEncoding(request.Headers.ContentEncoding));
+        }
+
+        var decoded = await DecodeRequestBodyAsync(request.Body, encoding == WireEncoding.Zstd, MaxControlBytes, MaxControlWireBytes, idleReadTimeout, timeProvider, cancellationToken);
+        return decoded switch
+        {
+            DecodedPayload payload => ParsePushBatch(payload, metrics),
+            ReplicationBodyInvalid invalid => invalid,
+            ReplicationBodyTooLarge tooLarge => tooLarge,
+        };
+    }
+
+    public static async ValueTask<PullBatchBodyOutcome> ReadPullBatchRequestAsync(
+        HttpRequest request,
+        ReplicationWireMetrics metrics,
+        TimeSpan idleReadTimeout,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var encoding = ParseContentEncoding(request.Headers.ContentEncoding);
+        if (encoding == WireEncoding.Unsupported)
+        {
+            return new ReplicationEncodingUnsupported(DescribeEncoding(request.Headers.ContentEncoding));
+        }
+
+        var decoded = await DecodeRequestBodyAsync(request.Body, encoding == WireEncoding.Zstd, MaxControlBytes, MaxControlWireBytes, idleReadTimeout, timeProvider, cancellationToken);
+        return decoded switch
+        {
+            DecodedPayload payload => ParsePullBatch(payload, metrics),
+            ReplicationBodyInvalid invalid => invalid,
+            ReplicationBodyTooLarge tooLarge => tooLarge,
+        };
+    }
+
+    private static async ValueTask<DecodePayloadOutcome> DecodeRequestBodyAsync(
+        Stream body,
+        bool zstdEncoded,
+        long maxDecodedBytes,
+        long maxWireBytes,
+        TimeSpan idleReadTimeout,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (idleReadTimeout == Timeout.InfiniteTimeSpan)
+            {
+                return await DecodeAsync(body, zstdEncoded, maxDecodedBytes, maxWireBytes, cancellationToken);
+            }
+
+            await using var timed = new BoundedReadStream(body, long.MaxValue, idleReadTimeout, timeProvider);
+            return await DecodeAsync(timed, zstdEncoded, maxDecodedBytes, maxWireBytes, cancellationToken);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ReplicationBodyInvalid("Request body read timed out.");
+        }
     }
 
     private static PushBodyOutcome ParsePush(DecodedPayload payload, ReplicationWireMetrics metrics)
@@ -360,6 +517,36 @@ public static class ReplicationCompression
         catch (JsonException ex)
         {
             return new ReplicationBodyInvalid($"Invalid push body: {ex.Message}");
+        }
+    }
+
+    private static PushBatchBodyOutcome ParsePushBatch(DecodedPayload payload, ReplicationWireMetrics metrics)
+    {
+        metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
+        try
+        {
+            return JsonSerializer.Deserialize<ReplicationPushBatchRequest>(payload.Body.Span, ServerJson.Options) is { } parsed
+                ? parsed
+                : new ReplicationBodyInvalid("Push batch body is empty.");
+        }
+        catch (JsonException ex)
+        {
+            return new ReplicationBodyInvalid($"Invalid push batch body: {ex.Message}");
+        }
+    }
+
+    private static PullBatchBodyOutcome ParsePullBatch(DecodedPayload payload, ReplicationWireMetrics metrics)
+    {
+        metrics.RecordReceived(payload.Body.Length, payload.WireBytes);
+        try
+        {
+            return JsonSerializer.Deserialize<ReplicationPullBatchRequest>(payload.Body.Span, ServerJson.Options) is { } parsed
+                ? parsed
+                : new ReplicationBodyInvalid("Pull batch body is empty.");
+        }
+        catch (JsonException ex)
+        {
+            return new ReplicationBodyInvalid($"Invalid pull batch body: {ex.Message}");
         }
     }
 
@@ -412,7 +599,7 @@ public static class ReplicationCompression
         }
 
         var decompressor = new Decompressor();
-        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, SnapshotStreamCodec.MaxWindowLog);
+        decompressor.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, MaxControlWindowLog);
         return decompressor;
     }
 

@@ -165,6 +165,8 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(BillingSubscription))]
 [JsonSerializable(typeof(CheckoutRequest))]
 [JsonSerializable(typeof(CheckoutSession))]
+[JsonSerializable(typeof(SetRequestBudget))]
+[JsonSerializable(typeof(RequestBudget))]
 [JsonSerializable(typeof(BillingPortalRequest))]
 [JsonSerializable(typeof(BillingPortalSession))]
 [JsonSerializable(typeof(ProjectUsage))]

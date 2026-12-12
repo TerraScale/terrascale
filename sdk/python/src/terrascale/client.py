@@ -1,0 +1,287 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+import httpx
+
+if TYPE_CHECKING:
+    from typing import Self
+
+from .database import AsyncDatabaseClient, DatabaseClient
+from .errors import TerraScaleError
+from .models import (
+    DatabaseDetails,
+    DatabaseInfo,
+    DeletedResponse,
+    HealthResponse,
+    ReadCacheInfo,
+)
+from .paths import scoped_path
+from .transport import (
+    DEFAULT_MAX_ATTEMPTS,
+    DEFAULT_TIMEOUT_SECONDS,
+    AsyncTransport,
+    RequestOptions,
+    SyncTransport,
+    TransportConfig,
+)
+
+
+def _unwrap_items(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, dict) and isinstance(raw.get("items"), list):
+        return [item for item in raw["items"] if isinstance(item, dict)]
+    raise TerraScaleError("parse", "parse_error", 'Expected a JSON object with an "items" array.')
+
+
+def _page_query(limit: int | None, cursor: str | None) -> dict[str, str | None] | None:
+    if limit is None and not cursor:
+        return None
+    return {
+        "limit": str(limit) if limit is not None else None,
+        "cursor": cursor if cursor else None,
+    }
+
+
+class TerraScaleClient:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        api_key: str | None = None,
+        token: str | None = None,
+        project_id: str | None = None,
+        timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        forward_bookmarks: bool = True,
+        etag_cache_size: int = 256,
+        headers: Mapping[str, str] | None = None,
+        region_urls: Mapping[str, str] | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        config = TransportConfig(
+            base_url=base_url,
+            api_key=api_key,
+            token=token,
+            timeout=timeout,
+            max_attempts=max_attempts,
+            forward_bookmarks=forward_bookmarks,
+            etag_cache_size=etag_cache_size,
+            headers=headers,
+            region_urls=region_urls,
+        )
+        self._transport = SyncTransport(config, http_client=http_client)
+        self.project_id = project_id or None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._transport.close()
+
+    @property
+    def base_url(self) -> str:
+        return self._transport.state.root
+
+    @property
+    def bookmark(self) -> str | None:
+        return self._transport.state.bookmark
+
+    @property
+    def last_read_cache_info(self) -> ReadCacheInfo | None:
+        return self._transport.state.last_read_cache_info
+
+    def set_bookmark(self, bookmark: str | None) -> None:
+        self._transport.state.set_bookmark(bookmark)
+
+    def set_token(self, token: str | None) -> None:
+        self._transport.state.set_token(token)
+
+    def clear_read_cache(self) -> None:
+        self._transport.state.clear_read_cache()
+
+    def health(self, options: RequestOptions | None = None) -> HealthResponse:
+        raw = self._transport.json("GET", "/health", options=options)
+        return HealthResponse.from_dict(raw)
+
+    def ready(self, options: RequestOptions | None = None) -> HealthResponse:
+        raw = self._transport.json("GET", "/ready", options=options)
+        return HealthResponse.from_dict(raw)
+
+    def list_databases(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> list[DatabaseInfo]:
+        pid = project_id if project_id is not None else self.project_id
+        raw = self._transport.json("GET", scoped_path(pid, "databases"), query=_page_query(limit, cursor), options=options)
+        return [DatabaseInfo.from_dict(item) for item in _unwrap_items(raw)]
+
+    def create_database(
+        self,
+        name: str,
+        *,
+        project_id: str | None = None,
+        regions: Sequence[str] | None = None,
+        options: RequestOptions | None = None,
+    ) -> DatabaseInfo:
+        pid = project_id if project_id is not None else self.project_id
+        body: dict[str, Any] = {"name": name}
+        if regions:
+            body["regions"] = list(regions)
+        raw = self._transport.json("POST", scoped_path(pid, "databases"), json_body=body, options=options)
+        return DatabaseInfo.from_dict(raw)
+
+    def get_database(
+        self,
+        name: str,
+        *,
+        project_id: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> DatabaseDetails:
+        pid = project_id if project_id is not None else self.project_id
+        raw = self._transport.json("GET", scoped_path(pid, "databases", name), options=options)
+        return DatabaseDetails.from_dict(raw)
+
+    def delete_database(
+        self,
+        name: str,
+        *,
+        project_id: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> DeletedResponse:
+        pid = project_id if project_id is not None else self.project_id
+        raw = self._transport.json("DELETE", scoped_path(pid, "databases", name), idempotent=True, options=options)
+        return DeletedResponse.from_dict(raw)
+
+    def db(self, name: str, *, project_id: str | None = None) -> DatabaseClient:
+        pid = project_id if project_id is not None else self.project_id
+        return DatabaseClient(self._transport, pid, name)
+
+
+class AsyncTerraScaleClient:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        api_key: str | None = None,
+        token: str | None = None,
+        project_id: str | None = None,
+        timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        forward_bookmarks: bool = True,
+        etag_cache_size: int = 256,
+        headers: Mapping[str, str] | None = None,
+        region_urls: Mapping[str, str] | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        config = TransportConfig(
+            base_url=base_url,
+            api_key=api_key,
+            token=token,
+            timeout=timeout,
+            max_attempts=max_attempts,
+            forward_bookmarks=forward_bookmarks,
+            etag_cache_size=etag_cache_size,
+            headers=headers,
+            region_urls=region_urls,
+        )
+        self._transport = AsyncTransport(config, http_client=http_client)
+        self.project_id = project_id or None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
+
+    @property
+    def base_url(self) -> str:
+        return self._transport.state.root
+
+    @property
+    def bookmark(self) -> str | None:
+        return self._transport.state.bookmark
+
+    @property
+    def last_read_cache_info(self) -> ReadCacheInfo | None:
+        return self._transport.state.last_read_cache_info
+
+    def set_bookmark(self, bookmark: str | None) -> None:
+        self._transport.state.set_bookmark(bookmark)
+
+    def set_token(self, token: str | None) -> None:
+        self._transport.state.set_token(token)
+
+    def clear_read_cache(self) -> None:
+        self._transport.state.clear_read_cache()
+
+    async def health(self, options: RequestOptions | None = None) -> HealthResponse:
+        raw = await self._transport.json("GET", "/health", options=options)
+        return HealthResponse.from_dict(raw)
+
+    async def ready(self, options: RequestOptions | None = None) -> HealthResponse:
+        raw = await self._transport.json("GET", "/ready", options=options)
+        return HealthResponse.from_dict(raw)
+
+    async def list_databases(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int | None = None,
+        cursor: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> list[DatabaseInfo]:
+        pid = project_id if project_id is not None else self.project_id
+        raw = await self._transport.json("GET", scoped_path(pid, "databases"), query=_page_query(limit, cursor), options=options)
+        return [DatabaseInfo.from_dict(item) for item in _unwrap_items(raw)]
+
+    async def create_database(
+        self,
+        name: str,
+        *,
+        project_id: str | None = None,
+        regions: Sequence[str] | None = None,
+        options: RequestOptions | None = None,
+    ) -> DatabaseInfo:
+        pid = project_id if project_id is not None else self.project_id
+        body: dict[str, Any] = {"name": name}
+        if regions:
+            body["regions"] = list(regions)
+        raw = await self._transport.json("POST", scoped_path(pid, "databases"), json_body=body, options=options)
+        return DatabaseInfo.from_dict(raw)
+
+    async def get_database(
+        self,
+        name: str,
+        *,
+        project_id: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> DatabaseDetails:
+        pid = project_id if project_id is not None else self.project_id
+        raw = await self._transport.json("GET", scoped_path(pid, "databases", name), options=options)
+        return DatabaseDetails.from_dict(raw)
+
+    async def delete_database(
+        self,
+        name: str,
+        *,
+        project_id: str | None = None,
+        options: RequestOptions | None = None,
+    ) -> DeletedResponse:
+        pid = project_id if project_id is not None else self.project_id
+        raw = await self._transport.json("DELETE", scoped_path(pid, "databases", name), idempotent=True, options=options)
+        return DeletedResponse.from_dict(raw)
+
+    def db(self, name: str, *, project_id: str | None = None) -> AsyncDatabaseClient:
+        pid = project_id if project_id is not None else self.project_id
+        return AsyncDatabaseClient(self._transport, pid, name)

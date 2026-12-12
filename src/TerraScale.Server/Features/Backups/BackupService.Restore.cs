@@ -22,6 +22,8 @@ public sealed partial class BackupService
             return new BackupConflict(SystemDatabaseRestoreMessage);
         }
 
+        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
+        await using var databaseGate = await _databaseGates.AcquireAsync(databaseKey, cancellationToken);
         var lookup = await _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
         return lookup switch
         {
@@ -73,34 +75,13 @@ public sealed partial class BackupService
         var rawPath = Path.Combine(targetDir, $"{info.Id}.{Ulid.NewUlid(_timeProvider.GetUtcNow())}.restore.sqlite");
         try
         {
-            var rawLimit = info.RawBytes > 0 ? info.RawBytes : _config.MaxBytes;
-            if (!HasSnapshotSpace(targetDir, rawLimit))
+            var materialized = await MaterializeBackupToPathAsync(info, rawPath, cancellationToken);
+            return materialized switch
             {
-                return new BackupStorageFailure("Insufficient free disk space for a safe database restore.");
-            }
-
-            var downloaded = await _codec.DownloadAndDecompressAsync(
-                _storage.Client,
-                info.ObjectKey,
-                rawPath,
-                info.RawSha256,
-                info.CompressedSha256,
-                rawLimit,
-                info.CompressedBytes,
-                durable: false,
-                cancellationToken);
-            return downloaded switch
-            {
-                DecompressedSnapshotInfo raw when raw.CompressedBytes != info.CompressedBytes =>
-                    new BackupCorrupt($"Backup object is {raw.CompressedBytes} bytes; expected {info.CompressedBytes}."),
-                DecompressedSnapshotInfo raw when info.RawBytes > 0 && raw.RawBytes != info.RawBytes =>
-                    new BackupCorrupt($"Backup expands to {raw.RawBytes} bytes; expected {info.RawBytes}."),
                 DecompressedSnapshotInfo raw => await ApplyAsync(info, raw, expectedDatabaseId, cancellationToken),
-                Storage.SnapshotNotFound => new BackupCorrupt($"Backup object '{info.ObjectKey}' is missing from storage."),
-                SnapshotCorrupt corrupt => new BackupCorrupt(corrupt.Reason),
-                StorageError { Code: StorageError.TooLargeCode } =>
-                    new BackupCorrupt("Backup object is larger than its recorded size."),
-                StorageError error => new BackupStorageFailure($"Downloading the backup failed: {error.Code} {error.Detail}"),
+                BackupCorrupt corrupt => corrupt,
+                BackupTooLarge tooLarge => tooLarge,
+                BackupStorageFailure failure => failure,
             };
         }
         finally
@@ -265,6 +246,8 @@ public sealed partial class BackupService
             return;
         }
 
+        var databaseKey = SystemStore.ProjectDbKey(projectId, databaseName);
+        await using var databaseGate = await _databaseGates.AcquireAsync(databaseKey, cancellationToken);
         await _snapshotSlot.WaitAsync(cancellationToken);
         try
         {
@@ -288,6 +271,9 @@ public sealed partial class BackupService
                         LogFailure($"failed to delete object '{backup.ObjectKey}': {objError.Detail}");
                     }
                 }
+
+                var indexKey = BackupObjectStorage.IndexObjectKey(projectId, databaseName, backup.Id);
+                _ = await _storage.Client.DeleteAsync(indexKey, cancellationToken);
 
                 var removed = await _store.DeleteAsync(backup.Id, cancellationToken);
                 var error = removed switch

@@ -57,6 +57,19 @@ public sealed class BillingClient
         return CreatePortalSessionAsync(new BillingPortalRequest(returnUrl.AbsoluteUri), cancellationToken);
     }
 
+    public Task<SetRequestBudgetOutcome> SetRequestBudgetAsync(SetRequestBudget request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<SetRequestBudget, RequestBudget, SetRequestBudgetOutcome>(
+            HttpMethod.Post,
+            "billing/request-budget",
+            request,
+            SdkWireJsonContext.Default.SetRequestBudget,
+            SdkWireJsonContext.Default.RequestBudget,
+            static body => body,
+            cancellationToken);
+    }
+
     public Task<GetAccountUsageOutcome> GetAccountUsageAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<AccountUsage, GetAccountUsageOutcome>("billing/usage", SdkWireJsonContext.Default.AccountUsage, static body => body, cancellationToken);
 

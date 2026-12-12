@@ -1,4 +1,5 @@
 import type { HttpMethod, QueryParams, RequestOptions, RequestPath, UploadBody } from './http.js';
+import type { ReadCacheEntryMeta, ReadCacheMode } from './read-cache.js';
 
 export interface CallSpec {
   readonly method: HttpMethod;
@@ -13,9 +14,22 @@ export interface CallSpec {
   readonly transfer?: boolean | undefined;
   readonly files?: boolean | undefined;
   readonly options?: RequestOptions | undefined;
+  readonly batchInternal?: boolean | undefined;
+  readonly backgroundRevalidation?: boolean | undefined;
+  readonly onCacheMeta?: ((meta: ReadCacheEntryMeta | null) => void) | undefined;
 }
 
 export type JsonRequestOptions = Omit<CallSpec, 'method' | 'path'>;
+
+export interface RevalidationContext {
+  readonly scopeHash: string;
+  readonly routeKey: string;
+  readonly data: unknown;
+  readonly etag: string;
+  readonly sizeBytes: number;
+  readonly writeGeneration: number;
+  readonly maxExpiresAtMs: number | null;
+}
 
 export type PreparedRequest = {
   url: string;
@@ -31,5 +45,9 @@ export type PreparedRequest = {
   readonly authOverride: boolean;
   readonly scope: string;
   readonly readProjectKey: string | null;
+  readonly isDocumentRead: boolean;
+  readonly hasBookmark: boolean;
+  readonly hasIfNoneMatch: boolean;
+  readonly cacheMode: ReadCacheMode;
   readonly inferredProject: boolean;
 };

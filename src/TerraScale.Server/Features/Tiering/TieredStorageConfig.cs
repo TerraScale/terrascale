@@ -28,7 +28,15 @@ public sealed record TieredStorageConfig(
 
     public const int DefaultMaxLivePinnedDatabasesPerProject = 16;
 
+    public const int DefaultMaxEvictionsPerPass = 32;
+
+    public const int DefaultEvictionConcurrency = 2;
+
     public int MaxLivePinnedDatabasesPerProject { get; init; } = DefaultMaxLivePinnedDatabasesPerProject;
+
+    public int MaxEvictionsPerPass { get; init; } = DefaultMaxEvictionsPerPass;
+
+    public int EvictionConcurrency { get; init; } = DefaultEvictionConcurrency;
 
     public static TieredStorageConfig Disabled { get; } = new(
         false,
@@ -51,6 +59,8 @@ public sealed record TieredStorageConfig(
         var blobIdle = ParseLong(Read("TS_TIERED_BLOB_IDLE_SECONDS"), DefaultBlobIdleSeconds, MinIdleSeconds);
         var maxSnapshot = ParseLong(Read("TS_TIERED_MAX_SNAPSHOT_BYTES"), DefaultMaxSnapshotBytes, 1024);
         var maxLivePinned = ParseLong(Read("TS_LIVE_MAX_PINNED_DATABASES_PER_PROJECT"), DefaultMaxLivePinnedDatabasesPerProject, 0);
+        var maxEvictionsPerPass = ParseLong(Read("TS_TIERED_MAX_EVICTIONS_PER_PASS"), DefaultMaxEvictionsPerPass, 1);
+        var evictionConcurrency = ParseLong(Read("TS_TIERED_EVICTION_CONCURRENCY"), DefaultEvictionConcurrency, 1);
         return new TieredStorageConfig(
             enabled,
             hotMax,
@@ -61,6 +71,8 @@ public sealed record TieredStorageConfig(
             maxSnapshot)
         {
             MaxLivePinnedDatabasesPerProject = (int)Math.Min(maxLivePinned, int.MaxValue),
+            MaxEvictionsPerPass = (int)Math.Clamp(maxEvictionsPerPass, 1, 1000),
+            EvictionConcurrency = (int)Math.Clamp(evictionConcurrency, 1, 8),
         };
     }
 

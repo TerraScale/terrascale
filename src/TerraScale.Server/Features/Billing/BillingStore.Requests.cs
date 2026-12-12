@@ -117,17 +117,16 @@ public sealed partial class BillingStore
 
         var epoch = _cache.CaptureRequestQuotaEpoch();
         var now = timeProvider.GetUtcNow();
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        var outcome = plan switch
+        var account = await ReadAccountBillingAsync(ownerId, cancellationToken);
+        var outcome = account switch
         {
-            PlanInfo { Slug: "enterprise" } info => new QuotaAvailable(MonthlyRequestsResource, info.Slug, long.MaxValue, 0),
-            PlanInfo info => Evaluate(
+            AccountBilling { Effective.Slug: "enterprise" } => new QuotaAvailable(MonthlyRequestsResource, "enterprise", long.MaxValue, 0),
+            AccountBilling { Effective.Slug: "scale" } legacy => Evaluate(
                 MonthlyRequestsResource,
-                info,
-                info.Limits.MaxMonthlyRequests,
-                info.Slug == "scale"
-                    ? await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)
-                    : await SumAccountRequestsAsync(ownerId, PeriodFor(now), cancellationToken)),
+                legacy.Effective,
+                legacy.Effective.Limits.MaxMonthlyRequests,
+                await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)),
+            AccountBilling billing => await AccountQuotaAsync(billing, ownerId, PeriodFor(now), cancellationToken),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -135,7 +134,7 @@ public sealed partial class BillingStore
         {
             var expiresAt = now + RequestQuotaCacheTtl;
             var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
-            var key = (ownerId, plan is PlanInfo { Slug: "scale" } ? projectId : string.Empty);
+            var key = (ownerId, account is AccountBilling { Effective.Slug: "scale" } ? projectId : string.Empty);
             _cache.SetRequestQuota(key, outcome, expiresAt < nextMonth ? expiresAt : nextMonth, epoch);
         }
 

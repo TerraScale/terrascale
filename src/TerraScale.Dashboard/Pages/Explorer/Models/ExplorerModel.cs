@@ -11,7 +11,8 @@ public sealed record ExplorerModel(
     DashboardError? Error,
     DateTimeOffset RenderedAt,
     DashboardLiveEvent? LastEvent,
-    bool Cold = false)
+    bool Cold = false,
+    ExplorerQueryAdvice? Advice = null)
 {
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
 

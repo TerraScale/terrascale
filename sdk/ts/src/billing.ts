@@ -9,7 +9,7 @@ import type {
   CheckoutSession,
   ProjectUsage,
 } from './types.js';
-import type { AccountUsage } from './types-account.js';
+import type { AccountUsage, RequestBudget, SetRequestBudget } from './types-account.js';
 
 export class BillingClient {
   readonly #transport: Transport;
@@ -42,6 +42,16 @@ export class BillingClient {
       method: 'POST',
       path: '/billing/portal',
       json: { returnUrl: input.returnUrl },
+      options,
+    });
+  }
+
+  setRequestBudget(input: SetRequestBudget, options?: RequestOptions): Promise<SdkResult<RequestBudget>> {
+    const { period, planSlug, rateCentsPerMillion, capCents } = input;
+    return this.#transport.json<RequestBudget>({
+      method: 'POST',
+      path: '/billing/request-budget',
+      json: { period, planSlug, rateCentsPerMillion, capCents },
       options,
     });
   }

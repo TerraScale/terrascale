@@ -435,13 +435,7 @@ public sealed class SnapshotStreamCodec
 
             if (frameSize != ContentSizeUnknown)
             {
-                if (frameSize > (ulong)maxRawBytes)
-                {
-                    return new SnapshotCorrupt(
-                        $"Decompressed snapshot exceeds the {maxRawBytes.ToString(CultureInfo.InvariantCulture)}-byte limit.");
-                }
-
-                if (frameSize <= (ulong)SmallSnapshotFastPathBytes)
+                if (frameSize <= (ulong)maxRawBytes && frameSize <= (ulong)SmallSnapshotFastPathBytes)
                 {
                     var rawBuf = ArrayPool<byte>.Shared.Rent(Math.Max(1, (int)frameSize));
                     try

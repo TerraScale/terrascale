@@ -221,6 +221,36 @@ export {
   type TokenRequest,
   type UploadBody,
 } from './http.js';
+export {
+  CF_CACHE_STATUS_HEADER,
+  DEFAULT_ESTIMATED_COST_PER_MILLION_REQUESTS_CENTS,
+  parseCfCacheStatus,
+  type CfCacheStatus,
+  type ReadDiagnosticEvent,
+  type ReadDiagnosticsCounts,
+  type ReadDiagnosticsEstimatedSavings,
+  type ReadDiagnosticsOptions,
+  type ReadDiagnosticsSnapshot,
+  type ReadSavingsBreakdown,
+} from './diagnostics.js';
+export {
+  DEFAULT_READ_BATCH_MAX_SIZE,
+  DEFAULT_READ_BATCH_WINDOW_MS,
+  MAX_READ_BATCH_SIZE,
+  type ReadBatchingOptions,
+} from './read-batch.js';
+export {
+  createMemoryReadCacheStorage,
+  createWebReadCacheStorage,
+  DEFAULT_READ_CACHE_MAX_ENTRIES,
+  DEFAULT_READ_CACHE_MAX_ENTRY_BYTES,
+  DEFAULT_READ_CACHE_NAMESPACE,
+  DEFAULT_READ_CACHE_TTL_MS,
+  type ReadCacheMode,
+  type ReadCacheOptions,
+  type ReadCacheStorage,
+  type ReadCacheStorageKind,
+} from './read-cache.js';
 export type * from './types.js';
 export type * from './types-account.js';
 export type * from './projects-team.js';

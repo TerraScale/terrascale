@@ -9,6 +9,8 @@ using TerraScale.Engine.Schema;
 
 namespace TerraScale.Engine.Storage;
 
+internal sealed record CleanHydratedBaseline(uint ChangeCounter, uint SchemaCookie, long FileLength);
+
 internal sealed class LiveConnectionEntry(SqliteConnection connection, sqlite3 handle, RawHandleState state)
 {
     public SqliteConnection Connection { get; } = connection;
@@ -101,6 +103,7 @@ public sealed class DbLeaseSlot
     private ConcurrentDictionary<string, DatabaseTombstone>? _tombstones;
     private long _tombstoneVersion;
     private int _groupLeaderActive;
+    private CleanHydratedBaseline? _cleanHydrated;
 
     internal readonly ConcurrentQueue<PendingGroupWrite> GroupWrites = new();
 
@@ -153,6 +156,10 @@ public sealed class DbLeaseSlot
     internal ConcurrentDictionary<string, DatabaseTombstone>? Tombstones => Volatile.Read(ref _tombstones);
 
     internal long TombstoneVersion => Interlocked.Read(ref _tombstoneVersion);
+
+    internal CleanHydratedBaseline? CleanHydrated => Volatile.Read(ref _cleanHydrated);
+
+    internal void SetCleanHydrated(CleanHydratedBaseline? baseline) => Volatile.Write(ref _cleanHydrated, baseline);
 
     internal CollectionHistoryCache? CollectionHistories
     {
@@ -351,6 +358,7 @@ public sealed class DbLeaseSlot
         ClearOriginWatermarks();
         ClearTombstones();
         Volatile.Write(ref _collectionHistories, null);
+        Volatile.Write(ref _cleanHydrated, null);
         CancelPendingGroupWrites();
     }
 

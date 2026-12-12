@@ -42,7 +42,7 @@ public readonly union BlobDownloadOutcome(BlobDownloaded, PeerBlobNotFound, Peer
 
 public readonly union PeerDecodeOutcome(DecodedPayload, PeerRejected);
 
-public sealed class PeerHttpClient : IDisposable
+public sealed partial class PeerHttpClient : IDisposable
 {
     private const string TimeoutReason = "Request timed out.";
     private const int SmallJsonThreshold = 16384;
@@ -75,9 +75,12 @@ public sealed class PeerHttpClient : IDisposable
         };
     }
 
-    public async ValueTask<PushOpsOutcome> PushOpsAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken)
+    public ValueTask<PushOpsOutcome> PushOpsAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken) =>
+        PushOpsEncodedAsync(peer, ReplicationCompression.EncodeJson(request), cancellationToken);
+
+    public async ValueTask<PushOpsOutcome> PushOpsEncodedAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken)
     {
-        var outcome = await SendPushAsync(peer, request, cancellationToken);
+        var outcome = await SendPushEncodedAsync(peer, encoded, cancellationToken);
         NoteAnswer(peer, outcome switch
         {
             ReplicationPushResponse => true,
@@ -87,7 +90,7 @@ public sealed class PeerHttpClient : IDisposable
         return outcome;
     }
 
-    private async ValueTask<PushOpsOutcome> SendPushAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken cancellationToken)
+    private async ValueTask<PushOpsOutcome> SendPushEncodedAsync(PeerDescriptor peer, EncodedReplicationPayload encoded, CancellationToken cancellationToken)
     {
         var started = _timeProvider.GetTimestamp();
         using var timeout = new CancellationTokenSource(_config.RpcTimeout, _timeProvider);
@@ -95,31 +98,30 @@ public sealed class PeerHttpClient : IDisposable
         var token = linked.Token;
         try
         {
-            using var message = CreateRequest(HttpMethod.Post, peer, "internal/replication/push");
-            var json = JsonSerializer.SerializeToUtf8Bytes(request, ServerJson.Options);
-            var compressed = ReplicationCompression.TryCompressSmaller(json, out var payload);
-            var content = new ByteArrayContent(payload);
-            content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
-            if (compressed)
+            var useZstd = encoded.Compressed && AllowsZstdRequest(peer.Node);
+            var response = await SendEncodedPostAsync(peer, "internal/replication/push", encoded, useZstd, ReplicationWireKind.Push, token);
+            if (useZstd && response.StatusCode == HttpStatusCode.UnsupportedMediaType)
             {
-                content.Headers.ContentEncoding.Add(ReplicationCompression.Encoding);
+                response.Dispose();
+                MarkZstdRequestUnsupported(peer.Node);
+                response = await SendEncodedPostAsync(peer, "internal/replication/push", encoded, useZstd: false, ReplicationWireKind.Push, token);
             }
 
-            message.Content = content;
-            using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
-            _metrics.RecordSent(ReplicationWireKind.Push, json.Length, payload.Length);
-            if (!response.IsSuccessStatusCode)
+            using (response)
             {
-                return Rejected(peer, response, started);
-            }
+                if (!response.IsSuccessStatusCode)
+                {
+                    return Rejected(peer, response, started);
+                }
 
-            return await ReadJsonResponseAsync<ReplicationPushResponse, PushOpsOutcome>(
-                peer,
-                response,
-                started,
-                static parsed => parsed,
-                static rejected => rejected,
-                token);
+                return await ReadJsonResponseAsync<ReplicationPushResponse, PushOpsOutcome>(
+                    peer,
+                    response,
+                    started,
+                    static parsed => parsed,
+                    static rejected => rejected,
+                    token);
+            }
         }
         catch (HttpRequestException ex)
         {
@@ -325,6 +327,11 @@ public sealed class PeerHttpClient : IDisposable
     public async ValueTask<PeerStatusOutcome> GetStatusAsync(PeerDescriptor peer, CancellationToken cancellationToken)
     {
         var outcome = await GetJsonAsync<ReplicationStatusResponse, PeerStatusOutcome>(peer, "internal/replication/status", static found => found, static unreachable => unreachable, static rejected => rejected, cancellationToken);
+        if (outcome is ReplicationStatusResponse status)
+        {
+            NotePeerCapabilities(peer.Node, status.Capabilities);
+        }
+
         NoteAnswer(peer, outcome switch
         {
             ReplicationStatusResponse => true,
@@ -673,7 +680,12 @@ public sealed class PeerHttpClient : IDisposable
     {
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
         await using var wire = new BoundedReadStream(source, long.MaxValue, _config.IdleReadTimeout, _timeProvider);
-        var decoded = await ReplicationCompression.DecodeAsync(wire, encoding == WireEncoding.Zstd, ReplicationCompression.MaxControlBytes, cancellationToken);
+        var decoded = await ReplicationCompression.DecodeAsync(
+            wire,
+            encoding == WireEncoding.Zstd,
+            ReplicationCompression.MaxControlBytes,
+            ReplicationCompression.MaxControlWireBytes,
+            cancellationToken);
         return decoded switch
         {
             DecodedPayload payload => payload,

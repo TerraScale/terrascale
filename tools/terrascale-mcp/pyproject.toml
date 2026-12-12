@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "terrascale-mcp"
+version = "0.1.0"
+description = "Local stdio MCP server for a scoped TerraScale database"
+requires-python = ">=3.10"
+dependencies = [
+    "terrascale>=0.1.0",
+    "mcp>=2.0.0,<3.0.0",
+]
+
+[project.scripts]
+terrascale-mcp = "terrascale_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/terrascale_mcp"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/terrascale_mcp",
+    "/pyproject.toml",
+]
+
+[tool.ruff]
+target-version = "py310"

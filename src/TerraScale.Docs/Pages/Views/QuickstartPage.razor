@@ -37,6 +37,25 @@
 <p>With an API key the SDKs call the short routes, such as <code>/databases/main/collections/posts/documents</code>: the project is inferred from the key. The long form <code>/projects/{projectId}/databases/main/collections/posts/documents</code> accepts the same requests and returns the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <p>TerraScale manages replication and backups for your document database. Pass an optional list of regions when you create a database to choose where it lives; see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="2" Id="migrate" Text="Import an existing database" />
+<p>Run <code>ts migrate</code> against a local export. Use <code>--dry-run</code> first to validate the data and inspect collection names without connecting to a server.</p>
+<div class="table-wrap"><table class="table">
+<thead><tr><th>Source</th><th>Preview command</th></tr></thead>
+<tbody>
+<tr><td>Firebase Realtime Database JSON</td><td><code>ts migrate firebase export.json --database app --dry-run</code></td></tr>
+<tr><td>Supabase table CSV files</td><td><code>ts migrate supabase ./exports --database app --dry-run</code></td></tr>
+<tr><td>Turso SQLite export</td><td><code>ts migrate turso replica.db --database app --dry-run</code></td></tr>
+</tbody></table></div>
+<p>Set <code>TS_API_URL</code> and <code>TS_API_KEY</code> in your shell. Remove <code>--dry-run</code> to write. Missing collections start in Schemaless mode. Create a typed schema first if you need constraints or indexes. Choose a stable <code>--id-field</code> for CSV rows. The default upsert replaces matching documents. Use <code>--mode insert</code> to reject existing IDs. Each batch commits independently, so previous batches remain if a later one fails.</p>
+<p>These commands import records. They do not migrate authentication, permissions or server functions. Keep a copy of your original export. Rename source fields <code>createdAt</code> and <code>updatedAt</code> before importing if you need their original values. TerraScale manages these timestamps.</p>
+<DocsHeadingAnchor Level="2" Id="integrations" Text="Clients and integrations from source" />
+<p>These packages are available in the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a>. Use local paths from a checkout of the same revision.</p>
+<ul>
+    <li>Install Python with <code>python -m pip install ./sdk/python</code>. For a local stdio MCP connection, install <code>./sdk/python</code> and <code>./tools/terrascale-mcp</code> together and run <code>terrascale-mcp --help</code> to select a database and restrict collections.</li>
+    <li>For Flutter, add <code>sdk/dart</code> as a path dependency. For iOS, point CocoaPods at <code>sdk/swift</code>. For Android, include the Gradle module in <code>sdk/kotlin</code>. Supply session tokens through the client token provider. Keep project API keys off devices.</li>
+    <li>Build <code>sdk/ts</code> with <code>npm ci &amp;&amp; npm run build</code>. The public catalog examples in <code>examples/vercel-next</code> and <code>examples/cloudflare-workers</code> use that local build. Configure <code>TS_URL</code>, <code>TS_DATABASE</code> and a server-side <code>TS_KEY</code>. Seed an empty example database with <code>npm run seed</code> after installing the example dependencies.</li>
+    <li>Build the Terraform provider under <code>tools/terraform-provider-terrascale</code> with <code>go build</code>. Use a local development override for <code>terrascale/terrascale</code> and configure <code>TERRASCALE_URL</code>, <code>TERRASCALE_PROJECT_ID</code> and <code>TERRASCALE_API_KEY</code>. The <code>terrascale_database</code> and <code>terrascale_collection</code> resources enable deletion protection by default.</li>
+</ul>
 <DocsHeadingAnchor Level="2" Id="next-steps" Text="Next steps" />
 <ul class="docs-next">
     <li><DocsLink Href="/docs/data-model">Data model</DocsLink><span>Relationships, validation rules and indexes.</span></li>

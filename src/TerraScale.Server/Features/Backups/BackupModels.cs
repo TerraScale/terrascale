@@ -14,6 +14,13 @@ public static class BackupBackend
     public const string Local = "local";
 }
 
+public static class BackupFormat
+{
+    public const string Full = "full";
+
+    public const string Incremental = "incremental";
+}
+
 public sealed record CreateBackupRequest(string? Label = null);
 
 public sealed record BackupInfo(
@@ -32,7 +39,16 @@ public sealed record BackupInfo(
     long MaxHlc,
     string CreatedByNode,
     string? Label,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    public string Format { get; init; } = BackupFormat.Full;
+
+    public string? BaseBackupId { get; init; }
+
+    public string? ParentBackupId { get; init; }
+
+    public int ChainDepth { get; init; }
+}
 
 public sealed record BackupSchedule(
     bool Enabled,
@@ -94,7 +110,16 @@ public sealed record BackupRecord(
     long LastSeq,
     long MaxHlc,
     string CreatedByNode,
-    string? Label);
+    string? Label)
+{
+    public string Format { get; init; } = BackupFormat.Full;
+
+    public string? BaseBackupId { get; init; }
+
+    public string? ParentBackupId { get; init; }
+
+    public int ChainDepth { get; init; }
+}
 
 public readonly record struct BackupNotFound(string Message);
 

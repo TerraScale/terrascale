@@ -260,6 +260,7 @@ export class ServerProcess {
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),
       TS_MAX_OBJECT_BYTES: String(serverLimits.maxObjectBytes),
+      TS_REQUEST_OVERAGE_INVOICING: "manual",
       TS_STRIPE_WEBHOOK_SECRET: serverLimits.stripeWebhookSecret,
       TS_STRIPE_PRICE_HOBBY: serverLimits.stripeHobbyPriceId,
       TS_STRIPE_PRICE_ENTERPRISE: serverLimits.stripeEnterprisePriceId,

@@ -85,6 +85,8 @@ public sealed record ProjectInviteMail(
 
 public sealed record PlanActivatedMail(string To, string RecipientName, string PlanName, string BillingUrl);
 
+public sealed record RequestThresholdMail(string To, string RecipientName, string PlanName, string Period, int Percent, long Used, long Limit, string BillingUrl);
+
 public sealed record PaymentFailedMail(string To, string RecipientName, string PlanName, string BillingUrl);
 
 public sealed record CancellationScheduledMail(
@@ -118,6 +120,7 @@ public readonly union TransactionalMail(
     EmailChangeNoticeMail,
     ProjectInviteMail,
     PlanActivatedMail,
+    RequestThresholdMail,
     PaymentFailedMail,
     CancellationScheduledMail,
     SubscriptionEndedMail);

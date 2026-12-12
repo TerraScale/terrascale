@@ -179,6 +179,10 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const paidOwner = await registerFresh(http, "metered");
     await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId), "activate Hobby");
     equal(expectJson(await http.get("/billing/subscription", { token: paidOwner.token }), 200, "Hobby")["planSlug"], "hobby", "Hobby price mapping");
+    equal(plans.map(item => obj(item, "plan")["perMillionRequestsCents"] ?? null), [null, null, 75, 65], "origin request pricing");
+    const hobbyUsage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Hobby usage");
+    equal(hobbyUsage["requestBudget"] ?? null, null, "Hobby cannot buy extra requests");
+    expectStatus(await http.post("/billing/request-budget", { period: hobbyUsage["period"], planSlug: "pro", rateCentsPerMillion: 75, capCents: 100 }, { token: paidOwner.token }), 400, "Hobby cannot authorize Pro rates");
     const verified = linkToken(await waitForMail(ctx.mailDir, paidOwner.email, "Verify", new Set<string>()), "/verify-email");
     const session = { token: paidOwner.token };
     expectJson(await http.post("/auth/verify-email", { token: verified }, session), 200, "verify Hobby owner");
@@ -188,7 +192,15 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
       const email = `hobby-${randomUUID()}@example.com`;
       expectJson(await http.post(`/projects/${team}/members/invite`, { email, role: "viewer" }, session), seat <= 3 ? 201 : 402, `Hobby seat ${seat}`);
     }
-    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1, serverLimits.stripeEnterprisePriceId), "activate Enterprise");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1), "upgrade Hobby to Pro");
+    const pro = expectJson(await http.get("/billing/usage", session), 200, "Pro quote");
+    const quote = obj(pro["requestBudget"], "Pro budget");
+    equal([quote["rateCentsPerMillion"], quote["capCents"], quote["requestLimit"]], [75, 0, 100_000_000], "Pro defaults to no extra spending");
+    const consent = { period: pro["period"], planSlug: "pro", rateCentsPerMillion: 75, capCents: 75 };
+    expectStatus(await http.post("/billing/request-budget", { ...consent, rateCentsPerMillion: 65 }, session), 400, "Pro cannot claim Enterprise rates");
+    equal(expectJson(await http.post("/billing/request-budget", consent, session), 200, "opt in")["requestLimit"], 101_000_000, "75 cents buys one million extra requests");
+    equal(expectJson(await http.post("/billing/request-budget", { ...consent, capCents: 0 }, session), 200, "stop")["stopped"], true, "one-time cap stopped");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 2, serverLimits.stripeEnterprisePriceId), "activate Enterprise");
     const usage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Enterprise usage");
     equal([usage["effectivePlanSlug"], usage["estimatedMonthlyCostCents"]], ["enterprise", 99900], "Enterprise base before usage");
     const forged = checkoutPayload(user.id, "paid");

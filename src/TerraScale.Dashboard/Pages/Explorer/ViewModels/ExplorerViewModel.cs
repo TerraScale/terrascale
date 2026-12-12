@@ -49,7 +49,7 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         return opened.Model(model, database, state);
     }
 
-    private static async Task<ExplorerOpened> OpenAsync(
+    private async Task<ExplorerOpened> OpenAsync(
         TerraScaleClient sdk,
         string projectId,
         string database,
@@ -60,12 +60,12 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         return await DatabaseTiers.ProbeAsync(db, cancellationToken) switch
         {
             DatabaseBrowsable => await BrowseAsync(db, state.For(database, state.Collection), cancellationToken),
-            DatabaseCold => new ExplorerOpened(state.For(database, string.Empty), [], null, null, null, true),
-            DatabaseTierUnknown unknown => new ExplorerOpened(state.For(database, string.Empty), [], null, null, DatabaseTiers.Unknown(unknown.Error), false),
+            DatabaseCold => new ExplorerOpened(state.For(database, string.Empty), [], null, null, null, true, null),
+            DatabaseTierUnknown unknown => new ExplorerOpened(state.For(database, string.Empty), [], null, null, DatabaseTiers.Unknown(unknown.Error), false, null),
         };
     }
 
-    private static async Task<ExplorerOpened> BrowseAsync(DatabaseClient db, ExplorerState state, CancellationToken cancellationToken)
+    private async Task<ExplorerOpened> BrowseAsync(DatabaseClient db, ExplorerState state, CancellationToken cancellationToken)
     {
         var listed = await db.ListCollectionsAsync(cancellationToken);
         var (collections, collectionsError) = listed switch
@@ -76,12 +76,48 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         var name = DashboardSelection.RequestedOrFirst(collections, state.Collection, static c => c.Name);
         var definition = collections.FirstOrDefault(c => string.Equals(c.Name, name, StringComparison.Ordinal));
         var resolved = state.For(state.Database, definition?.Name ?? string.Empty);
-        var result = definition is null
-            ? new ExplorerResult(null, collectionsError)
-            : resolved.InputProblem is { } problem
-                ? new ExplorerResult(null, problem)
-                : await RunQueryAsync(db.Collection(definition.Name), resolved, definition, cancellationToken);
-        return new ExplorerOpened(resolved, collections, definition, result.Page, result.Error, false);
+        if (definition is null)
+        {
+            return new ExplorerOpened(resolved, collections, null, null, collectionsError, false, null);
+        }
+
+        if (resolved.InputProblem is { } problem)
+        {
+            return new ExplorerOpened(resolved, collections, definition, null, problem, false, null);
+        }
+
+        var indexesTask = db.ListIndexesAsync(definition.Name, cancellationToken);
+        var queryTask = RunTimedQueryAsync(db.Collection(definition.Name), resolved, definition, timeProvider, cancellationToken);
+        await Task.WhenAll(indexesTask, queryTask);
+        var (result, elapsed) = await queryTask;
+        var liveIndexes = await indexesTask switch
+        {
+            IReadOnlyList<IndexInfo> items => items,
+            ApiFailure => null,
+        };
+        var advice = result.Error is null
+            ? ExplorerQueryAdvisor.Analyze(
+                resolved,
+                ExplorerQuery.Spec(resolved, definition),
+                definition,
+                collections,
+                liveIndexes,
+                result.Page,
+                elapsed)
+            : null;
+        return new ExplorerOpened(resolved, collections, definition, result.Page, result.Error, false, advice);
+    }
+
+    private static async Task<(ExplorerResult Result, TimeSpan Elapsed)> RunTimedQueryAsync(
+        CollectionClient collection,
+        ExplorerState state,
+        CollectionDefinition definition,
+        TimeProvider timeProvider,
+        CancellationToken cancellationToken)
+    {
+        var started = timeProvider.GetTimestamp();
+        var result = await RunQueryAsync(collection, state, definition, cancellationToken);
+        return (result, timeProvider.GetElapsedTime(started));
     }
 
     public static async Task<ExplorerResult> RunQueryAsync(
@@ -117,7 +153,8 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         CollectionDefinition? Definition,
         QueryResponse? Page,
         DashboardError? Error,
-        bool Cold)
+        bool Cold,
+        ExplorerQueryAdvice? Advice)
     {
         public ExplorerModel Model(ExplorerModel listed, string database, ExplorerState requested) => listed with
         {
@@ -127,6 +164,7 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
             Page = Page,
             Error = listed.Error ?? Error,
             Cold = Cold,
+            Advice = Advice,
         };
     }
 }

@@ -22,16 +22,22 @@ internal static class Program
         ts status [app]               Show the active URL and release history
         ts rollback [app]             Switch back to the previous release
         ts delete APP --yes           Delete the app, releases, accounts and state
+        ts migrate SOURCE PATH        Import Firebase JSON, Supabase CSV or Turso SQLite
 
         Use --port PORT or --no-watch with dev. Set TS_API_URL, TS_PROJECT_ID and
         TS_API_KEY for remote commands. Use --name APP to override terrascale.json.
         Use --version SHA with rollback or --expected-version SHA with deploy or
         rollback. Add --read-only to limit database access to reads. Specify
         --database for each release. Remote commands support --json for scripts.
+        Run ts migrate --help for database migration sources, options and examples.
         """;
 
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "help" && args[1] == "migrate")
+        {
+            return MigrateCommand.WriteHelp();
+        }
         if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
         {
             Console.WriteLine(Help);
@@ -61,6 +67,10 @@ internal static class Program
     private static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
         var command = args[0];
+        if (command == "migrate")
+        {
+            return await MigrateCommand.RunAsync(args, ct);
+        }
         if (command == "new")
         {
             return args.Length == 2

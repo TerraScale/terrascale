@@ -52,6 +52,8 @@ public sealed partial class AuthCache
         "subscriptions",
         "usage",
         "usage_requests",
+        "request_budgets",
+        "request_alerts",
         "user_mfa",
         "webhook_deliveries",
         "webhooks",

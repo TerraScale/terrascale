@@ -49,7 +49,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly ILogger<ReplicationCoordinator> _logger;
     private readonly Dictionary<string, long> _lastPushedSeq = new(StringComparer.Ordinal);
     private readonly AsyncLocal<CommitBookmarkSlot?> _currentSlot = new();
-    private readonly Channel<CommittedOpBatch> _outbound = Channel.CreateBounded<CommittedOpBatch>(
+    private readonly Channel<OutboundBatchItem> _outbound = Channel.CreateBounded<OutboundBatchItem>(
         new BoundedChannelOptions(OutboundCapacity)
         {
             FullMode = BoundedChannelFullMode.Wait,
@@ -153,49 +153,23 @@ public sealed partial class ReplicationCoordinator : IDisposable
         return slot;
     }
 
-    public async Task PushLoopAsync(CancellationToken cancellationToken)
-    {
-        var reader = _outbound.Reader;
-        while (await reader.WaitToReadAsync(cancellationToken))
-        {
-            var pending = new Dictionary<(string DatabaseKey, long RestoreEpoch), List<OpLogEntry>>();
-            var drained = 0;
-            while (drained < MaxCoalescedEntries && reader.TryRead(out var batch))
-            {
-                if (!pending.TryGetValue((batch.DatabaseKey, batch.RestoreEpoch), out var entries))
-                {
-                    entries = [];
-                    pending[(batch.DatabaseKey, batch.RestoreEpoch)] = entries;
-                }
-
-                entries.AddRange(batch.Entries);
-                drained += batch.Entries.Count;
-            }
-
-            var system = pending.Remove((SystemStore.SystemDb, 0L), out var systemEntries) ? systemEntries : null;
-            if (system is { Count: > 0 } && await BuildPushRequestAsync(SystemStore.SystemDb, 0L, system, cancellationToken) is { } systemRequest)
-            {
-                await PushToPeersAsync(systemRequest, cancellationToken);
-            }
-
-            foreach (var ((databaseKey, restoreEpoch), entries) in pending)
-            {
-                if (entries.Count > 0 && await BuildPushRequestAsync(databaseKey, restoreEpoch, entries, cancellationToken) is { } request)
-                {
-                    await PushToPeersAsync(request, cancellationToken);
-                }
-            }
-        }
-
-        _pushLoopDrained.TrySetResult();
-    }
-
     public void Dispose()
     {
         _blobSync.FileCatalog.SetBookmarkListeners(null, null);
         for (var i = 0; i < _subscriptions.Length; i++)
         {
             _subscriptions[i].Dispose();
+        }
+
+        _outbound.Writer.TryComplete();
+        lock (_peerWorkersLock)
+        {
+            foreach (var worker in _peerWorkers.Values)
+            {
+                worker.Complete();
+            }
+
+            _peerWorkers.Clear();
         }
 
         _shutdown.Cancel();
@@ -427,10 +401,20 @@ public sealed partial class ReplicationCoordinator : IDisposable
 
         _currentSlot.Value?.Record(batch.DatabaseKey, new CausalBookmark(last.OriginNode, last.Seq, last.Hlc));
         Pulse(batch.DatabaseKey);
-        if (!_outbound.Writer.TryWrite(batch) && Volatile.Read(ref _draining) == 0)
+        var estimatedBytes = EstimateBatchBytes(batch);
+        var reserved = TryReserveQueueBytes(ref _outboundQueuedBytes, estimatedBytes, MaxOutboundQueueBytes);
+        if (!reserved || !_outbound.Writer.TryWrite(new OutboundBatchItem(batch, estimatedBytes)))
         {
-            var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
-            LogOutboundDropped(_logger, batch.Entries.Count, batch.DatabaseKey, dropped);
+            if (reserved)
+            {
+                ReleaseQueueBytes(ref _outboundQueuedBytes, estimatedBytes);
+            }
+
+            if (Volatile.Read(ref _draining) == 0)
+            {
+                var dropped = Interlocked.Increment(ref _droppedOutboundBatches);
+                LogOutboundDropped(_logger, batch.Entries.Count, batch.DatabaseKey, dropped);
+            }
         }
     }
 
@@ -552,72 +536,6 @@ public sealed partial class ReplicationCoordinator : IDisposable
         return partial;
     }
 
-    private async ValueTask PushToPeersAsync(ReplicationPushRequest request, CancellationToken cancellationToken)
-    {
-        try
-        {
-            var peers = await FilterPeersForDatabaseAsync(request.DatabaseKey, _discovery.GetPeers(), cancellationToken);
-            PeerDescriptor? singleTarget = null;
-            List<PeerDescriptor>? multipleTargets = null;
-            for (var i = 0; i < peers.Count; i++)
-            {
-                if (!_discovery.IsReachable(peers[i].Node))
-                {
-                    continue;
-                }
-
-                if (singleTarget is null && multipleTargets is null)
-                {
-                    singleTarget = peers[i];
-                }
-                else
-                {
-                    multipleTargets ??= [singleTarget!];
-                    multipleTargets.Add(peers[i]);
-                    singleTarget = null;
-                }
-            }
-
-            if (singleTarget is { } only)
-            {
-                await PushToSinglePeerAsync(only, request, cancellationToken);
-                return;
-            }
-
-            if (multipleTargets is null)
-            {
-                return;
-            }
-
-            await Parallel.ForEachAsync(
-                multipleTargets,
-                new ParallelOptions { CancellationToken = cancellationToken, MaxDegreeOfParallelism = MaxPeerParallelism },
-                async (peer, token) => await PushToSinglePeerAsync(peer, request, token));
-        }
-        finally
-        {
-            SignalPushCompleted(request.DatabaseKey);
-        }
-    }
-
-    private async ValueTask PushToSinglePeerAsync(PeerDescriptor peer, ReplicationPushRequest request, CancellationToken token)
-    {
-        var pushed = await _client.PushOpsAsync(peer, request, token);
-        switch (pushed)
-        {
-            case ReplicationPushResponse:
-                break;
-            case PeerUnreachable unreachable:
-                RecordUnreachable(unreachable);
-                break;
-            case PeerRejected { StatusCode: StatusCodes.Status409Conflict }:
-                break;
-            case PeerRejected rejected:
-                RecordRejected(peer, rejected);
-                break;
-        }
-    }
-
     private async ValueTask RunAntiEntropyRoundAsync(bool probeDeparted, CancellationToken cancellationToken)
     {
         var peers = CollectSyncTargets(probeDeparted);
@@ -656,6 +574,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         }
 
         var databases = OrderDatabases(response.Databases);
+        List<DatabaseReplicationSummary>? pendingTenants = null;
         for (var i = 0; i < databases.Count; i++)
         {
             NoteOpLogHold(peer.Node, databases[i]);
@@ -671,6 +590,10 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 {
                     continue;
                 }
+
+                pendingTenants ??= [];
+                pendingTenants.Add(databases[i]);
+                continue;
             }
 
             var converged = await SyncDatabaseFromPeerAsync(peer, databases[i], cancellationToken);
@@ -679,6 +602,11 @@ public sealed partial class ReplicationCoordinator : IDisposable
                 _discovery.RecordSystemSyncFinished(peer.Node);
                 SettleSystem(peer.Node, converged);
             }
+        }
+
+        if (pendingTenants is { Count: > 0 })
+        {
+            await SyncTenantDatabasesFromPeerAsync(peer, pendingTenants, cancellationToken);
         }
 
         _discovery.RecordSystemSyncFinished(peer.Node);

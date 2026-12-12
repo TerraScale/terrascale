@@ -193,6 +193,12 @@ public sealed partial class DocumentEngine
             return await RollbackCleanAsync(tx).ConfigureAwait(false);
         }
 
+        var existingOutcome = await OpLogApplier.ReadExistingOpIdsAsync(conn, tx, entries, start, end, cancellationToken).ConfigureAwait(false);
+        if (existingOutcome is not HashSet<string> existingOpIds)
+        {
+            return await RollbackCleanAsync(tx).ConfigureAwait(false);
+        }
+
         var histories = HistoriesFor(databaseKey);
         var staged = new List<(OpLogEntry Entry, ApplyRemoteOpOutcome Outcome)>(end - start);
         long lastSourceSeq = 0;
@@ -206,13 +212,7 @@ public sealed partial class DocumentEngine
 
             var entry = OpLogApplier.WithPayloadEpoch(received);
             Clock.Observe(entry.Hlc);
-            var presence = await OpLogApplier.OpExistsAsync(conn, tx, entry.OpId, cancellationToken).ConfigureAwait(false);
-            if (presence is StorageFailure)
-            {
-                return await RollbackCleanAsync(tx).ConfigureAwait(false);
-            }
-
-            ApplyRemoteOpOutcome outcome = presence is bool exists && exists
+            ApplyRemoteOpOutcome outcome = !existingOpIds.Add(entry.OpId)
                 ? new RemoteOpDuplicate(entry.OpId)
                 : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
             if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate))

@@ -1,14 +1,19 @@
-import { AFFINITY_HEADER, AffinityState } from './affinity.js';
+import { AffinityState } from './affinity.js';
 import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
-import { abortedError, callbackError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, describe, directFailure, emptyTokenError, httpError, inferContentType, invalidHeadersError, invalidTokenError, isHeaderValue, isResponse, networkError, parseJson, resolveTimeout, stalledError, timeoutError, type JsonWithHeaders, type OpenedResponse, type OpenResponse } from './http-errors.js';
-import { appendQuery, trimTrailingSlashes, type RequestPath } from './http-path.js';
+import { CF_CACHE_STATUS_HEADER, ReadDiagnostics, type ReadDiagnosticsOptions, type ReadDiagnosticsSnapshot } from './diagnostics.js';
+import { abortedError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, timeoutError, type JsonWithHeaders, type OpenResponse } from './http-errors.js';
+import { trimTrailingSlashes, type RequestPath } from './http-path.js';
+import { prepareRequest, setRequestHeader } from './http-prepare.js';
+import { executeAttempt, MODE_JSON, MODE_JSON_HEADERS, MODE_TEXT, parseDefaultHeaders, resolveAttemptAuthSync, resolveRequestLimits, validateProvidedToken, type Consume, type DirectMode } from './http-send.js';
 import { InFlightReads } from './in-flight-reads.js';
-import { Stall, watchResponse, watchUpload } from './progress.js';
-import { eligibleReadProjectKey, isInferredProjectPath, READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-token.js';
-import { databaseRouteKey, isPinFallbackError, RegionHintCache, REGIONS_HEADER } from './region-hint.js';
+import { createReadBatcher, type ReadBatcher, type ReadBatchingOptions } from './read-batch.js';
+import { finalizeReadCacheSuccess, resolveTransportCacheScope, type CacheWriteContext, type ResolvedCacheScope } from './read-cache-transport.js';
+import { createReadCache, isReadOnlyPostPath, type ReadCache, type ReadCacheEntryMeta, type ReadCacheMode, type ReadCacheOptions } from './read-cache.js';
+import { READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-token.js';
+import { isPinFallbackError, RegionHintCache, REGIONS_HEADER } from './region-hint.js';
+import type { CallSpec, JsonRequestOptions, PreparedRequest, RevalidationContext } from './request-types.js';
 import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
 import { judge, pause, resolveAttempts, retryDelay } from './retry.js';
-import type { CallSpec, JsonRequestOptions, PreparedRequest } from './request-types.js';
 import { TokenSource, type TokenProvider } from './token.js';
 
 export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
@@ -28,6 +33,7 @@ export interface RequestOptions {
   readonly progressTimeoutMs?: number | null;
   readonly maxAttempts?: number;
   readonly headers?: HeadersInit;
+  readonly cache?: ReadCacheMode;
 }
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
@@ -49,6 +55,9 @@ export interface TransportConfig {
   readonly progressTimeoutMs?: number | null | undefined;
   readonly maxAttempts?: number | undefined;
   readonly forwardBookmarks?: boolean | undefined;
+  readonly readBatching?: boolean | ReadBatchingOptions | undefined;
+  readonly readCache?: boolean | ReadCacheOptions | undefined;
+  readonly diagnostics?: ReadDiagnosticsOptions | undefined;
 }
 
 export interface SessionState {
@@ -65,33 +74,33 @@ export const BOOKMARK_HEADER = 'x-terrascale-bookmark';
 
 export const BOOKMARK_STATUS_HEADER = 'x-terrascale-bookmark-status';
 
-type Consume<T> = (opened: OpenedResponse) => Promise<SdkResult<T>>;
-
-type DirectMode = 0 | 1 | 2;
-
-type Limits = { readonly deadline: number | null; readonly timeoutMs: number | null; readonly progressMs: number | null };
-
-const MODE_JSON: DirectMode = 0;
-const MODE_TEXT: DirectMode = 1;
-const MODE_JSON_HEADERS: DirectMode = 2;
 const ANY_MEDIA_TYPE = ['*', '*'].join('/');
 const JSON_MEDIA_TYPE = 'application/json';
-const NOOP = (): void => undefined;
-const EMPTY_HEADERS: Readonly<Record<string, string>> = Object.freeze({});
-
-const USE_SIGNAL_TIMEOUT =
-  typeof AbortSignal !== 'undefined' &&
-  typeof AbortSignal.timeout === 'function' &&
-  typeof (globalThis as { readonly Bun?: unknown }).Bun !== 'undefined';
 
 const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
 
-function abortController(controller: AbortController): void {
-  controller.abort();
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
 }
+
+function isCoalesceSafeOptions(options: RequestOptions | undefined): boolean {
+  if (options === undefined) {
+    return true;
+  }
+  return (
+    options.signal === undefined &&
+    options.timeoutMs === undefined &&
+    options.progressTimeoutMs === undefined &&
+    options.maxAttempts === undefined &&
+    options.headers === undefined &&
+    (options.cache === undefined || options.cache === 'default')
+  );
+}
+
 export function tokenSource(provider: TokenProvider | undefined): TokenSource | undefined {
   return provider === undefined ? undefined : new TokenSource(provider);
 }
+
 export class Transport {
   static #nextSessionRevision = 0;
   sessionRevision = ++Transport.#nextSessionRevision;
@@ -105,10 +114,14 @@ export class Transport {
   readonly #headerError: SdkError | null;
   readonly #defaultAccept: boolean;
   readonly #defaultBookmark: boolean;
+  readonly #defaultIfNoneMatch: boolean;
   readonly #defaultAuth: string | null;
   readonly #marks: Map<string, BookmarkMark>;
   readonly #affinity: AffinityState;
   readonly #reads = new InFlightReads();
+  readonly #diagnostics: ReadDiagnostics;
+  readonly #readCache: ReadCache | null;
+  readonly #batcher: ReadBatcher | null;
   #readTokens: ReadTokenCache;
   readonly #regionHints: RegionHintCache;
   #pinned: BookmarkMark | null;
@@ -116,6 +129,11 @@ export class Transport {
   #lastBearer: string | null = null;
   #lastAuthHeader: string | null = null;
   #authEpoch = 0;
+  #writeGeneration = 0;
+  #lastAuthScopeHash: string | null = null;
+  readonly #observe = (request: PreparedRequest, response: Response, authEpoch: number): void => {
+    this.#observeResponse(request, response, authEpoch);
+  };
 
   constructor(
     config: TransportConfig,
@@ -133,39 +151,17 @@ export class Transport {
     this.#root = trimTrailingSlashes(config.baseUrl);
     this.#filesRoot = resolveFilesBaseUrl(config.baseUrl, config.filesBaseUrl);
     this.#fetch = config.fetch ?? defaultFetch;
-    let defaultHeaders: Readonly<Record<string, string>> = EMPTY_HEADERS;
-    let hasDefaultHeaders = false;
-    let defaultAccept = false;
-    let defaultBookmark = false;
-    let defaultAuth: string | null = null;
-    let headerError: SdkError | null = null;
-    if (config.headers !== undefined) {
-      const map: Record<string, string> = {};
-      try {
-        new Headers(config.headers).forEach((value, name) => {
-          Object.defineProperty(map, name, { value, enumerable: true, writable: true, configurable: true });
-          hasDefaultHeaders = true;
-          if (name === 'accept') {
-            defaultAccept = true;
-          } else if (name === BOOKMARK_HEADER) {
-            defaultBookmark = true;
-          } else if (name === 'authorization') {
-            defaultAuth = value;
-          }
-        });
-        if (hasDefaultHeaders) {
-          defaultHeaders = map;
-        }
-      } catch {
-        headerError = invalidHeadersError(config.headers);
-      }
-    }
-    this.#defaultHeaders = defaultHeaders;
-    this.#hasDefaultHeaders = hasDefaultHeaders;
-    this.#headerError = headerError;
-    this.#defaultAccept = defaultAccept;
-    this.#defaultBookmark = defaultBookmark;
-    this.#defaultAuth = defaultAuth;
+    this.#diagnostics = new ReadDiagnostics(config.diagnostics);
+    this.#readCache = createReadCache(config.readCache, this.#diagnostics);
+    this.#batcher = createReadBatcher(config.readBatching, this.#diagnostics);
+    const parsedHeaders = parseDefaultHeaders(config.headers, BOOKMARK_HEADER);
+    this.#defaultHeaders = parsedHeaders.defaultHeaders;
+    this.#hasDefaultHeaders = parsedHeaders.hasDefaultHeaders;
+    this.#headerError = parsedHeaders.headerError;
+    this.#defaultAccept = parsedHeaders.defaultAccept;
+    this.#defaultBookmark = parsedHeaders.defaultBookmark;
+    this.#defaultIfNoneMatch = parsedHeaders.defaultIfNoneMatch;
+    this.#defaultAuth = parsedHeaders.defaultAuth;
     this.#marks = new Map(marks);
     this.#pinned = toMark(auth.bookmark);
     auth.bookmark = this.#pinned?.raw ?? null;
@@ -180,7 +176,99 @@ export class Transport {
     return this.#latest?.raw ?? null;
   }
 
+  get authEpoch(): number {
+    return this.#authEpoch;
+  }
+
+  get writeGeneration(): number {
+    return this.#writeGeneration;
+  }
+
+  get readBatcher(): ReadBatcher | null {
+    return this.#batcher;
+  }
+
+  get hasReadCache(): boolean {
+    return this.#readCache !== null;
+  }
+
+  activeBookmarkFor(path: string): string | null {
+    if (this.#defaultBookmark) {
+      return this.#defaultHeaders[BOOKMARK_HEADER] ?? '';
+    }
+    if (this.#config.forwardBookmarks === false) {
+      return null;
+    }
+    return newerMark(this.#marks.get(bookmarkScope(path)), this.#pinned)?.raw ?? null;
+  }
+
+  getReadDiagnostics(): ReadDiagnosticsSnapshot {
+    return this.#diagnostics.snapshot();
+  }
+
+  resetReadDiagnostics(): void {
+    this.#diagnostics.reset();
+  }
+
+  flushReadBatches(): void {
+    this.#batcher?.flushAll();
+  }
+
+  async clearReadCache(): Promise<void> {
+    if (this.#readCache === null) {
+      return;
+    }
+    this.#writeGeneration++;
+    const scope = await this.#resolveCacheScope(undefined);
+    if (scope !== null) {
+      await this.#readCache.purgeScope(scope.scopeHash, 'manual');
+    } else if (this.#lastAuthScopeHash !== null) {
+      await this.#readCache.purgeScope(this.#lastAuthScopeHash, 'manual');
+    }
+  }
+
+  async tryLookupCachedRead<T>(
+    routeKey: string,
+    path: string,
+    cacheMode: ReadCacheMode,
+  ): Promise<{ readonly data: T; readonly stale: boolean } | null> {
+    if (this.#readCache === null || cacheMode !== 'default' || this.activeBookmarkFor(path) !== null || this.#defaultIfNoneMatch) {
+      return null;
+    }
+    const scope = await this.#resolveCacheScope(undefined);
+    if (scope === null) {
+      return null;
+    }
+    const lookup = await this.#readCache.lookup<T>(scope.scopeHash, routeKey, cacheMode);
+    if (lookup.state !== 'hit') {
+      return null;
+    }
+    this.#diagnostics.recordCacheHit(routeKey, lookup.stale, lookup.sizeBytes);
+    if (lookup.stale) {
+      this.#scheduleBackgroundRevalidation(routeKey, scope, lookup.etag, lookup.data, lookup.sizeBytes);
+    }
+    return { data: lookup.data, stale: lookup.stale };
+  }
+
+  async storeDecomposedDocument(routeKey: string, data: unknown, meta: ReadCacheEntryMeta): Promise<void> {
+    if (this.#readCache === null || !meta.cacheable || this.#writeGeneration !== meta.writeGeneration) {
+      return;
+    }
+    await this.#readCache.storeDecomposedDocument(meta.scopeHash, routeKey, data, meta);
+  }
+
+  async deleteCachedRoute(routeKey: string): Promise<void> {
+    if (this.#readCache === null) {
+      return;
+    }
+    const scope = await this.#resolveCacheScope(undefined);
+    if (scope !== null) {
+      await this.#readCache.deleteRoute(scope.scopeHash, routeKey);
+    }
+  }
+
   setBookmark(bookmark: string | null): void {
+    this.#batcher?.flushAll();
     const mark = toMark(bookmark);
     this.#pinned = mark;
     this.#latest = mark;
@@ -213,13 +301,27 @@ export class Transport {
     return this.#filesRoot;
   }
 
-  get token(): string | null { return this.#auth.token; }
-  get refreshable(): boolean { return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined; }
+  get token(): string | null {
+    return this.#auth.token;
+  }
+
+  get refreshable(): boolean {
+    return this.#auth.exclusive !== true && this.#auth.token === null && this.#auth.source !== undefined;
+  }
 
   setToken(token: string | null): void {
-    if (token !== this.#auth.token) {
+    this.#batcher?.flushAll();
+    const previousToken = this.#auth.token;
+    const previousScope = this.#lastAuthScopeHash;
+    if (token !== previousToken) {
+      this.#writeGeneration++;
+      this.#reads.clear();
       this.sessionRevision = ++Transport.#nextSessionRevision;
       this.#readTokens = new ReadTokenCache();
+      if (this.#readCache !== null && previousToken !== null && previousToken !== '' && previousScope !== null && token === null) {
+        void this.#readCache.purgeScope(previousScope, 'logout');
+      }
+      this.#lastAuthScopeHash = null;
     } else {
       this.#readTokens.clear();
     }
@@ -228,6 +330,7 @@ export class Transport {
   }
 
   async refreshToken(): Promise<boolean> {
+    this.#batcher?.flushAll();
     const source = this.refreshable ? this.#auth.source : undefined;
     if (source === undefined) {
       return false;
@@ -236,14 +339,24 @@ export class Transport {
     const refreshed = await source.refresh();
     const changed = refreshed.ok && refreshed.data !== null && refreshed.data !== previous;
     if (changed) {
+      this.#writeGeneration++;
+      this.#reads.clear();
       this.#authEpoch++;
       this.#readTokens.clear();
+      this.#lastAuthScopeHash = null;
     }
     return changed;
   }
 
   withToken(token: string | null): Transport {
-    return new Transport(this.#config, { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true }, this.#marks, this.#affinity.fork(), new ReadTokenCache(), this.#regionHints);
+    return new Transport(
+      this.#config,
+      { token, apiKey: null, bookmark: this.#auth.bookmark, exclusive: true },
+      this.#marks,
+      this.#affinity.fork(),
+      new ReadTokenCache(),
+      this.#regionHints,
+    );
   }
 
   withHeaders(headers: HeadersInit): Transport {
@@ -306,95 +419,193 @@ export class Transport {
 
   async #call<T>(spec: CallSpec, accept: string, directMode: DirectMode | null, consume: Consume<T>): Promise<SdkResult<T>> {
     const external = spec.options?.signal;
-    if (external?.aborted === true) {
-      return fail(abortedError(external.reason));
+    if (isAborted(external)) {
+      return fail(abortedError(external?.reason));
     }
     const prepared = this.#prepare(spec, accept);
     if (!prepared.ok) {
       return prepared;
     }
     const request = prepared.data;
-    if (directMode === MODE_JSON && request.readProjectKey !== null && this.#auth.apiKey && this.#auth.token === null &&
-        !this.#auth.source && spec.options === undefined && spec.accept === undefined && this.#defaultAuth === null) {
-      return this.#reads.join(request.revision, request.url, () => this.#sendPrepared(spec, request, directMode, consume));
+    const isMutation =
+      spec.method !== 'GET' &&
+      spec.method !== 'HEAD' &&
+      !(spec.method === 'POST' && isReadOnlyPostPath(request.pathWithQuery));
+
+    if (isMutation) {
+      this.#batcher?.flushAll();
+      this.#writeGeneration++;
+      this.#reads.clear();
+      if (this.#readCache !== null && typeof spec.path === 'string') {
+        const scope = await this.#resolveCacheScope(external);
+        if (isAborted(external)) {
+          return fail(abortedError(external?.reason));
+        }
+        if (scope !== null) {
+          await this.#readCache.invalidateMutation(scope.scopeHash, spec.method, spec.path, spec.json);
+        }
+      }
+      const result = await this.#sendPrepared(spec, request, directMode, consume, null, null);
+      this.#writeGeneration++;
+      return result;
     }
-    if (spec.method !== 'GET' && spec.method !== 'HEAD') this.#reads.clear();
-    return this.#sendPrepared(spec, request, directMode, consume);
+
+    const isEligibleJsonRead = directMode === MODE_JSON && request.isDocumentRead && spec.accept === undefined;
+    if (isEligibleJsonRead && spec.batchInternal !== true && spec.backgroundRevalidation !== true) {
+      this.#diagnostics.recordLogicalRead(1);
+    }
+
+    let cacheContext: CacheWriteContext | null = null;
+    let revalidation: RevalidationContext | null = null;
+
+    if (
+      isEligibleJsonRead &&
+      this.#readCache !== null &&
+      !request.hasBookmark &&
+      !request.authOverride &&
+      !request.hasIfNoneMatch &&
+      request.cacheMode !== 'no-store' &&
+      spec.backgroundRevalidation !== true
+    ) {
+      const scope = await this.#resolveCacheScope(external);
+      if (isAborted(external)) {
+        return fail(abortedError(external?.reason));
+      }
+      if (scope !== null) {
+        cacheContext = { scopeHash: scope.scopeHash, writeGeneration: this.#writeGeneration, maxExpiresAtMs: scope.maxExpiresAtMs };
+        if (request.cacheMode !== 'reload') {
+          const lookup = await this.#readCache.lookup<T>(scope.scopeHash, request.pathWithQuery, request.cacheMode);
+          if (isAborted(external)) {
+            return fail(abortedError(external?.reason));
+          }
+          if (lookup.state === 'hit') {
+            this.#diagnostics.recordCacheHit(request.pathWithQuery, lookup.stale, lookup.sizeBytes);
+            if (lookup.stale) {
+              this.#scheduleBackgroundRevalidation(request.pathWithQuery, scope, lookup.etag, lookup.data, lookup.sizeBytes);
+            }
+            return ok(lookup.data);
+          }
+          if (lookup.state === 'revalidate') {
+            setRequestHeader(request, 'if-none-match', lookup.etag);
+            revalidation = {
+              scopeHash: scope.scopeHash,
+              routeKey: request.pathWithQuery,
+              data: lookup.data,
+              etag: lookup.etag,
+              sizeBytes: lookup.sizeBytes,
+              writeGeneration: this.#writeGeneration,
+              maxExpiresAtMs: scope.maxExpiresAtMs,
+            };
+          } else {
+            this.#diagnostics.recordCacheMiss(request.pathWithQuery);
+          }
+        }
+      }
+    }
+
+    if (
+      isEligibleJsonRead &&
+      revalidation === null &&
+      spec.backgroundRevalidation !== true &&
+      request.readProjectKey !== null &&
+      this.#auth.apiKey &&
+      this.#auth.token === null &&
+      !this.#auth.source &&
+      this.#defaultAuth === null &&
+      isCoalesceSafeOptions(spec.options)
+    ) {
+      return this.#reads.join(
+        request.revision,
+        request.url,
+        () => this.#sendPrepared(spec, request, directMode, consume, cacheContext, revalidation),
+        () => this.#diagnostics.recordCoalesced('in_flight', request.pathWithQuery, 1),
+      );
+    }
+
+    return this.#sendPrepared(spec, request, directMode, consume, cacheContext, revalidation);
   }
 
-  async #sendPrepared<T>(spec: CallSpec, request: PreparedRequest, directMode: DirectMode | null, consume: Consume<T>): Promise<SdkResult<T>> {
+  async #sendPrepared<T>(
+    spec: CallSpec,
+    request: PreparedRequest,
+    directMode: DirectMode | null,
+    consume: Consume<T>,
+    cacheContext: CacheWriteContext | null,
+    revalidation: RevalidationContext | null,
+  ): Promise<SdkResult<T>> {
     const external = spec.options?.signal;
     const replayable = request.stream === null;
     const idempotent = spec.idempotent ?? (spec.method === 'GET' || spec.method === 'HEAD');
     const maxAttempts = replayable ? resolveAttempts(spec.options?.maxAttempts, this.#config.maxAttempts) : 1;
-    const limits = this.#limits(spec);
+    const limits = resolveRequestLimits(
+      spec,
+      this.#config.timeoutMs,
+      this.#config.progressTimeoutMs,
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_PROGRESS_TIMEOUT_MS,
+    );
     let refreshed = false;
     let edgeTokenFailed = false;
     let pinFallback = false;
     let renewedToken: string | null = null;
+    let countedSend = false;
+
     for (let attempt = 1; ; attempt++) {
       const pinnedOrigin = !pinFallback && request.dbKey !== null ? this.#regionHints.get(request.dbKey) : null;
       request.url = `${pinnedOrigin ?? request.defaultRoot}${request.pathWithQuery}`;
-      let token: string | null = null;
-      let provided = false;
-      let usedEdgeToken: string | null = null;
       const authEpoch = this.#authEpoch;
-      const auth = this.#auth;
-      const emptyTokenOverride = auth.token === '' && (auth.exclusive === true || (auth.apiKey !== null && auth.apiKey !== ''));
-      if (
-        !edgeTokenFailed &&
-        !emptyTokenOverride &&
-        renewedToken === null &&
-        request.readProjectKey !== null &&
-        auth.exclusive !== true
-      ) {
-        const cached = this.#readTokens.get(request.readProjectKey);
-        if (cached !== null) {
-          token = usedEdgeToken = cached.token;
-          if (request.inferredProject) {
-            request.url = `${pinnedOrigin ?? request.defaultRoot}/projects/${encodeURIComponent(cached.projectId)}${request.pathWithQuery}`;
-          }
-        }
+      const authStep = resolveAttemptAuthSync(
+        this.#auth,
+        this.#readTokens,
+        request,
+        pinnedOrigin,
+        edgeTokenFailed,
+        renewedToken,
+      );
+      const resolvedAuth = authStep.ready ? authStep.result : validateProvidedToken(await authStep.pending);
+      if (!resolvedAuth.ok) {
+        return resolvedAuth;
       }
-      if (usedEdgeToken === null) {
-        if (renewedToken !== null) {
-          token = renewedToken;
-          provided = true;
-        } else {
-          const raw = auth.token;
-          if (auth.exclusive === true) {
-            if (raw === null || raw === '') {
-              return fail(emptyTokenError());
-            }
-            token = raw;
-          } else if (raw !== null) {
-            if (raw !== '') {
-              token = raw;
-            } else if (auth.apiKey !== null && auth.apiKey !== '') {
-              return fail(emptyTokenError());
-            } else {
-              token = null;
-            }
-          } else if (auth.source !== undefined) {
-            const fetched = await auth.source.get();
-            if (!fetched.ok) {
-              return fetched;
-            }
-            token = fetched.data;
-            provided = true;
-          } else {
-            token = auth.apiKey !== null && auth.apiKey !== '' ? auth.apiKey : null;
-          }
-        }
-      }
-      if (token !== null && !isHeaderValue(token)) {
-        return fail(invalidTokenError(provided));
-      }
+      const { token, provided, usedEdgeToken, usedEdgeTokenExpiresAtMs } = resolvedAuth.data;
       if (limits.deadline !== null && Date.now() >= limits.deadline) {
         return fail(withRetryInfo(timeoutError(limits.timeoutMs ?? 0, undefined), true, false));
       }
-      const result = await this.#attempt(request, token, authEpoch, limits, external, directMode, consume);
+      if (external?.aborted === true || request.revision !== this.sessionRevision) {
+        return fail(abortedError(external?.reason));
+      }
+      if (!countedSend && request.isDocumentRead && spec.backgroundRevalidation !== true) {
+        countedSend = true;
+        this.#diagnostics.recordReadRequestSent();
+      }
+      const outcome = await executeAttempt(
+        this.#fetch,
+        this.#observe,
+        request,
+        this.#formatAuth(token),
+        authEpoch,
+        limits,
+        external,
+        directMode,
+        consume,
+        revalidation,
+      );
+      const result = outcome.result;
       if (result.ok) {
+        await finalizeReadCacheSuccess(
+          this.#readCache,
+          this.#diagnostics,
+          spec,
+          request,
+          request.revision === this.sessionRevision && this.#authEpoch === authEpoch,
+          this.#writeGeneration,
+          cacheContext,
+          revalidation,
+          outcome.responseHeaders,
+          outcome.responseStatus,
+          outcome.notModified,
+          result.data,
+          usedEdgeTokenExpiresAtMs,
+        );
         return result;
       }
       const error = result.error;
@@ -419,6 +630,25 @@ export class Transport {
           continue;
         }
       }
+      if (error.kind === 'http' && this.#readCache !== null) {
+        if (error.status === 401 || error.status === 403) {
+          const activeScope =
+            cacheContext?.scopeHash ??
+            revalidation?.scopeHash ??
+            (await this.#resolveCacheScope(undefined))?.scopeHash ??
+            this.#lastAuthScopeHash;
+          this.#writeGeneration++;
+          this.#readTokens.clear();
+          if (activeScope !== null) {
+            await this.#readCache.purgeScope(activeScope, 'revoked');
+          }
+        } else if (error.status === 404 && request.isDocumentRead) {
+          const activeScope = cacheContext?.scopeHash ?? revalidation?.scopeHash ?? null;
+          if (activeScope !== null) {
+            await this.#readCache.deleteRoute(activeScope, request.pathWithQuery);
+          }
+        }
+      }
       if (error.kind !== 'http' && error.kind !== 'network' && error.kind !== 'timeout') {
         return result;
       }
@@ -438,21 +668,65 @@ export class Transport {
     }
   }
 
-  #limits(spec: CallSpec): Limits {
-    const requested = spec.options?.timeoutMs;
-    if (spec.transfer === true) {
-      const timeoutMs = requested === undefined ? null : resolveTimeout(requested, null, DEFAULT_TIMEOUT_MS);
-      const progress = spec.options?.progressTimeoutMs;
-      const configured = this.#config.progressTimeoutMs;
-      const progressMs = resolveTimeout(
-        progress !== undefined ? progress : configured === undefined ? DEFAULT_PROGRESS_TIMEOUT_MS : configured,
-        null,
-        DEFAULT_TIMEOUT_MS,
-      );
-      return { deadline: timeoutMs === null ? null : Date.now() + timeoutMs, timeoutMs, progressMs };
+  #scheduleBackgroundRevalidation(
+    routeKey: string,
+    scope: ResolvedCacheScope,
+    etag: string | null,
+    cachedData: unknown,
+    sizeBytes: number,
+  ): void {
+    const cache = this.#readCache;
+    if (cache === null || !cache.tryStartRevalidation(scope.scopeHash, routeKey)) {
+      return;
     }
-    const timeoutMs = resolveTimeout(requested, this.#config.timeoutMs, DEFAULT_TIMEOUT_MS);
-    return { deadline: timeoutMs === null ? null : Date.now() + timeoutMs, timeoutMs, progressMs: null };
+    const startGen = this.#writeGeneration;
+    const spec: CallSpec = { method: 'GET', path: routeKey, batchInternal: true, backgroundRevalidation: true };
+    const prepared = this.#prepare(spec, JSON_MEDIA_TYPE);
+    if (!prepared.ok) {
+      cache.finishRevalidation(scope.scopeHash, routeKey);
+      return;
+    }
+    const request = prepared.data;
+    if (request.hasBookmark || request.authOverride) {
+      cache.finishRevalidation(scope.scopeHash, routeKey);
+      return;
+    }
+    let revalidation: RevalidationContext | null = null;
+    if (etag !== null) {
+      setRequestHeader(request, 'if-none-match', etag);
+      revalidation = {
+        scopeHash: scope.scopeHash,
+        routeKey,
+        data: cachedData,
+        etag,
+        sizeBytes,
+        writeGeneration: startGen,
+        maxExpiresAtMs: scope.maxExpiresAtMs,
+      };
+    }
+    const cacheContext: CacheWriteContext = {
+      scopeHash: scope.scopeHash,
+      writeGeneration: startGen,
+      maxExpiresAtMs: scope.maxExpiresAtMs,
+    };
+    void this.#sendPrepared(spec, request, MODE_JSON, consumeJson, cacheContext, revalidation)
+      .catch(() => undefined)
+      .finally(() => cache.finishRevalidation(scope.scopeHash, routeKey));
+  }
+
+  async #resolveCacheScope(external: AbortSignal | undefined): Promise<ResolvedCacheScope | null> {
+    const resolved = await resolveTransportCacheScope(
+      this.#readCache,
+      this.#root,
+      this.#auth,
+      this.#defaultAuth,
+      this.#defaultHeaders,
+      external,
+    );
+    if (resolved !== null) {
+      this.#lastAuthScopeHash = resolved.scopeHash;
+    }
+    return resolved;
   }
 
   #formatAuth(bearer: string | null): string | null {
@@ -466,313 +740,48 @@ export class Transport {
     return this.#lastAuthHeader;
   }
 
-  #attempt<T>(
-    request: PreparedRequest,
-    bearer: string | null,
-    authEpoch: number,
-    limits: Limits,
-    external: AbortSignal | undefined,
-    directMode: DirectMode | null,
-    consume: Consume<T>,
-  ): Promise<SdkResult<T>> {
-    if (external?.aborted === true || request.revision !== this.sessionRevision) {
-      return Promise.resolve(fail(abortedError(external?.reason)));
-    }
-    const { init, headerMap, headers } = request;
-    if (!request.authOverride) {
-      const authorization = this.#formatAuth(bearer);
-      if (headerMap !== null) {
-        if (authorization === null) {
-          delete headerMap['authorization'];
-        } else {
-          headerMap['authorization'] = authorization;
-        }
-      } else if (headers !== null) {
-        if (authorization === null) {
-          headers.delete('authorization');
-        } else {
-          headers.set('authorization', authorization);
-        }
-      }
-    }
-    const remaining = limits.deadline === null ? null : Math.max(1, Math.ceil(limits.deadline - Date.now()));
-    const progressMs = limits.progressMs;
-    if (directMode !== null && external === undefined && progressMs === null) {
-      if (remaining === null) {
-        return this.#sendDirect(request, authEpoch, null, undefined, 0, directMode);
-      }
-      const timeoutMs = limits.timeoutMs ?? remaining;
-      if (USE_SIGNAL_TIMEOUT) {
-        const signal = AbortSignal.timeout(remaining);
-        init.signal = signal;
-        return this.#sendDirect(request, authEpoch, signal, undefined, timeoutMs, directMode);
-      }
-      const controller = new AbortController();
-      init.signal = controller.signal;
-      const timer = setTimeout(abortController, remaining, controller);
-      return this.#sendDirect(request, authEpoch, controller.signal, timer, timeoutMs, directMode);
-    }
-    if (remaining === null && progressMs === null) {
-      if (external === undefined) {
-        return this.#send(request, authEpoch, networkError, NOOP, NOOP, null, consume);
-      }
-      init.signal = external;
-      const classifyExternal = (cause: unknown): SdkError => (external.aborted ? abortedError(external.reason ?? cause) : networkError(cause));
-      return this.#send(request, authEpoch, classifyExternal, NOOP, NOOP, null, consume);
-    }
-    const controller = new AbortController();
-    let timedOut = false;
-    const onAbort = (): void => {
-      controller.abort(external?.reason);
-    };
-    external?.addEventListener('abort', onAbort, { once: true });
-    let timer: ReturnType<typeof setTimeout> | undefined =
-      remaining === null
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true;
-            controller.abort();
-          }, remaining);
-    const stall = progressMs === null ? null : new Stall(progressMs, () => controller.abort());
-    const stopTimer = (): void => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    };
-    let released = false;
-    const release = (): void => {
-      stopTimer();
-      stall?.disarm();
-      if (!released) {
-        released = true;
-        external?.removeEventListener('abort', onAbort);
-      }
-    };
-    const classify = (cause: unknown): SdkError => {
-      if (timedOut) {
-        return timeoutError(limits.timeoutMs ?? remaining ?? 0, cause);
-      }
-      if (stall?.stalled === true) {
-        return stalledError(progressMs ?? 0, cause);
-      }
-      if (controller.signal.aborted) {
-        return abortedError(external?.reason ?? cause);
-      }
-      return networkError(cause);
-    };
-    init.signal = controller.signal;
-    if (stall !== null) {
-      if (request.stream !== null) {
-        init.body = watchUpload(request.stream, stall);
-        stall.arm();
-      } else if (!request.buffered) {
-        stall.arm();
-      }
-    }
-    return this.#send(request, authEpoch, classify, release, stopTimer, stall, consume);
-  }
-
-  async #sendDirect<T>(
-    request: PreparedRequest,
-    authEpoch: number,
-    signal: AbortSignal | null,
-    timer: ReturnType<typeof setTimeout> | undefined,
-    timeoutMs: number,
-    mode: DirectMode,
-  ): Promise<SdkResult<T>> {
-    try {
-      let pending: Promise<Response>;
-      try {
-        pending = this.#fetch(request.url, request.init);
-      } catch (cause) {
-        return fail(callbackError('The fetch function threw', cause));
-      }
-      let response: Response;
-      try {
-        response = await pending;
-      } catch (cause) {
-        return fail(directFailure(signal, timeoutMs, cause));
-      }
-      if (!isResponse(response)) {
-        return fail(callbackError('The fetch function did not resolve to a Response', undefined));
-      }
-      this.#observeResponse(request, response, authEpoch);
-      let text: string;
-      try {
-        text = await response.text();
-      } catch (cause) {
-        return fail({ ...directFailure(signal, timeoutMs, cause), status: response.status });
-      }
-      if (!response.ok) {
-        return fail(httpError(response, text));
-      }
-      if (mode === MODE_TEXT) {
-        return ok(text as T);
-      }
-      const parsed = parseJson(text, response.status);
-      if (!parsed.ok) {
-        return parsed;
-      }
-      return mode === MODE_JSON_HEADERS
-        ? ok({ data: parsed.data, headers: response.headers, status: response.status } as T)
-        : (parsed as SdkResult<T>);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    }
-  }
-
-  async #send<T>(
-    request: PreparedRequest,
-    authEpoch: number,
-    classify: (cause: unknown) => SdkError,
-    release: () => void,
-    stopTimer: () => void,
-    stall: Stall | null,
-    consume: Consume<T>,
-  ): Promise<SdkResult<T>> {
-    let pending: Promise<Response>;
-    try {
-      pending = this.#fetch(request.url, request.init);
-    } catch (cause) {
-      release();
-      return fail(callbackError('The fetch function threw', cause));
-    }
-    let response: Response;
-    try {
-      response = await pending;
-    } catch (cause) {
-      release();
-      return fail(classify(cause));
-    }
-    if (!isResponse(response)) {
-      release();
-      return fail(callbackError('The fetch function did not resolve to a Response', undefined));
-    }
-    this.#observeResponse(request, response, authEpoch);
-    return consume({ response: stall === null ? response : watchResponse(response, stall), classify, release, stopTimer });
-  }
-
   #observeResponse(request: PreparedRequest, response: Response, authEpoch: number): void {
     if (request.revision !== this.sessionRevision) {
       return;
     }
-    if (request.init.method !== 'GET' && request.init.method !== 'HEAD') this.#reads.clear();
+    if (request.init.method !== 'GET' && request.init.method !== 'HEAD' && !(request.init.method === 'POST' && isReadOnlyPostPath(request.pathWithQuery))) {
+      this.#reads.clear();
+    }
+    if (request.isDocumentRead && (response.ok || response.status === 304)) {
+      this.#diagnostics.recordCfResponse(request.pathWithQuery, response.headers.get(CF_CACHE_STATUS_HEADER));
+    }
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(request.init.method, response.headers);
     if (request.dbKey !== null && response.status < 500) {
       this.#regionHints.observe(request.dbKey, response.headers.get(REGIONS_HEADER));
     }
-    if (response.ok && !request.authOverride && this.#auth.exclusive !== true && this.#authEpoch === authEpoch) {
+    if ((response.ok || response.status === 304) && !request.authOverride && this.#auth.exclusive !== true && this.#authEpoch === authEpoch) {
       this.#readTokens.observe(response.headers.get(READ_TOKEN_HEADER), request.inferredProject);
     }
   }
 
   #prepare(spec: CallSpec, accept: string): SdkResult<PreparedRequest> {
-    const path = spec.path;
-    if (typeof path !== 'string') {
-      return fail(path.invalid);
-    }
-    if (this.#headerError !== null) {
-      return fail(this.#headerError);
-    }
-    try {
-      const customHeaders = spec.options?.headers;
-      const scope = bookmarkScope(path);
-      const bookmark =
-        this.#config.forwardBookmarks !== false && !this.#defaultBookmark
-          ? newerMark(this.#marks.get(scope), this.#pinned)
-          : null;
-      const affinity = this.#affinity.value;
-      let headerMap: Record<string, string> | null = null;
-      let headers: Headers | null = null;
-      let authOverride = false;
-      let hasBookmark = bookmark !== null || this.#defaultBookmark;
-      if (customHeaders === undefined) {
-        headerMap = this.#hasDefaultHeaders ? { ...this.#defaultHeaders } : {};
-        if (spec.accept !== undefined) {
-          headerMap['accept'] = spec.accept;
-        } else if (!this.#defaultAccept) {
-          headerMap['accept'] = accept;
-        }
-        if (bookmark !== null) {
-          headerMap[BOOKMARK_HEADER] = bookmark.raw;
-        }
-        if (affinity !== null) {
-          headerMap[AFFINITY_HEADER] = affinity;
-        }
-      } else {
-        const built = new Headers();
-        if (this.#hasDefaultHeaders) {
-          for (const name in this.#defaultHeaders) {
-            built.set(name, this.#defaultHeaders[name] as string);
-          }
-        }
-        if (!this.#defaultAccept) {
-          built.set('accept', accept);
-        }
-        if (bookmark !== null) {
-          built.set(BOOKMARK_HEADER, bookmark.raw);
-        }
-        if (affinity !== null) {
-          built.set(AFFINITY_HEADER, affinity);
-        }
-        let parsed: Headers;
-        try {
-          parsed = new Headers(customHeaders);
-        } catch {
-          return fail(invalidHeadersError(customHeaders));
-        }
-        parsed.forEach((value, key) => {
-          built.set(key, value);
-          authOverride ||= key === 'authorization';
-          hasBookmark ||= key === BOOKMARK_HEADER && value !== '';
-        });
-        if (spec.accept !== undefined) {
-          built.set('accept', spec.accept);
-        }
-        headers = built;
-      }
-      const init: RequestInit & { duplex?: 'half' } = {
-        method: spec.method,
-        headers: headerMap ?? (headers as Headers),
-      };
-      if (this.#config.credentials !== undefined) {
-        init.credentials = this.#config.credentials;
-      }
-      let stream: ReadableStream<Uint8Array> | null = null;
-      if (spec.json !== undefined) {
-        init.body = JSON.stringify(spec.json);
-        if (headerMap !== null) {
-          headerMap['content-type'] = JSON_MEDIA_TYPE;
-        } else if (headers !== null) {
-          headers.set('content-type', JSON_MEDIA_TYPE);
-        }
-      } else if (spec.body !== undefined) {
-        const contentType = spec.contentType ?? inferContentType(spec.body);
-        if (headerMap !== null) {
-          headerMap['content-type'] = contentType;
-        } else if (headers !== null) {
-          headers.set('content-type', contentType);
-        }
-        if (typeof ReadableStream !== 'undefined' && spec.body instanceof ReadableStream) {
-          stream = spec.body;
-          init.duplex = 'half';
-        }
-        init.body = spec.body as BodyInit;
-      }
-      const buffered = spec.json === undefined && spec.body !== undefined && stream === null;
-      const defaultRoot = spec.files === true ? this.#filesRoot : this.#root;
-      const pathWithQuery = spec.query === undefined ? path : appendQuery(path, spec.query);
-      const dbKey = spec.files === true ? null : databaseRouteKey(path);
-      const url = `${defaultRoot}${pathWithQuery}`;
-      const readProjectKey = !hasBookmark && !authOverride && this.#auth.exclusive !== true ? eligibleReadProjectKey(spec.method, path) : null;
-      const inferredProject = isInferredProjectPath(path);
-      return ok({ url, revision: this.sessionRevision, defaultRoot, pathWithQuery, dbKey, init, headerMap, headers, stream, buffered, authOverride, scope, readProjectKey, inferredProject });
-    } catch (cause) {
-      return fail(createSdkError('invalid', 'invalid_request', `Failed to prepare request: ${describe(cause)}`, null, cause));
-    }
+    return prepareRequest(
+      {
+        sessionRevision: this.sessionRevision,
+        root: this.#root,
+        filesRoot: this.#filesRoot,
+        defaultHeaders: this.#defaultHeaders,
+        hasDefaultHeaders: this.#hasDefaultHeaders,
+        headerError: this.#headerError,
+        defaultAccept: this.#defaultAccept,
+        defaultBookmark: this.#defaultBookmark,
+        defaultIfNoneMatch: this.#defaultIfNoneMatch,
+        forwardBookmarks: this.#config.forwardBookmarks !== false,
+        credentials: this.#config.credentials,
+        exclusiveAuth: this.#auth.exclusive === true,
+        marks: this.#marks,
+        pinned: this.#pinned,
+        affinity: this.#affinity.value,
+        bookmarkHeader: BOOKMARK_HEADER,
+      },
+      spec,
+      accept,
+    );
   }
 }

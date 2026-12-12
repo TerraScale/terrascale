@@ -7,10 +7,16 @@ export class InFlightReads {
     this.#pending.clear();
   }
 
-  async join<T>(revision: number, url: string, send: () => Promise<SdkResult<T>>): Promise<SdkResult<T>> {
+  async join<T>(
+    revision: number,
+    url: string,
+    send: () => Promise<SdkResult<T>>,
+    onCoalesced?: () => void,
+  ): Promise<SdkResult<T>> {
     const key = `${revision}:${url}`;
     const current = this.#pending.get(key);
     if (current) {
+      onCoalesced?.();
       const result = await current;
       return result.ok ? { ok: true, data: structuredClone(result.data) as T } : result;
     }
@@ -19,7 +25,9 @@ export class InFlightReads {
     try {
       return await request;
     } finally {
-      if (this.#pending.get(key) === request) this.#pending.delete(key);
+      if (this.#pending.get(key) === request) {
+        this.#pending.delete(key);
+      }
     }
   }
 }

@@ -24,6 +24,28 @@ public sealed class BillingEmailService(AuthStore authStore, AuthMailContent con
 {
     private const string FreePlanSlug = "free";
 
+    public bool IsConfigured => outbox.IsConfigured;
+
+    internal async ValueTask<BillingEmailOutcome> NotifyUsageAsync(
+        string userId, string key, string period, PlanInfo plan, int percent, long used, CancellationToken cancellationToken) =>
+        await authStore.GetUserByIdAsync(userId, cancellationToken) switch
+        {
+            UserInfo { EmailVerified: true } user => await QueueUsageAsync(user, key, period, plan, percent, used, cancellationToken),
+            UserInfo or UserNotFound => new BillingEmailsSkipped("No verified billing address."),
+            SystemStorageError failure => failure,
+        };
+
+    private async ValueTask<BillingEmailOutcome> QueueUsageAsync(
+        UserInfo user, string key, string period, PlanInfo plan, int percent, long used, CancellationToken cancellationToken)
+    {
+        var mail = await content.RequestThresholdAsync(user, plan.Name, period, percent, used, plan.Limits.MaxMonthlyRequests, cancellationToken);
+        return await outbox.EnqueueAsync(mail with { IdempotencyKey = key }, cancellationToken) switch
+        {
+            MailEnqueued => new BillingEmailsQueued(1),
+            MailQueueUnavailable unavailable => new BillingEmailsSkipped(unavailable.Reason),
+        };
+    }
+
     public static IReadOnlyList<BillingEmailKind> Classify(BillingTransition transition)
     {
         ArgumentNullException.ThrowIfNull(transition);

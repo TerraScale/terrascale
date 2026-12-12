@@ -124,7 +124,25 @@ export interface OAuthRevokeResponse {
   readonly revoked: boolean;
 }
 
+export interface SetRequestBudget {
+  readonly period: string;
+  readonly planSlug: 'pro';
+  readonly rateCentsPerMillion: number;
+  readonly capCents: number;
+}
+
+export interface RequestBudget {
+  readonly rateCentsPerMillion: number;
+  readonly capCents: number;
+  readonly requestLimit: number;
+  readonly extraRequests: number;
+  readonly estimatedExtraCents: number;
+  readonly stopped: boolean;
+}
+
 export interface AccountUsage {
+  readonly requestBudget?: RequestBudget | null;
+  readonly requestAlertPercent?: 80 | 90 | 100 | null;
   readonly estimatedMonthlyCostCents?: number | null;
   readonly userId: string;
   readonly period: string;

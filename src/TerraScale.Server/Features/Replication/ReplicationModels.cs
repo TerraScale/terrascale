@@ -37,6 +37,16 @@ public sealed record ReplicationStatusResponse(
     public IReadOnlyList<RestoreEpochStatus>? Restores { get; init; }
 
     public OpLogCompactionSummary? OpLog { get; init; }
+
+    public ReplicationWireCapabilities? Capabilities { get; init; }
+}
+
+public sealed record ReplicationWireCapabilities(
+    bool BatchPush,
+    bool BatchPull,
+    bool ZstdRequests)
+{
+    public static ReplicationWireCapabilities Current => new(BatchPush: true, BatchPull: true, ZstdRequests: true);
 }
 
 public sealed record RestoreEpochStatus(string DatabaseKey, long LocalEpoch, long AuthoritativeEpoch, bool AwaitingAdoption);
@@ -87,6 +97,49 @@ public sealed record ReplicationPushResponse(
     int Deferred,
     long LocalHighWaterSeq,
     long MaxHlc);
+
+public sealed record ReplicationPushBatchItem(
+    string DatabaseKey,
+    IReadOnlyList<OpLogEntry> Entries)
+{
+    public IReadOnlyList<OpLogSkip>? Skipped { get; init; }
+
+    public long RestoreEpoch { get; init; }
+}
+
+public sealed record ReplicationPushBatchRequest(
+    string SourceNode,
+    IReadOnlyList<ReplicationPushBatchItem> Batches);
+
+public sealed record ReplicationPushBatchItemResult(
+    string DatabaseKey,
+    int StatusCode,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    ReplicationPushResponse? Response = null);
+
+public sealed record ReplicationPushBatchResponse(
+    string Node,
+    IReadOnlyList<ReplicationPushBatchItemResult> Results);
+
+public sealed record ReplicationPullBatchItem(
+    string DatabaseKey,
+    long Since,
+    int Limit);
+
+public sealed record ReplicationPullBatchRequest(
+    IReadOnlyList<ReplicationPullBatchItem> Databases);
+
+public sealed record ReplicationPullBatchItemResult(
+    string DatabaseKey,
+    int StatusCode,
+    string? ErrorCode = null,
+    string? ErrorMessage = null,
+    ReplicationPullResponse? Response = null);
+
+public sealed record ReplicationPullBatchResponse(
+    string Node,
+    IReadOnlyList<ReplicationPullBatchItemResult> Results);
 
 public sealed record PeersFileDocument(IReadOnlyList<PeerDescriptor>? Peers);
 

@@ -88,6 +88,28 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("nfse_access_key", FieldType.Text),
             ]), cancellationToken);
         await EnsureFieldAsync(BillingEventsCol, new FieldDefinition(CompactedField, FieldType.Bool), cancellationToken);
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            RequestBudgets,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("period", FieldType.Text, Required: true),
+                new FieldDefinition("plan_slug", FieldType.Text, Required: true),
+                new FieldDefinition("subscription_id", FieldType.Text, Required: true),
+                new FieldDefinition("cap_cents", FieldType.Whole, Required: true, Min: 1),
+                new FieldDefinition("rate_cents", FieldType.Whole, Required: true, Min: 1),
+                new FieldDefinition("start_requests", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition("stopped_at_requests", FieldType.Whole, Min: 0),
+            ]), cancellationToken);
+        await EnsureCollectionAsync(new CreateCollectionRequest(
+            RequestAlerts,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                new FieldDefinition("period", FieldType.Text, Required: true),
+                new FieldDefinition("plan_slug", FieldType.Text, Required: true),
+                new FieldDefinition("threshold", FieldType.Whole, Required: true),
+            ]), cancellationToken);
         FieldDefinition[] rowFields =
         [
             new(EventCreatedField, FieldType.Whole),

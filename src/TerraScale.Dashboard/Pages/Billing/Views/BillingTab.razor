@@ -55,7 +55,7 @@
         </dl>
         @if (Model.Account?.EstimatedMonthlyCostCents is { } estimate)
         {
-            <p>Estimated monthly cost <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including requests so far and a full month at current storage. Final usage is invoiced separately.</p>
+            <p>Estimated monthly cost <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including metered usage. Final usage is invoiced separately.</p>
         }
         @if (Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
         {
@@ -64,7 +64,7 @@
     </section>
 
     <section class="ts-flat-section" id="billing-account-usage">
-        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Subtitle="@($"{Period} · storage and project counts are account-wide, request limits apply per project")" />
+        <SectionHeader Title="@($"{Model.EffectiveName} plan allowance")" Subtitle="@(Model.EffectiveSlug == "scale" ? $"{Period} · requests per project" : $"{Period} · shared across all projects you own")" />
         <ErrorBanner Error="@Model.AccountError" />
         @if (Model.Account is { } account)
         {
@@ -77,6 +77,60 @@
                     </div>
                 </div>
             }
+            @if (account.RequestAlertPercent is { } threshold)
+            {
+                <div class="alert alert-warn" role="status" id="billing-request-alert">
+                    <strong>You've reached @threshold% of your included origin requests.</strong>
+                    <span>@Count(account.MonthlyRequests) used in @account.Period UTC. CDN cache hits are free.</span>
+                </div>
+            }
+            @if (account.EffectivePlanSlug == "hobby")
+            {
+                <p class="field-hint">Hobby has a fixed monthly request limit. Upgrade to Pro for more requests.</p>
+            }
+            @if (account.EffectivePlanSlug == "pro" && account.RequestBudget is { } budget)
+            {
+                <div class="stack-sm" id="billing-request-budget">
+                    <h3 class="card-title">Optional origin requests · @account.Period UTC</h3>
+                    <span>@Dollars(budget.RateCentsPerMillion) per million extra requests. Your cap expires at month end and never renews. Charges are invoiced separately.</span>
+                    @if (budget.CapCents > 0)
+                    {
+                        <span>@Count(budget.ExtraRequests) extra requests · @Dollars(budget.EstimatedExtraCents) estimated of @Dollars(budget.CapCents) authorized.</span>
+                        <span>@(budget.Stopped ? "Stopped for this month." : $"Requests stop around {Count(budget.RequestLimit)} total. Metering can lag. Charges cannot exceed your cap.")</span>
+                    }
+                    @if (!budget.Stopped)
+                    {
+                        <form method="post" action="@Model.BudgetUrl" class="row" data-indicator="@BudgetBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.BudgetUrl)">
+                            <input type="hidden" name="period" value="@account.Period" />
+                            <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                            <input type="hidden" name="rate" value="@budget.RateCentsPerMillion" />
+                            @if (budget.CapCents == 0)
+                            {
+                                <label for="budget-cap">One-time cap (USD)</label>
+                                <input class="input" type="number" id="budget-cap" name="cap" min="0.01" max="1000" step="0.01" required />
+                                <SubmitButton Busy="@BudgetBusy" Class="btn btn-primary btn-sm">Authorize extra spending</SubmitButton>
+                            }
+                            else
+                            {
+                                <input type="hidden" name="cap" value="0" />
+                                <SubmitButton Busy="@BudgetBusy" Class="btn btn-secondary btn-sm">Stop extra requests for this month</SubmitButton>
+                            }
+                        </form>
+                    }
+                </div>
+            }
+            <details id="billing-cdn-savings" data-preserve-attr="open">
+                <summary>How much did CDN hits save?</summary>
+                <div class="stack-sm">
+                    <p>Hits never reach the origin. Enter the number of <code>CF-Cache-Status: HIT</code> responses your clients observed across your own projects this UTC month. This estimate stays in your browser.</p>
+                    <label class="field">
+                        <span class="field-label">Confirmed CDN hits</span>
+                        <input type="number" min="0" max="1000000000000" step="1" value="0" class="input" data-bind="_billingHits" />
+                    </label>
+                    <output aria-live="polite" class="mono" data-text="@SavingsText(account)">0 origin requests avoided</output>
+                    <span class="field-hint">Free reads preserve your allowance. Only metered usage can reduce a bill.</span>
+                </div>
+            </details>
             <div class="ts-usage-meters ts-metric-strip">
                 <UsageMeter Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
                 <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
@@ -167,7 +221,6 @@
                                         <span class="ts-plan-price"><strong>@DashboardFormat.MonthlyPrice(item.Plan.MonthlyPriceCents, item.Plan.Currency)</strong></span>
                                         @if (item.Plan.Slug == "enterprise")
                                         {
-                                            <span class="field-hint">@DashboardFormat.UsageRates(item.Plan)</span>
                                             <span class="field-hint"><a href="/docs/auth-and-billing#enterprise-options">Enterprise only · BYOK, BYOS and certification documents by agreement</a></span>
                                         }
                                     </div>
@@ -219,6 +272,13 @@
                             @foreach (var item in cards)
                             {
                                 <td class="@(item.Current ? "ts-plan-current mono" : "mono")">@(item.Plan.Slug == "enterprise" ? "Metered" : Compact(item.Plan.Limits.MaxMonthlyRequests))</td>
+                            }
+                        </tr>
+                        <tr>
+                            <th scope="row">Extra requests</th>
+                            @foreach (var item in cards)
+                            {
+                                <td class="@(item.Current ? "ts-plan-current" : null)">@DashboardFormat.UsageRates(item.Plan)</td>
                             }
                         </tr>
                         @if (hasRows)
@@ -297,6 +357,8 @@
     [Parameter, EditorRequired]
     public BillingTabModel Model { get; set; } = default!;
 
+    private static readonly string BudgetBusy = DashboardBusy.Signal(BillingRoutes.Key, "budget");
+    private static string Dollars(int cents) => "$" + (cents / 100m).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
     private static readonly string PortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal");
 
     private static readonly string NoticeBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal", "notice");
@@ -354,6 +416,19 @@
 
     private string SharedMessage(ProjectUsage usage) =>
         $"This project belongs to another account, so it runs on the owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits, not on yours. Storage and the project count are limited across all of the owner's projects together, and only the owner can see that total. Changing your own plan does not change this project's limits.";
+
+    private string SavingsText(AccountUsage account)
+    {
+        var hitCount = "Math.min(1000000000000,Math.max(0,Math.floor(Number($_billingHits)||0)))";
+        var result = $"{hitCount}.toLocaleString('en-US') + ' origin requests avoided'";
+        var plan = Model.Plans.FirstOrDefault(item => item.Slug == account.EffectivePlanSlug);
+        if (plan is { Slug: "enterprise", PerMillionRequestsCents: { } rate })
+        {
+            result += $" + ' · $' + ({hitCount} * {rate} / 100000000).toFixed(2) + ' in estimated request fees avoided'";
+        }
+
+        return result;
+    }
 
     private static string AccountRequestMeta(AccountUsage account) =>
         account.EffectivePlanSlug == "scale" ? $"{Compact(account.Limits.MaxMonthlyRequests)} per project"

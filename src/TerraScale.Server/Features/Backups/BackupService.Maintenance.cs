@@ -16,7 +16,18 @@ public sealed partial class BackupService
 {
     private const int ScheduleScanPage = 500;
 
-    private static readonly string[] StaleWorkSuffixes = [".tmp", ".fetch.zst", ".restore.sqlite", ".sqlite", ".sqlite.zst", ".tiering-tmp"];
+    private static readonly string[] StaleWorkSuffixes =
+    [
+        ".tmp",
+        ".fetch.zst",
+        ".restore.sqlite",
+        ".materialize.sqlite",
+        ".sqlite",
+        ".sqlite.zst",
+        ".delta.zst",
+        ".idx.zst",
+        ".tiering-tmp",
+    ];
 
     public ValueTask<BackupScheduleResult> RunScheduledBackupsAsync(Func<string, bool>? isCaughtUp, CancellationToken cancellationToken) =>
         RunScheduledBackupsAsync(
@@ -136,7 +147,17 @@ public sealed partial class BackupService
             TierStorageFailure => false,
         };
 
-        return identical && await _storage.Client.HeadAsync(latest.ObjectKey, cancellationToken) switch
+        if (!identical)
+        {
+            return false;
+        }
+
+        if (IsIncremental(latest))
+        {
+            return await VerifyChainObjectsExistAsync(latest, cancellationToken) && !_engine.DatabaseExists(latest.DatabaseKey);
+        }
+
+        return await _storage.Client.HeadAsync(latest.ObjectKey, cancellationToken) switch
         {
             ObjectHead head => head.SizeBytes == latest.CompressedBytes && !_engine.DatabaseExists(latest.DatabaseKey),
             ObjectNotFound => false,
@@ -274,8 +295,8 @@ public sealed partial class BackupService
     {
         var cutoff = _config.RetentionDays > 0 ? _timeProvider.GetUtcNow() - TimeSpan.FromDays(_config.RetentionDays) : DateTimeOffset.MinValue;
         var keep = Math.Max(1, Math.Min(_config.RetentionCount, _config.MaxPerDatabase - manualCompleted));
-        var pruned = 0;
         var completedRank = 0;
+        var toPrune = new List<BackupInfo>();
         await foreach (var backup in EnumerateBackupsAsync(target.ProjectId, target.DatabaseName, onFailure, cancellationToken))
         {
             if (backup.Status == BackupStatus.Completed)
@@ -296,7 +317,13 @@ public sealed partial class BackupService
                 continue;
             }
 
-            var deleted = await DeleteFoundAsync(backup, cancellationToken);
+            toPrune.Add(backup);
+        }
+
+        var pruned = 0;
+        for (var i = 0; i < toPrune.Count; i++)
+        {
+            var deleted = await DeleteFoundAsync(toPrune[i], cancellationToken);
             pruned += deleted switch
             {
                 BackupDeletedResponse => 1,

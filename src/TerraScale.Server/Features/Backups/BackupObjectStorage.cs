@@ -38,6 +38,14 @@ public sealed class BackupObjectStorage : IDisposable
     public static string ObjectKey(string projectId, string databaseName, string backupId) =>
         $"backups/{projectId}/{databaseName}/{backupId}.sqlite.zst";
 
+    public static string DeltaObjectKey(string projectId, string databaseName, string backupId, string? revision = null) =>
+        string.IsNullOrEmpty(revision)
+            ? $"backups/{projectId}/{databaseName}/{backupId}.delta.zst"
+            : $"backups/{projectId}/{databaseName}/{backupId}-{revision}.delta.zst";
+
+    public static string IndexObjectKey(string projectId, string databaseName, string backupId) =>
+        $"backups/{projectId}/{databaseName}/{backupId}.idx.zst";
+
     public static string ProjectPrefix(string projectId) => $"backups/{projectId}/";
 
     public static string DatabasePrefix(string projectId, string databaseName) => $"backups/{projectId}/{databaseName}/";

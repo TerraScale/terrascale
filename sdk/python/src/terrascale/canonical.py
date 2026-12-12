@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from .filter import (
+    AGGREGATE_FUNCTION_TO_WIRE,
+    SORT_DIRECTION_TO_WIRE,
+    resolve_filter,
+    to_filter_value,
+)
+from .paths import append_query
+
+MAX_GET_QUERY_LENGTH = 2048
+DEFAULT_QUERY_LIMIT = 50
+DEFAULT_SEARCH_LIMIT = 20
+
+
+def _sanitize_json(value: Any, seen: set[int]) -> Any:
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return value
+    obj_id = id(value)
+    if obj_id in seen:
+        raise ValueError("circular reference")
+    seen.add(obj_id)
+    try:
+        if isinstance(value, (list, tuple)):
+            return [_sanitize_json(item, seen) for item in value]
+        if isinstance(value, Mapping):
+            result: dict[str, Any] = {}
+            for key in sorted(value.keys(), key=str):
+                result[str(key)] = _sanitize_json(value[key], seen)
+            return result
+        converted = to_filter_value(value)
+        if converted is not value:
+            return _sanitize_json(converted, seen)
+        raise TypeError("unsupported value")
+    finally:
+        seen.discard(obj_id)
+
+
+def canonical_json(value: Any) -> str | None:
+    try:
+        normalized = _sanitize_json(value, set())
+        return json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_simple_token(value: str) -> bool:
+    return isinstance(value, str) and len(value) > 0 and value.strip() == value and "," not in value
+
+
+def _encode_includes(includes: Sequence[Mapping[str, Any]] | None) -> tuple[bool, str | None]:
+    if not includes:
+        return True, None
+    names: list[str] = []
+    for spec in includes:
+        relation = spec.get("relation")
+        if (
+            not isinstance(relation, str)
+            or not _is_simple_token(relation)
+            or spec.get("as") is not None
+            or spec.get("where") is not None
+            or (spec.get("sort") and len(spec["sort"]) > 0)
+            or spec.get("limit") is not None
+            or (spec.get("include") and len(spec["include"]) > 0)
+        ):
+            return False, None
+        names.append(relation)
+    return True, ",".join(names)
+
+
+def _encode_sorts(sorts: Sequence[Mapping[str, Any]] | None) -> tuple[bool, str | None]:
+    if not sorts:
+        return True, None
+    entries: list[str] = []
+    for spec in sorts:
+        field = spec.get("field")
+        direction = spec.get("direction", "Asc")
+        if (
+            not isinstance(field, str)
+            or not _is_simple_token(field)
+            or field.startswith(("-", "+"))
+            or direction not in ("Asc", "Desc")
+        ):
+            return False, None
+        entries.append(f"-{field}" if direction == "Desc" else field)
+    return True, ",".join(entries)
+
+
+def _encode_select(select: Sequence[str] | None) -> tuple[bool, str | None]:
+    if not select:
+        return True, None
+    for field in select:
+        if not isinstance(field, str) or not _is_simple_token(field):
+            return False, None
+    return True, ",".join(select)
+
+
+def _fits_get_limit(params: Mapping[str, str | None]) -> bool:
+    encoded = append_query("", params)
+    return len(encoded) == 0 or (len(encoded) - 1) <= MAX_GET_QUERY_LENGTH
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def try_query_get_params(request: Mapping[str, Any]) -> dict[str, str | None] | None:
+    inc_ok, include = _encode_includes(request.get("include"))
+    if not inc_ok:
+        return None
+    sort_ok, sort = _encode_sorts(request.get("sort"))
+    if not sort_ok:
+        return None
+    sel_ok, select = _encode_select(request.get("select"))
+    if not sel_ok:
+        return None
+    raw_limit = request.get("limit")
+    if raw_limit is not None and not _is_strict_int(raw_limit):
+        return None
+    raw_offset = request.get("offset")
+    if raw_offset is not None and not _is_strict_int(raw_offset):
+        return None
+    where_param: str | None = None
+    if request.get("where") is not None:
+        serialized = canonical_json(request["where"])
+        if serialized is None:
+            return None
+        where_param = serialized
+    raw_cursor = request.get("cursor")
+    cursor = raw_cursor if isinstance(raw_cursor, str) and raw_cursor != "" else None
+    include_total = "false" if request.get("includeTotal") is False else None
+    limit = str(raw_limit) if raw_limit is not None and raw_limit != DEFAULT_QUERY_LIMIT else None
+    offset = str(raw_offset) if raw_offset is not None and raw_offset != 0 else None
+    params: dict[str, str | None] = {
+        "cursor": cursor,
+        "include": include,
+        "includeTotal": include_total,
+        "limit": limit,
+        "offset": offset,
+        "select": select,
+        "sort": sort,
+        "where": where_param,
+    }
+    return params if _fits_get_limit(params) else None
+
+
+def try_search_get_params(request: Mapping[str, Any]) -> dict[str, str | None] | None:
+    inc_ok, include = _encode_includes(request.get("include"))
+    if not inc_ok:
+        return None
+    sel_ok, select = _encode_select(request.get("select"))
+    if not sel_ok:
+        return None
+    raw_limit = request.get("limit")
+    if raw_limit is not None and not _is_strict_int(raw_limit):
+        return None
+    raw_offset = request.get("offset")
+    if raw_offset is not None and not _is_strict_int(raw_offset):
+        return None
+    where_param: str | None = None
+    if request.get("where") is not None:
+        serialized = canonical_json(request["where"])
+        if serialized is None:
+            return None
+        where_param = serialized
+    include_total = "false" if request.get("includeTotal") is False else None
+    limit = str(raw_limit) if raw_limit is not None and raw_limit != DEFAULT_SEARCH_LIMIT else None
+    offset = str(raw_offset) if raw_offset is not None and raw_offset != 0 else None
+    params: dict[str, str | None] = {
+        "include": include,
+        "includeTotal": include_total,
+        "limit": limit,
+        "offset": offset,
+        "q": str(request.get("query", "")),
+        "select": select,
+        "where": where_param,
+    }
+    return params if _fits_get_limit(params) else None
+
+
+def try_count_get_params(where: Mapping[str, Any] | None) -> dict[str, str | None] | None:
+    if where is None:
+        return {}
+    serialized = canonical_json(where)
+    if serialized is None:
+        return None
+    params: dict[str, str | None] = {"where": serialized}
+    return params if _fits_get_limit(params) else None
+
+
+def to_sort_spec(spec: str | Mapping[str, Any]) -> dict[str, str]:
+    if isinstance(spec, str):
+        text = spec.strip()
+        if text.startswith("-"):
+            return {"field": text[1:], "direction": "Desc"}
+        return {"field": text.removeprefix("+"), "direction": "Asc"}
+    field = str(spec["field"])
+    raw_dir = str(spec.get("direction", "asc")).lower()
+    direction = SORT_DIRECTION_TO_WIRE.get(raw_dir, "Asc")
+    return {"field": field, "direction": direction}
+
+
+def to_sort_specs(sort: str | Mapping[str, Any] | Sequence[str | Mapping[str, Any]] | None) -> list[dict[str, str]] | None:
+    if sort is None:
+        return None
+    if isinstance(sort, (str, Mapping)):
+        return [to_sort_spec(sort)]
+    return [to_sort_spec(item) for item in sort]
+
+
+def to_include_spec(include: str | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(include, str):
+        return {"relation": include}
+    out: dict[str, Any] = {"relation": str(include["relation"])}
+    if include.get("as") is not None:
+        out["as"] = str(include["as"])
+    if include.get("where") is not None:
+        out["where"] = resolve_filter(include["where"])
+    if include.get("sort") is not None:
+        out["sort"] = to_sort_specs(include["sort"])
+    if include.get("limit") is not None:
+        out["limit"] = int(include["limit"])
+    if include.get("include") is not None:
+        out["include"] = [to_include_spec(child) for child in include["include"]]
+    return out
+
+
+def to_aggregate_request(
+    *,
+    where: Mapping[str, Any] | None = None,
+    group_by: Sequence[str] | None = None,
+    metrics: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if where is not None:
+        out["where"] = resolve_filter(where)
+    if group_by is not None:
+        out["groupBy"] = list(group_by)
+    if metrics is not None:
+        encoded: list[dict[str, Any]] = []
+        for metric in metrics:
+            fn_raw = str(metric["function"]).lower()
+            entry: dict[str, Any] = {
+                "as": str(metric["as"]),
+                "function": AGGREGATE_FUNCTION_TO_WIRE.get(fn_raw, str(metric["function"])),
+            }
+            if metric.get("field") is not None:
+                entry["field"] = str(metric["field"])
+            encoded.append(entry)
+        out["metrics"] = encoded
+    return out

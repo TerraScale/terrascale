@@ -283,6 +283,10 @@ public sealed partial class BillingStore
                         clearPlans = true;
                         clearEffective = true;
                     }
+                    else if (string.Equals(collection, RequestBudgets, StringComparison.Ordinal))
+                    {
+                        ClearRequestQuotas();
+                    }
                     else if (string.Equals(collection, SubscriptionsCol, StringComparison.Ordinal)
                         || string.Equals(collection, BillingEventsCol, StringComparison.Ordinal))
                     {

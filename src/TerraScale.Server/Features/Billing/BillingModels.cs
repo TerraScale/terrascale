@@ -33,7 +33,7 @@ public sealed record PlanInfo(
     string? StripePriceId,
     PlanLimits Limits)
 {
-    public int? PerMillionRequestsCents => Slug == "enterprise" ? 75 : null;
+    public int? PerMillionRequestsCents => Slug switch { "pro" => 75, "enterprise" => 65, _ => null };
 
     public int? PerGiBMonthCents => Slug == "enterprise" ? 80 : null;
 }
@@ -137,7 +137,19 @@ public sealed record AccountUsageResponse(
     public long MonthlyBytesIn { get; init; }
     public long MonthlyBytesOut { get; init; }
     public long? EstimatedMonthlyCostCents { get; init; }
+    public RequestBudget? RequestBudget { get; init; }
+    public int? RequestAlertPercent { get; init; }
 }
+
+public sealed record RequestBudget(
+    int RateCentsPerMillion,
+    int CapCents,
+    long RequestLimit,
+    long ExtraRequests,
+    int EstimatedExtraCents,
+    bool Stopped);
+
+public sealed record SetRequestBudget(string Period, string PlanSlug, int RateCentsPerMillion, int CapCents);
 
 public sealed record InvoiceReview(string InvoiceId, bool LiveMode, long Total, long AmountPaid, string? Currency);
 

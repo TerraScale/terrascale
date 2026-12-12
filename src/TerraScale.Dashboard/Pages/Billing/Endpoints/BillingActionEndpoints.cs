@@ -1,3 +1,4 @@
+using System.Globalization;
 using TerraScale.Dashboard.Pages.Billing.Models;
 using TerraScale.Dashboard.Pages.Billing.ViewModels;
 using TerraScale.Dashboard.Runtime;
@@ -60,4 +61,27 @@ public sealed class BillingPortalActionEndpoint(DashboardTabScopes scopes, Billi
 
     protected override ValueTask<BillingCommandOutcome> ExecuteAsync(DashboardTabScope scope, CancellationToken cancellationToken) =>
         ViewModel.CreatePortalSessionAsync(scope.Client, scope.ProjectId, BillingRequest.RequestBase(HttpContext), cancellationToken);
+}
+
+public sealed class BillingBudgetActionEndpoint(DashboardTabScopes scopes, BillingViewModel viewModel) : BillingActionEndpoint(scopes, viewModel)
+{
+    protected override string ActionPath => "request-budget";
+
+    protected override async ValueTask<BillingCommandOutcome> ExecuteAsync(DashboardTabScope scope, CancellationToken cancellationToken)
+    {
+        var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        if (!int.TryParse(form["rate"], NumberStyles.None, CultureInfo.InvariantCulture, out var rate)
+            || !decimal.TryParse(form["cap"], NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var cap)
+            || cap is < 0 or > 1000 || decimal.Round(cap, 2) != cap)
+        {
+            return new BillingValidationFailed("Invalid budget", "Choose an amount up to $1,000 with at most two decimal places.");
+        }
+
+        var request = new SetRequestBudget(form["period"], form["planSlug"], rate, (int)(cap * 100));
+        return await scope.Client.Billing.SetRequestBudgetAsync(request, cancellationToken) switch
+        {
+            RequestBudget => new BillingRedirected(DashboardTabs.PageUrl(BillingRoutes.Key, scope.ProjectId)),
+            ApiFailure failure => new BillingApiFailed(DashboardErrorMapper.Map(failure)),
+        };
+    }
 }

@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "terrascale-cloudflare-workers-starter",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-01",
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    "TS_URL": "https://terrascale.tech",
+    "TS_DATABASE": "main"
+  }
+}

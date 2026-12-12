@@ -28,9 +28,15 @@ public static partial class PlanQuotaHttp
     private static AccessDenied LimitDenied(PlanLimitExceeded exceeded) =>
         new(StatusCodes.Status402PaymentRequired, new ApiError(
             "plan_limit_exceeded",
-            string.Create(
-                CultureInfo.InvariantCulture,
-                $"The '{exceeded.PlanSlug}' plan allows {exceeded.Limit} {exceeded.Resource}; {exceeded.Used} already in use. Upgrade your plan to continue.")));
+            exceeded switch
+            {
+                { Resource: BillingStore.MonthlyRequestsResource, PlanSlug: "hobby" } =>
+                    "Hobby has reached its monthly request allowance. Upgrade to Pro or wait for the next UTC month.",
+                { Resource: BillingStore.MonthlyRequestsResource, PlanSlug: "pro" } =>
+                    "Pro has reached its request limit. Check your spending cap in Billing or wait for the next UTC month.",
+                _ => string.Create(CultureInfo.InvariantCulture,
+                    $"The '{exceeded.PlanSlug}' plan allows {exceeded.Limit} {exceeded.Resource}. {exceeded.Used} already in use. Upgrade your plan to continue."),
+            }));
 
     private static AccessDenied? LogQuotaFailure(ILogger logger, string projectId, BillingStorageError failure)
     {

@@ -58,6 +58,8 @@ public static class PlatformIdentity
         "invoice_reviews",
         "usage",
         "usage_requests",
+        "request_budgets",
+        "request_alerts",
         "analytics_rollups",
         "analytics_nodes",
         "backups",

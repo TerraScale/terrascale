@@ -133,7 +133,9 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
 
     public async ValueTask<BackupStoreInitOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
-        var backups = await EnsureAsync(BackupsDefinition(), cancellationToken);
+        var backupsDef = BackupsDefinition();
+        var backups = await EnsureAsync(backupsDef, cancellationToken)
+            ?? await EnsureFieldsAsync(backupsDef, cancellationToken);
         if (backups is { } backupsFailure)
         {
             return backupsFailure;
@@ -151,23 +153,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
     public async ValueTask<BackupInsertOutcome> InsertAsync(BackupRecord record, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(record);
-        var values = new Dictionary<string, object?>
-        {
-            ["project_id"] = record.ProjectId,
-            ["database_name"] = record.DatabaseName,
-            ["database_key"] = record.DatabaseKey,
-            ["status"] = record.Status,
-            ["storage_backend"] = record.StorageBackend,
-            ["object_key"] = record.ObjectKey,
-            ["raw_bytes"] = record.RawBytes,
-            ["compressed_bytes"] = record.CompressedBytes,
-            ["last_seq"] = record.LastSeq,
-            ["max_hlc"] = record.MaxHlc,
-            ["created_by_node"] = record.CreatedByNode,
-        };
-        AddIfPresent(values, "raw_sha256", record.RawSha256);
-        AddIfPresent(values, "compressed_sha256", record.CompressedSha256);
-        AddIfPresent(values, "label", record.Label);
+        var values = BuildRecordValues(record);
         var epoch = _backupCache.CaptureEpoch();
         var inserted = await engine.InsertDocumentAsync(
             SystemStore.SystemDb,
@@ -185,6 +171,56 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
             ForeignKeyFailure fk => new BackupStorageFailure($"Project '{record.ProjectId}' does not exist: {fk.Detail}"),
             StorageFailure s => new BackupStorageFailure(s.Detail),
         };
+    }
+
+    public async ValueTask<BackupInsertOutcome> UpdateAsync(BackupRecord record, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var values = BuildRecordValues(record);
+        var epoch = _backupCache.CaptureEpoch();
+        var updated = await engine.UpdateDocumentAsync(
+            SystemStore.SystemDb,
+            BackupsCollection,
+            record.Id,
+            SystemDocuments.BuildJson(values),
+            partial: false,
+            cancellationToken);
+        return updated switch
+        {
+            StoredDocument document => CacheCompleted(ToInfo(document), epoch),
+            CollectionNotFound nf => new BackupStorageFailure($"Collection '{nf.Name}' is missing; call InitializeAsync first."),
+            DocumentNotFound dnf => new BackupStorageFailure($"Backup '{dnf.Id}' vanished during update."),
+            EngineValidationFailure v => new BackupStorageFailure(v.Message),
+            UniqueConstraintFailure u => new BackupStorageFailure(u.Detail),
+            ForeignKeyFailure fk => new BackupStorageFailure($"Project '{record.ProjectId}' does not exist: {fk.Detail}"),
+            StorageFailure s => new BackupStorageFailure(s.Detail),
+        };
+    }
+
+    private static Dictionary<string, object?> BuildRecordValues(BackupRecord record)
+    {
+        var values = new Dictionary<string, object?>
+        {
+            ["project_id"] = record.ProjectId,
+            ["database_name"] = record.DatabaseName,
+            ["database_key"] = record.DatabaseKey,
+            ["status"] = record.Status,
+            ["storage_backend"] = record.StorageBackend,
+            ["object_key"] = record.ObjectKey,
+            ["raw_bytes"] = record.RawBytes,
+            ["compressed_bytes"] = record.CompressedBytes,
+            ["last_seq"] = record.LastSeq,
+            ["max_hlc"] = record.MaxHlc,
+            ["created_by_node"] = record.CreatedByNode,
+            ["format"] = string.IsNullOrEmpty(record.Format) ? BackupFormat.Full : record.Format,
+            ["chain_depth"] = record.ChainDepth,
+        };
+        AddIfPresent(values, "raw_sha256", record.RawSha256);
+        AddIfPresent(values, "compressed_sha256", record.CompressedSha256);
+        AddIfPresent(values, "label", record.Label);
+        AddIfPresent(values, "base_backup_id", record.BaseBackupId);
+        AddIfPresent(values, "parent_backup_id", record.ParentBackupId);
+        return values;
     }
 
     public ValueTask<BackupLookupOutcome> GetAsync(
@@ -478,6 +514,52 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         };
     }
 
+    private async ValueTask<BackupStorageFailure?> EnsureFieldsAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
+    {
+        var existing = await engine.GetCollectionAsync(SystemStore.SystemDb, request.Name, cancellationToken);
+        return existing switch
+        {
+            CollectionDefinition definition => await EnsureMissingFieldsAsync(request, definition, cancellationToken),
+            CollectionNotFound => null,
+            StorageFailure s => new BackupStorageFailure(s.Detail),
+        };
+    }
+
+    private async ValueTask<BackupStorageFailure?> EnsureMissingFieldsAsync(
+        CreateCollectionRequest request,
+        CollectionDefinition definition,
+        CancellationToken cancellationToken)
+    {
+        foreach (var field in request.Fields ?? [])
+        {
+            if (definition.Fields.Any(candidate => string.Equals(candidate.Name, field.Name, StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            var added = await engine.AddFieldAsync(
+                SystemStore.SystemDb,
+                request.Name,
+                field with { Required = false },
+                cancellationToken);
+            BackupStorageFailure? failure = added switch
+            {
+                CollectionDefinition => null,
+                CollectionNotFound nf => new BackupStorageFailure($"Collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => new BackupStorageFailure($"Adding {request.Name}.{field.Name} failed: {v.Message}"),
+                UniqueConstraintFailure u => new BackupStorageFailure(u.Detail),
+                ForeignKeyFailure fk => new BackupStorageFailure(fk.Detail),
+                StorageFailure s => new BackupStorageFailure(s.Detail),
+            };
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+
+        return null;
+    }
+
     private static CreateCollectionRequest BackupsDefinition() => new(
         BackupsCollection,
         CollectionMode.Schema,
@@ -496,6 +578,10 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
             new FieldDefinition("max_hlc", FieldType.Whole),
             new FieldDefinition("created_by_node", FieldType.Text, Required: true),
             new FieldDefinition("label", FieldType.Text, MaxLength: BackupService.MaxLabelLength),
+            new FieldDefinition("format", FieldType.Text, AllowedValues: [BackupFormat.Full, BackupFormat.Incremental]),
+            new FieldDefinition("base_backup_id", FieldType.Text),
+            new FieldDefinition("parent_backup_id", FieldType.Text),
+            new FieldDefinition("chain_depth", FieldType.Whole),
         ],
         [
             new IndexDefinition("project_db", ["project_id", "database_name"]),
@@ -541,7 +627,13 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         SystemDocuments.ReadLong(document, "max_hlc"),
         SystemDocuments.ReadRequiredString(document, "created_by_node"),
         SystemDocuments.ReadString(document, "label"),
-        document.CreatedAt);
+        document.CreatedAt)
+    {
+        Format = SystemDocuments.ReadString(document, "format") is { Length: > 0 } format ? format : BackupFormat.Full,
+        BaseBackupId = SystemDocuments.ReadString(document, "base_backup_id"),
+        ParentBackupId = SystemDocuments.ReadString(document, "parent_backup_id"),
+        ChainDepth = (int)SystemDocuments.ReadLong(document, "chain_depth"),
+    };
 
     private static RestoreEpochInfo ToEpoch(StoredDocument document) => new(
         SystemDocuments.ReadString(document, "database_key") ?? document.Id,

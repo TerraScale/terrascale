@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+import json
+import re
+import time
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+import httpx
+
+REQUEST_ID_HEADER = "x-request-id"
+REGION_HEADER = "x-terrascale-region"
+FAILOVER_HEADER = "x-terrascale-failover"
+
+MAX_MESSAGE_LENGTH = 500
+MAX_RETRY_AFTER_SECONDS = 5.0
+
+NON_RETRYABLE_CODES: frozenset[str] = frozenset(
+    {
+        "feature_unavailable",
+        "billing_not_configured",
+        "provider_not_configured",
+        "tiering_disabled",
+        "query_timeout",
+    }
+)
+
+_DIGITS_RE = re.compile(r"^[0-9]+$")
+_TITLE_RE = re.compile(r"<title[^>]*>([^<]*)</title>", re.IGNORECASE)
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def categorize_status(status: int) -> str:
+    if status in (400, 416, 422):
+        return "validation"
+    if status == 401:
+        return "unauthorized"
+    if status == 402:
+        return "plan_limit_exceeded"
+    if status == 403:
+        return "forbidden"
+    if status == 404:
+        return "not_found"
+    if status in (409, 412):
+        return "conflict"
+    if status == 413:
+        return "payload_too_large"
+    if status == 429:
+        return "rate_limited"
+    if status == 503:
+        return "service_unavailable"
+    return "server" if status >= 500 else "unexpected"
+
+
+def categorize_error(kind: str, status: int | None) -> str:
+    if kind == "http":
+        return categorize_status(status or 0)
+    return kind
+
+
+def fallback_code(status: int) -> str:
+    mapping = {
+        400: "bad_request",
+        401: "unauthorized",
+        402: "plan_limit_exceeded",
+        403: "forbidden",
+        404: "not_found",
+        409: "conflict",
+        412: "precondition_failed",
+        413: "payload_too_large",
+        416: "invalid_range",
+        429: "rate_limited",
+        503: "service_unavailable",
+    }
+    if status in mapping:
+        return mapping[status]
+    return "server_error" if status >= 500 else "http_error"
+
+
+class TerraScaleError(Exception):
+    def __init__(
+        self,
+        kind: str,
+        code: str,
+        message: str,
+        *,
+        status: int | None = None,
+        request_id: str | None = None,
+        retry_after_seconds: float | None = None,
+        retryable: bool | None = None,
+        outcome_unknown: bool = False,
+        region: str | None = None,
+        failover: tuple[str, ...] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.category = categorize_error(kind, status)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.request_id = request_id
+        self.retry_after_seconds = retry_after_seconds
+        self.outcome_unknown = outcome_unknown
+        self.region = region
+        self.failover = failover
+        self.retryable = self._default_retryable() if retryable is None else retryable
+
+    def _default_retryable(self) -> bool:
+        if self.outcome_unknown or self.code in NON_RETRYABLE_CODES:
+            return False
+        if self.category in ("rate_limited", "service_unavailable", "network", "timeout"):
+            return True
+        if self.category == "server":
+            return self.status in (502, 504)
+        return False
+
+    def with_retry_info(self, retryable: bool, outcome_unknown: bool) -> TerraScaleError:
+        return TerraScaleError(
+            self.kind,
+            self.code,
+            self.message,
+            status=self.status,
+            request_id=self.request_id,
+            retry_after_seconds=self.retry_after_seconds,
+            retryable=retryable,
+            outcome_unknown=outcome_unknown,
+            region=self.region,
+            failover=self.failover,
+        )
+
+    def __str__(self) -> str:
+        parts = [f"{self.code}: {self.message}"]
+        if self.status is not None:
+            parts.append(f"(HTTP {self.status})")
+        if self.request_id:
+            parts.append(f"[requestId={self.request_id}]")
+        return " ".join(parts)
+
+
+def parse_retry_after(raw: str | None) -> float | None:
+    if not raw or not raw.strip():
+        return None
+    trimmed = raw.strip()
+    if _DIGITS_RE.match(trimmed):
+        return float(int(trimmed))
+    try:
+        dt = parsedate_to_datetime(trimmed)
+        delta = dt.timestamp() - time.time()
+        return max(0.0, delta)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def parse_failover_regions(raw: str | None) -> tuple[str, ...] | None:
+    if not raw:
+        return None
+    regions = tuple(part.strip() for part in raw.split(",") if part.strip())
+    return regions or None
+
+
+def _pick_string(body: dict[str, Any] | None, *keys: str) -> str | None:
+    if body is None:
+        return None
+    for key in keys:
+        value = body.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _plain_message(response: httpx.Response, text: str) -> str | None:
+    trimmed = text.strip()
+    if not trimmed:
+        return None
+    content_type = response.headers.get("content-type", "")
+    if "html" in content_type.lower() or "xml" in content_type.lower() or trimmed.startswith("<"):
+        match = _TITLE_RE.search(trimmed)
+        title = " ".join(match.group(1).split()) if match else ""
+        summary = title or response.reason_phrase or f"Request failed with status {response.status_code}."
+        return f"Upstream returned an HTML error page (HTTP {response.status_code}): {summary[:200]}"
+    return _CONTROL_RE.sub("", trimmed)[:MAX_MESSAGE_LENGTH]
+
+
+def http_error_from_response(response: httpx.Response) -> TerraScaleError:
+    text = response.text
+    parsed: Any = None
+    if text.strip():
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+    outer = parsed if isinstance(parsed, dict) else None
+    nested = outer.get("error") if outer is not None else None
+    body = nested if isinstance(nested, dict) else outer
+    code = _pick_string(body, "code", "error") or fallback_code(response.status_code)
+    message = (
+        _pick_string(body, "message", "error_description", "detail", "title")
+        or (_plain_message(response, text) if body is None else None)
+        or (response.reason_phrase or f"Request failed with status {response.status_code}.")
+    )
+    request_id = _pick_string(body, "requestId") or response.headers.get(REQUEST_ID_HEADER) or None
+    region_raw = response.headers.get(REGION_HEADER, "").strip()
+    region = region_raw or None
+    return TerraScaleError(
+        "http",
+        code,
+        message,
+        status=response.status_code,
+        request_id=request_id,
+        retry_after_seconds=parse_retry_after(response.headers.get("retry-after")),
+        region=region,
+        failover=parse_failover_regions(response.headers.get(FAILOVER_HEADER)),
+    )
+
+
+def judge_retry(
+    error: TerraScaleError,
+    *,
+    idempotent: bool,
+    fallback: bool = False,
+    never_connected: bool = False,
+) -> tuple[bool, bool]:
+    if error.kind == "http":
+        if error.code in NON_RETRYABLE_CODES:
+            return False, False
+        if error.status == 429 or (fallback and idempotent):
+            return True, False
+        if error.status in (502, 503, 504):
+            return (True, False) if idempotent else (False, True)
+        return False, False
+    if error.kind == "network":
+        if error.status is None and never_connected:
+            return True, False
+        return (True, False) if idempotent else (False, True)
+    if error.kind == "timeout":
+        return (True, False) if idempotent else (False, True)
+    return False, False

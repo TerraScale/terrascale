@@ -9,7 +9,8 @@ public sealed partial class MetricsFlushWorker(
     AnalyticsConfig config,
     TimeProvider timeProvider,
     ILogger<MetricsFlushWorker> logger,
-    BillingStore? billing = null) : BackgroundService
+    BillingStore? billing = null,
+    BillingEmailService? notices = null) : BackgroundService
 {
     private const int MaxBillingAttempts = 5;
 
@@ -18,6 +19,9 @@ public sealed partial class MetricsFlushWorker(
     private static readonly TimeSpan PruneInterval = TimeSpan.FromMinutes(10);
 
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly Dictionary<string, string> _alertProjects = new(StringComparer.Ordinal);
+    private DateTimeOffset _nextAlertCheck;
 
     private readonly SemaphoreSlim _flushGate = new(1, 1);
     private readonly bool _billingQueue = store.EnableBillingQueue(billing is not null);
@@ -60,6 +64,7 @@ public sealed partial class MetricsFlushWorker(
         await FoldLegacyUsageAsync(cancellationToken);
         await MeterBillingAsync(cancellationToken);
         await publisher.PublishAsync(cancellationToken);
+        await CheckRequestAlertsAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
         var changed = new HashSet<string>(flushed.ProjectRequests.Keys, StringComparer.Ordinal);
         changed.UnionWith(aggregator.TakeRemoteRollups());
@@ -172,8 +177,39 @@ public sealed partial class MetricsFlushWorker(
 
     private async ValueTask<AnalyticsFlushOutcome> CompleteAsync(PendingBillingDelta delta, CancellationToken cancellationToken)
     {
+        if (notices is { IsConfigured: true } && delta.Requests > 0 && _alertProjects.Count < 10_000)
+        {
+            _alertProjects[delta.ProjectId] = delta.Period;
+        }
+
         Interlocked.Add(ref _billedRequests, delta.Requests);
         return await store.CompleteBillingAsync(delta, cancellationToken);
+    }
+
+    private async ValueTask CheckRequestAlertsAsync(CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        if (_alertProjects.Count == 0 || billing is null || notices is null || now < _nextAlertCheck)
+        {
+            return;
+        }
+
+        HashSet<string> owners = new(StringComparer.Ordinal);
+        foreach (var (projectId, period) in _alertProjects.Take(BillingBatch).ToArray())
+        {
+            _alertProjects.Remove(projectId);
+            string? ownerId = await billing.ResolveProjectOwnerAsync(projectId, cancellationToken) switch
+            {
+                ProjectOwner owner => owner.OwnerId,
+                BillingNotFound or BillingStorageError => null,
+            };
+            if (ownerId is not null && owners.Add(ownerId))
+            {
+                await billing.CheckRequestAlertAsync(ownerId, period, notices, cancellationToken);
+            }
+        }
+
+        _nextAlertCheck = _alertProjects.Count == 0 ? now.AddMinutes(2) : now;
     }
 
     private async ValueTask<AnalyticsFlushOutcome> DropAsync(PendingBillingDelta delta, CancellationToken cancellationToken)

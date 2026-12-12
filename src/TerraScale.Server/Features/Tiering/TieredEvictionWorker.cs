@@ -7,6 +7,8 @@ public sealed partial class TieredEvictionWorker(
     ObjectStoreClient s3,
     ILogger<TieredEvictionWorker> logger) : BackgroundService
 {
+    private static readonly TimeSpan ContinuationPaceDelay = TimeSpan.FromSeconds(1);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!s3.IsEnabled)
@@ -20,9 +22,10 @@ public sealed partial class TieredEvictionWorker(
             LogDisabled(logger);
         }
 
+        var nextDelay = tiering.Config.ScanInterval;
         while (!stoppingToken.IsCancellationRequested)
         {
-            await tiering.WaitForWorkAsync(tiering.Config.ScanInterval, stoppingToken);
+            await tiering.WaitForWorkAsync(nextDelay, stoppingToken);
             if (stoppingToken.IsCancellationRequested)
             {
                 return;
@@ -30,16 +33,18 @@ public sealed partial class TieredEvictionWorker(
 
             try
             {
-                await RunPassAsync(stoppingToken);
+                var hasMore = await RunPassAsync(stoppingToken);
+                nextDelay = hasMore ? ContinuationPaceDelay : tiering.Config.ScanInterval;
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
             {
                 LogPassFailed(logger, ex);
+                nextDelay = tiering.Config.ScanInterval;
             }
         }
     }
 
-    private async Task RunPassAsync(CancellationToken stoppingToken)
+    private async Task<bool> RunPassAsync(CancellationToken stoppingToken)
     {
         var purges = await tiering.ProcessPendingPurgesAsync(stoppingToken);
         if (purges.Processed > 0)
@@ -47,9 +52,10 @@ public sealed partial class TieredEvictionWorker(
             LogPurgePass(logger, purges.Completed, purges.Failed);
         }
 
+        var morePurges = purges.Processed >= PendingS3TaskStore.MaxBatch && purges.Completed > 0;
         if (!tiering.IsEnabled)
         {
-            return;
+            return morePurges;
         }
 
         var pass = await tiering.RunEvictionPassAsync(stoppingToken);
@@ -57,6 +63,8 @@ public sealed partial class TieredEvictionWorker(
         {
             LogPass(logger, pass.Scanned, pass.Evicted, pass.Failed, pass.Deferred, pass.HotBytesAfter);
         }
+
+        return morePurges || pass.HasMore;
     }
 
     [LoggerMessage(EventId = 7440, Level = LogLevel.Information, Message = "Tiered eviction idle: tiered storage is disabled")]

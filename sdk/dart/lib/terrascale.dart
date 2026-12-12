@@ -1,0 +1,32 @@
+library terrascale;
+
+export 'src/client.dart' show TerraScaleClient;
+export 'src/collection.dart' show CollectionHandle, maxGetManyIds, mergeUnsetPatch;
+export 'src/database.dart' show DatabaseClient;
+export 'src/errors.dart'
+    show
+        TerraScaleError,
+        TerraScaleErrorCategory,
+        TerraScaleErrorKind,
+        failoverHeader,
+        nonRetryableErrorCodes,
+        regionHeader,
+        requestIdHeader;
+export 'src/filter.dart' show Filter, FilterNode, FilterOperator;
+export 'src/models.dart'
+    show
+        DeletedResponse,
+        DocumentDecoder,
+        DocumentEncoder,
+        GetDocumentOptions,
+        JsonMap,
+        QueryResponse,
+        RequestOptions,
+        SortDirection,
+        SortSpec,
+        StoredDocument,
+        UpdateDocumentOptions,
+        WriteConditionOptions;
+export 'src/query.dart' show IncludeSpec, ListDocumentsOptions, QueryBuilder, QueryRequest, maxGetQueryLength;
+export 'src/token.dart' show TokenProvider, TokenRequest;
+export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;

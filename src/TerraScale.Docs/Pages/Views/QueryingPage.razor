@@ -1,4 +1,5 @@
 <h1>Querying</h1>
+<p>Run a query in Document Explorer and open <strong>Query advisor</strong> to see its elapsed time and suggested indexes. Suggestions use the current filters, ordering and schema. They estimate how the query can use indexes. Review each suggestion in Schema builder before applying it. Extra indexes consume storage and add work to writes.</p>
 <p>Use JSON filters to find documents, aggregate values and search text. With an API key, collection routes share this prefix.</p>
 <CodeSnippet Language="Text" Code="@QueryingSnippets.S01" Id="querying-code-01" />
 <p>Every route also exists under <code>/projects/{projectId}/databases/{database}/collections/{collection}</code> for user session tokens. Both forms take the same requests and return the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>

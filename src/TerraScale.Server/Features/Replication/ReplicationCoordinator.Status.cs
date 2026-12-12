@@ -61,6 +61,7 @@ public sealed partial class ReplicationCoordinator
             FileOpLogHold = _blobSync.FileOpLogHold,
             Restores = await ReadRestoreStatusAsync(summaries, cancellationToken),
             OpLog = _opLogReport.Snapshot(),
+            Capabilities = ReplicationWireCapabilities.Current,
         };
     }
 

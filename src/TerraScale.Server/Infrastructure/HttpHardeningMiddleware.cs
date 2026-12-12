@@ -132,6 +132,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     public static readonly string[] ExposedHeaders =
     [
         "X-TerraScale-Bookmark",
+        "CF-Cache-Status",
         "X-TerraScale-Regions",
         ReadCacheHeaders.ReadTokenHeader,
         "X-Request-ID",

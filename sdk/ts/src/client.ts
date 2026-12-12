@@ -3,11 +3,14 @@ import { AuthClient } from './auth.js';
 import { BillingClient } from './billing.js';
 import { DatabaseClient } from './database.js';
 import { DatabasesClient } from './databases.js';
+import type { ReadDiagnosticsOptions, ReadDiagnosticsSnapshot } from './diagnostics.js';
 import { DiscoveryClient } from './discovery.js';
 import { FilesClient } from './files.js';
 import { tokenSource, Transport, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
+import type { ReadBatchingOptions } from './read-batch.js';
+import type { ReadCacheOptions } from './read-cache.js';
 import { WebhooksClient } from './webhooks.js';
 
 export interface ClientOptions {
@@ -25,6 +28,9 @@ export interface ClientOptions {
   readonly maxAttempts?: number;
   readonly bookmark?: string | null;
   readonly forwardBookmarks?: boolean;
+  readonly readBatching?: boolean | ReadBatchingOptions | undefined;
+  readonly readCache?: boolean | ReadCacheOptions | undefined;
+  readonly diagnostics?: ReadDiagnosticsOptions | undefined;
 }
 
 export class TerraScaleClient {
@@ -101,6 +107,22 @@ export class TerraScaleClient {
   withHeaders(headers: HeadersInit): TerraScaleClient {
     return new TerraScaleClient(this.#transport.withHeaders(headers));
   }
+
+  getReadDiagnostics(): ReadDiagnosticsSnapshot {
+    return this.#transport.getReadDiagnostics();
+  }
+
+  resetReadDiagnostics(): void {
+    this.#transport.resetReadDiagnostics();
+  }
+
+  flushReadBatches(): void {
+    this.#transport.flushReadBatches();
+  }
+
+  clearReadCache(): Promise<void> {
+    return this.#transport.clearReadCache();
+  }
 }
 
 export function createClient(options: ClientOptions): TerraScaleClient {
@@ -115,6 +137,9 @@ export function createClient(options: ClientOptions): TerraScaleClient {
     progressTimeoutMs: options.progressTimeoutMs,
     maxAttempts: options.maxAttempts,
     forwardBookmarks: options.forwardBookmarks,
+    readBatching: options.readBatching,
+    readCache: options.readCache,
+    diagnostics: options.diagnostics,
   };
   const source = tokenSource(options.getToken);
   return new TerraScaleClient(

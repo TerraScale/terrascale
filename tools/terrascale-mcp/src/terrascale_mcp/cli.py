@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+
+from .config import TerraScaleMcpConfig
+from .server import create_server
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="terrascale-mcp",
+        description="Local stdio MCP server scoped to a single TerraScale database.",
+    )
+    parser.add_argument("--url", help="Trusted TerraScale base URL (or set TERRASCALE_URL).")
+    parser.add_argument("--database", help="Single TerraScale database name (or set TERRASCALE_DATABASE).")
+    parser.add_argument("--project-id", help="Optional TerraScale project ID (or set TERRASCALE_PROJECT_ID).")
+    parser.add_argument("--api-key-file", help="Path to a file containing the TerraScale API key (or set TERRASCALE_API_KEY).")
+    parser.add_argument(
+        "--allow-writes",
+        action="store_true",
+        default=None,
+        help="Explicitly enable bounded write tools (default is strictly read-only).",
+    )
+    parser.add_argument(
+        "--allowed-collections",
+        help="Optional comma-separated collection allowlist (or set TERRASCALE_MCP_ALLOWED_COLLECTIONS).",
+    )
+    parser.add_argument("--max-query-limit", type=int, help="Maximum documents returned per query/search (1-100).")
+    parser.add_argument("--max-batch-ids", type=int, help="Maximum document IDs per get_documents call (1-100).")
+    parser.add_argument("--max-bulk-write", type=int, help="Maximum documents per bulk_insert_documents call (1-100).")
+    parser.add_argument("--max-output-bytes", type=int, help="Maximum UTF-8 bytes per tool response (1024-262144).")
+    parser.add_argument("--timeout", type=float, help="HTTP request timeout in seconds (0.5-60).")
+    parser.add_argument("--etag-cache-size", type=int, help="Maximum cached ETag read entries (0-1024).")
+    parser.add_argument(
+        "--no-forward-bookmarks",
+        action="store_true",
+        help="Disable X-TerraScale-Bookmark forwarding on reads.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        config = TerraScaleMcpConfig.from_env_and_args(
+            url=args.url,
+            database=args.database,
+            project_id=args.project_id,
+            api_key_file=args.api_key_file,
+            allow_writes=True if args.allow_writes else None,
+            allowed_collections=args.allowed_collections,
+            max_query_limit=args.max_query_limit,
+            max_batch_ids=args.max_batch_ids,
+            max_bulk_write=args.max_bulk_write,
+            max_output_bytes=args.max_output_bytes,
+            timeout=args.timeout,
+            etag_cache_size=args.etag_cache_size,
+            forward_bookmarks=False if args.no_forward_bookmarks else None,
+        )
+    except ValueError as exc:
+        print(f"terrascale-mcp configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    server = create_server(config)
+    server.run(transport="stdio")
+    return 0

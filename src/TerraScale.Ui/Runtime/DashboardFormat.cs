@@ -46,9 +46,16 @@ public static class DashboardFormat
     public static string UsageRates(TerraScale.Sdk.BillingPlan plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        return plan is { PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage }
-            ? string.Create(CultureInfo.InvariantCulture, $"+ ${requests / 100m:0.00} per million origin requests and ${storage / 100m:0.00} per GiB-month")
-            : "Plus metered usage";
+        return plan switch
+        {
+            { Slug: "hobby" } => "Fixed request limit · upgrade to Pro for more",
+            { Slug: "pro", PerMillionRequestsCents: { } rate } =>
+                string.Create(CultureInfo.InvariantCulture, $"Optional by arrangement · ${rate / 100m:0.00} per million with a spending cap"),
+            { Slug: "enterprise", PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage } =>
+                string.Create(CultureInfo.InvariantCulture, $"+ ${requests / 100m:0.00} per million origin requests and ${storage / 100m:0.00} per GiB-month"),
+            { Slug: "enterprise" } => "Plus metered usage",
+            _ => "Fixed request limit",
+        };
     }
 
     public static string MonthlyPrice(long cents, string currency)

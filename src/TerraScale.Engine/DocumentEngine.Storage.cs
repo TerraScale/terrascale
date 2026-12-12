@@ -217,10 +217,11 @@ public sealed partial class DocumentEngine
         }
 
         var fresh = !File.Exists(path);
+        var hydratedBeforeBootstrap = hydrated ? TryReadSqliteHeaderStamp(path) : null;
         var openOutcome = await SqliteAdapter.OpenAsync(path, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await BootstrapConnectionAsync(conn, new PendingAdmission(databaseKey, path, hydrated, fresh), cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await BootstrapConnectionAsync(conn, new PendingAdmission(databaseKey, path, hydrated, fresh, hydratedBeforeBootstrap), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => b,
             SqliteStorageFailure f => f,
         };
@@ -288,7 +289,12 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private readonly record struct PendingAdmission(string DatabaseKey, string Path, bool Hydrated, bool Fresh);
+    private readonly record struct PendingAdmission(
+        string DatabaseKey,
+        string Path,
+        bool Hydrated,
+        bool Fresh,
+        CleanHydratedBaseline? HydratedBeforeBootstrap = null);
 
     private async ValueTask<SqliteOpenOutcome> AdmitHotAsync(SqliteConnection conn, PendingAdmission admission, CancellationToken cancellationToken)
     {
@@ -313,6 +319,8 @@ public sealed partial class DocumentEngine
             {
                 admitted.SetDisplacedUniquesState(1);
             }
+
+            admitted.SetCleanHydrated(CaptureCleanHydratedBaseline(admission));
             admitted.Track(conn);
             tracked = true;
             ReleaseEvicted(evicted);

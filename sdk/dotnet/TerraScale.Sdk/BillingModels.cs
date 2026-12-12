@@ -105,4 +105,16 @@ public sealed record AccountUsage(
     public long MonthlyBytesIn { get; init; }
     public long MonthlyBytesOut { get; init; }
     public long? EstimatedMonthlyCostCents { get; init; }
+    public RequestBudget? RequestBudget { get; init; }
+    public int? RequestAlertPercent { get; init; }
 }
+
+public sealed record RequestBudget(
+    int RateCentsPerMillion,
+    int CapCents,
+    long RequestLimit,
+    long ExtraRequests,
+    int EstimatedExtraCents,
+    bool Stopped);
+
+public sealed record SetRequestBudget(string Period, string PlanSlug, int RateCentsPerMillion, int CapCents);

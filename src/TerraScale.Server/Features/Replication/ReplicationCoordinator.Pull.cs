@@ -6,6 +6,202 @@ namespace TerraScale.Server.Features.Replication;
 
 public sealed partial class ReplicationCoordinator
 {
+    private const int MaxPullBatchDatabases = 32;
+
+    private async ValueTask SyncTenantDatabasesFromPeerAsync(
+        PeerDescriptor peer,
+        List<DatabaseReplicationSummary> candidates,
+        CancellationToken cancellationToken)
+    {
+        if (candidates.Count <= 1 || !_client.SupportsBatchPull(peer.Node))
+        {
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                await SyncDatabaseFromPeerAsync(peer, candidates[i], cancellationToken);
+            }
+
+            return;
+        }
+
+        var batchCandidates = new List<(DatabaseReplicationSummary Remote, long Since)>(candidates.Count);
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var remote = candidates[i];
+            var databaseKey = remote.DatabaseKey;
+            NoteRemoteRow(peer.Node, ToRow(remote));
+            var view = await ReadRestoreEpochViewAsync(databaseKey, cancellationToken);
+            var epochs = view switch
+            {
+                RestoreEpochView found => found,
+                StorageFailure failure => RecordEpochFailure(peer, failure),
+            };
+            if (epochs is not { } current)
+            {
+                continue;
+            }
+
+            TrackAdoption(current, peer.Node, remote.RestoreEpoch);
+            if (remote.RestoreEpoch < Math.Max(current.LocalApplied, current.Authoritative))
+            {
+                _index.RemoveBehind(databaseKey, peer.Node);
+                continue;
+            }
+
+            if (remote.RestoreEpoch > current.LocalApplied || current.PendingTieBreak)
+            {
+                await SyncDatabaseFromPeerAsync(peer, remote, cancellationToken);
+                continue;
+            }
+
+            if (current.LocallyCold)
+            {
+                NoteRemoteRow(peer.Node, ToRow(remote));
+                continue;
+            }
+
+            var cursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
+            var since = cursorOutcome switch
+            {
+                long cursor => cursor,
+                StorageFailure => -1L,
+            };
+            if (since < 0)
+            {
+                continue;
+            }
+
+            if (since >= remote.LastSeq)
+            {
+                _index.NoteCursor(databaseKey, peer.Node, since);
+                _index.RemoveBehind(databaseKey, peer.Node);
+                continue;
+            }
+
+            if (since == 0 && remote.LastSeq > _config.SnapshotBootstrapThreshold)
+            {
+                await SyncDatabaseFromPeerAsync(peer, remote, cancellationToken);
+                continue;
+            }
+
+            batchCandidates.Add((remote, since));
+        }
+
+        if (batchCandidates.Count == 0)
+        {
+            return;
+        }
+
+        if (batchCandidates.Count == 1)
+        {
+            await SyncDatabaseFromPeerAsync(peer, batchCandidates[0].Remote, cancellationToken);
+            return;
+        }
+
+        var offset = 0;
+        while (offset < batchCandidates.Count)
+        {
+            var count = Math.Min(MaxPullBatchDatabases, batchCandidates.Count - offset);
+            var items = new List<ReplicationPullBatchItem>(count);
+            for (var i = 0; i < count; i++)
+            {
+                var (remote, since) = batchCandidates[offset + i];
+                items.Add(new ReplicationPullBatchItem(remote.DatabaseKey, since, _config.PullBatchSize));
+            }
+
+            var pulled = await _client.PullBatchAsync(peer, new ReplicationPullBatchRequest(items), cancellationToken);
+            switch (pulled)
+            {
+                case ReplicationPullBatchResponse response:
+                    await ApplyBatchedPullResponseAsync(peer, batchCandidates, offset, count, response, cancellationToken);
+                    offset += count;
+                    break;
+                case PeerRouteMissing:
+                    for (var i = offset; i < batchCandidates.Count; i++)
+                    {
+                        await SyncDatabaseFromPeerAsync(peer, batchCandidates[i].Remote, cancellationToken);
+                    }
+
+                    return;
+                case PeerUnreachable unreachable:
+                    RecordUnreachable(unreachable);
+                    return;
+                case PeerRejected rejected:
+                    RecordRejected(peer, rejected);
+                    return;
+            }
+        }
+    }
+
+    private async ValueTask ApplyBatchedPullResponseAsync(
+        PeerDescriptor peer,
+        List<(DatabaseReplicationSummary Remote, long Since)> batchCandidates,
+        int offset,
+        int count,
+        ReplicationPullBatchResponse response,
+        CancellationToken cancellationToken)
+    {
+        var resultsByDb = new Dictionary<string, ReplicationPullBatchItemResult>(response.Results.Count, StringComparer.Ordinal);
+        for (var i = 0; i < response.Results.Count; i++)
+        {
+            resultsByDb[response.Results[i].DatabaseKey] = response.Results[i];
+        }
+
+        var started = _timeProvider.GetTimestamp();
+        for (var i = 0; i < count; i++)
+        {
+            var (remote, since) = batchCandidates[offset + i];
+            var databaseKey = remote.DatabaseKey;
+            if (!resultsByDb.TryGetValue(databaseKey, out var itemResult))
+            {
+                await SyncDatabaseFromPeerAsync(peer, remote, cancellationToken);
+                continue;
+            }
+
+            if (itemResult.StatusCode != StatusCodes.Status200OK || itemResult.Response is not { } page)
+            {
+                if (itemResult.StatusCode != StatusCodes.Status409Conflict)
+                {
+                    RecordRejected(peer, new PeerRejected(peer.Node, itemResult.StatusCode, itemResult.ErrorMessage ?? itemResult.ErrorCode ?? "Pull batch item rejected.", started));
+                }
+
+                continue;
+            }
+
+            PullStep step;
+            long highWaterHint;
+            long effectiveCursor;
+            await using (await _pullGates.AcquireAsync($"{peer.Node}\n{databaseKey}", cancellationToken))
+            {
+                highWaterHint = Math.Max(remote.LastSeq, page.HighWaterSeq);
+                step = await ApplyPulledAsync(peer, databaseKey, since, page, cancellationToken);
+                var currentCursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
+                var currentCursor = currentCursorOutcome switch
+                {
+                    long cursor => cursor,
+                    StorageFailure => step.NextSince,
+                };
+                effectiveCursor = Math.Max(currentCursor, step.NextSince);
+            }
+
+            if (!step.Continue)
+            {
+                if (step.CaughtUp && effectiveCursor >= highWaterHint)
+                {
+                    _index.NoteCursor(databaseKey, peer.Node, effectiveCursor);
+                    _index.RemoveBehind(databaseKey, peer.Node);
+                }
+
+                continue;
+            }
+
+            var remainder = await PullDatabaseAsync(peer, databaseKey, highWaterHint, cancellationToken);
+            if (remainder.CaughtUp)
+            {
+                _index.RemoveBehind(databaseKey, peer.Node);
+            }
+        }
+    }
+
     private async ValueTask<PullResult> PullDatabaseAsync(
         PeerDescriptor peer,
         string databaseKey,

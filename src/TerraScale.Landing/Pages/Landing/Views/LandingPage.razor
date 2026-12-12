@@ -615,7 +615,6 @@
                                     }
                                     @if (plan.Slug == "enterprise")
                                     {
-                                        <li>@DashboardFormat.UsageRates(plan)</li>
                                         <li>Dedicated regions, SLA and invoice billing</li>
                                         <li><a href="/docs/auth-and-billing#enterprise-options">Enterprise only · BYOK, BYOS and certification documents by agreement</a></li>
                                     }
@@ -623,6 +622,7 @@
                                     <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
                                     <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
                                     <li>@(plan.Slug == "enterprise" ? "Metered origin requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} origin requests / month")</li>
+                                    <li>@DashboardFormat.UsageRates(plan)</li>
                                     @if (plan.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes })
                                     {
                                         <li>@DashboardFormat.Compact(reads) row reads / month</li>

@@ -2,10 +2,13 @@ import { canonicalJson, tryCountGetParams, tryQueryGetParams, trySearchGetParams
 import { collectionModeToWire } from './enums.js';
 import { resolveFilter, type FilterInput } from './filter.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
+import { abortedError } from './http-errors.js';
+import { appendQuery } from './http-path.js';
 import {
   appendSegment,
   appendStatic,
   isRecord,
+  isValidPath,
   scopedPath,
   unwrapItems,
   type CallSpec,
@@ -13,6 +16,8 @@ import {
   type RequestPath,
   type Transport,
 } from './http.js';
+import { areBatchSimpleTokens, requestOptionsWithSignal } from './read-batch.js';
+import type { ReadCacheEntryMeta } from './read-cache.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
 import type { LiveQueryHandle } from './live/store.js';
 import {
@@ -332,12 +337,64 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     id: string,
     options?: GetDocumentOptions<TShape['relation'], TShape['field']>,
   ): Promise<SdkResult<StoredDocument<TShape['data']>>> {
+    const docPath = appendSegment(this.#documentsPath, id);
+    if (!isValidPath(docPath)) {
+      return Promise.resolve(fail(docPath.invalid));
+    }
+    if (options?.signal?.aborted === true) {
+      return Promise.resolve(fail(abortedError(options.signal.reason)));
+    }
     const include = options === undefined ? undefined : joined(options.include);
     const select = options === undefined ? undefined : joined(options.select);
     const query = include === undefined && select === undefined ? undefined : { include, select };
-    return this.#ctx.transport.json<StoredDocument<TShape['data']>>({
+    const transport = this.#ctx.transport;
+    const batcher = transport.readBatcher;
+    if (
+      batcher !== null &&
+      isValidPath(this.#documentsPath) &&
+      options?.headers === undefined &&
+      options?.progressTimeoutMs === undefined &&
+      areBatchSimpleTokens(options?.include) &&
+      areBatchSimpleTokens(options?.select)
+    ) {
+      const cacheMode = options?.cache ?? 'default';
+      const routeKey = appendQuery(docPath, query);
+      const bookmarkRaw = transport.activeBookmarkFor(docPath);
+      const includeList = options?.include === undefined || options.include.length === 0 ? undefined : [...options.include];
+      const selectList = options?.select === undefined || options.select.length === 0 ? undefined : [...options.select];
+      return batcher.enqueue<TShape['data']>({
+        collectionName: this.name,
+        documentsPath: this.#documentsPath,
+        id,
+        docPath,
+        include: includeList,
+        select: selectList,
+        includeKey: include ?? '',
+        selectKey: select ?? '',
+        timeoutMs: options?.timeoutMs,
+        maxAttempts: options?.maxAttempts,
+        cacheMode,
+        signal: options?.signal,
+        bookmarkRaw,
+        sessionRevision: transport.sessionRevision,
+        authEpoch: transport.authEpoch,
+        executeSingle: (signal) =>
+          transport.json<StoredDocument<unknown>>({
+            method: 'GET',
+            path: docPath,
+            query,
+            options: requestOptionsWithSignal(options, signal),
+            batchInternal: true,
+          }),
+        executeMany: (ids, signal) => this.#runBatchedGetMany(ids, options, signal, include, select),
+        lookupCached: transport.hasReadCache
+          ? () => transport.tryLookupCachedRead<StoredDocument<unknown>>(routeKey, docPath, cacheMode)
+          : null,
+      });
+    }
+    return transport.json<StoredDocument<TShape['data']>>({
       method: 'GET',
-      path: appendSegment(this.#documentsPath, id),
+      path: docPath,
       query,
       options,
     });
@@ -353,16 +410,22 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     if (ids.length === 0) return ok([]);
     const requested = ids.slice();
     const keys = Array.from(new Set(requested)).sort();
-    const result = await this.runQuery({
+    let cacheMeta: ReadCacheEntryMeta | null = null;
+    const result = await this.#runQueryInternal({
       where: { op: 'In', field: 'id', value: keys },
       limit: keys.length,
       includeTotal: false,
       ...(options?.include?.length ? { include: options.include.map(toIncludeSpec) } : {}),
       ...(options?.select?.length ? { select: [...options.select] } : {}),
-    }, options);
+    }, options, false, this.#ctx.transport.hasReadCache ? (meta) => { cacheMeta = meta; } : undefined);
     if (!result.ok) return result;
     const byId = new Map<string, StoredDocument<TShape['data']>>();
     for (const item of result.data.items) byId.set(item.id, item);
+    if (cacheMeta !== null) {
+      const include = options === undefined ? undefined : joined(options.include);
+      const select = options === undefined ? undefined : joined(options.select);
+      this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
+    }
     return ok(requested.map(id => byId.get(id) ?? null));
   }
 
@@ -541,6 +604,15 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   runQuery(request: QueryRequest, options?: RequestOptions): Promise<SdkResult<QueryResponse<TShape['data']>>> {
+    return this.#runQueryInternal(request, options, false, undefined);
+  }
+
+  #runQueryInternal(
+    request: QueryRequest,
+    options: RequestOptions | undefined,
+    batchInternal: boolean,
+    onCacheMeta: ((meta: ReadCacheEntryMeta | null) => void) | undefined,
+  ): Promise<SdkResult<QueryResponse<TShape['data']>>> {
     const query = tryQueryGetParams(request);
     if (query !== null) {
       return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
@@ -548,6 +620,8 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
         path: this.#documentsPath,
         query,
         options,
+        ...(batchInternal ? { batchInternal: true } : {}),
+        ...(onCacheMeta === undefined ? {} : { onCacheMeta }),
       });
     }
     return this.#ctx.transport.json<QueryResponse<TShape['data']>>({
@@ -556,7 +630,63 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
       idempotent: true,
       json: request,
       options,
+      ...(batchInternal ? { batchInternal: true } : {}),
     });
+  }
+
+  async #runBatchedGetMany(
+    ids: readonly string[],
+    options: GetDocumentOptions<TShape['relation'], TShape['field']> | undefined,
+    signal: AbortSignal | undefined,
+    include: string | undefined,
+    select: string | undefined,
+  ): Promise<{ readonly result: SdkResult<QueryResponse<unknown>>; readonly onMissingId?: ((id: string) => void) | undefined }> {
+    const transport = this.#ctx.transport;
+    let cacheMeta: ReadCacheEntryMeta | null = null;
+    const result = await this.#runQueryInternal(
+      {
+        where: { op: 'In', field: 'id', value: [...ids] },
+        limit: ids.length,
+        includeTotal: false,
+        ...(options?.include?.length ? { include: options.include.map(toIncludeSpec) } : {}),
+        ...(options?.select?.length ? { select: [...options.select] } : {}),
+      },
+      requestOptionsWithSignal(options, signal),
+      true,
+      transport.hasReadCache ? (meta) => { cacheMeta = meta; } : undefined,
+    );
+    if (result.ok && cacheMeta !== null) {
+      this.#decomposeCachedDocs(result.data.items, include, select, cacheMeta);
+    }
+    const query = include === undefined && select === undefined ? undefined : { include, select };
+    return {
+      result: result as SdkResult<QueryResponse<unknown>>,
+      ...(transport.hasReadCache
+        ? {
+            onMissingId: (missingId: string) => {
+              const docPath = appendSegment(this.#documentsPath, missingId);
+              if (isValidPath(docPath)) {
+                void transport.deleteCachedRoute(appendQuery(docPath, query));
+              }
+            },
+          }
+        : {}),
+    };
+  }
+
+  #decomposeCachedDocs(
+    items: readonly StoredDocument<TShape['data']>[],
+    include: string | undefined,
+    select: string | undefined,
+    meta: ReadCacheEntryMeta,
+  ): void {
+    const query = include === undefined && select === undefined ? undefined : { include, select };
+    for (const item of items) {
+      const docPath = appendSegment(this.#documentsPath, item.id);
+      if (isValidPath(docPath)) {
+        void this.#ctx.transport.storeDecomposedDocument(appendQuery(docPath, query), item, meta);
+      }
+    }
   }
 
   toAggregateRequest<const TGroup extends TShape['field'] = never, const TAs extends string = never>(

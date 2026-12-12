@@ -85,7 +85,7 @@ public sealed class RequestMetricsMiddleware(
             }
 
             var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
-            if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status403Forbidden
+            if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status402PaymentRequired and not StatusCodes.Status403Forbidden
                 && AuthorizedProject(context, route) is { } projectId)
             {
                 var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;

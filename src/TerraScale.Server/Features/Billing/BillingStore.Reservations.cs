@@ -53,6 +53,7 @@ public sealed partial class BillingStore : IDisposable
     public void Dispose()
     {
         _cache.Dispose();
+        _budgetGates.Dispose();
         _requestQuotaMissGates.Dispose();
         _storageQuotaMissGates.Dispose();
         _quotaGates.Dispose();

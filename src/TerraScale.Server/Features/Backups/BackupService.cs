@@ -1,5 +1,6 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Health;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -17,6 +18,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         };
     public const int MaxLabelLength = 200;
 
+    private readonly KeyedGatePool _databaseGates = new();
     private readonly SemaphoreSlim _snapshotSlot = new(1, 1);
 
     private static bool HasSnapshotSpace(string directory, long bytes) =>
@@ -145,6 +147,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupConflict("The internal system database cannot be backed up through project snapshots.");
         }
 
+        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
+        await using var databaseGate = await _databaseGates.AcquireAsync(databaseKey, cancellationToken);
         if (!await _snapshotSlot.WaitAsync(0, cancellationToken))
         {
             return new BackupConflict("A backup or restore is already running on this node.");
@@ -152,7 +156,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
 
         try
         {
-            return await ExportBackupAsync(projectId, databaseName, trimmedLabel, allowReservedLabel, cancellationToken);
+            return await ExportBackupAsync(projectId, databaseName, databaseKey, trimmedLabel, allowReservedLabel, cancellationToken);
         }
         finally
         {
@@ -161,9 +165,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
     }
 
     private async ValueTask<BackupCreateOutcome> ExportBackupAsync(
-        string projectId, string databaseName, string? trimmedLabel, bool scheduled, CancellationToken cancellationToken)
+        string projectId, string databaseName, string databaseKey, string? trimmedLabel, bool scheduled, CancellationToken cancellationToken)
     {
-        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
         var databaseId = PlatformIdentity.IsPlatformProject(projectId)
             ? null
             : await FindDatabaseIdAsync(projectId, databaseName, cancellationToken);
@@ -215,7 +218,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             {
                 SnapshotExported snapshot when snapshot.SizeBytes > _config.MaxBytes =>
                     new BackupTooLarge($"Database snapshot is {snapshot.SizeBytes} bytes; TS_BACKUPS_MAX_BYTES is {_config.MaxBytes}."),
-                SnapshotExported snapshot => await StreamUploadAndRecordAsync(
+                SnapshotExported snapshot => await UploadSnapshotWithIncrementalAsync(
                     new BackupTarget(backupId, projectId, databaseName, databaseKey, databaseId, trimmedLabel), snapshot, cancellationToken),
                 Engine.Replication.SnapshotNotFound => new BackupConflict("Database has no data to back up yet.", EmptyDatabase: true),
                 StorageFailure failure => new BackupStorageFailure($"Exporting the snapshot failed: {failure.Detail}"),
@@ -237,9 +240,12 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string backupId,
         CancellationToken cancellationToken)
     {
+        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
+        await using var databaseGate = await _databaseGates.AcquireAsync(databaseKey, cancellationToken);
         var lookup = await _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
         return lookup switch
         {
+            BackupInfo { Status: BackupStatus.Completed } info when IsIncremental(info) => await OpenIncrementalDownloadAsync(info, cancellationToken),
             BackupInfo { Status: BackupStatus.Completed } info => await OpenDownloadAsync(info, cancellationToken),
             BackupInfo info => new BackupConflict($"Backup '{info.Id}' has status '{info.Status}' and cannot be downloaded."),
             BackupNotFound missing => missing,
@@ -253,10 +259,12 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string backupId,
         CancellationToken cancellationToken)
     {
+        var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
+        await using var databaseGate = await _databaseGates.AcquireAsync(databaseKey, cancellationToken);
         var lookup = await _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
         return lookup switch
         {
-            BackupInfo info => await DeleteFoundAsync(info, cancellationToken),
+            BackupInfo info => await DeleteFoundLockedAsync(info, cancellationToken),
             BackupNotFound missing => missing,
             BackupStorageFailure failure => failure,
         };
@@ -272,72 +280,14 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
 
         _cleanup.Dispose();
         _snapshotSlot.Dispose();
+        _databaseGates.Dispose();
     }
 
-    private async ValueTask<BackupCreateOutcome> StreamUploadAndRecordAsync(
+    private async ValueTask<BackupCreateOutcome> PersistBackupRecordAsync(
         BackupTarget target,
-        SnapshotExported snapshot,
-        CancellationToken cancellationToken)
+        BackupRecord record,
+        string? indexKey)
     {
-        var current = await _store.GetAuthoritativeEpochAsync(target.DatabaseKey, cancellationToken);
-        BackupCreateOutcome? blocked = current switch
-        {
-            long epoch when snapshot.RestoreEpoch < epoch =>
-                new BackupConflict("This node has not adopted the latest restore yet. Retry the backup after replication catches up."),
-            long => null,
-            BackupStorageFailure failure => failure,
-        };
-        if (blocked is { } rejected)
-        {
-            return rejected;
-        }
-
-        var objectKey = BackupObjectStorage.ObjectKey(target.ProjectId, target.DatabaseName, target.BackupId);
-        var uploaded = await SnapshotStreamCodec.CompressAndUploadAsync(
-            _storage.Client,
-            objectKey,
-            snapshot.FilePath,
-            new ObjectPutOptions(ContentType: BackupDownload.ContentType, MaxBytes: _config.MaxBytes, SkipSidecar: true),
-            cancellationToken);
-        return uploaded switch
-        {
-            UploadedSnapshotInfo info when info.CompressedBytes > _config.MaxBytes =>
-                await DiscardTooLargeAsync(objectKey, info.CompressedBytes),
-            UploadedSnapshotInfo info => await RecordUploadedAsync(target, snapshot, objectKey, info),
-            SnapshotCodecError error => new BackupStorageFailure($"Compressing the snapshot failed: {error.Reason}"),
-            StorageError { Code: StorageError.TooLargeCode } =>
-                new BackupTooLarge($"Compressed backup exceeds TS_BACKUPS_MAX_BYTES ({_config.MaxBytes})."),
-            StorageError error => await RecordUploadFailureAsync(
-                target,
-                snapshot,
-                objectKey,
-                $"Uploading {objectKey} failed: {error.Code} {error.Detail}"),
-        };
-    }
-
-    private async ValueTask<BackupCreateOutcome> RecordUploadedAsync(
-        BackupTarget target,
-        SnapshotExported snapshot,
-        string objectKey,
-        UploadedSnapshotInfo info)
-    {
-        var record = new BackupRecord(
-            target.BackupId,
-            target.ProjectId,
-            target.DatabaseName,
-            target.DatabaseKey,
-            BackupStatus.Completed,
-            _storage.Backend,
-            objectKey,
-            info.RawBytes,
-            info.CompressedBytes,
-            info.RawSha256,
-            info.CompressedSha256,
-            snapshot.LastSeq,
-            snapshot.MaxHlc,
-            _engine.NodeId,
-            target.Label);
-
         BackupInsertOutcome inserted;
         if (_system is not null)
         {
@@ -347,7 +297,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                 var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
                 if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
                 {
-                    _ = await _storage.Client.DeleteAsync(objectKey, CancellationToken.None);
+                    await DeleteObjectQuietlyAsync(record.ObjectKey);
+                    await DeleteObjectQuietlyAsync(indexKey);
                     return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
                 }
             }
@@ -361,7 +312,8 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
                 var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
                 if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
                 {
-                    _ = await _storage.Client.DeleteAsync(objectKey, CancellationToken.None);
+                    await DeleteObjectQuietlyAsync(record.ObjectKey);
+                    await DeleteObjectQuietlyAsync(indexKey);
                     return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
                 }
             }
@@ -372,7 +324,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         return inserted switch
         {
             BackupInfo created => Completed(created),
-            BackupStorageFailure failure => await DiscardObjectAsync(objectKey, failure),
+            BackupStorageFailure failure => await DiscardObjectsAsync(record.ObjectKey, indexKey, failure),
         };
     }
 
@@ -430,10 +382,15 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         _bus.Publish(new BackupFailedEvent(failed.ProjectId, failed.DatabaseName, failed.Id, insertFailure ?? "upload failed", _timeProvider.GetUtcNow()));
     }
 
-    private async ValueTask<BackupCreateOutcome> DiscardObjectAsync(string objectKey, BackupStorageFailure failure)
+    private async ValueTask<BackupCreateOutcome> DiscardObjectsAsync(string objectKey, string? indexKey, BackupStorageFailure failure)
     {
         using var timeout = new CancellationTokenSource(FailureCleanupTimeout, _timeProvider);
         await _storage.Client.DeleteAsync(objectKey, timeout.Token);
+        if (!string.IsNullOrEmpty(indexKey))
+        {
+            await _storage.Client.DeleteAsync(indexKey, timeout.Token);
+        }
+
         return failure;
     }
 
@@ -522,6 +479,24 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
 
     private async ValueTask<BackupDeleteOutcome> DeleteFoundAsync(BackupInfo info, CancellationToken cancellationToken)
     {
+        await using var databaseGate = await _databaseGates.AcquireAsync(info.DatabaseKey, cancellationToken);
+        var current = await _store.GetAsync(info.ProjectId, info.DatabaseName, info.Id, cancellationToken);
+        return current switch
+        {
+            BackupInfo latest => await DeleteFoundLockedAsync(latest, cancellationToken),
+            BackupNotFound missing => missing,
+            BackupStorageFailure failure => failure,
+        };
+    }
+
+    private async ValueTask<BackupDeleteOutcome> DeleteFoundLockedAsync(BackupInfo info, CancellationToken cancellationToken)
+    {
+        if (info.Status == BackupStatus.Completed
+            && await DetachDependentChildrenAsync(info, cancellationToken) is { } detachFailure)
+        {
+            return detachFailure;
+        }
+
         var deleted = await _storage.Client.DeleteAsync(info.ObjectKey, cancellationToken);
         var deleteFailure = deleted switch
         {
@@ -532,6 +507,9 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         {
             return failed;
         }
+
+        var indexKey = BackupObjectStorage.IndexObjectKey(info.ProjectId, info.DatabaseName, info.Id);
+        _ = await _storage.Client.DeleteAsync(indexKey, cancellationToken);
 
         var removed = await _store.DeleteAsync(info.Id, CancellationToken.None);
         return removed switch

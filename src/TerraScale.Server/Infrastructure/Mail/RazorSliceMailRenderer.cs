@@ -16,6 +16,25 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         EmailChangeNoticeMail changeNotice => RenderEmailChangeNoticeAsync(changeNotice, cancellationToken),
         ProjectInviteMail invite => RenderProjectInviteAsync(invite, cancellationToken),
         PlanActivatedMail activated => RenderPlanActivatedAsync(activated, cancellationToken),
+        RequestThresholdMail usage => RenderBillingNoticeAsync(usage.To, new BillingNoticeSliceModel(
+            $"You've reached {usage.Percent}% of your TerraScale origin request allowance",
+            $"Review your {usage.PlanName} usage for {usage.Period} UTC.",
+            $"{usage.Percent}% reached",
+            MailBannerTone.Warning,
+            ResolveRecipientName(usage.RecipientName, usage.To),
+            $"Your projects have used {usage.Used:N0} of {usage.Limit:N0} included origin requests this month. " +
+            (usage.PlanName switch
+            {
+                "Hobby" => "Upgrade to Pro for more requests or wait for the next UTC month.",
+                "Pro" => "Requests stop at the limit unless you have authorized additional spending.",
+                _ => "Upgrade for more requests or wait for the next UTC month.",
+            }),
+            usage.PlanName,
+            null,
+            "Review usage",
+            usage.BillingUrl,
+            "The allowance resets on the first day of each month at midnight UTC. Reads served from the CDN cache are free."),
+            cancellationToken),
         PaymentFailedMail failed => RenderPaymentFailedAsync(failed, cancellationToken),
         CancellationScheduledMail scheduled => RenderCancellationScheduledAsync(scheduled, cancellationToken),
         SubscriptionEndedMail ended => RenderSubscriptionEndedAsync(ended, cancellationToken),

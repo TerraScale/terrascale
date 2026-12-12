@@ -1,0 +1,141 @@
+@using TerraScale.Dashboard.Pages.Databases.Models
+@if (Model.Advice is { } advice && Model.Definition is { } definition)
+{
+    <section class="card stack-sm" id="explorer-query-advisor" aria-label="Query performance and index recommendations">
+        <div class="row-between">
+            <div class="row">
+                <strong>@UiIcons.Svg("Zap", 14) Query advisor</strong>
+                <Badge Tone="@advice.PathTone" Dot="true" Text="@advice.PathLabel" />
+                @if (advice.ObservedDuration is not null)
+                {
+                    <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@advice.DurationText" Title="Observed server query duration" />
+                }
+                @if (advice.FastPathEligible)
+                {
+                    <Badge Tone="@DashboardTones.Info" Text="Fast-path eligible" Title="Matches TerraScale compiled simple-query fast path criteria" />
+                }
+            </div>
+            <div class="row">
+                @if (advice.Recommendations.Count == 0)
+                {
+                    <Badge Tone="@DashboardTones.Ok" Text="No index gaps detected" />
+                }
+                else
+                {
+                    <Badge Tone="@(advice.HasWarnings ? DashboardTones.Warn : DashboardTones.Info)" Text="@RecommendationSummary(advice)" />
+                }
+            </div>
+        </div>
+
+        <p class="muted">@advice.PlanSummary</p>
+
+        <div class="row muted">
+            <span class="mono">@advice.ShapeSummary</span>
+            @if (advice.MatchedIndex is { } matched)
+            {
+                <span>· Index: <span class="mono">@matched</span></span>
+            }
+            @if (!advice.IndexesFromServer)
+            {
+                <span>· Live index catalog unavailable; analyzed from collection schema.</span>
+            }
+        </div>
+
+        @if (advice.Recommendations.Count > 0)
+        {
+            <div class="stack-sm" id="explorer-query-recommendations">
+                @foreach (var item in advice.Recommendations)
+                {
+                    <article class="card ts-card-nested stack-sm" data-recommendation-kind="@item.Kind">
+                        <div class="row-between">
+                            <div class="row">
+                                <Badge Tone="@item.Tone" Text="@item.SeverityLabel" />
+                                <Badge Tone="@DashboardTones.Muted" Text="@item.KindLabel" />
+                                <strong>@item.Title</strong>
+                            </div>
+                            @if (item.TargetCollection is { } target)
+                            {
+                                <a class="btn btn-secondary btn-sm" href="@SchemaBuilderUrl(target)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Open schema builder</a>
+                            }
+                        </div>
+                        <p class="muted">@item.Reason</p>
+                        <p>@item.Action</p>
+                        @if (item.SuggestedIndex is { } suggested)
+                        {
+                            <div class="schema-row row-between">
+                                <span class="row">
+                                    <Badge Tone="@DashboardTones.Info" Text="suggested index" />
+                                    <span class="mono">@suggested.Collection · @suggested.IndexName (@suggested.FieldsText)</span>
+                                </span>
+                                <span class="field-hint">Review and create manually in Schema builder or SDK.</span>
+                            </div>
+                        }
+                        @if (item.SdkSnippet is { } snippet)
+                        {
+                            <details class="inline-edit">
+                                <summary class="btn btn-ghost btn-sm">@UiIcons.Svg("Code", 13) SDK snippet</summary>
+                                <CodeSnippet Title="@SnippetTitle(item)" Language="csharp" Code="@snippet" />
+                            </details>
+                        }
+                    </article>
+                }
+            </div>
+        }
+
+        <details class="inline-edit" id="explorer-effective-indexes" data-preserve-attr="open">
+            <summary class="btn btn-ghost btn-sm">@UiIcons.Svg("Layers", 13) Effective indexes on @definition.Name (@advice.EffectiveIndexes.Count)</summary>
+            <div class="table-wrap">
+                <table class="table">
+                    <caption class="sr-only">Effective indexes on @definition.Name</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Index</th>
+                            <th scope="col">Fields</th>
+                            <th scope="col">Source</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var index in advice.EffectiveIndexes)
+                        {
+                            <tr>
+                                <td class="mono">@index.Name</td>
+                                <td class="mono">@index.FieldsText</td>
+                                <td><Badge Tone="@IndexTone(index.Kind)" Text="@index.KindLabel" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <span class="field-hint">Estimated from the executed query shape, collection schema, and @(advice.IndexesFromServer ? "live SDK ListIndexesAsync metadata" : "collection definition metadata"). No indexes are modified automatically.</span>
+        </details>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerModel Model { get; set; } = default!;
+
+    private string SchemaBuilderUrl(string collection) =>
+        DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database, collection) + "#databases-schema";
+
+    private static string RecommendationSummary(ExplorerQueryAdvice advice) =>
+        advice.WarningCount > 0
+            ? $"{advice.WarningCount} actionable {(advice.WarningCount == 1 ? "recommendation" : "recommendations")}"
+            : $"{advice.Recommendations.Count} {(advice.Recommendations.Count == 1 ? "tip" : "tips")}";
+
+    private static string SnippetTitle(ExplorerRecommendation item) => item.Kind switch
+    {
+        ExplorerRecommendationKind.Index or ExplorerRecommendationKind.CompositeIndex or ExplorerRecommendationKind.RelationIndex => "Create index (C# SDK)",
+        ExplorerRecommendationKind.Search => "Full-text search (C# SDK)",
+        ExplorerRecommendationKind.Pagination => "Cursor pagination (C# SDK)",
+        _ => "C# SDK",
+    };
+
+    private static string IndexTone(ExplorerIndexKind kind) => kind switch
+    {
+        ExplorerIndexKind.PrimaryKey => DashboardTones.Accent,
+        ExplorerIndexKind.Declared => DashboardTones.Info,
+        ExplorerIndexKind.ImplicitUnique => DashboardTones.Warn,
+        _ => DashboardTones.Muted,
+    };
+}

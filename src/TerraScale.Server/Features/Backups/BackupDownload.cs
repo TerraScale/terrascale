@@ -28,16 +28,17 @@ public sealed class BackupDownload : IEndpointResponse<BackupDownload>, IAsyncDi
         _owner = owner;
     }
 
-    private BackupDownload(string localFilePath, long length, string sha256, string fileName)
+    private BackupDownload(string localFilePath, long length, string sha256, string fileName, IAsyncDisposable? owner)
     {
         LocalFilePath = localFilePath;
         Length = length;
         Sha256 = sha256;
         FileName = fileName;
+        _owner = owner;
     }
 
-    public static BackupDownload ForLocalFile(string localFilePath, long length, string sha256, string fileName) =>
-        new(localFilePath, length, sha256, fileName);
+    public static BackupDownload ForLocalFile(string localFilePath, long length, string sha256, string fileName, IAsyncDisposable? owner = null) =>
+        new(localFilePath, length, sha256, fileName, owner);
 
     public long Length { get; }
 

@@ -60,42 +60,54 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var period = CurrentPeriod();
-        var projects = await ListCustomerProjectIdsAsync(userId, cancellationToken);
-        if (projects is not string[] projectIds)
+        return await ListCustomerProjectIdsAsync(userId, cancellationToken) switch
         {
-            return projects is BillingStorageError projectFailure ? projectFailure : new BillingStorageError("Project listing failed.");
-        }
-
-        var usages = await BuildProjectUsagesAsync(projectIds, account, period, cancellationToken);
-        return usages switch
-        {
-            List<ProjectUsageResponse> items => new AccountUsageResponse(
-                userId,
-                period,
-                account.Subscription.PlanSlug,
-                account.Effective.Slug,
-                account.Subscription.Status,
-                projectIds.Length,
-                items.Sum(static item => item.DatabasesCount),
-                items.Sum(static item => item.BucketsCount),
-                items.Sum(static item => item.ObjectsCount),
-                items.Sum(static item => item.ApiKeysCount),
-                items.Sum(static item => item.ObjectBytes),
-                items.Sum(static item => item.DatabaseBytes),
-                items.Sum(static item => item.BackupBytes),
-                items.Sum(static item => item.StorageBytes) + ReservedBytes(userId),
-                items.Sum(static item => item.MonthlyRequests),
-                account.Effective.Limits,
-                items)
+            string[] ids => await BuildProjectUsagesAsync(ids, account, period, cancellationToken) switch
             {
-                MonthlyRowsRead = items.Sum(static item => item.MonthlyRowsRead),
-                MonthlyRowsWritten = items.Sum(static item => item.MonthlyRowsWritten),
-                MonthlyFrames = items.Sum(static item => item.MonthlyFrames),
-                MonthlyBytesIn = items.Sum(static item => item.MonthlyBytesIn),
-                MonthlyBytesOut = items.Sum(static item => item.MonthlyBytesOut),
-                EstimatedMonthlyCostCents = EstimateMonthlyCost(account.Effective, items),
+                List<ProjectUsageResponse> items => await ReadBudgetAsync(userId, period, account.Effective, account.Subscription, cancellationToken) switch
+                {
+                    BudgetState state => AccountTotals(userId, account, period, items, state),
+                    BillingStorageError failure => failure,
+                },
+                BillingStorageError error => error,
             },
-            BillingStorageError s => s,
+            BillingStorageError failure => failure,
+        };
+    }
+
+    private AccountUsageResponse AccountTotals(
+        string userId, AccountPlan account, string period, List<ProjectUsageResponse> items, BudgetState state)
+    {
+        var requests = items.Sum(static item => item.MonthlyRequests);
+        return new AccountUsageResponse(
+            userId,
+            period,
+            account.Subscription.PlanSlug,
+            account.Effective.Slug,
+            account.Subscription.Status,
+            items.Count,
+            items.Sum(static item => item.DatabasesCount),
+            items.Sum(static item => item.BucketsCount),
+            items.Sum(static item => item.ObjectsCount),
+            items.Sum(static item => item.ApiKeysCount),
+            items.Sum(static item => item.ObjectBytes),
+            items.Sum(static item => item.DatabaseBytes),
+            items.Sum(static item => item.BackupBytes),
+            items.Sum(static item => item.StorageBytes) + ReservedBytes(userId),
+            requests,
+            account.Effective.Limits,
+            items)
+        {
+            MonthlyRowsRead = items.Sum(static item => item.MonthlyRowsRead),
+            MonthlyRowsWritten = items.Sum(static item => item.MonthlyRowsWritten),
+            MonthlyFrames = items.Sum(static item => item.MonthlyFrames),
+            MonthlyBytesIn = items.Sum(static item => item.MonthlyBytesIn),
+            MonthlyBytesOut = items.Sum(static item => item.MonthlyBytesOut),
+            RequestAlertPercent = AlertPercent(account.Effective, requests),
+            RequestBudget = state.Estimate(requests),
+            EstimatedMonthlyCostCents = state.Cap > 0
+                ? account.Effective.MonthlyPriceCents + state.Charge(requests)
+                : EstimateMonthlyCost(account.Effective, items),
         };
     }
 

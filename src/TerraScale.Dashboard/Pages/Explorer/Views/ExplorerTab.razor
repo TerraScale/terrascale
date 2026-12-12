@@ -161,6 +161,8 @@
                         <p class="muted ts-meta-text" id="explorer-live-query">Later pages refresh at most every @DashboardLiveFeed.MinRenderInterval.TotalSeconds.ToString(CultureInfo.InvariantCulture)s while documents change.</p>
                     }
 
+                    <ExplorerQueryAdvisorPanel Model="@Model" />
+
                     <div data-show="$_explorerView === 'grid'" id="explorer-grid-view" role="tabpanel" tabindex="0" aria-labelledby="explorer-grid-tab">
                         @{
                             var gridItems = Model.Page?.Items ?? [];
@@ -187,7 +189,7 @@
                         <DocumentList Items="@Model.Page?.Items" ProjectId="@Model.ProjectId" State="@Model.State" />
                     </div>
 
-                    <div data-show="$_explorerView === 'schema'" id="explorer-schema-view" role="tabpanel" tabindex="0" aria-labelledby="explorer-schema-tab" style="display: none">
+                    <div data-show="$_explorerView === 'schema'" id="explorer-schema-view" class="stack" role="tabpanel" tabindex="0" aria-labelledby="explorer-schema-tab" style="display: none">
                         @if (definition.Fields.Count == 0)
                         {
                             <EmptyState Title="@(definition.Mode == CollectionMode.Schemaless ? "Schemaless collection" : "No declared fields")" Message="@(definition.Mode == CollectionMode.Schemaless ? "This collection accepts JSON objects. Choose Schema-full or Hybrid when creating a collection to enforce field types." : "Declare fields in Databases to enforce types.")" Icon="Layers" />
@@ -211,6 +213,31 @@
                                 </table>
                             </div>
                         }
+                        @{
+                            var schemaIndexes = Model.Advice?.EffectiveIndexes ?? ExplorerQueryAdvisor.BuildEffectiveIndexes(definition, null);
+                        }
+                        <div class="stack-sm">
+                            <div class="row-between">
+                                <strong>Indexes (@schemaIndexes.Count)</strong>
+                                <a class="btn btn-secondary btn-sm" href="@(DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database, definition.Name) + "#databases-schema")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Manage indexes</a>
+                            </div>
+                            <div class="table-wrap">
+                                <table class="table">
+                                    <caption class="sr-only">Indexes for @definition.Name</caption>
+                                    <thead><tr><th scope="col">Index</th><th scope="col">Fields</th><th scope="col">Source</th></tr></thead>
+                                    <tbody>
+                                        @foreach (var index in schemaIndexes)
+                                        {
+                                            <tr>
+                                                <td class="mono">@index.Name</td>
+                                                <td class="mono">@index.FieldsText</td>
+                                                <td><Badge Tone="@(index.Kind == ExplorerIndexKind.Declared ? DashboardTones.Info : index.Kind == ExplorerIndexKind.ImplicitUnique ? DashboardTones.Warn : DashboardTones.Muted)" Text="@index.KindLabel" /></td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
                     </div>
 
                     <nav class="ts-studio-footer" id="explorer-pager" aria-label="Document pages">
