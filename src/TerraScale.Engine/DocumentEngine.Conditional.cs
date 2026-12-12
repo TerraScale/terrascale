@@ -117,17 +117,17 @@ public sealed partial class DocumentEngine
             long hlc => hlc,
             StorageFailure => 0L,
         };
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return new DatabaseStorageInfo(databaseKey, "cold", false, 0, 0, 0, 0, 0, tombstoneHlc);
         }
 
         var hot = _hot.IsHot(databaseKey);
-        var bytes = ApproximateDiskBytes(DatabasePath(databaseKey));
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await ReadDatabaseStorageInfoAsync(conn, databaseKey, hot, bytes, tombstoneHlc, cancellationToken).ConfigureAwait(false),
+            DatabaseNotLocal => new DatabaseStorageInfo(databaseKey, "cold", false, 0, 0, 0, 0, 0, tombstoneHlc),
+            SqliteConnection conn => await ReadDatabaseStorageInfoAsync(conn, databaseKey, hot, ApproximateDiskBytes(conn.DataSource), tombstoneHlc, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };

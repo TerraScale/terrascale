@@ -83,14 +83,15 @@ public sealed partial class DocumentEngine
 
     public async ValueTask<ListDeferredOpsOutcome> ListDeferredOpsAsync(string databaseKey, int limit, CancellationToken cancellationToken = default)
     {
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return Array.Empty<DeferredOpInfo>();
         }
 
-        var opened = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var opened = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
+            DatabaseNotLocal => Array.Empty<DeferredOpInfo>(),
             SqliteConnection conn => await ReadDeferredOpsAsync(conn, Math.Clamp(limit, 1, MaxListedDeferredOps), cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

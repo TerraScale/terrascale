@@ -299,12 +299,49 @@ public sealed partial class DocumentEngine
         };
     }
 
-    private async ValueTask<ImportSnapshotOutcome> FinishImportAsync(string databaseKey, string? sourcePeerNode, CancellationToken cancellationToken)
+    private async ValueTask<SqliteStorageFailure?> PrepareImportTargetAsync(
+        SqliteConnection conn,
+        string? sourcePeerNode,
+        CancellationToken cancellationToken)
+    {
+        var cleared = await SqliteAdapter.ExecuteAsync(
+            conn,
+            transaction: null,
+            ReplicationSchema.BootstrapSql + " DELETE FROM _ts_peer_cursors WHERE peer_node = @self; DELETE FROM _ts_local_consumers;",
+            [("@self", nodeId)],
+            cancellationToken).ConfigureAwait(false);
+        if (MapReplicationWriteFailure(cleared) is { } clearFailure)
+        {
+            return new SqliteStorageFailure(clearFailure.Detail);
+        }
+
+        if (string.IsNullOrEmpty(sourcePeerNode))
+        {
+            return null;
+        }
+
+        var last = await SqliteAdapter.ScalarAsync(
+            conn, null, "SELECT COALESCE(MAX(seq), 0) FROM _ts_oplog;", [], cancellationToken).ConfigureAwait(false);
+        if (MapScalarFailure(last) is { } readFailure)
+        {
+            return new SqliteStorageFailure(readFailure.Detail);
+        }
+
+        if (last is SqliteScalarValue { Value: long seq } && seq > 0
+            && await AdvancePeerCursorAsync(conn, sourcePeerNode, seq, cancellationToken).ConfigureAwait(false) is { } cursorFailure)
+        {
+            return new SqliteStorageFailure(cursorFailure.Detail);
+        }
+
+        return null;
+    }
+
+    private async ValueTask<ImportSnapshotOutcome> FinishImportAsync(string databaseKey, CancellationToken cancellationToken)
     {
         var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
-            SqliteConnection conn => await RunFinishImportAsync(conn, databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunFinishImportAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -313,45 +350,17 @@ public sealed partial class DocumentEngine
     private async ValueTask<ImportSnapshotOutcome> RunFinishImportAsync(
         SqliteConnection conn,
         string databaseKey,
-        string? sourcePeerNode,
         CancellationToken cancellationToken)
     {
         await using (conn)
         {
-            var cleared = await SqliteAdapter.ExecuteAsync(
-                conn,
-                transaction: null,
-                "DELETE FROM _ts_peer_cursors WHERE peer_node = @self; DELETE FROM _ts_local_consumers;",
-                [("@self", nodeId)],
-                cancellationToken).ConfigureAwait(false);
-            if (MapReplicationWriteFailure(cleared) is { } clearFailure)
-            {
-                return clearFailure;
-            }
-
             var stats = await ReadOpLogStatsAsync(conn, cancellationToken).ConfigureAwait(false);
             return stats switch
             {
-                OpLogStats s => await PersistImportCursorAsync(conn, databaseKey, sourcePeerNode, s, cancellationToken).ConfigureAwait(false),
+                OpLogStats s => CompleteImport(databaseKey, s),
                 StorageFailure f => f,
             };
         }
-    }
-
-    private async ValueTask<ImportSnapshotOutcome> PersistImportCursorAsync(
-        SqliteConnection conn,
-        string databaseKey,
-        string? sourcePeerNode,
-        OpLogStats stats,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(sourcePeerNode) || stats.LastSeq <= 0)
-        {
-            return CompleteImport(databaseKey, stats);
-        }
-
-        var failure = await AdvancePeerCursorAsync(conn, sourcePeerNode, stats.LastSeq, cancellationToken).ConfigureAwait(false);
-        return failure is { } failed ? failed : CompleteImport(databaseKey, stats);
     }
 
     private SnapshotImported CompleteImport(string databaseKey, OpLogStats stats)

@@ -21,6 +21,7 @@ public sealed partial class SystemStore
             ["owner_id"] = ownerId,
             ["name"] = trimmed,
         });
+        using var lease = await _ownerProjectGates.AcquireAsync(ownerId, cancellationToken);
         var inserted = await engine.InsertDocumentAsync(SystemDb, ProjectsCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
@@ -29,7 +30,7 @@ public sealed partial class SystemStore
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             DocumentNotFound dnf => new SystemStorageError(dnf.Id),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            ForeignKeyFailure => new SystemConflict("The project owner no longer exists."),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
@@ -178,6 +179,7 @@ public sealed partial class SystemStore
             return new SystemConflict("The internal terrascale project cannot be deleted.");
         }
 
+        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
         var databases = await DeleteProjectDatabasesAsync(projectId, cancellationToken);
         return databases switch
         {
@@ -229,15 +231,16 @@ public sealed partial class SystemStore
             data[RegionsField] = regions;
         }
         var payload = BuildJson(data);
+        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
         var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
-            StoredDocument doc => await CreateDatabaseFileAsync(ToDatabaseInfo(doc), createLocalFile, cancellationToken),
+            StoredDocument doc => await CreateDatabaseFileAsync(ToDatabaseInfo(doc), createLocalFile, CancellationToken.None),
             UniqueConstraintFailure => new SystemConflict($"Database '{trimmed}' already exists in project."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             DocumentNotFound dnf => new SystemStorageError(dnf.Id),
-            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            ForeignKeyFailure => new SystemConflict("The project no longer exists."),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
@@ -341,7 +344,8 @@ public sealed partial class SystemStore
             return new SystemConflict("The internal system database cannot be deleted.");
         }
 
-        var lookup = await GetDatabaseByNameAsync(projectId, name, cancellationToken);
+        using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
+        var lookup = await GetDatabaseByNameSlowAsync(projectId, name, cancellationToken);
         return lookup switch
         {
             DatabaseInfo info => await RemoveDatabaseAsync(projectId, info, cancellationToken),
@@ -355,7 +359,7 @@ public sealed partial class SystemStore
         var dropped = await engine.DeleteDatabaseAsync(ProjectDbKey(projectId, info.Name), cancellationToken);
         return dropped switch
         {
-            DatabaseDeleted => await RemoveDatabaseRecordAsync(info, cancellationToken),
+            DatabaseDeleted => await RemoveDatabaseRecordAsync(info, CancellationToken.None),
             DatabaseBusy busy => new SystemBusy(
                 $"Database '{info.Name}' is busy with {busy.ActiveReaders} active reader(s); retry the delete shortly."),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -367,12 +371,19 @@ public sealed partial class SystemStore
         var del = await engine.DeleteDocumentAsync(SystemDb, DatabasesCol, info.Id, cancellationToken);
         return del switch
         {
-            DocumentDeleted => true,
-            DocumentNotFound => true,
+            DocumentDeleted => CompleteDatabaseRemoval(info),
+            DocumentNotFound => CompleteDatabaseRemoval(info),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
+    }
+
+    private bool CompleteDatabaseRemoval(DatabaseInfo info)
+    {
+        purgeQueue.EnqueueDatabase(info.ProjectId, info.Name);
+        events.Publish(new DatabaseDeletedEvent(info.ProjectId, info.Name, timeProvider.GetUtcNow()));
+        return true;
     }
 
     private async ValueTask<DatabaseDeleteOutcome> DeleteProjectDatabasesAsync(string projectId, CancellationToken cancellationToken)

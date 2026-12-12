@@ -133,7 +133,7 @@ public sealed partial class DocumentEngine
             entries = [OpLogWriter.CreateTransientEntry(nodeId, Clock, in op, epoch, now, timeProvider)];
         }
 
-        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc);
+        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, cancellationToken);
     }
 
     private SqliteWriteOutcome CommitSingleWriteRaw(
@@ -172,7 +172,7 @@ public sealed partial class DocumentEngine
             entries = [OpLogWriter.CreateTransientEntry(nodeId, Clock, in op, epoch, Encoding.UTF8.GetString(nowUtf8), timeProvider)];
         }
 
-        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc);
+        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, cancellationToken);
     }
 
     private SqliteWriteOutcome CommitBatchWriteRaw(
@@ -210,7 +210,7 @@ public sealed partial class DocumentEngine
             entries = OpLogWriter.CreateTransientEntries(nodeId, Clock, ops, singleEpoch, epochs, now, timeProvider);
         }
 
-        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc);
+        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, cancellationToken);
     }
 
     private SqliteWriteOutcome CommitBatchWriteRaw(
@@ -250,7 +250,7 @@ public sealed partial class DocumentEngine
             entries = OpLogWriter.CreateTransientEntries(nodeId, Clock, ops, singleEpoch, epochs, Encoding.UTF8.GetString(nowUtf8), timeProvider);
         }
 
-        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc);
+        return FinalizeCommitRaw(db, state, slot, databaseKey, entries, maxSeq, maxHlc, cancellationToken);
     }
 
     private SqliteWriteOutcome FinalizeCommitRaw(
@@ -260,8 +260,10 @@ public sealed partial class DocumentEngine
         string databaseKey,
         List<OpLogEntry>? entries,
         long maxSeq,
-        long maxHlc)
+        long maxHlc,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var commit = SqliteRaw.CommitRaw(db, state);
         if (commit is not int rows)
         {

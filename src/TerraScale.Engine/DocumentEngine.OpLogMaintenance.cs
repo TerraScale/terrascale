@@ -138,14 +138,15 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
-        if (limit <= 0 || !DatabaseExists(databaseKey))
+        if (limit <= 0)
         {
             return new OpLogBatch(databaseKey, [], false, 0, 0, 0, 0);
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => new OpLogBatch(databaseKey, [], false, 0, 0, 0, 0),
             SqliteConnection conn => await RunPullOpLogBatchAsync(conn, databaseKey, afterSeq, limit, maxPayloadBytes, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),

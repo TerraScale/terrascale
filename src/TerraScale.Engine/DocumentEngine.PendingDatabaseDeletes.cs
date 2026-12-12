@@ -196,11 +196,12 @@ public sealed partial class DocumentEngine
         var attempted = totals with { Attempted = totals.Attempted + 1 };
         if (verdict is RemoteDeleteNewer newer)
         {
-            ForgetPendingRemoteDelete(pending);
             if (await DeadLetterPendingDeleteAsync(pending, newer, now, cancellationToken).ConfigureAwait(false) is { } letterFailure)
             {
                 return letterFailure;
             }
+
+            ForgetPendingRemoteDelete(pending);
         }
 
         var stillPending = verdict switch

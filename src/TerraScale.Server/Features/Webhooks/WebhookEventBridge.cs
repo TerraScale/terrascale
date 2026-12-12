@@ -276,7 +276,7 @@ public sealed partial class WebhookEventBridge(
         DatabaseDeletedEvent deleted => await QueueForProjectAsync(
             deleted.ProjectId,
             WebhookEventTypes.DatabaseDeleted,
-            new LifecycleEventData(Database: deleted.DatabaseId),
+            new LifecycleEventData(Database: deleted.DatabaseName),
             deleted.OccurredAt,
             cancellationToken),
         ProjectDeletedEvent => 0,
