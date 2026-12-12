@@ -258,22 +258,6 @@ public sealed partial class TieredStorageService
             return invalid;
         }
 
-        var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
-        var epochFailure = epoch switch
-        {
-            long => (TierStorageFailure?)null,
-            TierStorageFailure failure => failure,
-        };
-        if (epochFailure is { } failedEpoch)
-        {
-            return failedEpoch;
-        }
-
-        var restoreEpoch = epoch switch
-        {
-            long value => value,
-            TierStorageFailure => 0L,
-        };
         var confirmation = await ConfirmPeersAsync(databaseKey, cancellationToken);
         var confirmedThrough = confirmation switch
         {
@@ -301,6 +285,7 @@ public sealed partial class TieredStorageService
             }
         }
 
+        using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
         EvictDatabaseResponse? response = null;
         TierEvictOutcome? uploadFailure = null;
         var evicted = await _engine.EvictDatabaseAsync(
@@ -326,7 +311,7 @@ public sealed partial class TieredStorageService
                 }
 
                 var uploaded = await UploadSnapshotForEvictionAsync(
-                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, Math.Max(restoreEpoch, meta.RestoreEpoch), ct);
+                    databaseKey, projectId, databaseName, rawPath, meta.LastSeq, meta.MaxHlc, meta.RestoreEpoch, ct);
                 var ok = uploaded switch
                 {
                     EvictDatabaseResponse done => done,

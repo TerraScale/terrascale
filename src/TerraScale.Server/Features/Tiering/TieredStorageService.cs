@@ -24,6 +24,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public const long MaxManifestBytes = 64 * 1024;
 
+    private readonly KeyedGatePool _snapshotGates = new();
     private readonly TieredStorageConfig _config;
     private readonly ServerConfig _serverConfig;
     private readonly ObjectStoreClient _s3;
@@ -110,8 +111,13 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     public string LocalDatabasePath(string databaseKey) => _engine.ResolveDatabasePath(databaseKey);
 
-    public ValueTask<TierStateWriteOutcome> MarkHotAsync(string databaseKey, CancellationToken cancellationToken) =>
-        _store.MarkHotAsync(databaseKey, cancellationToken);
+    public async ValueTask<TierStateWriteOutcome> MarkHotAsync(string databaseKey, CancellationToken cancellationToken)
+    {
+        using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
+        return _engine.DatabaseExists(databaseKey)
+            ? await _store.MarkHotAsync(databaseKey, cancellationToken)
+            : new TierStateSaved(databaseKey);
+    }
 
     public async ValueTask<TierStateWriteOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
@@ -147,7 +153,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         return initialized;
     }
 
-    public async ValueTask<TierEvictOutcome> UploadSnapshotForEvictionAsync(
+    private async ValueTask<TierEvictOutcome> UploadSnapshotForEvictionAsync(
         string databaseKey,
         string projectId,
         string databaseName,
@@ -172,6 +178,33 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         {
             return new TierStorageFailure(
                 string.Create(CultureInfo.InvariantCulture, $"Database snapshot exceeds the {_config.MaxSnapshotBytes}-byte tiering limit."));
+        }
+
+        var epoch = await ReadRestoreEpochAsync(databaseKey, cancellationToken);
+        TierEvictOutcome? stale = epoch switch
+        {
+            long current when restoreEpoch < current =>
+                new TierEvictConflict(databaseKey, "This node has not adopted the latest restore yet. Retry eviction after replication catches up."),
+            long => null,
+            TierStorageFailure failure => failure,
+        };
+        if (stale is { } deferred)
+        {
+            return deferred;
+        }
+
+        var tombstone = await _engine.GetDatabaseTombstoneAsync(databaseKey, cancellationToken);
+        TierEvictOutcome? blocked = tombstone switch
+        {
+            DatabaseTombstone deleted when deleted.Hlc >= maxHlc =>
+                new TierEvictConflict(databaseKey, "The snapshot does not contain changes newer than the database deletion."),
+            DatabaseTombstone => null,
+            DatabaseTombstoneMissing => null,
+            StorageFailure failure => new TierStorageFailure($"Reading the database tombstone failed: {failure.Detail}"),
+        };
+        if (blocked is { } rejected)
+        {
+            return rejected;
         }
 
         var evictedAt = _timeProvider.GetUtcNow();
@@ -229,7 +262,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         var ensured = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
         return ensured switch
         {
-            DbHydrated hydrated => new TierHydrated(hydrated.DatabaseKey, LocalDatabasePath(databaseKey), hydrated.SizeBytes, 0, string.Empty, 0, 0, 0),
+            DbHydrated hydrated => new TierHydrated(hydrated.DatabaseKey, LocalDatabasePath(databaseKey), hydrated.SizeBytes, 0, string.Empty, 0, 0, hydrated.RestoreEpoch ?? 0),
             DbAlreadyLocal local => new TierAlreadyHot(local.DatabaseKey, LocalDatabasePath(databaseKey)),
             DbNotInColdStore missing => new TierNotInColdStore(missing.DatabaseKey),
             StorageFailure failure => new TierStorageFailure($"Hydrating {databaseKey} failed: {failure.Detail}"),
@@ -239,6 +272,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     public void Dispose()
     {
         DisposeCleanup();
+        _snapshotGates.Dispose();
     }
 
     private TierInvalidDatabase? ValidateDatabaseKey(string databaseKey) => ValidateDatabaseKey(NodeId, databaseKey);
@@ -316,7 +350,9 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return failedManifest;
         }
 
-        if (previous?.SnapshotKey is { Length: > 0 } stale && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
+        if (previous?.SnapshotKey is { Length: > 0 } stale
+            && stale.StartsWith($"{NodePrefix(NodeId, databaseKey)}snapshots/", StringComparison.Ordinal)
+            && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
         {
             await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
         }
@@ -425,7 +461,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         {
             ObjectBytes bytes => ParseManifest(databaseKey, bytes.Content) is { } parsed
                 ? parsed
-                : new ManifestMissing(),
+                : new ManifestReadFailed("The tier manifest is unreadable or does not match the database."),
             ObjectNotFound => new ManifestMissing(),
             StorageError error => new ManifestReadFailed($"{error.Code} {error.Detail}"),
         };
@@ -441,6 +477,27 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         if (ParseManifest(databaseKey, manifestBytes) is not { } manifest)
         {
             return new TierSnapshotCorrupt(databaseKey, "The tier manifest is unreadable or does not match the database.");
+        }
+
+        var snapshotKey = manifest.SnapshotKey is { Length: > 0 } recorded ? recorded : fallbackSnapshotKey;
+        _store.Invalidate(_store.LocalDocumentId(databaseKey));
+        var state = await _store.GetAsync(databaseKey, cancellationToken);
+        TierHydrateOutcome? mismatch = state switch
+        {
+            DatabaseStorageState { Tier: StorageTier.Cold, Legacy: false } cold when
+                !string.Equals(cold.S3Key, snapshotKey, StringComparison.Ordinal)
+                || !string.Equals(cold.RawSha256, manifest.RawSha256, StringComparison.OrdinalIgnoreCase)
+                || cold.RestoreEpoch != manifest.RestoreEpoch
+                || cold.LastSeq != manifest.LastSeq
+                || cold.MaxHlc != manifest.Hlc =>
+                new TierSnapshotCorrupt(databaseKey, "The tier manifest does not match the recorded cold snapshot."),
+            DatabaseStorageState => null,
+            TierStateMissing => null,
+            TierStorageFailure failure => failure,
+        };
+        if (mismatch is { } inconsistent)
+        {
+            return inconsistent;
         }
 
         var tombstone = await _engine.GetDatabaseTombstoneAsync(databaseKey, cancellationToken);
@@ -479,7 +536,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return stop;
         }
 
-        var snapshotKey = manifest.SnapshotKey is { Length: > 0 } recorded ? recorded : fallbackSnapshotKey;
         var downloaded = await _codec.DownloadAndDecompressAsync(
             _s3,
             snapshotKey,
@@ -562,8 +618,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
                 && string.Equals(manifest.Format, TieredManifest.CurrentFormat, StringComparison.Ordinal)
                 && manifest.RawBytes > 0
                 && manifest.CompressedBytes > 0
-                && manifest.RawSha256.Length == 64
-                && manifest.CompressedSha256.Length == 64
+                && manifest.RawSha256 is { Length: 64 }
+                && manifest.CompressedSha256 is { Length: 64 }
                     ? manifest
                     : null;
         }

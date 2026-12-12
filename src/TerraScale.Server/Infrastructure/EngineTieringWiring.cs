@@ -97,7 +97,7 @@ public static class EngineTieringWiring
         var outcome = await tiering.HydrateUnderEngineLockAsync(databaseKey, destinationPath, cancellationToken);
         return outcome switch
         {
-            TierHydrated hydrated => new DbHydrated(hydrated.DatabaseKey, hydrated.RawBytes),
+            TierHydrated hydrated => new DbHydrated(hydrated.DatabaseKey, hydrated.RawBytes) { RestoreEpoch = hydrated.RestoreEpoch },
             TierAlreadyHot hot => new DbHydrated(hot.DatabaseKey, new FileInfo(hot.Path).Length),
             TierNotInColdStore when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but its snapshot manifest is missing."),
             TierNotInColdStore => new DbNotInColdStore(databaseKey),

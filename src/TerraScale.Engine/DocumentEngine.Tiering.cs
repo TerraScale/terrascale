@@ -6,7 +6,10 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public readonly record struct DbHydrated(string DatabaseKey, long SizeBytes);
+public readonly record struct DbHydrated(string DatabaseKey, long SizeBytes)
+{
+    public long? RestoreEpoch { get; init; }
+}
 
 public readonly record struct DbNotInColdStore(string DatabaseKey);
 
@@ -47,7 +50,7 @@ public enum RestoreKind
 
 public readonly record struct RestoreAdmission(RestoreKind Kind, bool ReplacesSameEpoch, bool CountsDiscardedWrites)
 {
-    public static RestoreAdmission Operator => new(RestoreKind.OperatorRestore, ReplacesSameEpoch: true, CountsDiscardedWrites: false);
+    public static RestoreAdmission Operator => new(RestoreKind.OperatorRestore, ReplacesSameEpoch: false, CountsDiscardedWrites: false);
 
     public static RestoreAdmission Adoption(bool tieWinner) => new(tieWinner ? RestoreKind.TieWinnerAdoption : RestoreKind.Adoption, ReplacesSameEpoch: tieWinner, CountsDiscardedWrites: true);
 }
@@ -228,6 +231,17 @@ public sealed partial class DocumentEngine
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
+        }
+
+        if (admission.Kind == RestoreKind.OperatorRestore)
+        {
+            var snapshotEpoch = await ReadSnapshotEpochAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+            if (snapshotEpoch == long.MaxValue)
+            {
+                return new StorageFailure("The backup restore epoch cannot be advanced.");
+            }
+
+            restoreEpoch = Math.Max(restoreEpoch, snapshotEpoch + 1);
         }
 
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
@@ -487,23 +501,23 @@ public sealed partial class DocumentEngine
             };
         }
 
-        var raisesEpoch = carriedEpoch < restoreEpoch;
         var operatorRestore = admission.Kind == RestoreKind.OperatorRestore;
+        if (operatorRestore ? carriedEpoch >= restoreEpoch : carriedEpoch != restoreEpoch)
+        {
+            return new StorageFailure($"Snapshot epoch {carriedEpoch} is incompatible with restore epoch {restoreEpoch}.");
+        }
+
         Clock.SeedFrom(opLog.MaxHlc);
         var stamps = new List<(string Name, object? Value)>
         {
             ("@epochKey", RestoreEpochMetaKey),
-            ("@epoch", Math.Max(carriedEpoch, restoreEpoch).ToString(CultureInfo.InvariantCulture)),
+            ("@epoch", restoreEpoch.ToString(CultureInfo.InvariantCulture)),
             ("@originKey", RestoredByNodeMetaKey),
         };
-        if (raisesEpoch)
+        if (operatorRestore)
         {
             stamps.Add(("@restoredKey", RestoredHlcMetaKey));
             stamps.Add(("@restored", Clock.Next().ToString(CultureInfo.InvariantCulture)));
-        }
-
-        if (operatorRestore)
-        {
             stamps.Add(("@origin", NodeId));
         }
 
@@ -513,7 +527,7 @@ public sealed partial class DocumentEngine
             tx,
             $"""
             INSERT INTO _ts_meta (key, value) VALUES (@epochKey, @epoch) ON CONFLICT(key) DO UPDATE SET value = excluded.value;
-            {(raisesEpoch ? RestoredHlcStampSql : string.Empty)}
+            {(operatorRestore ? RestoredHlcStampSql : string.Empty)}
             {(operatorRestore ? RestoredByNodeStampSql : RestoredByNodeForgetSql)}
             DELETE FROM _ts_peer_cursors;
             DELETE FROM _ts_deferred_ops;
@@ -733,12 +747,33 @@ public sealed partial class DocumentEngine
             return new StorageFailure(directoryFailure.Detail);
         }
 
-        var installed = await SqliteAdapter.RestoreFromFileAsync(tempPath, path, cancellationToken, PrepareSnapshotSchemaAsync, consumeSource: true).ConfigureAwait(false);
+        var installed = await SqliteAdapter.RestoreFromFileAsync(
+            tempPath,
+            path,
+            cancellationToken,
+            hydrated.RestoreEpoch is long expected ? (conn, ct) => VerifyHydratedEpochAsync(conn, expected, ct) : PrepareSnapshotSchemaAsync,
+            consumeSource: true).ConfigureAwait(false);
         return installed switch
         {
             SqliteRestoreCompleted => hydrated,
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private static async ValueTask<SqliteStorageFailure?> VerifyHydratedEpochAsync(SqliteConnection conn, long expected, CancellationToken cancellationToken)
+    {
+        if (await PrepareSnapshotSchemaAsync(conn, cancellationToken).ConfigureAwait(false) is { } schemaFailure)
+        {
+            return schemaFailure;
+        }
+
+        var read = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
+        return read switch
+        {
+            long epoch when epoch == expected => null,
+            long epoch => new SqliteStorageFailure($"Cold snapshot restore epoch {epoch} does not match manifest epoch {expected}."),
+            StorageFailure failure => new SqliteStorageFailure(failure.Detail),
         };
     }
 

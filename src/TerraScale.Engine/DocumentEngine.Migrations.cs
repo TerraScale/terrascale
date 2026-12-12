@@ -59,7 +59,9 @@ public sealed partial class DocumentEngine
     {
         const string bootstrap = $"{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}\n{ReplicationSchema.BootstrapSql}";
         var boot = await SqliteAdapter.ExecuteAsync(conn, null, bootstrap, [], cancellationToken).ConfigureAwait(false);
-        var failure = MapReplicationWriteFailure(boot) ?? await MigrateSchemaAsync(conn, cancellationToken).ConfigureAwait(false);
+        var failure = MapReplicationWriteFailure(boot)
+            ?? await MigrateSchemaAsync(conn, cancellationToken).ConfigureAwait(false)
+            ?? await RepairSetNullIndexesAsync(conn, cancellationToken).ConfigureAwait(false);
         return failure is { } failed ? new SqliteStorageFailure(failed.Detail) : null;
     }
 

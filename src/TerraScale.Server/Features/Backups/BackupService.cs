@@ -161,15 +161,29 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string projectId, string databaseName, string? trimmedLabel, bool scheduled, CancellationToken cancellationToken)
     {
         var databaseKey = SystemStore.ResolveEngineKey(projectId, databaseName);
-        if (!scheduled && await CheckPerDatabaseCapAsync(projectId, databaseName, cancellationToken) is { } capped)
+        var counted = await CountCompletedAsync(projectId, databaseName, manualOnly: scheduled, cancellationToken);
+        BackupCreateOutcome? cap = counted switch
+        {
+            long count when count >= _config.MaxPerDatabase =>
+                new BackupConflict($"Database already has {_config.MaxPerDatabase} backups (TS_BACKUPS_MAX_PER_DB); delete an older backup first."),
+            long => null,
+            BackupStorageFailure failure => failure,
+        };
+        if (cap is { } capped)
         {
             return capped;
         }
 
         var local = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
-        if (local is StorageFailure ensureFailure)
+        BackupCreateOutcome? unavailable = local switch
         {
-            return new BackupStorageFailure($"Loading the database from cold storage failed: {ensureFailure.Detail}");
+            DbAlreadyLocal or DbHydrated => null,
+            DbNotInColdStore => new BackupConflict("Database has no data to back up yet.", EmptyDatabase: true),
+            StorageFailure failure => new BackupStorageFailure($"Loading the database from cold storage failed: {failure.Detail}"),
+        };
+        if (unavailable is { } error)
+        {
+            return error;
         }
 
         var backupId = Ulid.NewUlid(_timeProvider.GetUtcNow()).ToString();
@@ -254,6 +268,19 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         SnapshotExported snapshot,
         CancellationToken cancellationToken)
     {
+        var current = await _store.GetAuthoritativeEpochAsync(target.DatabaseKey, cancellationToken);
+        BackupCreateOutcome? blocked = current switch
+        {
+            long epoch when snapshot.RestoreEpoch < epoch =>
+                new BackupConflict("This node has not adopted the latest restore yet. Retry the backup after replication catches up."),
+            long => null,
+            BackupStorageFailure failure => failure,
+        };
+        if (blocked is { } rejected)
+        {
+            return rejected;
+        }
+
         var objectKey = BackupObjectStorage.ObjectKey(target.ProjectId, target.DatabaseName, target.BackupId);
         var uploaded = await SnapshotStreamCodec.CompressAndUploadAsync(
             _storage.Client,
@@ -265,7 +292,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         {
             UploadedSnapshotInfo info when info.CompressedBytes > _config.MaxBytes =>
                 await DiscardTooLargeAsync(objectKey, info.CompressedBytes),
-            UploadedSnapshotInfo info => await RecordUploadedAsync(target, snapshot, objectKey, info, cancellationToken),
+            UploadedSnapshotInfo info => await RecordUploadedAsync(target, snapshot, objectKey, info),
             SnapshotCodecError error => new BackupStorageFailure($"Compressing the snapshot failed: {error.Reason}"),
             StorageError { Code: StorageError.TooLargeCode } =>
                 new BackupTooLarge($"Compressed backup exceeds TS_BACKUPS_MAX_BYTES ({_config.MaxBytes})."),
@@ -281,8 +308,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         BackupTarget target,
         SnapshotExported snapshot,
         string objectKey,
-        UploadedSnapshotInfo info,
-        CancellationToken cancellationToken)
+        UploadedSnapshotInfo info)
     {
         var record = new BackupRecord(
             target.BackupId,
@@ -300,7 +326,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             snapshot.MaxHlc,
             _engine.NodeId,
             target.Label);
-        var inserted = await _store.InsertAsync(record, cancellationToken);
+        var inserted = await _store.InsertAsync(record, CancellationToken.None);
         return inserted switch
         {
             BackupInfo created => Completed(created),
@@ -465,7 +491,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return failed;
         }
 
-        var removed = await _store.DeleteAsync(info.Id, cancellationToken);
+        var removed = await _store.DeleteAsync(info.Id, CancellationToken.None);
         return removed switch
         {
             BackupRemoved => Deleted(info),
