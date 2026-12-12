@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
 using TerraScale.Engine.Query;
@@ -20,7 +19,6 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string collectionName,
         FilterNode where,
-        IReadOnlyList<string> candidates,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -59,7 +57,7 @@ public sealed partial class DocumentEngine
             var applied = await WithinDeadlineAsync(
                 conn,
                 SqliteAdapter.ReadCommandTimeout,
-                token => SelectAndApplyBulkDeleteAsync(conn, tx, slot, catalog, compiled, clause, candidates, token),
+                token => SelectAndApplyBulkDeleteAsync(conn, tx, slot, catalog, compiled, clause, token),
                 static budget => new BulkApplied(StorageFailure.WriteTimedOut(budget), []),
                 cancellationToken).ConfigureAwait(false);
             if (applied.Outcome is not BulkWriteResponse response)
@@ -94,48 +92,30 @@ public sealed partial class DocumentEngine
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         CompiledWhere clause,
-        IReadOnlyList<string> candidates,
         CancellationToken cancellationToken)
     {
         List<(string Name, object? Value)> selectParams =
         [
             .. clause.Parameters,
             ("@bulkLimit", MaxBulkDocuments + 1),
-            ("@bulkIds", JsonSerializer.Serialize(candidates, EngineJson.Options)),
         ];
         var selected = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            $"SELECT t0.id, t0.rowid FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;",
+            $"SELECT t0.id, t0.rowid FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;",
             selectParams,
             static reader => new BulkIdRow(reader.GetString(0), reader.GetInt64(1)),
             cancellationToken).ConfigureAwait(false);
 
-        var rows = selected switch
+        return selected switch
         {
-            IReadOnlyList<BulkIdRow> found => found,
-            SqliteBusy => null,
-            SqliteStorageFailure => null,
+            IReadOnlyList<BulkIdRow> rows when rows.Count > MaxBulkDocuments =>
+                new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []),
+            IReadOnlyList<BulkIdRow> { Count: 0 } => new BulkApplied(new BulkWriteResponse(0, 0, []), []),
+            IReadOnlyList<BulkIdRow> rows => await ApplyBulkDeleteAsync(conn, tx, slot, catalog, compiled, rows, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new BulkApplied(StorageFailure.Busy(b.Detail), []),
+            SqliteStorageFailure f => new BulkApplied(new StorageFailure(f.Detail), []),
         };
-        if (rows is null)
-        {
-            return selected switch
-            {
-                SqliteBusy b => new BulkApplied(StorageFailure.Busy(b.Detail), []),
-                SqliteStorageFailure f => new BulkApplied(new StorageFailure(f.Detail), []),
-                IReadOnlyList<BulkIdRow> => new BulkApplied(new StorageFailure("Bulk delete selection failed."), []),
-            };
-        }
-        if (rows.Count > MaxBulkDocuments)
-        {
-            return new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []);
-        }
-        if (rows.Count == 0)
-        {
-            return new BulkApplied(new BulkWriteResponse(0, 0, []), []);
-        }
-
-        return await ApplyBulkDeleteAsync(conn, tx, slot, catalog, compiled, rows, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<BulkApplied> ApplyBulkDeleteAsync(

@@ -29,11 +29,7 @@ public sealed partial class DocumentEngine
 
     private const int UpdateBatchChunkSize = 500;
 
-    private readonly record struct BulkRow(StoredDocument Doc, long Rowid);
-
     private readonly record struct BulkApplied(BulkWriteOutcome Outcome, IReadOnlyList<PendingOp> Ops);
-
-    private readonly union BulkSelectOutcome(IReadOnlyList<string>, BulkWriteOutcome);
 
     public async ValueTask<BulkWriteOutcome> UpdateManyAsync(
         string databaseKey,
@@ -56,13 +52,7 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName ?? string.Empty);
         }
 
-        var selected = await SelectBulkCandidatesOutOfGateAsync(databaseKey, collectionName, request.Where, cancellationToken).ConfigureAwait(false);
-        return selected switch
-        {
-            BulkWriteOutcome rejected => rejected,
-            IReadOnlyList<string> { Count: 0 } => new BulkWriteResponse(0, 0, []),
-            IReadOnlyList<string> candidates => await ApplyBulkUpdateLockedAsync(databaseKey, collectionName, request.Where, candidates, patch, cancellationToken).ConfigureAwait(false),
-        };
+        return await ApplyBulkUpdateLockedAsync(databaseKey, collectionName, request.Where, patch, cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask<BulkWriteOutcome> DeleteManyAsync(
@@ -81,94 +71,13 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName ?? string.Empty);
         }
 
-        var selected = await SelectBulkCandidatesOutOfGateAsync(databaseKey, collectionName, request.Where, cancellationToken).ConfigureAwait(false);
-        return selected switch
-        {
-            BulkWriteOutcome rejected => rejected,
-            IReadOnlyList<string> { Count: 0 } => new BulkWriteResponse(0, 0, []),
-            IReadOnlyList<string> candidates => await ApplyBulkDeleteLockedAsync(databaseKey, collectionName, request.Where, candidates, cancellationToken).ConfigureAwait(false),
-        };
-    }
-
-    private async ValueTask<BulkSelectOutcome> SelectBulkCandidatesOutOfGateAsync(
-        string databaseKey,
-        string collectionName,
-        FilterNode where,
-        CancellationToken cancellationToken)
-    {
-        var openOutcome = await OpenExistingAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return openOutcome switch
-        {
-            DatabaseAbsent => (BulkSelectOutcome)(BulkWriteOutcome)new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunReadAsync<BulkSelectOutcome>(
-                conn,
-                scope => SelectBulkCandidatesAsync(databaseKey, scope, collectionName, where, scope.Token),
-                static failure => (BulkWriteOutcome)failure,
-                cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => (BulkWriteOutcome)StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => (BulkWriteOutcome)new StorageFailure(f.Detail),
-        };
-    }
-
-    private async ValueTask<BulkSelectOutcome> SelectBulkCandidatesAsync(
-        string databaseKey,
-        ReadScope scope,
-        string collectionName,
-        FilterNode where,
-        CancellationToken cancellationToken)
-    {
-        var loaded = await LoadCatalogAsync(databaseKey, scope.Conn, scope.Tx, cancellationToken).ConfigureAwait(false);
-        return loaded switch
-        {
-            StorageFailure f => (BulkWriteOutcome)f,
-            CompiledSchemaCatalog catalog when catalog.TryGetCollection(collectionName, out var compiled) =>
-                await SelectBulkIdsAsync(scope.Conn, scope.Tx, compiled.Schema, catalog.Schemas, where, cancellationToken).ConfigureAwait(false),
-            CompiledSchemaCatalog => (BulkWriteOutcome)new CollectionNotFound(collectionName),
-        };
-    }
-
-    private static async ValueTask<BulkSelectOutcome> SelectBulkIdsAsync(
-        SqliteConnection conn,
-        SqliteTransaction? tx,
-        CollectionDefinition schema,
-        Dictionary<string, CollectionDefinition> schemas,
-        FilterNode where,
-        CancellationToken cancellationToken)
-    {
-        var compiled = QueryCompiler.CompileWhere(schema, where, schemas, "t0");
-        if (compiled is not CompiledWhere clause)
-        {
-            return compiled switch
-            {
-                QueryCompileError compileError => (BulkWriteOutcome)new EngineValidationFailure(compileError.Message),
-                CompiledWhere => (BulkWriteOutcome)new StorageFailure("Filter compilation ended in an inconsistent state."),
-            };
-        }
-
-        var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        List<(string Name, object? Value)> parameters = [.. clause.Parameters, ("@bulkLimit", MaxBulkDocuments + 1)];
-        var rows = await SqliteAdapter.QueryAsync(
-            conn,
-            tx,
-            $"SELECT t0.id FROM {table} t0 WHERE ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;",
-            parameters,
-            static reader => reader.GetString(0),
-            cancellationToken).ConfigureAwait(false);
-        return rows switch
-        {
-            IReadOnlyList<string> ids when ids.Count > MaxBulkDocuments =>
-                (BulkWriteOutcome)new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."),
-            IReadOnlyList<string> ids => (BulkSelectOutcome)ids,
-            SqliteBusy b => (BulkWriteOutcome)StorageFailure.Busy(b.Detail),
-            SqliteStorageFailure f => (BulkWriteOutcome)new StorageFailure(f.Detail),
-        };
+        return await ApplyBulkDeleteLockedAsync(databaseKey, collectionName, request.Where, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<BulkWriteOutcome> ApplyBulkUpdateLockedAsync(
         string databaseKey,
         string collectionName,
         FilterNode where,
-        IReadOnlyList<string> candidates,
         JsonElement patch,
         CancellationToken cancellationToken)
     {
@@ -177,7 +86,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunBulkUpdateOnConnectionAsync(conn, databaseKey, collectionName, where, candidates, patch, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunBulkUpdateOnConnectionAsync(conn, databaseKey, collectionName, where, patch, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -187,7 +96,6 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string collectionName,
         FilterNode where,
-        IReadOnlyList<string> candidates,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
@@ -195,7 +103,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunBulkDeleteOnConnectionAsync(conn, databaseKey, collectionName, where, candidates, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunBulkDeleteOnConnectionAsync(conn, databaseKey, collectionName, where, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -206,7 +114,6 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string collectionName,
         FilterNode where,
-        IReadOnlyList<string> candidates,
         JsonElement patch,
         CancellationToken cancellationToken)
     {
@@ -246,7 +153,7 @@ public sealed partial class DocumentEngine
             var applied = await WithinDeadlineAsync(
                 conn,
                 SqliteAdapter.ReadCommandTimeout,
-                token => ApplyBulkUpdateInTxAsync(conn, tx, slot, catalog, compiled, clause, candidates, patch, token),
+                token => SelectAndApplyBulkUpdateAsync(conn, tx, slot, catalog, compiled, clause, patch, token),
                 static budget => new BulkApplied(StorageFailure.WriteTimedOut(budget), []),
                 cancellationToken).ConfigureAwait(false);
             if (applied.Outcome is not BulkWriteResponse response)
@@ -274,13 +181,41 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private async ValueTask<BulkApplied> ApplyBulkUpdateInTxAsync(
+    private async ValueTask<BulkApplied> SelectAndApplyBulkUpdateAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         DbLeaseSlot? slot,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
         CompiledWhere clause,
+        JsonElement patch,
+        CancellationToken cancellationToken)
+    {
+        List<(string Name, object? Value)> parameters = [.. clause.Parameters, ("@bulkLimit", MaxBulkDocuments + 1)];
+        var rows = await SqliteAdapter.QueryAsync(
+            conn,
+            tx,
+            $"SELECT t0.id FROM {compiled.QuotedTable} t0 WHERE ({clause.Sql}) LIMIT @bulkLimit;",
+            parameters,
+            static reader => reader.GetString(0),
+            cancellationToken).ConfigureAwait(false);
+        return rows switch
+        {
+            IReadOnlyList<string> ids when ids.Count > MaxBulkDocuments =>
+                new BulkApplied(new EngineValidationFailure($"The filter matches more than {MaxBulkDocuments} documents; narrow it and repeat."), []),
+            IReadOnlyList<string> { Count: 0 } => new BulkApplied(new BulkWriteResponse(0, 0, []), []),
+            IReadOnlyList<string> ids => await ApplyBulkUpdateInTxAsync(conn, tx, slot, catalog, compiled, ids, patch, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => new BulkApplied(StorageFailure.Busy(b.Detail), []),
+            SqliteStorageFailure f => new BulkApplied(new StorageFailure(f.Detail), []),
+        };
+    }
+
+    private async ValueTask<BulkApplied> ApplyBulkUpdateInTxAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        DbLeaseSlot? slot,
+        CompiledSchemaCatalog catalog,
+        CompiledCollection compiled,
         IReadOnlyList<string> candidates,
         JsonElement patch,
         CancellationToken cancellationToken)
@@ -300,15 +235,14 @@ public sealed partial class DocumentEngine
         }
 
         return compiled.Schema.Mode == CollectionMode.Schemaless || needReinstate || compiled.HasRealFields
-            ? await RunBulkPerRowUpdateAsync(conn, tx, slot, catalog, compiled, clause, candidates, patch, cancellationToken).ConfigureAwait(false)
-            : await RunBulkTypedUpdateStreamAsync(conn, tx, compiled, clause, candidates, patch, cancellationToken).ConfigureAwait(false);
+            ? await RunBulkPerRowUpdateAsync(conn, tx, slot, catalog, compiled, candidates, patch, cancellationToken).ConfigureAwait(false)
+            : await RunBulkTypedUpdateStreamAsync(conn, tx, compiled, candidates, patch, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<BulkApplied> RunBulkTypedUpdateStreamAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CompiledCollection compiled,
-        CompiledWhere clause,
         IReadOnlyList<string> candidates,
         JsonElement patch,
         CancellationToken cancellationToken)
@@ -328,7 +262,7 @@ public sealed partial class DocumentEngine
                 && !fastPatch.TouchesExtras
                 && (!fastPatch.TouchesSearchable || !compiled.HasSearchableFields))
             {
-                return RunBulkTypedUpdateFastJson(conn, compiled, clause, candidates, fastPatch, cancellationToken);
+                return RunBulkTypedUpdateFastJson(conn, compiled, candidates, fastPatch, cancellationToken);
             }
         }
 
@@ -339,14 +273,14 @@ public sealed partial class DocumentEngine
         CompiledBulkPatch? compiledPatch = null;
         PatchedColumn?[]? patchedByIndex = null;
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        var written = new List<string>(128);
-        var rowids = new List<long>(128);
-        var pending = new List<PendingOp>(128);
+        var written = new List<string>(candidates.Count);
+        var rowids = new List<long>(candidates.Count);
+        var pending = new List<PendingOp>(candidates.Count);
         List<string>? extraJsons = null;
         List<BulkFtsChange>? ftsChanges = null;
         var buffer = EngineJson.AcquireBuffer();
         var db = SqliteRaw.GetHandle(conn);
-        var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid, {QueryCompiler.NextUpdatedAtSql("@_now")} FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;";
+        var selectSql = $"SELECT {compiled.SelectColumnsT0}, t0.rowid, {QueryCompiler.NextUpdatedAtSql("@_now")} FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) ORDER BY t0.id ASC LIMIT @bulkLimit;";
         if (SqliteRaw.Prepare(db, selectSql, out var selectStmt) is { } selectPrepErr)
         {
             EngineJson.ReleaseBuffer(buffer);
@@ -355,7 +289,6 @@ public sealed partial class DocumentEngine
 
         try
         {
-            SqliteRaw.BindNamedParameters(selectStmt, clause.Parameters);
             raw.sqlite3_bind_text(selectStmt, raw.sqlite3_bind_parameter_index(selectStmt, "@_now"), now);
             var idsIdx = raw.sqlite3_bind_parameter_index(selectStmt, "@bulkIds");
             if (idsIdx > 0)
@@ -411,7 +344,7 @@ public sealed partial class DocumentEngine
 
                     if (activePatch.TouchesExtras)
                     {
-                        extraJsons = new List<string>(128);
+                        extraJsons = new List<string>(candidates.Count);
                     }
                     if (activePatch.TouchesSearchable && compiled.HasSearchableFields)
                     {
@@ -705,29 +638,26 @@ public sealed partial class DocumentEngine
         DbLeaseSlot? slot,
         CompiledSchemaCatalog catalog,
         CompiledCollection compiled,
-        CompiledWhere clause,
         IReadOnlyList<string> candidates,
         JsonElement patch,
         CancellationToken cancellationToken)
     {
-        var rowidOrdinal = compiled.SelectColumnCount;
         List<(string Name, object? Value)> selectParams =
         [
-            .. clause.Parameters,
             ("@bulkLimit", MaxBulkDocuments + 1),
             ("@bulkIds", JsonSerializer.Serialize(candidates, EngineJson.Options)),
         ];
         var selected = await SqliteAdapter.QueryAsync(
             conn,
             tx,
-            $"SELECT {compiled.SelectColumnsT0}, t0.rowid FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) AND ({clause.Sql}) ORDER BY t0.id ASC LIMIT @bulkLimit;",
+            $"SELECT {compiled.SelectColumnsT0} FROM {compiled.QuotedTable} t0 WHERE t0.id IN (SELECT value FROM json_each(@bulkIds)) ORDER BY t0.id ASC LIMIT @bulkLimit;",
             selectParams,
-            reader => new BulkRow(DocumentCodec.ReadRow(compiled.Schema, reader), reader.GetInt64(rowidOrdinal)),
+            reader => DocumentCodec.ReadRow(compiled.Schema, reader),
             cancellationToken).ConfigureAwait(false);
 
         var rows = selected switch
         {
-            IReadOnlyList<BulkRow> found => found,
+            IReadOnlyList<StoredDocument> found => found,
             SqliteBusy => null,
             SqliteStorageFailure => null,
         };
@@ -737,7 +667,7 @@ public sealed partial class DocumentEngine
             {
                 SqliteBusy b => new BulkApplied(StorageFailure.Busy(b.Detail), []),
                 SqliteStorageFailure f => new BulkApplied(new StorageFailure(f.Detail), []),
-                IReadOnlyList<BulkRow> => new BulkApplied(new StorageFailure("Bulk update selection failed."), []),
+                IReadOnlyList<StoredDocument> => new BulkApplied(new StorageFailure("Bulk update selection failed."), []),
             };
         }
         if (rows.Count > MaxBulkDocuments)
@@ -753,8 +683,8 @@ public sealed partial class DocumentEngine
         var written = new List<string>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
         {
-            var id = rows[i].Doc.Id;
-            var outcome = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, patch, partial: true, rows[i].Doc, cancellationToken).ConfigureAwait(false);
+            var id = rows[i].Id;
+            var outcome = await ExecuteUpdateWithExistingAsync(conn, tx, slot, catalog, compiled, id, patch, partial: true, rows[i], cancellationToken).ConfigureAwait(false);
             switch (outcome)
             {
                 case StoredDocument doc:
