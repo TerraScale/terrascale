@@ -206,14 +206,15 @@ public sealed partial class DocumentEngine
         int limit,
         CancellationToken cancellationToken = default)
     {
-        if (limit <= 0 || uptoSeq <= afterSeq || !DatabaseExists(databaseKey))
+        if (limit <= 0 || uptoSeq <= afterSeq || !Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return Array.Empty<OpLogSkip>();
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => Array.Empty<OpLogSkip>(),
             SqliteConnection conn => await RunReadForeignOpsAsync(conn, afterSeq, uptoSeq, limit, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -225,14 +226,15 @@ public sealed partial class DocumentEngine
         string peerNode,
         CancellationToken cancellationToken = default)
     {
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return 0L;
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => 0L,
             SqliteConnection conn => await RunGetPeerCursorAsync(conn, peerNode, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -243,14 +245,15 @@ public sealed partial class DocumentEngine
         string databaseKey,
         CancellationToken cancellationToken = default)
     {
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return new DatabaseReplicationSummary(databaseKey, 0, 0, []);
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => new DatabaseReplicationSummary(databaseKey, 0, 0, []),
             SqliteConnection conn => await RunGetSummaryAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -261,14 +264,15 @@ public sealed partial class DocumentEngine
         string databaseKey,
         CancellationToken cancellationToken = default)
     {
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return new DatabaseReplicationSummary(databaseKey, 0, 0, []) { Origins = new Dictionary<string, long>(StringComparer.Ordinal) };
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => new DatabaseReplicationSummary(databaseKey, 0, 0, []) { Origins = new Dictionary<string, long>(StringComparer.Ordinal) },
             SqliteConnection conn => await RunGetHeldSummaryAsync(conn, databaseKey, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -280,14 +284,15 @@ public sealed partial class DocumentEngine
         string originNode,
         CancellationToken cancellationToken = default)
     {
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return 0L;
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => 0L,
             SqliteConnection conn => await RunGetOriginMaxHlcAsync(conn, originNode, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -306,14 +311,15 @@ public sealed partial class DocumentEngine
             return true;
         }
 
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return false;
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => false,
             SqliteConnection conn => await RunHasReachedBookmarkAsync(conn, databaseKey, bookmark, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -337,14 +343,10 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
-        if (!DatabaseExists(databaseKey))
-        {
-            return new SnapshotNotFound(databaseKey);
-        }
-
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => new SnapshotNotFound(databaseKey),
             SqliteConnection conn => await RunExportSnapshotAsync(conn, destinationFilePath, durable, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -450,7 +452,11 @@ public sealed partial class DocumentEngine
                 return new StorageFailure(directoryFailure.Detail);
             }
 
-            restored = await SqliteAdapter.RestoreFromFileAsync(sourceSnapshotPath, targetPath, cancellationToken).ConfigureAwait(false);
+            restored = await SqliteAdapter.RestoreFromFileAsync(
+                sourceSnapshotPath,
+                targetPath,
+                cancellationToken,
+                (conn, ct) => PrepareImportTargetAsync(conn, sourcePeerNode, ct)).ConfigureAwait(false);
             ForgetHot(databaseKey);
         }
         finally
@@ -460,8 +466,8 @@ public sealed partial class DocumentEngine
 
         return restored switch
         {
-            SqliteRestoreCompleted => await FinishImportAsync(databaseKey, sourcePeerNode, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteRestoreCompleted => await FinishImportAsync(databaseKey, CancellationToken.None).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

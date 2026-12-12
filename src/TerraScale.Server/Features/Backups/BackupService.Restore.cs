@@ -120,7 +120,7 @@ public sealed partial class BackupService
             cancellationToken);
         return committed switch
         {
-            RestoreEpochCommitted done => await CompleteRestoreAsync(info, raw, done, cancellationToken),
+            RestoreEpochCommitted done => await CompleteRestoreAsync(info, raw, done, CancellationToken.None),
             BackupConflict conflict => conflict,
             BackupCorrupt corrupt => corrupt,
             BackupStorageFailure failure => failure,
@@ -181,7 +181,11 @@ public sealed partial class BackupService
             DatabaseRestored restored => new BackupRestoreApplied(restored.DatabaseKey, restored.LastSeq, restored.MaxHlc),
             RestoreBusy busy => new BackupConflict($"Database '{busy.DatabaseKey}' has {busy.ActiveReaders} active reader(s); retry restore."),
             RestoreSuperseded superseded => new BackupConflict($"Database '{superseded.DatabaseKey}' was restored to epoch {superseded.CurrentEpoch} by another region while this restore ran; retry restore."),
-            StorageFailure failure => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
+            StorageFailure failure => failure.Kind switch
+            {
+                StorageContended => new BackupConflict("The database is busy. Retry the restore shortly."),
+                StorageFault or StorageTimedOut or StorageWriteTimedOut => new BackupStorageFailure($"Importing the backup failed: {failure.Detail}"),
+            },
         };
     }
 
@@ -189,7 +193,7 @@ public sealed partial class BackupService
     {
         Func<CancellationToken, Task>? work = platformEvent switch
         {
-            Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseId, token),
+            Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseName, token),
             ProjectDeletedEvent project => token => PurgeProjectBackupsAsync(project.ProjectId, token),
             FileUploadedEvent => null,
             FileDeletedEvent => null,
@@ -205,16 +209,9 @@ public sealed partial class BackupService
         }
     }
 
-    private async Task PurgeDatabaseBackupsAsync(string projectId, string databaseIdOrName, CancellationToken cancellationToken)
+    private async Task PurgeDatabaseBackupsAsync(string projectId, string databaseName, CancellationToken cancellationToken)
     {
-        if (IsSystemDatabaseReference(projectId, databaseIdOrName))
-        {
-            return;
-        }
-
-        var databaseKey = TieredStorageService.ResolveDeletedDatabaseKey(projectId, databaseIdOrName);
-        var databaseName = DatabaseNameFromKey(projectId, databaseKey);
-        if (!Identifiers.IsValidName(databaseName))
+        if (!Identifiers.IsValidName(databaseName) || PlatformIdentity.IsSystemDatabase(projectId, databaseName))
         {
             return;
         }
@@ -231,24 +228,7 @@ public sealed partial class BackupService
             await _store.DeleteAsync(backup.Id, cancellationToken);
         }
 
-        await _store.DeleteRestoreEpochAsync(databaseKey, cancellationToken);
-    }
-
-    private static bool IsSystemDatabaseReference(string projectId, string databaseIdOrName) =>
-        PlatformIdentity.IsPlatformProject(projectId)
-        && (string.Equals(databaseIdOrName, SystemStore.SystemDb, StringComparison.Ordinal)
-            || string.Equals(databaseIdOrName, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal)
-            || string.Equals(databaseIdOrName, PlatformIdentity.SystemDatabaseName, StringComparison.Ordinal));
-
-    private static string DatabaseNameFromKey(string projectId, string databaseKey)
-    {
-        if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
-        {
-            return PlatformIdentity.SystemDatabaseName;
-        }
-
-        var prefix = SystemStore.ProjectDbKey(projectId, string.Empty);
-        return databaseKey.StartsWith(prefix, StringComparison.Ordinal) ? databaseKey[prefix.Length..] : string.Empty;
+        await _store.DeleteRestoreEpochAsync(SystemStore.ProjectDbKey(projectId, databaseName), cancellationToken);
     }
 
     private async Task PurgeProjectBackupsAsync(string projectId, CancellationToken cancellationToken)

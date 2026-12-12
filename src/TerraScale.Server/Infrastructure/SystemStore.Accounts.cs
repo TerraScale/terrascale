@@ -117,6 +117,7 @@ public sealed partial class SystemStore
 
     private async ValueTask<AccountDeleteOutcome> DeleteAccountDataAsync(string userId, CancellationToken cancellationToken)
     {
+        using var lease = await _ownerProjectGates.AcquireAsync(userId, cancellationToken);
         var projects = await DeleteOwnedProjectsAsync(userId, cancellationToken);
         return projects switch
         {

@@ -151,14 +151,15 @@ public sealed partial class DocumentEngine
             return slot.RestoreEpoch;
         }
 
-        if (!DatabaseExists(databaseKey))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return 0L;
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => 0L,
             SqliteConnection conn => await ReadEpochAndCloseAsync(conn, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
@@ -287,8 +288,8 @@ public sealed partial class DocumentEngine
 
         return restored switch
         {
-            SqliteRestoreCompleted => await FinishRestoreAsync(databaseKey, restoreEpoch, discarded, cancellationToken).ConfigureAwait(false),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteRestoreCompleted => await FinishRestoreAsync(databaseKey, restoreEpoch, discarded, CancellationToken.None).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -720,7 +721,7 @@ public sealed partial class DocumentEngine
         };
         if (succeeded && Volatile.Read(ref _hydrationInstalled) is { } notify)
         {
-            await notify(hydrated, cancellationToken).ConfigureAwait(false);
+            await notify(hydrated, CancellationToken.None).ConfigureAwait(false);
         }
 
         return installed;

@@ -297,34 +297,8 @@ public sealed partial class DocumentEngine
             return new DatabaseAbsent(databaseKey);
         }
 
-        if (!DatabaseExists(databaseKey))
-        {
-            if (Volatile.Read(ref _coldHydrator) is null)
-            {
-                return new DatabaseAbsent(databaseKey);
-            }
-
-            var ensured = await EnsureLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-            var absent = ensured switch
-            {
-                DbAlreadyLocal => (OpenExistingOutcome?)null,
-                DbHydrated => null,
-                DbNotInColdStore => new DatabaseAbsent(databaseKey),
-                StorageFailure f => new SqliteStorageFailure(f.Detail),
-            };
-            if (absent is { } stop)
-            {
-                return stop;
-            }
-        }
-
-        var opened = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        return opened switch
-        {
-            SqliteConnection conn => conn,
-            SqliteBusy b => b,
-            SqliteStorageFailure f => f,
-        };
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return await OpenExistingLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<OpenExistingOutcome> OpenExistingLockedAsync(string databaseKey, CancellationToken cancellationToken)
