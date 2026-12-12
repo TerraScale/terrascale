@@ -81,6 +81,7 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
 
     private IResult Inserted(AuthorizedDatabase db, string collection, TransactionResponse resp)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: resp.Results.Count));
         purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
         return DirectJson.BulkInsert(resp);
     }

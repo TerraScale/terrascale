@@ -1,5 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Analytics;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -86,6 +88,11 @@ public sealed partial class BillingStore
                 account.Effective.Limits,
                 items)
             {
+                MonthlyRowsRead = items.Sum(static item => item.MonthlyRowsRead),
+                MonthlyRowsWritten = items.Sum(static item => item.MonthlyRowsWritten),
+                MonthlyFrames = items.Sum(static item => item.MonthlyFrames),
+                MonthlyBytesIn = items.Sum(static item => item.MonthlyBytesIn),
+                MonthlyBytesOut = items.Sum(static item => item.MonthlyBytesOut),
                 EstimatedMonthlyCostCents = EstimateMonthlyCost(account.Effective, items),
             },
             BillingStorageError s => s,
@@ -122,10 +129,10 @@ public sealed partial class BillingStore
             return apiKeys is BillingStorageError keyFailure ? keyFailure : new BillingStorageError("API key count failed.");
         }
 
-        var requests = await SumRequestsByProjectAsync(projectIds, period, cancellationToken);
-        if (requests is not Dictionary<string, long> requestCounts)
+        var traffic = await MonthlyTrafficAsync(projectIds, period, cancellationToken);
+        if (traffic is not Dictionary<string, OriginUsage> byProject)
         {
-            return requests is BillingStorageError requestFailure ? requestFailure : new BillingStorageError("Request count failed.");
+            return traffic is BillingStorageError errorResult ? errorResult : new BillingStorageError("Usage measurement failed.");
         }
 
         var personal = await PersonalProjectAsync(account.Subscription.UserId, cancellationToken);
@@ -144,6 +151,7 @@ public sealed partial class BillingStore
         foreach (var projectId in projectIds)
         {
             var project = measured[projectId];
+            var usage = byProject.GetValueOrDefault(projectId);
             items.Add(new ProjectUsageResponse(
                 projectId,
                 period,
@@ -153,16 +161,81 @@ public sealed partial class BillingStore
                 ToInt(project.Files.ObjectCount),
                 project.TotalBytes,
                 ToInt(keyCounts.GetValueOrDefault(projectId)),
-                requestCounts.GetValueOrDefault(projectId),
+                usage.Requests,
                 personalId == projectId ? account.Effective.Limits with { MaxMembersPerProject = 0 } : account.Effective.Limits,
                 account.Subscription.Status,
                 account.Effective.Slug,
                 project.Files.TotalBytes,
                 project.Databases.DatabaseBytes,
-                project.Databases.BackupBytes));
+                project.Databases.BackupBytes)
+            {
+                MonthlyRowsRead = usage.RowsRead,
+                MonthlyRowsWritten = usage.RowsWritten,
+                MonthlyFrames = usage.Frames,
+                MonthlyBytesIn = usage.BytesIn,
+                MonthlyBytesOut = usage.BytesOut,
+            });
         }
 
         return items;
+    }
+
+    private readonly union MonthlyTrafficOutcome(Dictionary<string, OriginUsage>, BillingStorageError);
+
+    private async ValueTask<MonthlyTrafficOutcome> MonthlyTrafficAsync(string[] projectIds, string period, CancellationToken cancellationToken)
+    {
+        var totals = new Dictionary<string, OriginUsage>(StringComparer.Ordinal);
+        foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
+        {
+            var request = new AggregateRequest(
+                Where: new FilterNode(FilterOperator.And, Children: [new FilterNode(FilterOperator.In, "project_id", StringArray(chunk)), Eq("period", period)]),
+                GroupBy: ["project_id"],
+                Metrics: [
+                    new AggregateMetric("requests", AggregateFunction.Sum, "requests_count"),
+                    new AggregateMetric("rows_read", AggregateFunction.Sum, "rows_read"),
+                    new AggregateMetric("rows_written", AggregateFunction.Sum, "rows_written"),
+                    new AggregateMetric("frames", AggregateFunction.Sum, "frames"),
+                    new AggregateMetric("bytes_in", AggregateFunction.Sum, "bytes_in"),
+                    new AggregateMetric("bytes_out", AggregateFunction.Sum, "bytes_out"),
+                ]);
+            var response = await engine.AggregateAsync(Db, UsageRequestsCol, request, cancellationToken);
+            var error = response switch
+            {
+                AggregateResponse => (BillingStorageError?)null,
+                CollectionNotFound nf => Failed(nf),
+                EngineValidationFailure v => Failed(v),
+                StorageFailure s => Failed(s),
+            };
+            if (error is { } failure)
+            {
+                return failure;
+            }
+
+            if (response is AggregateResponse result)
+            {
+                foreach (var row in result.Rows)
+                {
+                    if (OptionalString(row, "project_id") is { } id)
+                    {
+                        totals[id] = new OriginUsage(OptionalLong(row, "requests") ?? 0,
+                            OptionalLong(row, "rows_read") ?? 0, OptionalLong(row, "rows_written") ?? 0,
+                            OptionalLong(row, "frames") ?? 0, OptionalLong(row, "bytes_in") ?? 0, OptionalLong(row, "bytes_out") ?? 0);
+                    }
+                }
+            }
+        }
+
+        var legacy = await SumPeriodRequestsAsync(LegacyUsageCol, projectIds, period, cancellationToken);
+        return legacy switch
+        {
+            Dictionary<string, long> folded => folded.Aggregate(totals, static (sum, entry) =>
+            {
+                var usage = sum.GetValueOrDefault(entry.Key);
+                sum[entry.Key] = usage with { Requests = usage.Requests + entry.Value };
+                return sum;
+            }),
+            BillingStorageError s => s,
+        };
     }
 
     private async ValueTask<GroupedTotalsOutcome> SumRequestsByProjectAsync(string[] projectIds, string period, CancellationToken cancellationToken)

@@ -125,6 +125,7 @@ export interface OAuthRevokeResponse {
 }
 
 export interface AccountUsage {
+  readonly estimatedMonthlyCostCents?: number | null;
   readonly userId: string;
   readonly period: string;
   readonly planSlug: string;
@@ -140,6 +141,11 @@ export interface AccountUsage {
   readonly backupBytes: number;
   readonly storageBytes: number;
   readonly monthlyRequests: number;
+  readonly monthlyRowsRead?: number;
+  readonly monthlyRowsWritten?: number;
+  readonly monthlyFrames?: number;
+  readonly monthlyBytesIn?: number;
+  readonly monthlyBytesOut?: number;
   readonly limits: PlanLimits;
   readonly items: readonly ProjectUsage[];
 }

@@ -40,14 +40,16 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         int statusCode,
         long latencyUs,
         long bytesIn,
-        long bytesOut)
+        long bytesOut,
+        long rowsRead = 0,
+        long rowsWritten = 0)
     {
         var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
         var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region);
-        Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut);
+        Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut, new OriginUsage(1, rowsRead, rowsWritten, 0, bytesIn, bytesOut));
     }
 
-    internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut)
+    internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)
     {
         var timed = key.EndpointGroup != EndpointGroups.Realtime;
         var elapsed = Math.Max(0, latencyUs);
@@ -56,7 +58,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             lock (bucket.Gate)
             {
                 if (bucket.Retired) { continue; }
-                CountBillable(bucket.Billing, requests);
+                CountBillable(bucket.Billing, usage);
                 var totals = Pending(bucket);
                 totals.Requests += requests;
                 if (statusCode is >= 200 and < 300) { totals.Status2xx += requests; }
@@ -76,7 +78,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             return;
         }
 
-        CountBillable(BillingFor(key), requests);
+        CountBillable(BillingFor(key), usage);
         Interlocked.Add(ref _droppedRecords, requests);
     }
 
@@ -95,7 +97,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
                 if (bucket.Retired) { continue; }
                 if (!restoring)
                 {
-                    CountBillable(bucket.Billing, delta.Totals.Requests);
+                    CountBillable(bucket.Billing, UsageOf(delta));
                     Interlocked.Add(ref _recordedRequests, delta.Totals.Requests);
                 }
 
@@ -104,9 +106,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             }
         }
 
-        if (!restoring) { CountBillable(BillingFor(delta.Key), delta.Totals.Requests); }
+        if (!restoring) { CountBillable(BillingFor(delta.Key), UsageOf(delta)); }
         Interlocked.Add(ref _droppedRecords, delta.Totals.Requests);
     }
+
+    private static OriginUsage UsageOf(MetricDelta delta) => delta.Key.EndpointGroup == EndpointGroups.Realtime
+        ? new OriginUsage(0, 0, 0, delta.Totals.Requests, delta.Totals.BytesIn, delta.Totals.BytesOut)
+        : new OriginUsage(delta.Totals.Requests, 0, 0, 0, delta.Totals.BytesIn, delta.Totals.BytesOut);
 
     private MetricTotals Pending(Bucket bucket)
     {
@@ -151,8 +157,11 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         var drained = new List<BillableDelta>(pending.Count);
         foreach (var counter in pending)
         {
-            var count = Interlocked.Exchange(ref counter.Value, 0);
-            drained.Add(new BillableDelta(counter.Key.ProjectId, counter.Key.Period, count));
+            lock (counter.Gate)
+            {
+                drained.Add(new BillableDelta(counter.Key.ProjectId, counter.Key.Period, counter.Value));
+                counter.Value = default;
+            }
         }
 
         return drained;
@@ -164,7 +173,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         for (var i = 0; i < deltas.Count; i++)
         {
             var key = new BillableKey(deltas[i].ProjectId, deltas[i].Period);
-            CountBillable(_billable.GetOrAdd(key, static k => new BillableCounter(k)), deltas[i].Requests);
+            CountBillable(_billable.GetOrAdd(key, static k => new BillableCounter(k)), deltas[i].Usage);
         }
     }
 
@@ -172,11 +181,17 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         ? _billable.GetOrAdd(new BillableKey(key.ProjectId, PeriodOf(key.MinuteEpoch)), static k => new BillableCounter(k))
         : null;
 
-    private void CountBillable(BillableCounter? counter, long requests)
+    private void CountBillable(BillableCounter? counter, OriginUsage usage)
     {
-        if (counter is not null && requests > 0 && Interlocked.Add(ref counter.Value, requests) == requests)
+        if (counter is null || usage == default) { return; }
+        lock (counter.Gate)
         {
-            lock (_pendingGate) { _pendingBilling.Add(counter); }
+            if (counter.Value == default)
+            {
+                lock (_pendingGate) { _pendingBilling.Add(counter); }
+            }
+
+            counter.Value = counter.Value.Add(usage);
         }
     }
 
@@ -397,7 +412,8 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private sealed class BillableCounter(BillableKey key)
     {
         public readonly BillableKey Key = key;
-        public long Value;
+        public readonly Lock Gate = new();
+        public OriginUsage Value;
     }
 
     private sealed class ListenerSubscription(MetricsAggregator owner, Action<string> listener) : IDisposable
@@ -416,4 +432,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
 public readonly record struct BillableKey(string ProjectId, string Period);
 
-public readonly record struct BillableDelta(string ProjectId, string Period, long Requests);
+public readonly record struct BillableDelta(string ProjectId, string Period, OriginUsage Usage)
+{
+    public long Requests => Usage.Requests;
+}

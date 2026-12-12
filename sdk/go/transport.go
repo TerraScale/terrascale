@@ -466,6 +466,10 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 	pinFallback := false
 	var renewed *bearer
 	for attempt, sends := 1, 1; ; attempt, sends = attempt+1, sends+1 {
+		var usedReadToken *cachedReadToken
+		if ctl.useReadToken && !readTokenExhausted {
+			usedReadToken = t.readTokens.get(ctl.readProject, time.Now())
+		}
 		if !c.files && ctl.dbKey != "" {
 			desiredRoot := t.cfg.root
 			desiredPin := ""
@@ -475,19 +479,22 @@ func (t *transport) send(ctx context.Context, c *call, accept string) (*http.Res
 					desiredPin = pinned
 				}
 			}
-			if desiredPin != ctl.pinnedOrigin {
-				if parsed, parseErr := url.Parse(buildURL(desiredRoot, c.path, c.query)); parseErr == nil {
-					req.URL = parsed
-					req.Host = ""
-					ctl.pinnedOrigin = desiredPin
+			if desiredPin != ctl.pinnedOrigin || (ctl.useReadToken && ctl.readProject == "") {
+				path := c.path
+				if usedReadToken != nil && ctl.readProject == "" {
+					path = "/projects/" + url.PathEscape(usedReadToken.projectID) + path
 				}
+				parsed, parseErr := url.Parse(buildURL(desiredRoot, path, c.query))
+				if parseErr != nil {
+					ctl.release()
+					return nil, nil, invalidRequestError("Failed to prepare request: "+parseErr.Error(), parseErr)
+				}
+				req.URL = parsed
+				req.Host = ""
+				ctl.pinnedOrigin = desiredPin
 			}
 		}
 		var cur bearer
-		var usedReadToken *cachedReadToken
-		if ctl.useReadToken && !readTokenExhausted {
-			usedReadToken = t.readTokens.get(ctl.readProject, time.Now())
-		}
 		if usedReadToken != nil {
 			req.Header["Authorization"] = usedReadToken.header
 		} else {

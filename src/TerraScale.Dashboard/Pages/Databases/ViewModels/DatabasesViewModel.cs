@@ -72,11 +72,6 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             return new DatabaseValidationFailed("Database names start with a lowercase letter and use a-z, 0-9 or _.");
         }
 
-        if (input.RegionsSpecified && (input.Regions is null || input.Regions.Count == 0))
-        {
-            return new DatabaseValidationFailed("Select at least one region for the database.");
-        }
-
         var outcome = input.Regions is { Count: > 0 } selectedRegions
             ? await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, selectedRegions, cancellationToken)
             : await sdk.Projects.CreateDatabaseAsync(projectId, input.Name, cancellationToken);

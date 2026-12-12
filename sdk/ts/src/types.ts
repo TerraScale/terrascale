@@ -403,10 +403,15 @@ export interface PlanLimits {
   readonly maxBucketsPerProject: number;
   readonly maxStorageBytes: number;
   readonly maxMonthlyRequests: number;
+  readonly includedMonthlyRowsRead?: number | null;
+  readonly includedMonthlyRowsWritten?: number | null;
+  readonly maxRegionsPerDatabase?: number | null;
   readonly maxMembersPerProject?: number;
 }
 
 export interface BillingPlan {
+  readonly perMillionRequestsCents?: number | null;
+  readonly perGiBMonthCents?: number | null;
   readonly id: string;
   readonly slug: string;
   readonly name: string;
@@ -460,6 +465,11 @@ export interface ProjectUsage {
   readonly storageBytes: number;
   readonly apiKeysCount: number;
   readonly monthlyRequests: number;
+  readonly monthlyRowsRead?: number;
+  readonly monthlyRowsWritten?: number;
+  readonly monthlyFrames?: number;
+  readonly monthlyBytesIn?: number;
+  readonly monthlyBytesOut?: number;
   readonly limits: PlanLimits;
   readonly subscriptionStatus: string;
   readonly effectivePlanSlug: string;

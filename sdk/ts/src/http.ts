@@ -1,12 +1,14 @@
 import { AFFINITY_HEADER, AffinityState } from './affinity.js';
 import { bookmarkScope, newerMark, toMark, type BookmarkMark } from './bookmark.js';
 import { abortedError, callbackError, consumeJson, consumeJsonWithHeaders, consumeStream, consumeText, describe, directFailure, emptyTokenError, httpError, inferContentType, invalidHeadersError, invalidTokenError, isHeaderValue, isResponse, networkError, parseJson, resolveTimeout, stalledError, timeoutError, type JsonWithHeaders, type OpenedResponse, type OpenResponse } from './http-errors.js';
-import { appendQuery, trimTrailingSlashes, type QueryParams, type RequestPath } from './http-path.js';
+import { appendQuery, trimTrailingSlashes, type RequestPath } from './http-path.js';
+import { InFlightReads } from './in-flight-reads.js';
 import { Stall, watchResponse, watchUpload } from './progress.js';
 import { eligibleReadProjectKey, isInferredProjectPath, READ_TOKEN_HEADER, ReadTokenCache, resolveFilesBaseUrl } from './read-token.js';
 import { databaseRouteKey, isPinFallbackError, RegionHintCache, REGIONS_HEADER } from './region-hint.js';
 import { createSdkError, fail, ok, withRetryInfo, type SdkError, type SdkResult } from './result.js';
 import { judge, pause, resolveAttempts, retryDelay } from './retry.js';
+import type { CallSpec, JsonRequestOptions, PreparedRequest } from './request-types.js';
 import { TokenSource, type TokenProvider } from './token.js';
 
 export { isNewerBookmark, parseBookmark, type ParsedBookmark } from './bookmark.js';
@@ -14,6 +16,7 @@ export { describe, isRecord, REQUEST_ID_HEADER, unwrapItems, unwrapItemsOrArray,
 export { appendSegment, appendStatic, buildUrl, isValidPath, joinPath, keyPath, pathOf, projectArgs, scopedPath } from './http-path.js';
 export type { InvalidPath, QueryParams, RequestPath } from './http-path.js';
 export { READ_TOKEN_HEADER } from './read-token.js';
+export type { CallSpec, JsonRequestOptions } from './request-types.js';
 export { DEFAULT_MAX_ATTEMPTS } from './retry.js';
 export type { TokenProvider, TokenRequest } from './token.js';
 
@@ -62,40 +65,6 @@ export const BOOKMARK_HEADER = 'x-terrascale-bookmark';
 
 export const BOOKMARK_STATUS_HEADER = 'x-terrascale-bookmark-status';
 
-export interface CallSpec {
-  readonly method: HttpMethod;
-  readonly path: RequestPath;
-  readonly query?: QueryParams | undefined;
-  readonly json?: unknown;
-  readonly body?: UploadBody | undefined;
-  readonly contentType?: string | undefined;
-  readonly accept?: string | undefined;
-  readonly allowStatus?: readonly number[] | undefined;
-  readonly idempotent?: boolean | undefined;
-  readonly transfer?: boolean | undefined;
-  readonly files?: boolean | undefined;
-  readonly options?: RequestOptions | undefined;
-}
-
-export type JsonRequestOptions = Omit<CallSpec, 'method' | 'path'>;
-
-type PreparedRequest = {
-  url: string;
-  readonly revision: number;
-  readonly defaultRoot: string;
-  readonly pathWithQuery: string;
-  readonly dbKey: string | null;
-  readonly init: RequestInit & { duplex?: 'half' };
-  readonly headerMap: Record<string, string> | null;
-  readonly headers: Headers | null;
-  readonly stream: ReadableStream<Uint8Array> | null;
-  readonly buffered: boolean;
-  readonly authOverride: boolean;
-  readonly scope: string;
-  readonly readProjectKey: string | null;
-  readonly inferredProject: boolean;
-};
-
 type Consume<T> = (opened: OpenedResponse) => Promise<SdkResult<T>>;
 
 type DirectMode = 0 | 1 | 2;
@@ -120,11 +89,9 @@ const defaultFetch: FetchLike = (input, init) => globalThis.fetch(input, init);
 function abortController(controller: AbortController): void {
   controller.abort();
 }
-
 export function tokenSource(provider: TokenProvider | undefined): TokenSource | undefined {
   return provider === undefined ? undefined : new TokenSource(provider);
 }
-
 export class Transport {
   static #nextSessionRevision = 0;
   sessionRevision = ++Transport.#nextSessionRevision;
@@ -141,6 +108,7 @@ export class Transport {
   readonly #defaultAuth: string | null;
   readonly #marks: Map<string, BookmarkMark>;
   readonly #affinity: AffinityState;
+  readonly #reads = new InFlightReads();
   #readTokens: ReadTokenCache;
   readonly #regionHints: RegionHintCache;
   #pinned: BookmarkMark | null;
@@ -346,6 +314,16 @@ export class Transport {
       return prepared;
     }
     const request = prepared.data;
+    if (directMode === MODE_JSON && request.readProjectKey !== null && this.#auth.apiKey && this.#auth.token === null &&
+        !this.#auth.source && spec.options === undefined && spec.accept === undefined && this.#defaultAuth === null) {
+      return this.#reads.join(request.revision, request.url, () => this.#sendPrepared(spec, request, directMode, consume));
+    }
+    if (spec.method !== 'GET' && spec.method !== 'HEAD') this.#reads.clear();
+    return this.#sendPrepared(spec, request, directMode, consume);
+  }
+
+  async #sendPrepared<T>(spec: CallSpec, request: PreparedRequest, directMode: DirectMode | null, consume: Consume<T>): Promise<SdkResult<T>> {
+    const external = spec.options?.signal;
     const replayable = request.stream === null;
     const idempotent = spec.idempotent ?? (spec.method === 'GET' || spec.method === 'HEAD');
     const maxAttempts = replayable ? resolveAttempts(spec.options?.maxAttempts, this.#config.maxAttempts) : 1;
@@ -372,8 +350,10 @@ export class Transport {
       ) {
         const cached = this.#readTokens.get(request.readProjectKey);
         if (cached !== null) {
-          token = cached;
-          usedEdgeToken = cached;
+          token = usedEdgeToken = cached.token;
+          if (request.inferredProject) {
+            request.url = `${pinnedOrigin ?? request.defaultRoot}/projects/${encodeURIComponent(cached.projectId)}${request.pathWithQuery}`;
+          }
         }
       }
       if (usedEdgeToken === null) {
@@ -679,6 +659,7 @@ export class Transport {
     if (request.revision !== this.sessionRevision) {
       return;
     }
+    if (request.init.method !== 'GET' && request.init.method !== 'HEAD') this.#reads.clear();
     this.observeBookmark(response.headers.get(BOOKMARK_HEADER), request.scope);
     this.#affinity.observe(request.init.method, response.headers);
     if (request.dbKey !== null && response.status < 500) {

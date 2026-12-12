@@ -32,6 +32,9 @@ public static class ReadCacheHeaders
     public static string CollectionTag(string projectId, string database, string collection) =>
         $"col:{SanitizeTagSegment(projectId)}:{SanitizeTagSegment(database)}:{SanitizeTagSegment(collection)}";
 
+    public static string AllDocumentsTag(string projectId, string database, string collection) =>
+        $"docs:{SanitizeTagSegment(projectId)}:{SanitizeTagSegment(database)}:{SanitizeTagSegment(collection)}";
+
     public static string DocumentTag(string projectId, string database, string collection, string id) =>
         $"doc:{SanitizeTagSegment(projectId)}:{SanitizeTagSegment(database)}:{SanitizeTagSegment(collection)}:{SanitizeTagSegment(id)}";
 

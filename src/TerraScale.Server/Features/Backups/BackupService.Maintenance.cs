@@ -41,13 +41,13 @@ public sealed partial class BackupService
                 continue;
             }
 
-            var latest = DateTimeOffset.MinValue;
+            BackupInfo? latest = null;
             var targetFailed = false;
             await foreach (var item in EnumerateBackupsAsync(target.ProjectId, target.DatabaseName, Failed, cancellationToken))
             {
                 if (item.Status == BackupStatus.Completed)
                 {
-                    latest = item.CreatedAt;
+                    latest = item;
                     break;
                 }
             }
@@ -57,7 +57,8 @@ public sealed partial class BackupService
                 continue;
             }
 
-            if (now - latest < freshness)
+            if (latest is not null && (now - latest.CreatedAt < freshness
+                || await IsUnchangedColdBackupAsync(latest, now, cancellationToken)))
             {
                 skipped++;
             }
@@ -110,6 +111,37 @@ public sealed partial class BackupService
 
         LogScheduleCompleted(_logger, created, skipped, failed, pruned);
         return new BackupScheduleResult(created, skipped, failed, pruned);
+    }
+
+    private async ValueTask<bool> IsUnchangedColdBackupAsync(BackupInfo latest, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (_tiering is not { IsEnabled: true } || latest.Label != "scheduled"
+            || latest.StorageBackend != _storage.Backend || latest.CreatedByNode != _tiering.NodeId
+            || latest.RawSha256 is not { Length: 64 } hash || latest.CompressedBytes <= 0
+            || now - latest.CreatedAt >= _config.ScheduleInterval * 3
+            || (_config.RetentionDays > 0 && now - latest.CreatedAt >= TimeSpan.FromDays(_config.RetentionDays))
+            || _engine.DatabaseExists(latest.DatabaseKey))
+        {
+            return false;
+        }
+
+        var state = await _tiering.GetStateAsync(latest.DatabaseKey, cancellationToken);
+        var identical = state switch
+        {
+            DatabaseStorageState { Tier: StorageTier.Cold, Legacy: false } cold =>
+                cold.NodeId == _tiering.NodeId && cold.RawSha256 == hash && cold.RawBytes == latest.RawBytes
+                && cold.LastSeq == latest.LastSeq && cold.MaxHlc == latest.MaxHlc,
+            DatabaseStorageState => false,
+            TierStateMissing => false,
+            TierStorageFailure => false,
+        };
+
+        return identical && await _storage.Client.HeadAsync(latest.ObjectKey, cancellationToken) switch
+        {
+            ObjectHead head => head.SizeBytes == latest.CompressedBytes && !_engine.DatabaseExists(latest.DatabaseKey),
+            ObjectNotFound => false,
+            StorageError => false,
+        };
     }
 
     public async ValueTask<int> ReconcileRestoreEpochsAsync(Action<string> requestCatchUp, CancellationToken cancellationToken)

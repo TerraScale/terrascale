@@ -233,7 +233,7 @@ public sealed partial class BillingStore(
                     ToInt(buckets),
                     storage,
                     requests,
-                    OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)))
+                    OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)).ForPlan(slug))
             : null;
 
     private static string? OptionalString(IReadOnlyDictionary<string, JsonElement> data, string field) =>

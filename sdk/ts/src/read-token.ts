@@ -12,6 +12,7 @@ const FILES_HOST = 'files.terrascale.tech';
 const TEXT_DECODER = new TextDecoder();
 
 interface CachedReadToken {
+  readonly projectId: string;
   readonly token: string;
   readonly expiresAt: number;
 }
@@ -81,13 +82,13 @@ export function parseEdgeReadToken(raw: string | null): ParsedReadToken | null {
 export class ReadTokenCache {
   readonly #entries = new Map<string, CachedReadToken>();
 
-  get(projectKey: string, nowSeconds = Date.now() / 1000): string | null {
+  get(projectKey: string, nowSeconds = Date.now() / 1000): CachedReadToken | null {
     const entry = this.#entries.get(projectKey);
     if (entry === undefined) {
       return null;
     }
     if (entry.expiresAt > nowSeconds + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
-      return entry.token;
+      return entry;
     }
     this.#entries.delete(projectKey);
     return null;
@@ -98,7 +99,7 @@ export class ReadTokenCache {
     if (parsed === null || raw === null || parsed.expiresAt <= nowSeconds + EDGE_READ_TOKEN_REFRESH_MARGIN_SECONDS) {
       return;
     }
-    const entry: CachedReadToken = { token: raw, expiresAt: parsed.expiresAt };
+    const entry: CachedReadToken = { token: raw, projectId: parsed.projectId, expiresAt: parsed.expiresAt };
     this.#put(parsed.projectId, entry);
     if (inferredProject) {
       this.#put('', entry);

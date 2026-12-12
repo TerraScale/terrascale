@@ -86,7 +86,7 @@
                         <h2 id="workbench-h">One console for schemas, documents, files and live queries.</h2>
                     </div>
                     <div class="ts-span-6 ts-start-7 ts-stack-4">
-                        <p class="t-lead ts-muted">Every database is an isolated SQLite file with schema-full, hybrid and schemaless collections, replicated across regions with read-your-writes bookmarks.</p>
+                        <p class="t-lead ts-muted">Every database is an isolated SQLite file with schema-full, hybrid and schemaless collections, with your choice of region and read-your-writes bookmarks.</p>
                         <p><a href="@DashboardUrls.Docs" class="ts-link">Explore the documentation →</a></p>
                     </div>
                 </div>
@@ -478,7 +478,8 @@
                 <div class="ts-section-head ts-section-head--row">
                     <div>
                         <h2 id="pricing-h">One Personal Project, free on every plan</h2>
-                        <p>Your Personal Project stays private. Upgrade to create separate projects for your team.</p>
+                        <p>Your Personal Project stays owner-only. Paid plans add team projects that share your monthly allowance.</p>
+                        <p><strong>Free repeat reads on every plan.</strong> After the first eligible read fills the CDN cache, each cache hit costs $0 and uses no requests or rows. <a href="/docs/architecture#read-cdn">How caching works</a></p>
                     </div>
                     <a href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)" class="ts-link">Start building free →</a>
                 </div>
@@ -520,7 +521,13 @@
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxDatabasesPerProject, "database per project", "databases per project")</li>
                                 <li>@LandingPageModel.Limit(plan.Limits.MaxBucketsPerProject, "bucket per project", "buckets per project")</li>
                                 <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage")</li>
-                                <li>@(plan.Limits.MaxMonthlyRequests < 0 ? "Unlimited requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} requests / month per project")</li>
+                                <li>@(plan.Slug == "enterprise" ? "Metered origin requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} origin requests / month")</li>
+                                @if (plan.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes })
+                                {
+                                    <li>@DashboardFormat.Compact(reads) row reads / month</li>
+                                    <li>@DashboardFormat.Compact(writes) row writes / month</li>
+                                }
+                                <li>@(plan.Limits.MaxRegionsPerDatabase == 1 ? "1 region per database" : "Multi-region replication")</li>
                             </ul>
                         </article>
                     }

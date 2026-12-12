@@ -1,12 +1,15 @@
 package terrascale
 
 type PlanLimits struct {
-	MaxProjects            int64  `json:"maxProjects"`
-	MaxDatabasesPerProject int64  `json:"maxDatabasesPerProject"`
-	MaxBucketsPerProject   int64  `json:"maxBucketsPerProject"`
-	MaxStorageBytes        int64  `json:"maxStorageBytes"`
-	MaxMonthlyRequests     int64  `json:"maxMonthlyRequests"`
-	MaxMembersPerProject   *int64 `json:"maxMembersPerProject,omitempty"`
+	IncludedMonthlyRowsRead    *int64 `json:"includedMonthlyRowsRead"`
+	IncludedMonthlyRowsWritten *int64 `json:"includedMonthlyRowsWritten"`
+	MaxRegionsPerDatabase      *int   `json:"maxRegionsPerDatabase"`
+	MaxProjects                int64  `json:"maxProjects"`
+	MaxDatabasesPerProject     int64  `json:"maxDatabasesPerProject"`
+	MaxBucketsPerProject       int64  `json:"maxBucketsPerProject"`
+	MaxStorageBytes            int64  `json:"maxStorageBytes"`
+	MaxMonthlyRequests         int64  `json:"maxMonthlyRequests"`
+	MaxMembersPerProject       *int64 `json:"maxMembersPerProject,omitempty"`
 }
 
 type BillingPlan struct {
@@ -63,6 +66,11 @@ type ProjectUsage struct {
 	StorageBytes       int64      `json:"storageBytes"`
 	APIKeysCount       int64      `json:"apiKeysCount"`
 	MonthlyRequests    int64      `json:"monthlyRequests"`
+	MonthlyRowsRead    int64      `json:"monthlyRowsRead"`
+	MonthlyRowsWritten int64      `json:"monthlyRowsWritten"`
+	MonthlyFrames      int64      `json:"monthlyFrames"`
+	MonthlyBytesIn     int64      `json:"monthlyBytesIn"`
+	MonthlyBytesOut    int64      `json:"monthlyBytesOut"`
 	Limits             PlanLimits `json:"limits"`
 	SubscriptionStatus string     `json:"subscriptionStatus"`
 	EffectivePlanSlug  string     `json:"effectivePlanSlug"`
@@ -87,6 +95,11 @@ type AccountUsage struct {
 	BackupBytes        int64          `json:"backupBytes"`
 	StorageBytes       int64          `json:"storageBytes"`
 	MonthlyRequests    int64          `json:"monthlyRequests"`
+	MonthlyRowsRead    int64          `json:"monthlyRowsRead"`
+	MonthlyRowsWritten int64          `json:"monthlyRowsWritten"`
+	MonthlyFrames      int64          `json:"monthlyFrames"`
+	MonthlyBytesIn     int64          `json:"monthlyBytesIn"`
+	MonthlyBytesOut    int64          `json:"monthlyBytesOut"`
 	Limits             PlanLimits     `json:"limits"`
 	Items              []ProjectUsage `json:"items"`
 }

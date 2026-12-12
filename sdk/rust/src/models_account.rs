@@ -314,6 +314,9 @@ pub struct PlanLimits {
     pub max_buckets_per_project: i64,
     pub max_storage_bytes: i64,
     pub max_monthly_requests: i64,
+    pub included_monthly_rows_read: Option<i64>,
+    pub included_monthly_rows_written: Option<i64>,
+    pub max_regions_per_database: Option<i64>,
     pub max_members_per_project: Option<i64>,
 }
 
@@ -371,6 +374,11 @@ pub struct ProjectUsage {
     pub storage_bytes: i64,
     pub api_keys_count: i64,
     pub monthly_requests: i64,
+    pub monthly_rows_read: i64,
+    pub monthly_rows_written: i64,
+    pub monthly_frames: i64,
+    pub monthly_bytes_in: i64,
+    pub monthly_bytes_out: i64,
     pub limits: PlanLimits,
     pub subscription_status: String,
     pub effective_plan_slug: String,
@@ -397,6 +405,11 @@ pub struct AccountUsage {
     pub backup_bytes: i64,
     pub storage_bytes: i64,
     pub monthly_requests: i64,
+    pub monthly_rows_read: i64,
+    pub monthly_rows_written: i64,
+    pub monthly_frames: i64,
+    pub monthly_bytes_in: i64,
+    pub monthly_bytes_out: i64,
     pub limits: PlanLimits,
     pub items: Vec<ProjectUsage>,
 }

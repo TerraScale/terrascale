@@ -18,11 +18,11 @@ internal sealed class EdgeReadTokenCache
 
     private volatile bool _hasEntries;
 
-    private readonly record struct CachedReadToken(string Token, long ExpiresAt);
+    internal readonly record struct CachedReadToken(string Token, string ProjectId, long ExpiresAt);
 
     public bool HasEntries => _hasEntries;
 
-    public string? TryGet(string projectKey, TimeProvider timeProvider)
+    public CachedReadToken? TryGet(string projectKey, TimeProvider timeProvider)
     {
         if (!_hasEntries)
         {
@@ -37,7 +37,7 @@ internal sealed class EdgeReadTokenCache
             }
             if (entry.ExpiresAt > minExpiry)
             {
-                return entry.Token;
+                return entry;
             }
             _entries.Remove(projectKey);
             _hasEntries = _entries.Count > 0;
@@ -56,7 +56,7 @@ internal sealed class EdgeReadTokenCache
         {
             return;
         }
-        var entry = new CachedReadToken(raw!, expiresAt);
+        var entry = new CachedReadToken(raw!, projectId, expiresAt);
         lock (_gate)
         {
             PutLocked(projectId, entry);

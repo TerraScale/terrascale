@@ -159,7 +159,10 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const reg = remember(await h1.post("/auth/register", { email: accountEmail, password: "correct-horse-battery-staple", name: "Repl" }));
     token = str(expectJson(reg, 201, "register on gru-1")["token"], "token");
     await verifyAccount(accountEmail, token);
-    expectJson(await h1.post("/projects", { name: "personal" }, { token }), 201, "personal project");
+    const personal = expectJson(await h1.post("/projects", { name: "personal" }, { token }), 201, "personal project");
+    const databases = `/projects/${personal["id"]}/databases`;
+    equal(expectJson(await h1.post(databases, { name: "local" }, { token }), 201, "Free default placement")["regions"], ["gru"], "Free defaults to one region");
+    expectStatus(await h1.post(databases, { name: "multi", regions: ["gru", "fra"] }, { token }), 402, "Free multi-region limit");
     await upgradeToPro(h1, str(obj(expectJson(reg, 201, "registered")["user"], "user")["id"], "owner"));
     const projectId = str(expectJson(remember(await h1.post("/projects", { name: "repl" }, { token })), 201, "POST project")["id"], "project.id");
     dbBase = `/projects/${projectId}/databases/main`;

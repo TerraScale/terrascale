@@ -47,7 +47,7 @@ public static class DashboardFormat
     {
         ArgumentNullException.ThrowIfNull(plan);
         return plan is { PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage }
-            ? string.Create(CultureInfo.InvariantCulture, $"+ ${requests / 100m:0.00} per million requests and ${storage / 100m:0.00} per GiB-month")
+            ? string.Create(CultureInfo.InvariantCulture, $"+ ${requests / 100m:0.00} per million origin requests and ${storage / 100m:0.00} per GiB-month")
             : "Plus metered usage";
     }
 

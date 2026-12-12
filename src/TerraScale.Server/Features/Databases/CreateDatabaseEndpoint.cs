@@ -53,7 +53,7 @@ public sealed class CreateDatabaseEndpoint(
         return resolved switch
         {
             InvalidDatabaseRegions invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            ResolvedDatabaseRegions regions => await CheckQuotaAsync(project, request.Name, regions.Regions, cancellationToken),
+            ResolvedDatabaseRegions regions => await CheckQuotaAsync(project, request.Name, regions.Regions, request.Regions is null, cancellationToken),
         };
     }
 
@@ -61,12 +61,17 @@ public sealed class CreateDatabaseEndpoint(
         ProjectInfo project,
         string name,
         IReadOnlyList<string> regions,
+        bool useDefault,
         CancellationToken cancellationToken)
     {
         using var gate = await billingStore.AcquireOwnerQuotaGateAsync(project.OwnerId, cancellationToken);
         var quota = await billingStore.CheckDatabaseQuotaAsync(project.OwnerId, project.Id, cancellationToken);
         return quota switch
         {
+            QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit && !useDefault =>
+                PlanQuotaHttp.Exceeded(new PlanLimitExceeded("regions_per_database", plan.PlanSlug, limit, regions.Count)),
+            QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit =>
+                await CreateAsync(project.Id, name, regions.OrderByDescending(region => string.Equals(region, config.Region, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray(), cancellationToken),
             QuotaAvailable => await CreateAsync(project.Id, name, regions, cancellationToken),
             PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),

@@ -451,12 +451,12 @@ impl Transport {
             } else {
                 None
             };
-            prepared.set_origin(pinned_origin.as_deref());
             let used_read_token: Option<CachedReadToken> = if prepared.use_read_token && !read_token_exhausted {
                 self.read_tokens.get(prepared.project_id.as_deref())
             } else {
                 None
             };
+            prepared.set_origin(pinned_origin.as_deref(), used_read_token.as_ref());
             let used = if let Some(ref entry) = used_read_token {
                 prepared.headers.insert(AUTHORIZATION, entry.header.clone());
                 None
@@ -612,11 +612,17 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn set_origin(&mut self, origin: Option<&str>) {
+    fn set_origin(&mut self, origin: Option<&str>, token: Option<&CachedReadToken>) {
         let base = origin.unwrap_or(&self.default_base);
         self.url.clear();
         self.url.reserve(base.len() + self.path_with_query.len());
         self.url.push_str(base);
+        if self.inferred_project {
+            if let Some(entry) = token {
+                self.url.push_str("/projects/");
+                crate::path::encode_component_into(&mut self.url, &entry.project_id);
+            }
+        }
         self.url.push_str(&self.path_with_query);
     }
 

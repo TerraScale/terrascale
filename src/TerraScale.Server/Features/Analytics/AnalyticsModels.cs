@@ -61,7 +61,17 @@ public readonly record struct AnalyticsStorageFailure(string Message);
 
 public readonly record struct AnalyticsFlushed(int Buckets, long Requests, IReadOnlyDictionary<string, long> ProjectRequests);
 
-public readonly record struct PendingBillingDelta(string ProjectId, string Period, long Requests, int Attempts, string Batch);
+public readonly record struct OriginUsage(long Requests, long RowsRead, long RowsWritten, long Frames, long BytesIn, long BytesOut)
+{
+    public OriginUsage Add(OriginUsage other) => new(
+        Requests + other.Requests, RowsRead + other.RowsRead, RowsWritten + other.RowsWritten,
+        Frames + other.Frames, BytesIn + other.BytesIn, BytesOut + other.BytesOut);
+}
+
+public readonly record struct PendingBillingDelta(string ProjectId, string Period, OriginUsage Usage, int Attempts, string Batch)
+{
+    public long Requests => Usage.Requests;
+}
 
 public readonly union PendingBillingOutcome(IReadOnlyList<PendingBillingDelta>, AnalyticsStorageFailure);
 

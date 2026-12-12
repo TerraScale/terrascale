@@ -297,7 +297,7 @@ public sealed class DatabaseAccess(
     {
         RequestAuth.MarkAuthorizedProject(context, project.Id);
         RequestAuth.MarkAuthorizedDatabase(context, db.Name);
-        var edgeCacheable = !HasBookmarkHeader(context.Request);
+        var edgeCacheable = !HasBookmarkHeader(context.Request) && RouteValue(context, "projectId") is { Length: > 0 };
         if (!edgeCacheable)
         {
             ReadCacheHeaders.ApplyNoStore(context.Response);

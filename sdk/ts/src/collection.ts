@@ -343,6 +343,29 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
     });
   }
 
+  async getMany(
+    ids: readonly string[],
+    options?: GetDocumentOptions<TShape['relation'], TShape['field']>,
+  ): Promise<SdkResult<readonly (StoredDocument<TShape['data']> | null)[]>> {
+    if (!Array.isArray(ids) || ids.length > 500 || ids.some(id => typeof id !== 'string' || id.length === 0)) {
+      return fail(createSdkError('invalid', 'validation_error', 'getMany accepts up to 500 non-empty document IDs.'));
+    }
+    if (ids.length === 0) return ok([]);
+    const requested = ids.slice();
+    const keys = Array.from(new Set(requested)).sort();
+    const result = await this.runQuery({
+      where: { op: 'In', field: 'id', value: keys },
+      limit: keys.length,
+      includeTotal: false,
+      ...(options?.include?.length ? { include: options.include.map(toIncludeSpec) } : {}),
+      ...(options?.select?.length ? { select: [...options.select] } : {}),
+    }, options);
+    if (!result.ok) return result;
+    const byId = new Map<string, StoredDocument<TShape['data']>>();
+    for (const item of result.data.items) byId.set(item.id, item);
+    return ok(requested.map(id => byId.get(id) ?? null));
+  }
+
   list(
     options?: ListDocumentsOptions<TShape['field'], TShape['relation']>,
   ): Promise<SdkResult<QueryResponse<TShape['data']>>> {

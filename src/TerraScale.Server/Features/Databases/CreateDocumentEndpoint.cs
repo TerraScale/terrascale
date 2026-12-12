@@ -49,6 +49,7 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult Created(AuthorizedDatabase db, string collection, StoredDocument doc)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
         purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
         return DirectJson.Document(doc, StatusCodes.Status201Created);
     }

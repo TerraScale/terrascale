@@ -72,6 +72,7 @@ public sealed class DeleteDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult Deleted(AuthorizedDatabase db, string collection, string id)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
         purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, id);
         return DirectJson.Deleted(id);
     }

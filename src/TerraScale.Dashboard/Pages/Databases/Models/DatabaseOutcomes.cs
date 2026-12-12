@@ -5,8 +5,7 @@ namespace TerraScale.Dashboard.Pages.Databases.Models;
 public sealed record CreateDatabaseInput(
     string Name,
     string SelectedDatabase,
-    IReadOnlyList<string>? Regions = null,
-    bool RegionsSpecified = false);
+    IReadOnlyList<string>? Regions = null);
 
 public sealed record CreateBackupInput(string Database, string Label);
 

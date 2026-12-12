@@ -72,7 +72,7 @@
                     <dd class="mono">@(Model.Account is { } a1 ? Bytes(a1.StorageBytes) : "—")</dd>
                 </div>
                 <div>
-                    <dt>Monthly requests</dt>
+                    <dt>Monthly origin requests</dt>
                     <dd class="mono">@(Model.Account is { } a2 ? Compact(a2.MonthlyRequests) : "—")</dd>
                 </div>
                 <div>
@@ -105,12 +105,19 @@
             <div class="ts-usage-meters">
                 <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
                 <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
-                <UsageMeter Label="Requests this month" Value="@AccountRequestTotal(account)" Limit="@null" Ratio="@null" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
+                <UsageMeter Label="Origin requests this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || account.Limits.MaxMonthlyRequests <= 0 ? null : Compact(account.Limits.MaxMonthlyRequests))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, account.Limits.MaxMonthlyRequests))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
+                @if (account.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes })
+                {
+                    <UsageMeter Label="Rows read" Value="@Compact(account.MonthlyRowsRead)" Limit="@Compact(reads)" Ratio="@Ratio(account.MonthlyRowsRead, reads)" Meta="Result rows · no overage fees" />
+                    <UsageMeter Label="Rows written" Value="@Compact(account.MonthlyRowsWritten)" Limit="@Compact(writes)" Ratio="@Ratio(account.MonthlyRowsWritten, writes)" Meta="Changed rows · no overage fees" />
+                }
+                <UsageMeter Label="Realtime frames" Value="@Compact(account.MonthlyFrames)" Limit="@null" Ratio="@null" Meta="Excluded from origin requests" />
+                <UsageMeter Label="Data transferred" Value="@Bytes(account.MonthlyBytesIn + account.MonthlyBytesOut)" Limit="@null" Ratio="@null" Meta="@($"{Bytes(account.MonthlyBytesIn)} in · {Bytes(account.MonthlyBytesOut)} out")" />
                 <UsageMeter Label="Total resources" Value="@($"{Count(account.DatabasesCount)} DBs · {Count(account.BucketsCount)} buckets")" Limit="@null" Ratio="@null" Meta="@($"{Count(account.ApiKeysCount)} keys · {Count(account.ObjectsCount)} stored objects")" />
             </div>
             @if (Model.ProjectId is not { Length: > 0 })
             {
-                <span class="field-hint" id="billing-select-project">@(account.ProjectsCount > 0 ? "Select a project in the sidebar to see its databases, buckets and requests against the per-project limits." : "You own no projects yet. Create one from Projects; it starts on the limits above.")</span>
+                <span class="field-hint" id="billing-select-project">@(account.ProjectsCount > 0 ? "Select a project in the sidebar to see its databases, buckets and share of account usage." : "You own no projects yet. Create one from Projects; it starts on the limits above.")</span>
             }
         }
     </section>
@@ -118,7 +125,7 @@
     @if (Model.ProjectId is { Length: > 0 })
     {
         <section class="card stack" id="billing-project-usage">
-            <SectionHeader Title="Selected project allowance" Kicker="@Period" Subtitle="@(Model.Project is { Owned: false } ? "Shared with you. Its limits come from the owner's plan." : "This project's usage against per-project limits.")" />
+            <SectionHeader Title="Selected project allowance" Kicker="@Period" Subtitle="@(Model.Project is { Owned: false } ? "Shared with you. Its limits come from the owner's plan." : "This project contributes to your account totals.")" />
             <ErrorBanner Error="@Model.ProjectError" />
             @if (Model.Project is { } project)
             {
@@ -130,7 +137,7 @@
                     </div>
                 }
                 <div class="ts-usage-meters">
-                    <UsageMeter Wide="true" Label="Project requests this month" Value="@Compact(usage.MonthlyRequests)" Limit="@Limit(usage.Limits.MaxMonthlyRequests, Compact)" Ratio="@Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
+                    <UsageMeter Wide="true" Label="Project origin requests" Value="@Compact(usage.MonthlyRequests)" Limit="@(usage.EffectivePlanSlug == "scale" ? Compact(usage.Limits.MaxMonthlyRequests) : null)" Ratio="@(usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
                     <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" />
                     <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" />
                     <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@null" Ratio="@null" Meta="@ProjectStorageDetail(project)" />
@@ -154,6 +161,7 @@
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
+        <p class="field-hint"><strong>Free repeat reads.</strong> Once an eligible read fills the CDN cache, every cache hit is free. Cache misses and reads with a consistency bookmark use origin requests.</p>
         <div class="ts-billing-grid">
             @foreach (var plan in Model.Plans)
             {
@@ -187,8 +195,12 @@
                         {
                             <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@seats seats per team project</li>
                         }
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxMonthlyRequests, Compact) requests / month per project</li>
-                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>Multi-region replication, live queries &amp; webhooks</li>
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Slug == "enterprise" ? "Metered origin requests" : $"{Compact(plan.Limits.MaxMonthlyRequests)} origin requests / month")</li>
+                        @if (plan.Limits is { IncludedMonthlyRowsRead: { } rowReads, IncludedMonthlyRowsWritten: { } rowWrites })
+                        {
+                            <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(rowReads) row reads · @Compact(rowWrites) row writes / month</li>
+                        }
+                        <li><span class="ts-plan-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxRegionsPerDatabase == 1 ? "One region per database" : "Multi-region replication"), live queries &amp; webhooks</li>
                     </ul>
                     @switch (card.Action)
                     {
@@ -295,13 +307,10 @@
     private string SharedMessage(ProjectUsage usage) =>
         $"This project belongs to another account, so it runs on the owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits, not on yours. Storage and the project count are limited across all of the owner's projects together, and only the owner can see that total. Changing your own plan does not change this project's limits.";
 
-    private static string AccountRequestTotal(AccountUsage account) =>
-        $"{Compact(account.MonthlyRequests)} total across {Count(account.ProjectsCount)} {(account.ProjectsCount == 1 ? "project" : "projects")}";
-
     private static string AccountRequestMeta(AccountUsage account) =>
-        account.Limits.MaxMonthlyRequests <= 0
-            ? "Unlimited per project"
-            : $"Enforced per project · {Compact(account.Limits.MaxMonthlyRequests)} / project";
+        account.EffectivePlanSlug == "scale" ? $"{Compact(account.Limits.MaxMonthlyRequests)} per project"
+            : account.EffectivePlanSlug == "enterprise" ? "Metered across all owned projects"
+            : "Shared across all owned projects";
 
     private string ProjectStorageDetail(BillingProjectUsage project)
     {

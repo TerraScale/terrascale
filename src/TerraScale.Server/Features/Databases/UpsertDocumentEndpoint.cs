@@ -77,6 +77,7 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult Upserted(AuthorizedDatabase db, string collection, StoredDocument doc)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
         purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
         return DirectJson.Document(doc);
     }

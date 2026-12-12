@@ -38,8 +38,9 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         }
 
         var outcome = await engine.UpdateManyAsync(db.EngineKey, collection, request, cancellationToken);
-        if (outcome is BulkWriteResponse { Affected: > 0 })
+        if (outcome is BulkWriteResponse { Affected: > 0 } bulk)
         {
+            HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: bulk.Affected));
             purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
         }
 

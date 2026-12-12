@@ -212,6 +212,9 @@ internal static partial class SdkTypeScriptSnippets
         const loaded = unwrap(await postsCol.get(post.id, { include: ['author'], select: ['title', 'views'] }))
         console.log(loaded.data.title, loaded.createdAt, loaded.updatedAt)
 
+        const cards = unwrap(await postsCol.getMany([post.id, 'welcome'], { select: ['title'] }))
+        console.log(cards[0]?.data.title, cards[1]?.data.title)
+
         unwrap(await postsCol.delete('welcome'))
         """;
 
@@ -584,9 +587,10 @@ internal static partial class SdkTypeScriptSnippets
         const subscription = unwrap(await sessionClient.billing.subscription())
 
         const usage = unwrap(await sessionClient.billing.usage(projectId))
-        console.log(usage.monthlyRequests, usage.limits.maxMonthlyRequests)
+        console.log(usage.monthlyRequests, usage.monthlyRowsRead, usage.monthlyRowsWritten)
 
         const account = unwrap(await sessionClient.billing.getAccountUsage())
+        console.log(account.monthlyRequests, account.limits.maxMonthlyRequests, account.monthlyFrames)
         console.log(account.effectivePlanSlug, account.subscriptionStatus, account.storageBytes, account.limits.maxStorageBytes)
 
         const billingUrl = 'https://terrascale.tech/app/billing'

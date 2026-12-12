@@ -140,7 +140,17 @@ public sealed partial class TieredStorageService
         var evicted = new List<string>();
         var failed = 0;
         var deferred = 0;
-        candidates.Sort(static (a, b) => b.IdleFor.CompareTo(a.IdleFor));
+        var scanned = candidates.Count;
+        candidates.RemoveAll(candidate => candidate.IdleFor < _config.IdleAfter
+            && (hotBefore <= _config.HotMaxBytes || candidate.IdleFor < MinimumHotResidency));
+        if (hotBefore > _config.HotMaxBytes)
+        {
+            candidates.Sort(static (a, b) => EvictionPriority(b).CompareTo(EvictionPriority(a)));
+        }
+        else
+        {
+            candidates.Sort(static (a, b) => b.IdleFor.CompareTo(a.IdleFor));
+        }
         foreach (var candidate in candidates)
         {
             var idle = candidate.IdleFor >= _config.IdleAfter;
@@ -183,8 +193,11 @@ public sealed partial class TieredStorageService
             }
         }
 
-        return new TierEvictionPassResult(candidates.Count, evicted.Count, failed, hotBefore, hotBytes, evicted) { Deferred = deferred };
+        return new TierEvictionPassResult(scanned, evicted.Count, failed, hotBefore, hotBytes, evicted) { Deferred = deferred };
     }
+
+    private static double EvictionPriority(EvictionCandidate candidate) =>
+        candidate.IdleFor.TotalSeconds * Math.Log2(2d + candidate.Bytes / 1_048_576d);
 
     private List<EvictionCandidate> CollectCandidates()
     {

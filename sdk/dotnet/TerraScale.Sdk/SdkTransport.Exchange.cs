@@ -88,6 +88,7 @@ internal sealed partial class SdkTransport
                 }
             }
             var origin = pinnedOrigin ?? baseAddress;
+            var requestPath = path;
             string? usedEdgeToken = null;
             SdkBearerOutcome resolved;
             if (!edgeTokenFailed && renewed is null && canUseEdgeReadToken && session.ReadTokens.HasEntries)
@@ -99,8 +100,12 @@ internal sealed partial class SdkTransport
                 }
                 if (readProjectKey is not null && session.ReadTokens.TryGet(readProjectKey, timeProvider) is { } cachedReadToken)
                 {
-                    usedEdgeToken = cachedReadToken;
-                    resolved = new SdkBearer(cachedReadToken, Provided: false);
+                    usedEdgeToken = cachedReadToken.Token;
+                    if (readProjectKey.Length == 0)
+                    {
+                        requestPath = $"projects/{Uri.EscapeDataString(cachedReadToken.ProjectId)}/{path.TrimStart('/')}";
+                    }
+                    resolved = new SdkBearer(cachedReadToken.Token, Provided: false);
                 }
                 else
                 {
@@ -116,7 +121,7 @@ internal sealed partial class SdkTransport
             {
                 return (ApiFailure)failure;
             }
-            using var request = CreateRequest(method, origin, path, body, accept, headers, bearer.Token, forwardBookmark);
+            using var request = CreateRequest(method, origin, requestPath, body, accept, headers, bearer.Token, forwardBookmark);
             HttpResponseMessage? response = null;
             try
             {

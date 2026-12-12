@@ -65,8 +65,7 @@ public sealed class DatabasesCreateEndpoint(DashboardTabScopes scopes, Databases
             new CreateDatabaseInput(
                 form["name"],
                 view[DatabasesRoutes.DatabaseField],
-                form.All("regions"),
-                string.Equals(form["regionsSpecified"], "1", StringComparison.Ordinal)),
+                form.All("regions")),
             cancellationToken);
 }
 

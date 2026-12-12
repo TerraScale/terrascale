@@ -173,7 +173,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
             var related = include is { Count: > 0 } || UsesRelation(where);
             if (!related && !_deleteActions.ContainsKey(collection))
             {
-                return documentTag is null ? [databaseTag, collectionTag] : [databaseTag, collectionTag, documentTag];
+                return documentTag is null ? [databaseTag, collectionTag] : [databaseTag, ReadCacheHeaders.AllDocumentsTag(projectId, database, collection), documentTag];
             }
 
             var tags = new List<string> { databaseTag, collectionTag };

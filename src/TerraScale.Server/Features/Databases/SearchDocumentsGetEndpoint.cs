@@ -42,7 +42,7 @@ public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, Document
             var res = await engine.WriteSearchJsonAsync(db.EngineKey, collection, request, buf, cancellationToken);
             return res switch
             {
-                DirectJsonWritten => HandOffSuccess(await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include), buf, ref handedOff),
+                DirectJsonWritten written => HandOffSuccess(written.ItemCount, await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include), buf, ref handedOff),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -58,8 +58,9 @@ public sealed class SearchDocumentsGetEndpoint(DatabaseAccess dbAccess, Document
         }
     }
 
-    private IResult HandOffSuccess(string[]? tags, PooledUtf8Buffer buf, ref bool handedOff)
+    private IResult HandOffSuccess(int count, string[]? tags, PooledUtf8Buffer buf, ref bool handedOff)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
         if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);

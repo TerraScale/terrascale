@@ -7,6 +7,8 @@ using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Analytics;
 
+internal sealed record DocumentWork(long RowsRead = 0, long RowsWritten = 0);
+
 public sealed class RequestMetricsMiddleware(
     RequestDelegate next,
     MetricsAggregator aggregator,
@@ -93,6 +95,7 @@ public sealed class RequestMetricsMiddleware(
                 }
 
                 var elapsed = timeProvider.GetElapsedTime(started);
+                var work = context.Features.Get<DocumentWork>();
                 aggregator.Record(
                     projectId,
                     AuthorizedDatabase(context, route),
@@ -101,7 +104,9 @@ public sealed class RequestMetricsMiddleware(
                     status,
                     (long)elapsed.TotalMicroseconds,
                     bytesIn,
-                    bytesOut);
+                    bytesOut,
+                    status is >= 200 and < 300 ? work?.RowsRead ?? 0 : 0,
+                    work?.RowsWritten ?? 0);
             }
         }
     }

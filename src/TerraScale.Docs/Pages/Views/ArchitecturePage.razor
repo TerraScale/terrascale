@@ -8,12 +8,13 @@
 <DocsHeadingAnchor Level="2" Id="multi-region-replication" Text="Multi-region replication" />
 <p>Changes made in one selected region become available in the others. If two regions update the same document concurrently, one change can overwrite the other without an error. Use a single write region for workflows that require strict ordering.</p>
 <DocsHeadingAnchor Level="3" Id="selectable-database-regions" Text="Selectable database regions" />
-<p>Choose regions when you create a database. Omit <code>regions</code> to use all available regions. For example, set <code>regions</code> to <code>["fra"]</code> for a database served in Frankfurt. Keep the same base URL when accessing it from another location.</p>
+<p>Choose regions when you create a database. When you omit <code>regions</code>, Free and Hobby use the region handling creation. Pro and Enterprise default to all available regions. Free and Hobby allow one region per database. For example, set <code>regions</code> to <code>["fra"]</code> for a database served in Frankfurt. Keep the same base URL when accessing it from another location.</p>
 <p>This selection applies to live database copies. Check <DocsLink Href="/docs/operations#hosted-storage">where backups, cold data and files are stored</DocsLink> before choosing a region.</p>
 <DocsHeadingAnchor Level="3" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
 <p>After a write, reuse the SDK client for subsequent reads. With HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque. If a read times out waiting for a change, retry the read with the same bookmark.</p>
 <DocsHeadingAnchor Level="2" Id="read-cdn" Text="Cached reads" />
-<p>Some reads can use cached results. If your application needs to see a recent change immediately, use the bookmark from that write. Keep authenticated responses and read tokens private to the requesting user.</p>
+<p><strong>Repeat reads are free when Cloudflare serves a cache hit.</strong> Check for <code>CF-Cache-Status: HIT</code>. Eligible GETs include document lookups, lists, counts and searches. A fresh client may first exchange its API key for a read token. That response is never cached. The SDK sends the token to the project URL on the next eligible read, which can fill the cache.</p>
+<p>Each origin request counts, including misses after a write, expiration or a change of location or query. Reads with consistency bookmarks bypass the cache. If your application needs to see a recent change immediately, use the bookmark from that write. Keep authenticated responses and read tokens private to the requesting user.</p>
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <p>Cold databases load automatically on demand. The first read may take longer. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink> to prepare a database before traffic arrives.</p>
 <DocsHeadingAnchor Level="2" Id="discovery" Text="Service endpoints" />

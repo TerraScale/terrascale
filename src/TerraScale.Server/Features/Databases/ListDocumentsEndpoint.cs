@@ -47,6 +47,7 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
 
     private IResult FormatSuccess(string[]? tags, QueryResponse resp)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: resp.Items.Count));
         if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);

@@ -88,7 +88,7 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        Enqueue(collectionTag);
+        EnqueueCollection(projectId, database, collection);
     }
 
     public void EnqueueCollection(string projectId, string database, string collection)
@@ -98,7 +98,8 @@ public sealed partial class CloudflarePurgeQueue(
             return;
         }
 
-        Enqueue(ReadCacheHeaders.CollectionTag(projectId, database, collection));
+        Enqueue(ReadCacheHeaders.CollectionTag(projectId, database, collection),
+            ReadCacheHeaders.AllDocumentsTag(projectId, database, collection));
     }
 
     public void EnqueueDatabase(string projectId, string database)

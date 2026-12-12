@@ -8,7 +8,21 @@ public sealed record PlanLimits(
     int MaxBucketsPerProject,
     long MaxStorageBytes,
     long MaxMonthlyRequests,
-    int MaxMembersPerProject);
+    int MaxMembersPerProject)
+{
+    public long? IncludedMonthlyRowsRead { get; init; }
+    public long? IncludedMonthlyRowsWritten { get; init; }
+    public int? MaxRegionsPerDatabase { get; init; }
+
+    internal PlanLimits ForPlan(string slug) => this with
+    {
+        IncludedMonthlyRowsRead = slug switch { "free" => 500_000_000, "hobby" => 5_000_000_000, "pro" => 100_000_000_000, _ => null },
+        IncludedMonthlyRowsWritten = slug switch { "free" => 10_000_000, "hobby" => 25_000_000, "pro" => 100_000_000, _ => null },
+        MaxRegionsPerDatabase = RegionsFor(slug),
+    };
+
+    internal static int? RegionsFor(string slug) => slug switch { "free" or "hobby" => 1, "pro" => 3, _ => null };
+}
 
 public sealed record PlanInfo(
     string Id,
@@ -89,7 +103,14 @@ public sealed record ProjectUsageResponse(
     string EffectivePlanSlug,
     long ObjectBytes,
     long DatabaseBytes,
-    long BackupBytes);
+    long BackupBytes)
+{
+    public long MonthlyRowsRead { get; init; }
+    public long MonthlyRowsWritten { get; init; }
+    public long MonthlyFrames { get; init; }
+    public long MonthlyBytesIn { get; init; }
+    public long MonthlyBytesOut { get; init; }
+}
 
 public sealed record AccountUsageResponse(
     string UserId,
@@ -110,6 +131,11 @@ public sealed record AccountUsageResponse(
     PlanLimits Limits,
     IReadOnlyList<ProjectUsageResponse> Items)
 {
+    public long MonthlyRowsRead { get; init; }
+    public long MonthlyRowsWritten { get; init; }
+    public long MonthlyFrames { get; init; }
+    public long MonthlyBytesIn { get; init; }
+    public long MonthlyBytesOut { get; init; }
     public long? EstimatedMonthlyCostCents { get; init; }
 }
 

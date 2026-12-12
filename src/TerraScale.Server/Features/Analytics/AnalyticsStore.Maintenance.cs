@@ -21,15 +21,15 @@ public sealed partial class AnalyticsStore
                     var claimed = new List<PendingBillingDelta>(rows.Count);
                     await using var claim = conn.CreateCommand();
                     claim.Transaction = tx;
-                    claim.CommandText = "UPDATE pending_billing SET batch_id = @batch, batch_requests = requests WHERE project_id = @project AND period = @period;";
+                    claim.CommandText = "UPDATE pending_billing SET batch_id = @batch, batch_requests = requests, batch_rows_read = rows_read, batch_rows_written = rows_written, batch_frames = frames, batch_bytes_in = bytes_in, batch_bytes_out = bytes_out WHERE project_id = @project AND period = @period;";
                     var batchParameter = claim.Parameters.Add(new SqliteParameter("@batch", string.Empty));
                     var projectParameter = claim.Parameters.Add(new SqliteParameter("@project", string.Empty));
                     var periodParameter = claim.Parameters.Add(new SqliteParameter("@period", string.Empty));
                     foreach (var row in rows)
                     {
-                        if (row.BatchRequests > 0 && row.BatchId.Length > 0 && row.Requests >= row.BatchRequests)
+                        if (row.BatchId.Length > 0 && row.BatchUsage != default)
                         {
-                            claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.BatchRequests, row.Attempts, row.BatchId));
+                            claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.BatchUsage, row.Attempts, row.BatchId));
                             continue;
                         }
 
@@ -38,7 +38,7 @@ public sealed partial class AnalyticsStore
                         projectParameter.Value = row.ProjectId;
                         periodParameter.Value = row.Period;
                         await claim.ExecuteNonQueryAsync(ct);
-                        claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.Requests, row.Attempts, batch));
+                        claimed.Add(new PendingBillingDelta(row.ProjectId, row.Period, row.Usage, row.Attempts, batch));
                     }
 
                     await tx.CommitAsync(ct);
@@ -53,7 +53,7 @@ public sealed partial class AnalyticsStore
         }
     }
 
-    private readonly record struct PendingBillingRow(string ProjectId, string Period, long Requests, int Attempts, string BatchId, long BatchRequests);
+    private readonly record struct PendingBillingRow(string ProjectId, string Period, OriginUsage Usage, int Attempts, string BatchId, OriginUsage BatchUsage);
 
     private static async Task<List<PendingBillingRow>> ReadPendingBillingAsync(SqliteConnection conn, SqliteTransaction tx, int limit, CancellationToken cancellationToken)
     {
@@ -61,8 +61,9 @@ public sealed partial class AnalyticsStore
         command.Transaction = tx;
         command.CommandText =
             """
-            SELECT project_id, period, requests, attempts, batch_id, batch_requests FROM pending_billing
-            WHERE requests > 0
+            SELECT project_id, period, attempts, batch_id, requests, rows_read, rows_written, frames, bytes_in, bytes_out,
+                   batch_requests, batch_rows_read, batch_rows_written, batch_frames, batch_bytes_in, batch_bytes_out FROM pending_billing
+            WHERE requests > 0 OR rows_read > 0 OR rows_written > 0 OR frames > 0 OR bytes_in > 0 OR bytes_out > 0
             ORDER BY queue_position LIMIT @limit;
             """;
         command.Parameters.AddWithValue("@limit", Math.Max(1, limit));
@@ -70,20 +71,29 @@ public sealed partial class AnalyticsStore
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), reader.GetInt64(2), reader.GetInt32(3), reader.GetString(4), reader.GetInt64(5)));
+            rows.Add(new PendingBillingRow(reader.GetString(0), reader.GetString(1), ReadUsage(reader, 4), reader.GetInt32(2), reader.GetString(3), ReadUsage(reader, 10)));
         }
 
         return rows;
     }
+
+    private static OriginUsage ReadUsage(SqliteDataReader reader, int start) => new(
+        reader.GetInt64(start), reader.GetInt64(start + 1), reader.GetInt64(start + 2),
+        reader.GetInt64(start + 3), reader.GetInt64(start + 4), reader.GetInt64(start + 5));
 
     private const string NextQueuePosition = "(SELECT COALESCE(MAX(queue_position), 0) + 1 FROM pending_billing)";
 
     public ValueTask<AnalyticsFlushOutcome> CompleteBillingAsync(PendingBillingDelta delta, CancellationToken cancellationToken) =>
         UpdateBillingAsync(
             $"""
-            UPDATE pending_billing SET requests = requests - batch_requests, batch_requests = 0, batch_id = '', attempts = 0, queue_position = {NextQueuePosition}
+            UPDATE pending_billing SET requests = requests - batch_requests, batch_requests = 0,
+                rows_read = rows_read - batch_rows_read, batch_rows_read = 0,
+                rows_written = rows_written - batch_rows_written, batch_rows_written = 0,
+                frames = frames - batch_frames, batch_frames = 0,
+                bytes_in = bytes_in - batch_bytes_in, batch_bytes_in = 0,
+                bytes_out = bytes_out - batch_bytes_out, batch_bytes_out = 0, batch_id = '', attempts = 0, queue_position = {NextQueuePosition}
             WHERE project_id = @project AND period = @period AND batch_id = @batch;
-            DELETE FROM pending_billing WHERE project_id = @project AND period = @period AND requests <= 0;
+            DELETE FROM pending_billing WHERE project_id = @project AND period = @period AND requests <= 0 AND rows_read <= 0 AND rows_written <= 0 AND frames <= 0 AND bytes_in <= 0 AND bytes_out <= 0;
             """,
             delta,
             cancellationToken);
@@ -137,17 +147,34 @@ public sealed partial class AnalyticsStore
         command.Transaction = tx;
         command.CommandText =
             $"""
-            INSERT INTO pending_billing (project_id, period, requests, attempts, queue_position) VALUES (@project, @period, @requests, 0, {NextQueuePosition})
-            ON CONFLICT(project_id, period) DO UPDATE SET requests = requests + excluded.requests;
+            INSERT INTO pending_billing (project_id, period, requests, rows_read, rows_written, frames, bytes_in, bytes_out, attempts, queue_position)
+            VALUES (@project, @period, @requests, @rows_read, @rows_written, @frames, @bytes_in, @bytes_out, 0, {NextQueuePosition})
+            ON CONFLICT(project_id, period) DO UPDATE SET
+                requests = requests + excluded.requests,
+                rows_read = rows_read + excluded.rows_read,
+                rows_written = rows_written + excluded.rows_written,
+                frames = frames + excluded.frames,
+                bytes_in = bytes_in + excluded.bytes_in,
+                bytes_out = bytes_out + excluded.bytes_out;
             """;
         var project = command.Parameters.Add(new SqliteParameter("@project", string.Empty));
         var period = command.Parameters.Add(new SqliteParameter("@period", string.Empty));
         var requests = command.Parameters.Add(new SqliteParameter("@requests", 0L));
+        var rowsRead = command.Parameters.Add(new SqliteParameter("@rows_read", 0L));
+        var rowsWritten = command.Parameters.Add(new SqliteParameter("@rows_written", 0L));
+        var frames = command.Parameters.Add(new SqliteParameter("@frames", 0L));
+        var bytesIn = command.Parameters.Add(new SqliteParameter("@bytes_in", 0L));
+        var bytesOut = command.Parameters.Add(new SqliteParameter("@bytes_out", 0L));
         foreach (var delta in billable)
         {
             project.Value = delta.ProjectId;
             period.Value = delta.Period;
-            requests.Value = delta.Requests;
+            requests.Value = delta.Usage.Requests;
+            rowsRead.Value = delta.Usage.RowsRead;
+            rowsWritten.Value = delta.Usage.RowsWritten;
+            frames.Value = delta.Usage.Frames;
+            bytesIn.Value = delta.Usage.BytesIn;
+            bytesOut.Value = delta.Usage.BytesOut;
             await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
@@ -191,7 +218,8 @@ public sealed partial class AnalyticsStore
         }
 
         var billingColumns = await ColumnNamesAsync(conn, "pending_billing", cancellationToken);
-        await AddIntegerColumnsAsync(conn, "pending_billing", ((string[])["batch_requests", "queue_position"]).Where(column => !billingColumns.Contains(column)).ToList(), cancellationToken);
+        await AddIntegerColumnsAsync(conn, "pending_billing", ((string[])["queue_position", "rows_read", "rows_written", "frames", "bytes_in", "bytes_out",
+            "batch_requests", "batch_rows_read", "batch_rows_written", "batch_frames", "batch_bytes_in", "batch_bytes_out"]).Where(column => !billingColumns.Contains(column)).ToList(), cancellationToken);
         if (!billingColumns.Contains("batch_id"))
         {
             await using var alter = conn.CreateCommand();

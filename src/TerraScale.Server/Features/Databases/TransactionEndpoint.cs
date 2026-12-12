@@ -51,6 +51,7 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
 
     private IResult Committed(AuthorizedDatabase db, TransactionResponse resp)
     {
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: resp.Results.Count));
         foreach (var item in resp.Results)
         {
             if (item.Collection is { Length: > 0 })

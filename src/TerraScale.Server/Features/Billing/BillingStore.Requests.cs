@@ -6,6 +6,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Storage;
+using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -57,7 +58,8 @@ public sealed partial class BillingStore
             return true;
         }
 
-        return _cache.TryGetRequestQuota((ownerId, projectId), out outcome);
+        return _cache.TryGetRequestQuota((ownerId, string.Empty), out outcome)
+            || _cache.TryGetRequestQuota((ownerId, projectId), out outcome);
     }
 
     public bool TryGetCachedStorageQuota(string ownerId, out QuotaCheckOutcome outcome) =>
@@ -94,23 +96,21 @@ public sealed partial class BillingStore
             return ValueTask.FromResult<QuotaCheckOutcome>(PlatformExempt(MonthlyRequestsResource));
         }
 
-        var key = (ownerId, projectId);
-        if (_cache.TryGetRequestQuota(key, out var cached))
+        if (TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var cached))
         {
             return ValueTask.FromResult(cached);
         }
 
-        return CheckMonthlyRequestQuotaSlowAsync(ownerId, projectId, key, cancellationToken);
+        return CheckMonthlyRequestQuotaSlowAsync(ownerId, projectId, cancellationToken);
     }
 
     private async ValueTask<QuotaCheckOutcome> CheckMonthlyRequestQuotaSlowAsync(
         string ownerId,
         string projectId,
-        (string OwnerId, string ProjectId) key,
         CancellationToken cancellationToken)
     {
-        await using var lease = await _requestQuotaMissGates.AcquireAsync(string.Concat(ownerId, "/", projectId), cancellationToken);
-        if (_cache.TryGetRequestQuota(key, out var refreshed))
+        await using var lease = await _requestQuotaMissGates.AcquireAsync(ownerId, cancellationToken);
+        if (TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var refreshed))
         {
             return refreshed;
         }
@@ -120,11 +120,14 @@ public sealed partial class BillingStore
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         var outcome = plan switch
         {
+            PlanInfo { Slug: "enterprise" } info => new QuotaAvailable(MonthlyRequestsResource, info.Slug, long.MaxValue, 0),
             PlanInfo info => Evaluate(
                 MonthlyRequestsResource,
                 info,
                 info.Limits.MaxMonthlyRequests,
-                await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)),
+                info.Slug == "scale"
+                    ? await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)
+                    : await SumAccountRequestsAsync(ownerId, PeriodFor(now), cancellationToken)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -132,6 +135,7 @@ public sealed partial class BillingStore
         {
             var expiresAt = now + RequestQuotaCacheTtl;
             var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
+            var key = (ownerId, plan is PlanInfo { Slug: "scale" } ? projectId : string.Empty);
             _cache.SetRequestQuota(key, outcome, expiresAt < nextMonth ? expiresAt : nextMonth, epoch);
         }
 
@@ -184,6 +188,17 @@ public sealed partial class BillingStore
     private static string PeriodFor(DateTimeOffset utcNow) =>
         utcNow.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
+    private async ValueTask<CountOutcome> SumAccountRequestsAsync(string ownerId, string period, CancellationToken cancellationToken) =>
+        await ListCustomerProjectIdsAsync(ownerId, cancellationToken) switch
+        {
+            string[] projects => await SumRequestsByProjectAsync(projects, period, cancellationToken) switch
+            {
+                Dictionary<string, long> totals => totals.Values.Sum(),
+                BillingStorageError failure => failure,
+            },
+            BillingStorageError failure => failure,
+        };
+
     private async ValueTask<CountOutcome> SumProjectRequestsAsync(string projectId, string period, CancellationToken cancellationToken)
     {
         var filter = new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("period", period)]);
@@ -201,10 +216,10 @@ public sealed partial class BillingStore
         string projectId,
         string period,
         string batch,
-        long delta,
+        OriginUsage delta,
         CancellationToken cancellationToken)
     {
-        if (delta < 0 || batch.Length == 0)
+        if (delta.Requests < 0 || batch.Length == 0)
         {
             return new RequestsRejected("Request batches must have an id and a non-negative count.");
         }
@@ -224,7 +239,7 @@ public sealed partial class BillingStore
                     bucketId,
                     BuildObject(writer =>
                     {
-                        writer.WriteNumber("requests_count", RequiredLong(bucket.Data, "requests_count") + delta);
+                        WriteUsage(writer, bucket.Data, delta);
                         writer.WriteString(AppliedBatchField, batch);
                     }),
                     partial: true,
@@ -241,7 +256,7 @@ public sealed partial class BillingStore
                         writer.WriteString("project_id", projectId);
                         writer.WriteString("period", period);
                         writer.WriteString("node_id", engine.NodeId);
-                        writer.WriteNumber("requests_count", delta);
+                        WriteUsage(writer, null, delta);
                         writer.WriteString(AppliedBatchField, batch);
                     }),
                     bucketId,
@@ -251,6 +266,18 @@ public sealed partial class BillingStore
             EngineValidationFailure v => new RequestsRejected(v.Message),
             StorageFailure s => Failed(s),
         };
+    }
+
+    private static void WriteUsage(Utf8JsonWriter writer, IReadOnlyDictionary<string, JsonElement>? previous, OriginUsage delta)
+    {
+        long Prior(string field) => previous is null ? 0 : OptionalLong(previous, field) ?? 0;
+
+        writer.WriteNumber("requests_count", Prior("requests_count") + delta.Requests);
+        writer.WriteNumber("rows_read", Prior("rows_read") + delta.RowsRead);
+        writer.WriteNumber("rows_written", Prior("rows_written") + delta.RowsWritten);
+        writer.WriteNumber("frames", Prior("frames") + delta.Frames);
+        writer.WriteNumber("bytes_in", Prior("bytes_in") + delta.BytesIn);
+        writer.WriteNumber("bytes_out", Prior("bytes_out") + delta.BytesOut);
     }
 
     public static string RequestsBucketId(string projectId, string period, string nodeId)

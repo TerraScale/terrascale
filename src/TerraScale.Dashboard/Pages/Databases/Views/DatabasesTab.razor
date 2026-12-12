@@ -20,16 +20,15 @@
                     </div>
                     @if (Model.Regions.Count > 1)
                     {
-                        <input type="hidden" name="regionsSpecified" value="1" />
                         <fieldset class="field-group" id="databases-create-regions">
                             <legend class="field-label">Regions</legend>
-                            <RegionMap Regions="@Model.Regions.Select(static region => new RegionMap.RegionMapItem(region)).ToArray()" Picker="true" Bleed="true" Compact="true" ShowCards="false" AriaLabel="Database regions" />
+                            <RegionMap Regions="@Model.Regions.Select(static region => new RegionMap.RegionMapItem(region, false)).ToArray()" Picker="true" Bleed="true" Compact="true" ShowCards="false" AriaLabel="Database regions" />
                             <div class="region-picker">
                                 @foreach (var region in Model.Regions)
                                 {
                                     var meta = RegionCatalog.Resolve(region);
                                     <label class="region-option" title="@meta.Name">
-                                        <input type="checkbox" name="regions" value="@region" checked />
+                                        <input type="checkbox" name="regions" value="@region" />
                                         @if (meta.FlagPath is { Length: > 0 } flag)
                                         {
                                             <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
@@ -38,7 +37,7 @@
                                     </label>
                                 }
                             </div>
-                            <span class="field-hint">Select at least one region — your database replicates across all selected regions.</span>
+                            <span class="field-hint">Leave blank for the plan default. Free and Hobby use one region. Pro defaults to all regions.</span>
                             <span class="field-hint">Hosted backups and cold storage use São Paulo. <a href="/docs/operations#hosted-storage">Storage details</a></span>
                         </fieldset>
                     }

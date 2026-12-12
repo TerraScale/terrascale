@@ -79,7 +79,10 @@ internal static class AuthAndBillingSnippets
                 "maxDatabasesPerProject": 10,
                 "maxBucketsPerProject": 10,
                 "maxStorageBytes": 10737418240,
-                "maxMonthlyRequests": 2000000,
+                "maxMonthlyRequests": 10000000,
+                "includedMonthlyRowsRead": 5000000000,
+                "includedMonthlyRowsWritten": 25000000,
+                "maxRegionsPerDatabase": 1,
                 "maxMembersPerProject": 3
               }
             }

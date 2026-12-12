@@ -355,7 +355,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
   }
 
   async *streamItems(options?: RequestOptions): AsyncGenerator<SdkResult<StoredDocument<TShape['data'] & TIncluded>>, void, void> {
-    for await (const page of this.streamPages(options)) {
+    for await (const page of this.includeTotal(false).streamPages(options)) {
       if (!page.ok) {
         yield page;
         return;

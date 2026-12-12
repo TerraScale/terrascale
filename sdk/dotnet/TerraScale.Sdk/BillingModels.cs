@@ -7,6 +7,9 @@ public sealed record PlanLimits(
     long MaxStorageBytes,
     long MaxMonthlyRequests)
 {
+    public long? IncludedMonthlyRowsRead { get; init; }
+    public long? IncludedMonthlyRowsWritten { get; init; }
+    public int? MaxRegionsPerDatabase { get; init; }
     public int? MaxMembersPerProject { get; init; }
 }
 
@@ -61,6 +64,11 @@ public sealed record ProjectUsage(
     long MonthlyRequests,
     PlanLimits Limits)
 {
+    public long MonthlyRowsRead { get; init; }
+    public long MonthlyRowsWritten { get; init; }
+    public long MonthlyFrames { get; init; }
+    public long MonthlyBytesIn { get; init; }
+    public long MonthlyBytesOut { get; init; }
     public string? SubscriptionStatus { get; init; }
 
     public string? EffectivePlanSlug { get; init; }
@@ -91,5 +99,10 @@ public sealed record AccountUsage(
     PlanLimits Limits,
     IReadOnlyList<ProjectUsage> Items)
 {
+    public long MonthlyRowsRead { get; init; }
+    public long MonthlyRowsWritten { get; init; }
+    public long MonthlyFrames { get; init; }
+    public long MonthlyBytesIn { get; init; }
+    public long MonthlyBytesOut { get; init; }
     public long? EstimatedMonthlyCostCents { get; init; }
 }

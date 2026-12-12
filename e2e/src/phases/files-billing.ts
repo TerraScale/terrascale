@@ -171,6 +171,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const user = await registerFresh(http, "billing");
     const plans = arr(expectJson(await http.get("/billing/plans"), 200, "public plans")["items"], "plans");
     equal(plans.map((item) => [obj(item, "plan")["slug"], obj(item, "plan")["monthlyPriceCents"]]), [["free", 0], ["hobby", 300], ["pro", 2900], ["enterprise", 99900]], "public catalog");
+    equal(plans.map(item => obj(obj(item, "plan")["limits"], "limits")["maxMonthlyRequests"]), [3_000_000, 10_000_000, 100_000_000, 0], "origin request allowances");
     equal(expectJson(await http.post("/projects", { name: "q1" }, { token: user.token }), 201, "first project")["isPersonal"], true, "first project is personal");
     equal(expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 402, "second project")["code"], "plan_limit_exceeded", "402 code");
     const customer = `cus_${randomUUID().replaceAll("-", "")}`;
@@ -221,6 +222,9 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
       used = Number(expectJson(await http.get(`/projects/${project}/usage`, { token: user.token }), 200, "project usage")["monthlyRequests"]);
     }
     equal(used, 5, "monthlyRequests counts each metered request exactly once");
+    const account = expectJson(await http.get("/billing/usage", { token: user.token }), 200, "account meter");
+    equal(account["monthlyRequests"], used, "account origin requests");
+    ok(Number(account["monthlyBytesOut"]) > 0, "network traffic reaches account usage");
   });
 
   await step("billing: member seat cap (402), lifecycle emails and live account summary", async () => {

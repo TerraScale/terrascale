@@ -148,7 +148,7 @@ public sealed partial class MetricsFlushWorker(
     {
         foreach (var delta in pending)
         {
-            var applied = await meter.ApplyRequestBatchAsync(delta.ProjectId, delta.Period, delta.Batch, delta.Requests, cancellationToken);
+            var applied = await meter.ApplyRequestBatchAsync(delta.ProjectId, delta.Period, delta.Batch, delta.Usage, cancellationToken);
             var settled = applied switch
             {
                 MonthlyRequestsRecorded => await CompleteAsync(delta, cancellationToken),

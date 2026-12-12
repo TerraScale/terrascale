@@ -129,6 +129,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
 
     const dbTag = `db:${tenant.projectId}:${db}`;
     const colTag = `col:${tenant.projectId}:${db}:${col}`;
+    const allDocsTag = `docs:${tenant.projectId}:${db}:${col}`;
     const docTag = `doc:${tenant.projectId}:${db}:${col}:a1`;
 
     const mainRecorder = createRecorder();
@@ -170,12 +171,23 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     assertNoStoreHeaders(coldSearchCall.headers, "1st SDK raw-key search");
     ok(str(coldSearchCall.headers.get("x-terrascale-read-token"), "1st SDK search read token").startsWith("v0."), "1st SDK search issues read token");
 
-    const cachedDoc = await articles.get("a1");
+    const before = mainRecorder.calls.length;
+    const [cachedDoc, concurrentDoc] = await Promise.all([articles.get("a1"), articles.get("a1")]);
+    ok(concurrentDoc.ok && cachedDoc.ok && concurrentDoc.data !== cachedDoc.data, "concurrent reads return independent documents");
+    equal(mainRecorder.calls.length - before, 1, "identical concurrent reads share a request");
     ok(cachedDoc.ok && cachedDoc.data.id === "a1", "2nd SDK get(a1) must succeed");
     const cachedDocCall = mainRecorder.last();
     equal(cachedDocCall.method, "GET", "2nd SDK get method");
     equal(cachedDocCall.authorization, `Bearer ${readToken}`, "2nd SDK get uses cached read token");
-    const docEtag = assertCacheableHeaders(cachedDocCall.headers, [dbTag, colTag, docTag], "2nd SDK get(a1)");
+    equal(cachedDocCall.url.pathname, `/projects/${tenant.projectId}/databases/${db}/collections/${col}/documents/a1`, "token read matches Cloudflare snippet route");
+    ok(!cachedDocCall.headers.get("cache-tag")?.split(",").some(tag => tag.trim() === colTag), "unrelated writes preserve the cached document");
+    const docEtag = assertCacheableHeaders(cachedDocCall.headers, [dbTag, allDocsTag, docTag], "2nd SDK get(a1)");
+
+    const many = await articles.getMany(["a2", "missing", "a1", "a2"], { select: ["title"] });
+    ok(many.ok, "one projected lookup for multiple IDs");
+    equal(many.data.map(row => row?.id ?? null), ["a2", null, "a1", "a2"], "getMany preserves order and gaps");
+    equal(mainRecorder.calls.length - before, 2, "getMany sends exactly one additional request");
+    equal(mainRecorder.last().url.searchParams.get("includeTotal"), "false", "getMany skips totals");
 
     const cachedQuery = await articles.query().whereEq("category", "cdn").run();
     ok(cachedQuery.ok && cachedQuery.data.items.length === 1, "2nd SDK canonical GET query must succeed");
@@ -207,7 +219,7 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     ]);
 
     expectJson(edgeDocRes, 200, "X-TS-Edge-Auth GET doc");
-    const edgeDocEtag = assertCacheableHeaders(edgeDocRes.headers, [dbTag, colTag, docTag], "X-TS-Edge-Auth GET doc");
+    const edgeDocEtag = assertCacheableHeaders(edgeDocRes.headers, [dbTag, allDocsTag, docTag], "X-TS-Edge-Auth GET doc");
     equal(edgeDocEtag, docEtag, "X-TS-Edge-Auth and read-token ETags must match for identical payload");
 
     expectJson(edgeListRes, 200, "X-TS-Edge-Auth GET list");
