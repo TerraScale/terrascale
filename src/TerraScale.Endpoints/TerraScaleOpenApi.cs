@@ -150,10 +150,13 @@ internal static class TerraScaleOpenApi
 
     internal static async Task ConfigureScalarAsync(ScalarOptions scalar, EndpointOptions options, HttpContext context)
     {
+        context.Response.Headers.CacheControl = "no-cache";
         scalar
             .WithTitle(options.Title.EndsWith(" API", StringComparison.OrdinalIgnoreCase) ? $"{options.Title} Reference" : $"{options.Title} API Reference")
             .WithTheme(ScalarTheme.DeepSpace)
             .ForceDarkMode()
+            .HideDarkModeToggle()
+            .WithJsonDocumentDownload()
             .WithDefaultHttpClient(ScalarTarget.Shell, ScalarClient.Curl)
             .WithFeaturedClients(FeaturedClients)
             .WithDynamicBaseServerUrl()
@@ -162,6 +165,7 @@ internal static class TerraScaleOpenApi
             .DisableDefaultFonts()
             .DisableTelemetry()
             .DisableAgent()
+            .DisableMcp()
             .HideClientButton()
             .HideDeveloperTools()
             .WithOpenApiRoutePattern(options.OpenApiRoute)

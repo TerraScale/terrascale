@@ -177,10 +177,15 @@ public static class ServicesExtension
                 options.Version = "terrascale";
                 options.ScalarRoute = "/api/docs";
                 options.PublicUrl = config.PublicUrl;
+                var apiDocsTitle = options.Title.EndsWith(" API", StringComparison.OrdinalIgnoreCase)
+                    ? $"{options.Title} Reference"
+                    : $"{options.Title} API Reference";
+                var canonicalUrl = $"{config.PublicUrl.TrimEnd('/')}/{options.ScalarRoute.Trim('/')}/";
                 options.RenderScalarHeadAsync = (context, cancellationToken) =>
                     context.RequestServices.GetRequiredService<RazorFragmentRenderer>().RenderAsync<ApiDocsHead>(
                         DashboardResponses.Parameters(
-                            (nameof(ApiDocsHead.CanonicalUrl), $"{config.PublicUrl.TrimEnd('/')}/api/docs/")),
+                            (nameof(ApiDocsHead.Title), apiDocsTitle),
+                            (nameof(ApiDocsHead.CanonicalUrl), canonicalUrl)),
                         cancellationToken);
                 options.RenderScalarHeaderAsync = (context, cancellationToken) =>
                     context.RequestServices.GetRequiredService<RazorFragmentRenderer>().RenderAsync<ApiDocsHeader>(

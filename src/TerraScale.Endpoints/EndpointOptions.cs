@@ -10,9 +10,9 @@ public sealed class EndpointOptions
 
         Multi-region document database on SQLite with typed fields, real foreign keys, live reactive queries, object storage, webhooks, auth, and billing in one binary. This reference documents every public HTTP endpoint served by this node.
 
-        [![.NET](/assets/language-icons/dotnet.svg) .NET SDK](/docs/sdk-dotnet) [![TypeScript](/assets/language-icons/typescript.svg) TypeScript SDK](/docs/sdk-typescript) [![Go](/assets/language-icons/go.svg) Go SDK](/docs/sdk-go) [![Rust](/assets/language-icons/rust.svg) Rust SDK](/docs/sdk-rust)
+        [![.NET](/assets/language-icons/dotnet.svg) .NET SDK `C# 15`](/docs/sdk-dotnet) [![TypeScript](/assets/language-icons/typescript.svg) TypeScript SDK `React`](/docs/sdk-typescript) [![Go](/assets/language-icons/go.svg) Go SDK `iter.Seq2`](/docs/sdk-go) [![Rust](/assets/language-icons/rust.svg) Rust SDK `Tokio`](/docs/sdk-rust)
 
-        [![São Paulo](/assets/flags/br.svg) `gru` São Paulo](/regions) [![Frankfurt](/assets/flags/de.svg) `fra` Frankfurt](/regions) [![San Francisco Bay Area](/assets/flags/us.svg) `sjc` San Francisco Bay Area](/regions)
+        [![São Paulo](/assets/flags/br.svg) `gru` São Paulo](/regions) [![Frankfurt](/assets/flags/de.svg) `fra` Frankfurt](/regions) [![San Francisco Bay Area](/assets/flags/us.svg) `sjc` Bay Area](/regions)
 
         ## Authentication
 

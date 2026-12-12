@@ -70,6 +70,11 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     ok(!primary.text.includes("reserved platform project"), "API reference omits operator project details");
     const doc = obj(primary.body, "openapi document");
     ok(String(doc["openapi"]).startsWith("3.1."), `openapi version must be 3.1.x, got ${String(doc["openapi"])}`);
+    const info = obj(doc["info"], "info");
+    ok(str(info["description"], "info.description").includes("/assets/logo-terrascale-principal.svg"), "info.description must include principal logo");
+    equal(arr(info["x-scalar-sdk-installation"], "info.x-scalar-sdk-installation").length, 4, "four official SDKs in x-scalar-sdk-installation");
+    ok(arr(info["x-scalar-links"], "info.x-scalar-links").length > 0, "info.x-scalar-links must not be empty");
+    ok(str(obj(doc["externalDocs"], "externalDocs")["url"], "externalDocs.url").endsWith("/docs"), "externalDocs.url must point to /docs");
     obj(obj(obj(doc["components"], "components")["securitySchemes"], "securitySchemes")["BearerAuth"], "BearerAuth scheme");
     const paths = obj(doc["paths"], "paths");
     const operationIds = new Set<string>();
@@ -127,8 +132,9 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       "/api/docs/scalar.js",
       "/api/docs/scalar.aspnetcore.js",
       "/assets/logo.svg",
+      "/assets/logo-icon-blue.svg",
       "/assets/logo-terrascale-principal.svg",
-      "/assets/logo-icon-white.svg",
+      "/assets/world-map.svg",
       "/api-docs.css",
     ];
     const [redirect, page, ...files] = await Promise.all([
@@ -140,12 +146,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     equal(redirect.headers.get("location"), "docs/", "/api/docs redirect location");
     expectStatus(page, 200, "GET /api/docs/");
     ok((page.headers.get("content-type") ?? "").startsWith("text/html"), "Scalar page content-type");
+    equal(page.headers.get("cache-control"), "no-cache", "Scalar page cache-control");
     for (const needle of [
       "TerraScale API Reference",
       '"theme":"deepSpace"',
       '"preferredSecurityScheme":["BearerAuth"]',
       "openapi/terrascale.json",
       "ts-api-header",
+      'rel="canonical"',
       "api-docs",
     ]) {
       ok(page.text.includes(needle), `Scalar page must contain ${needle}`);

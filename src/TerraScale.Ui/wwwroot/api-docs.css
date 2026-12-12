@@ -51,8 +51,8 @@ body {
   --scalar-font: var(--ts-font-sans);
   --scalar-font-code: var(--ts-font-mono);
   --scalar-background-1: #0a0a0a;
-  --scalar-background-2: #141414;
-  --scalar-background-3: #1a1a1a;
+  --scalar-background-2: #121215;
+  --scalar-background-3: #18181c;
   --scalar-background-accent: rgb(74 125 255 / 0.14);
   --scalar-color-1: #fafafa;
   --scalar-color-2: #a3a3a3;
@@ -85,8 +85,8 @@ body {
   --scalar-sidebar-item-hover-background: rgb(255 255 255 / 0.045);
   --scalar-sidebar-item-hover-color: #fafafa;
   --scalar-sidebar-item-active-background: rgb(74 125 255 / 0.14);
-  --scalar-sidebar-search-background: #141414;
-  --scalar-sidebar-search-border-color: rgb(255 255 255 / 0.12);
+  --scalar-sidebar-search-background: #131316;
+  --scalar-sidebar-search-border-color: rgb(255 255 255 / 0.11);
   --scalar-sidebar-search-color: #8f8f8f;
   --scalar-sidebar-indent-border: rgb(255 255 255 / 0.08);
   --scalar-sidebar-indent-border-hover: rgb(74 125 255 / 0.35);
@@ -112,6 +112,13 @@ body {
   font-family: var(--ts-font-sans);
 }
 
+.ts-api-header a:focus-visible,
+.ts-api-header summary:focus-visible,
+.scalar-app .introduction-description .markdown a:focus-visible {
+  outline: 2px solid var(--ts-accent);
+  outline-offset: 2px;
+}
+
 .ts-api-header-inner {
   display: flex;
   align-items: center;
@@ -132,6 +139,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  border-radius: 6px;
   color: var(--ts-ink);
   text-decoration: none;
 }
@@ -152,19 +160,20 @@ body {
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
-  border: 1px solid rgb(74 125 255 / 0.32);
+  border: 1px solid rgb(74 125 255 / 0.34);
   border-radius: 5px;
-  background: rgb(33 88 232 / 0.14);
+  background: rgb(33 88 232 / 0.16);
   color: #93b4ff;
   font: 500 11px / 16px var(--ts-font-mono);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   text-decoration: none;
+  white-space: nowrap;
   transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
 
 .ts-api-brand-badge:hover {
-  border-color: rgb(74 125 255 / 0.55);
+  border-color: rgb(74 125 255 / 0.58);
   background: rgb(33 88 232 / 0.24);
   color: #ffffff;
 }
@@ -282,7 +291,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 220px;
+  min-width: 224px;
   padding: 8px;
   border: 1px solid var(--ts-line-strong);
   border-radius: 10px;
@@ -304,43 +313,123 @@ body {
   color: var(--ts-ink);
 }
 
-.scalar-app .section-flare {
-  display: none;
+.ts-api-menu-divider {
+  display: block;
+  height: 1px;
+  margin: 6px 4px;
+  background: var(--ts-line);
+}
+
+.ts-api-menu-panel a.ts-api-menu-cta {
+  margin-top: 2px;
+  background: var(--ts-accent-fill);
+  color: #ffffff;
+  text-align: center;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+
+.ts-api-menu-panel a.ts-api-menu-cta:hover {
+  background: var(--ts-accent-fill-hover);
+  color: #ffffff;
+}
+
+.scalar-app .section-flare,
+.scalar-app .explore-scalar {
+  display: none !important;
 }
 
 .scalar-app .section-container:has(.introduction-section) {
   background:
-    radial-gradient(820px 380px at 20% -8%, rgb(33 88 232 / 0.18), transparent 68%),
-    radial-gradient(540px 300px at 84% 2%, rgb(74 125 255 / 0.08), transparent 72%);
+    radial-gradient(860px 400px at 18% -10%, rgb(33 88 232 / 0.19), transparent 68%),
+    radial-gradient(560px 300px at 86% 0%, rgb(74 125 255 / 0.08), transparent 72%);
+}
+
+.scalar-app .introduction-section .badge {
+  border-color: rgb(255 255 255 / 0.11);
+  background: #141417;
+  color: #a3a3a3;
+  font-family: var(--ts-font-mono);
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+}
+
+.scalar-app .introduction-section .badge:first-child {
+  border-color: rgb(74 125 255 / 0.34);
+  background: rgb(33 88 232 / 0.15);
+  color: #93b4ff;
+}
+
+.scalar-app .introduction-section .download-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 6px 12px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 7px;
+  background: #131317;
+  color: #e4e4e7;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.scalar-app .introduction-section .download-button span {
+  color: inherit;
+  text-decoration: none;
+}
+
+.scalar-app .introduction-section .download-button:hover {
+  border-color: rgb(74 125 255 / 0.52);
+  background: #171c2b;
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.scalar-app .introduction-section .download-button .extension {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border: 1px solid rgb(74 125 255 / 0.28);
+  border-radius: 4px;
+  background: rgb(33 88 232 / 0.16);
+  color: #93b4ff;
+  font-family: var(--ts-font-mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  text-decoration: none;
 }
 
 .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) {
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 104px;
-  margin: 0 0 22px;
-  padding: 26px 28px;
+  min-height: 110px;
+  margin: 4px 0 22px;
+  padding: 28px 30px;
   overflow: hidden;
-  border: 1px solid rgb(74 125 255 / 0.28);
+  border: 1px solid rgb(74 125 255 / 0.30);
   border-radius: 14px;
   background:
-    radial-gradient(460px 200px at 0% 0%, rgb(33 88 232 / 0.28), transparent 72%),
-    radial-gradient(320px 180px at 100% 100%, rgb(74 125 255 / 0.12), transparent 70%),
-    linear-gradient(135deg, #0e1425 0%, #11131a 56%, #0c0d12 100%);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.09), 0 18px 40px -24px rgb(33 88 232 / 0.62);
+    radial-gradient(480px 220px at 0% 0%, rgb(33 88 232 / 0.30), transparent 72%),
+    radial-gradient(340px 200px at 100% 100%, rgb(74 125 255 / 0.14), transparent 70%),
+    linear-gradient(135deg, #0d1428 0%, #101219 56%, #0b0c10 100%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.10), 0 20px 44px -26px rgb(33 88 232 / 0.68);
 }
 
 .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"])::after {
   content: "";
   position: absolute;
   top: 50%;
-  right: -12px;
-  width: 148px;
-  height: 166px;
+  right: 6px;
+  width: 260px;
+  height: 132px;
   transform: translateY(-50%);
-  background: url("/assets/logo-icon-blue.svg") no-repeat center / contain;
-  opacity: 0.14;
+  background: url("/assets/world-map.svg") no-repeat right center / contain;
+  opacity: 0.36;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 38%, #000 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 38%, #000 100%);
   pointer-events: none;
 }
 
@@ -350,7 +439,7 @@ body {
   display: block;
   width: auto;
   height: 40px;
-  max-width: min(260px, 82%);
+  max-width: min(256px, 76%);
   margin: 0;
   border: 0;
   border-radius: 0;
@@ -361,59 +450,86 @@ body {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
-  margin: 20px 0 14px;
+  margin: 20px 0 12px;
 }
 
 .scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 10px 13px;
+  gap: 9px;
+  min-width: 0;
+  padding: 11px 12px;
   border: 1px solid rgb(255 255 255 / 0.10);
-  border-radius: 8px;
-  background: #141414;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #16161a 0%, #121215 100%);
   color: #fafafa;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   text-decoration: none;
-  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 
 .scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a:hover {
-  border-color: rgb(74 125 255 / 0.52);
-  background: #171c2b;
+  border-color: rgb(74 125 255 / 0.54);
+  background: linear-gradient(180deg, #191f30 0%, #141826 100%);
   color: #ffffff;
   transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 8px 20px -14px rgb(33 88 232 / 0.75);
 }
 
 .scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a img {
   display: block;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   flex: none;
   margin: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   object-fit: contain;
 }
 
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a code {
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 4px;
+  background: rgb(255 255 255 / 0.04);
+  color: #9a9aa6;
+  font-family: var(--ts-font-mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  white-space: nowrap;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) > a:hover code {
+  border-color: rgb(74 125 255 / 0.34);
+  background: rgb(33 88 232 / 0.18);
+  color: #b4cbff;
+}
+
 .scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  margin: 10px 0 24px;
+  margin: 10px 0 26px;
 }
 
 .scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a {
-  display: inline-flex;
+  display: flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
-  padding: 6px 11px;
+  min-width: 0;
+  padding: 7px 10px;
   border: 1px solid rgb(255 255 255 / 0.09);
-  border-radius: 999px;
-  background: #121214;
+  border-radius: 8px;
+  background: #121215;
   color: #d4d4d8;
   font-size: 12.5px;
   font-weight: 500;
+  white-space: nowrap;
   text-decoration: none;
   transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
 }
@@ -441,14 +557,27 @@ body {
   background: rgb(33 88 232 / 0.14);
   color: #93b4ff;
   font-family: var(--ts-font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
+}
+
+.scalar-app .introduction-card {
+  border-color: rgb(255 255 255 / 0.09);
+  background: #111114;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.04);
+}
+
+.scalar-app .scalar-reference-intro-clients .client-libraries__active {
+  color: #fafafa;
+  border-color: #4a7dff;
 }
 
 .scalar-app .darklight-reference {
   position: relative;
-  padding-top: 46px;
+  gap: 6px;
+  padding: 48px 14px 14px;
   border-top: 1px solid rgb(255 255 255 / 0.08);
-  background: #0a0a0a;
+  background:
+    linear-gradient(180deg, rgb(33 88 232 / 0.07) 0%, #0a0a0a 52px);
 }
 
 .scalar-app .darklight-reference::before {
@@ -458,10 +587,18 @@ body {
   right: 0;
   left: 0;
   height: 44px;
-  border-bottom: 1px solid rgb(255 255 255 / 0.06);
-  background:
-    url("/assets/logo-terrascale-principal.svg") no-repeat 14px center / auto 18px,
-    linear-gradient(180deg, rgb(33 88 232 / 0.08), transparent);
+  background: url("/assets/logo-terrascale-principal.svg") no-repeat 14px 14px / auto 19px;
+  pointer-events: none;
+}
+
+.scalar-app .darklight-reference a {
+  color: #73737c;
+  font-size: 11.5px;
+  transition: color 150ms ease;
+}
+
+.scalar-app .darklight-reference a:hover {
+  color: #a3a3a3;
 }
 
 @media (max-width: 980px) {
@@ -475,31 +612,49 @@ body {
   }
 }
 
+@media (max-width: 640px) {
+  .scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .scalar-app .introduction-description .markdown p:has(> a > img[src*="flags"]) > a {
+    flex: 1 1 auto;
+  }
+}
+
 @media (max-width: 560px) {
   .ts-api-header-inner {
     padding: 0 14px;
   }
 
   .ts-api-brand-badge {
-    display: none;
+    padding: 2px 6px;
+    font-size: 10px;
   }
 
   .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) {
-    min-height: 86px;
+    min-height: 88px;
     padding: 20px 22px;
   }
 
   .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"])::after {
-    width: 112px;
-    height: 126px;
-    opacity: 0.10;
+    width: 170px;
+    height: 90px;
+    opacity: 0.24;
   }
 
   .scalar-app .introduction-description .markdown p:has(> img[src*="logo-terrascale-principal"]) img {
-    height: 32px;
+    height: 30px;
   }
 
   .scalar-app .introduction-description .markdown p:has(> a > img[src*="language-icons"]) {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 359px) {
+  .ts-api-brand-badge {
+    display: none;
   }
 }

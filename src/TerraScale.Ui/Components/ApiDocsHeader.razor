@@ -6,7 +6,7 @@
                 <img class="ts-api-brand-mark" src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="24" height="27" />
                 <strong class="ts-api-brand-word">TerraScale</strong>
             </a>
-            <a class="ts-api-brand-badge" href="@DashboardUrls.ApiDocs">API Reference</a>
+            <a class="ts-api-brand-badge" href="/api/docs/" aria-current="page">API Reference</a>
         </div>
 
         <nav class="ts-api-nav" aria-label="Primary">
@@ -51,14 +51,15 @@
                 <a href="@DashboardUrls.RegionHealth">Regions</a>
                 <a href="@DashboardUrls.OpenApi">OpenAPI 3.1</a>
                 <a href="https://github.com/TerraScale" target="_blank" rel="external noopener noreferrer">GitHub</a>
+                <span class="ts-api-menu-divider" aria-hidden="true"></span>
                 @if (SignedIn)
                 {
-                    <a href="@DashboardUrls.AppHome">Open console</a>
+                    <a class="ts-api-menu-cta" href="@DashboardUrls.AppHome">Open console</a>
                 }
                 else
                 {
                     <a href="@DashboardUrls.Login">Sign in</a>
-                    <a href="@DashboardUrls.Register">Start free</a>
+                    <a class="ts-api-menu-cta" href="@DashboardUrls.Register">Start free</a>
                 }
             </nav>
         </details>
