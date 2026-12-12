@@ -10,13 +10,11 @@ public static class ExplorerDocumentSave
 
     public static async ValueTask<ExplorerCommandOutcome> SaveAsync(
         CollectionClient collection,
-        IReadOnlyList<string> include,
         UpdateDocumentInput input,
-        DateTimeOffset? expected,
+        DateTimeOffset expected,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(collection);
-        ArgumentNullException.ThrowIfNull(include);
         ArgumentNullException.ThrowIfNull(input);
         var original = input.OriginalRaw.Length == 0
             ? null
@@ -32,18 +30,16 @@ public static class ExplorerDocumentSave
 
         return ExplorerSamples.Parse(input.JsonRaw) switch
         {
-            JsonObject edited => await WriteAsync(new SaveContext(collection, include, input, original, edited), expected, cancellationToken),
+            JsonObject edited => await WriteAsync(new SaveContext(collection, input, original, edited), expected, cancellationToken),
             DocumentInputInvalid invalid => new ExplorerValidationFailed(invalid.Message),
         };
     }
 
-    private static async ValueTask<ExplorerCommandOutcome> WriteAsync(SaveContext save, DateTimeOffset? expected, CancellationToken cancellationToken)
+    private static async ValueTask<ExplorerCommandOutcome> WriteAsync(SaveContext save, DateTimeOffset expected, CancellationToken cancellationToken)
     {
         if (string.Equals(save.Input.Mode, ExplorerRoutes.ReplaceMode, StringComparison.Ordinal))
         {
-            var replaced = expected is { } version
-                ? await save.Collection.UpsertAsync(save.Input.DocumentId, save.Edited, version, cancellationToken)
-                : await save.Collection.UpsertAsync(save.Input.DocumentId, save.Edited, cancellationToken);
+            var replaced = await save.Collection.UpsertAsync(save.Input.DocumentId, save.Edited, expected, cancellationToken);
             return replaced switch
             {
                 StoredDocument document => Saved(save, document, "Document replaced", "replaced with PUT"),
@@ -89,7 +85,7 @@ public static class ExplorerDocumentSave
             return new ExplorerVersionConflict(ExplorerVersion.ConflictError(failure, save.Collection.Name, id, null), null);
         }
 
-        var rebased = ExplorerRebase.Rebase(save.Original, save.Edited, ExplorerSamples.EditableObject(latest, save.Include));
+        var rebased = ExplorerRebase.Rebase(save.Original, save.Edited, ExplorerSamples.EditableObject(latest));
         return new ExplorerVersionConflict(
             ExplorerVersion.ConflictError(failure, save.Collection.Name, id, rebased.Summary),
             new ExplorerEditorState(latest, rebased.Editor.ToJsonString(WorkspaceJson.Pretty), rebased.Summary));
@@ -113,7 +109,6 @@ public static class ExplorerDocumentSave
 
     private sealed record SaveContext(
         CollectionClient Collection,
-        IReadOnlyList<string> Include,
         UpdateDocumentInput Input,
         JsonObject Original,
         JsonObject Edited);

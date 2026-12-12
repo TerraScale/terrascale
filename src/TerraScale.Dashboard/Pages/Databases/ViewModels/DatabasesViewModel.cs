@@ -173,7 +173,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             BackupInfo backup => new DatabaseMutated(
                 input.Database,
                 "Backup created",
-                $"{DashboardFormat.Bytes(backup.CompressedBytes)} snapshot at seq {backup.LastSeq} ({backup.Id}).",
+                $"Saved '{backup.DatabaseName}' at sequence {backup.LastSeq} in backup {backup.Id} ({DashboardFormat.Bytes(backup.CompressedBytes)}).",
                 DatabasesRoutes.BackupFormId),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
@@ -197,7 +197,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             RestoreBackupResponse result => new DatabaseMutated(
                 input.Database,
                 "Backup restored",
-                $"{result.DatabaseName} restored to seq {result.LastSeq} (epoch {result.RestoreEpoch})."),
+                $"Restored '{result.DatabaseName}' from backup {result.BackupId} at sequence {result.LastSeq} (epoch {result.RestoreEpoch})."),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
     }
@@ -217,7 +217,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
 
         return await sdk.Database(projectId, input.Database).DeleteBackupAsync(input.BackupId, cancellationToken) switch
         {
-            BackupDeletedResponse => new DatabaseMutated(input.Database, "Backup deleted", $"Backup {input.BackupId} was removed."),
+            BackupDeletedResponse => new DatabaseMutated(input.Database, "Backup deleted", $"Removed backup {input.BackupId} of '{input.Database}'."),
             ApiFailure failure => new DatabaseApiFailed(input.Database, failure),
         };
     }

@@ -137,6 +137,7 @@ internal static class LiveSpecs
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Query, nameof(request));
         var spec = Base(collection);
+        spec["total"] = request.IncludeTotal;
         spec["search"] = JsonSerializer.SerializeToNode(request, SdkWireJsonContext.Default.SearchRequest);
         return spec;
     }

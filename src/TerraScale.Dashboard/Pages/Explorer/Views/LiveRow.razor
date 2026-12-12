@@ -1,15 +1,15 @@
-<article class="card stack-sm live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id" data-live-row>
+<article class="card stack-sm live-row" id="@ExplorerRoutes.RowId(Document.Id)" data-document-id="@Document.Id" data-target="@State.TargetKey(ProjectId)" data-live-row>
     <LiveRowView Document="@Document" ProjectId="@ProjectId" State="@State" Flash="@Flash" />
-    <details id="@($"docedit-{Document.Id}")" data-preserve-attr="open" data-live-hold data-on:toggle="@LoadEditor">
-        <summary class="muted">Edit document</summary>
-        <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
+    <details id="@($"docedit-{Document.Id}-{State.TargetKey(ProjectId)}")" data-preserve-attr="open" data-live-hold data-on:toggle="@LoadEditor">
+        <summary class="muted" aria-label="@($"Edit document {Document.Id}")">Edit document</summary>
+        <form action="@ActionUrl("update")" method="post" class="stack-sm" id="@($"docform-{Document.Id}-{State.TargetKey(ProjectId)}")" data-indicator="@UpdateBusy" data-on:submit__prevent="@ConsoleActions.Submit(ActionUrl("update"))">
             <ExplorerTargetFields State="@State" />
             <input type="hidden" name="id" value="@Document.Id" />
-            <div class="row" role="radiogroup" aria-label="Write mode">
+            <div class="row" role="radiogroup" aria-label="Write mode" data-preserve-attr="inert" data-attr:inert="@($"${UpdateBusy}")">
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.PatchMode" checked /> PATCH · send only the fields you change</label>
                 <label class="checkbox-row"><input type="radio" name="mode" value="@ExplorerRoutes.ReplaceMode" /> PUT · replace the whole document</label>
             </div>
-            <div class="stack-sm" id="@ExplorerVersion.EditorId(State.Collection, Document.Id)" data-ignore-morph data-editor-pending>
+            <div class="stack-sm" id="@State.EditorId(ProjectId, Document.Id)" data-ignore-morph data-editor-pending>
                 <span class="muted" role="status">Loading the latest version…</span>
             </div>
         </form>
@@ -34,5 +34,5 @@
     private string LoadEditor =>
         $"el.open ? el.querySelector('[data-editor-pending]') && @get({DashboardJson.JsString(State.EditorUrl(ProjectId, Document.Id))}, {{requestCancellation: 'disabled', retryMaxCount: 2}}) : el.closest('[data-live-gone]') && el.closest('[data-live-gone]').remove()";
 
-    private string UpdateBusy => ExplorerRoutes.Busy(ProjectId, "update", Document.Id);
+    private string UpdateBusy => State.UpdateBusy(ProjectId, Document.Id);
 }

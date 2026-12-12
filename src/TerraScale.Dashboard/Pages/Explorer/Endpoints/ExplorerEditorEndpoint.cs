@@ -39,13 +39,12 @@ public sealed class ExplorerEditorEndpoint(DashboardTabScopes scopes) : Endpoint
 
         return await ExplorerWrites.EditorAsync(scope.Client, projectId, state, documentId, cancellationToken) switch
         {
-            ExplorerEditorState editor => DatastarResults.Stream((writer, ct) => ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, ct)),
+            ExplorerEditorState editor => DatastarResults.Stream((writer, ct) => ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, pendingOnly: true, ct)),
             ExplorerEditorUnavailable unavailable => DatastarResults.Patch<ExplorerEditorMissing>(
                 DashboardResponses.Parameters(
-                    (nameof(ExplorerEditorMissing.Collection), state.Collection),
-                    (nameof(ExplorerEditorMissing.DocumentId), documentId),
+                    (nameof(ExplorerEditorMissing.EditorId), state.EditorId(projectId, documentId)),
                     (nameof(ExplorerEditorMissing.Message), unavailable.Message)),
-                $"#{ExplorerVersion.EditorId(state.Collection, documentId)}",
+                $"#{state.EditorId(projectId, documentId)}[data-editor-pending]",
                 DatastarPatchMode.Replace),
         };
     }
