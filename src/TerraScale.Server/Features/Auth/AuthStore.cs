@@ -31,7 +31,7 @@ public readonly record struct IssuedSocialState(string State, string CodeChallen
 
 public readonly union SocialStateCreateOutcome(IssuedSocialState, SystemStorageError);
 
-public readonly record struct SocialStateGrant(string Provider, string CodeVerifier, string? ReturnUrl, string StateKey, DateTimeOffset ExpiresAt);
+public readonly record struct SocialStateGrant(string Provider, string CodeVerifier, string? ReturnUrl, string StateKey, DateTimeOffset ExpiresAt, string? ExpectedUserId);
 
 public readonly record struct SocialStateInvalid(string Reason);
 
@@ -81,6 +81,7 @@ public sealed partial class AuthStore(
     public const string RefreshTokensCol = "oauth_refresh_tokens";
     private const string SocialAccountsCol = "social_accounts";
     private const string SocialStatesCol = "social_states";
+    private const string ExpectedUserIdField = "expected_user_id";
     private const string ConsumedConsentsCol = "oauth_consumed_consents";
     private const string FamilyIdField = "family_id";
     private const string ParentTokenIdField = "parent_token_id";
@@ -174,6 +175,7 @@ public sealed partial class AuthStore(
                     new FieldDefinition("provider", FieldType.Text, Required: true),
                     new FieldDefinition("code_verifier", FieldType.Text, Required: true),
                     new FieldDefinition("return_url", FieldType.Text),
+                    new FieldDefinition(ExpectedUserIdField, FieldType.Text),
                     new FieldDefinition("expires_at", FieldType.DateTime, Required: true),
                 ]),
             new(

@@ -14,6 +14,7 @@ public sealed partial class AuthStore
     {
         string?[] failures =
         [
+            await EnsureFieldAsync(SocialStatesCol, new FieldDefinition(ExpectedUserIdField, FieldType.Text), cancellationToken),
             await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(FamilyIdField, FieldType.Text), cancellationToken),
             await EnsureIndexAsync(RefreshTokensCol, new CreateIndexRequest(FamilyIdIndex, [FamilyIdField]), cancellationToken),
             await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(ParentTokenIdField, FieldType.Text), cancellationToken),

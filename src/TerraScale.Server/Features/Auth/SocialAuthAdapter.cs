@@ -127,9 +127,9 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         GoogleTokenResponse? token,
         CancellationToken cancellationToken)
     {
-        if (token is not { AccessToken: { Length: > 0 } accessToken })
+        if (token is not { AccessToken: { Length: > 0 } accessToken } || accessToken.Any(static c => c is < '!' or > '~'))
         {
-            return new SocialUpstreamFailure(Google, "Token response did not include an access token.");
+            return new SocialUpstreamFailure(Google, "Token response did not include a valid access token.");
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Get, GoogleUserInfoUrl);
@@ -173,13 +173,13 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         GitHubTokenResponse? token,
         CancellationToken cancellationToken)
     {
-        if (token is { ErrorCode: { Length: > 0 } errorCode })
+        if (token is { ErrorCode.Length: > 0 })
         {
-            return new SocialUpstreamFailure(GitHub, token.ErrorDescription is { Length: > 0 } description ? description : errorCode);
+            return new SocialUpstreamFailure(GitHub, "GitHub rejected the authorization code.");
         }
-        if (token is not { AccessToken: { Length: > 0 } accessToken })
+        if (token is not { AccessToken: { Length: > 0 } accessToken } || accessToken.Any(static c => c is < '!' or > '~'))
         {
-            return new SocialUpstreamFailure(GitHub, "Token response did not include an access token.");
+            return new SocialUpstreamFailure(GitHub, "Token response did not include a valid access token.");
         }
 
         using var request = GitHubApiRequest(GitHubUserUrl, accessToken);
@@ -220,7 +220,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
 
     private static SocialProfileOutcome ToGitHubProfile(string providerUserId, GitHubUserResponse user, GitHubEmailResponse[]? emails)
     {
-        var primary = emails?.FirstOrDefault(entry => entry.Primary && entry.Email is { Length: > 0 });
+        var primary = emails?.FirstOrDefault(static entry => entry is { Primary: true, Email.Length: > 0 });
         if (primary is not { Email: { } email } || !email.Contains('@', StringComparison.Ordinal))
         {
             return new SocialUpstreamFailure(GitHub, "GitHub account has no primary email address.");
@@ -280,7 +280,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
-                return new SocialUpstreamFailure(provider, $"Provider returned {response.StatusCode} for {request.RequestUri?.AbsolutePath}.");
+                return new SocialUpstreamFailure(provider, "The provider rejected the request.");
             }
             if (response.Content.Headers.ContentLength is > MaxUpstreamBodyBytes)
             {
@@ -292,7 +292,7 @@ public sealed class SocialAuthAdapter(IHttpClientFactory httpClientFactory, Serv
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
-            return new SocialUpstreamFailure(provider, exception.Message);
+            return new SocialUpstreamFailure(provider, "Could not complete the provider request.");
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
