@@ -488,7 +488,12 @@ impl Transport {
             if let (Some(origin), Some(db_key)) = (pinned_origin.as_deref(), prepared.db_key.as_deref()) {
                 if is_pin_fallback_error(&error) {
                     self.shared.region_hints.evict(db_key, origin);
-                    pin_fallback = true;
+                    let safe_fallback = plan.idempotent || error.code == CONNECTION_FAILED;
+                    let within_deadline = plan.deadline.is_none_or(|deadline| Instant::now() < deadline);
+                    if prepared.replayable() && !pin_fallback && safe_fallback && within_deadline {
+                        pin_fallback = true;
+                        continue;
+                    }
                 }
             }
             if let Some(entry) = used_read_token {
