@@ -17,15 +17,8 @@ public sealed class LiveUsageMeter(TimeProvider timeProvider, MetricsAggregator?
         }
 
         var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
-        var totals = new MetricTotals
-        {
-            Requests = Math.Max(0, frames),
-            Status2xx = Math.Max(0, frames),
-            BytesIn = Math.Max(0, bytesIn),
-            BytesOut = Math.Max(0, bytesOut),
-        };
         var key = new MetricBucketKey(minute, projectId, database, EndpointGroups.Realtime, aggregator.Region);
-        aggregator.Record(new MetricDelta(key, totals));
+        aggregator.Record(key, Math.Max(0, frames), StatusCodes.Status200OK, 0, bytesIn, bytesOut);
     }
 }
 
