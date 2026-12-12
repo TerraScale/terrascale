@@ -163,31 +163,30 @@ public sealed class DatabaseRegionProxyMiddleware(
             return;
         }
 
-        var retryableWithoutBody = !RegionProxyClient.HasRequestBody(context.Request);
+        var canRetry = (HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method))
+            && !RegionProxyClient.HasRequestBody(context.Request);
         string? lastError = null;
         for (var i = 0; i < candidates.Count; i++)
         {
             var outcome = await proxyClient.ForwardAsync(context, candidates[i], regions, cancellationToken);
-            switch (outcome)
+            lastError = outcome switch
             {
-                case RegionProxied:
-                    return;
-                case RegionProxyTransportFailed failed:
-                    lastError = failed.Reason;
-                    if (!retryableWithoutBody || context.Response.HasStarted)
-                    {
-                        if (!context.Response.HasStarted)
-                        {
-                            await WriteUnavailableAsync(
-                                context,
-                                regions,
-                                "region_unavailable",
-                                $"Could not reach peer for database '{db.Name}' in region(s) [{string.Join(", ", regions)}]: {lastError}");
-                        }
+                RegionProxied => null,
+                RegionProxyTransportFailed failed => failed.Reason,
+            };
+            if (lastError is null || context.Response.HasStarted)
+            {
+                return;
+            }
 
-                        return;
-                    }
-                    break;
+            if (!canRetry)
+            {
+                await WriteUnavailableAsync(
+                    context,
+                    regions,
+                    "region_unavailable",
+                    $"Could not reach peer for database '{db.Name}' in region(s) [{string.Join(", ", regions)}]: {lastError}");
+                return;
             }
         }
 
@@ -324,7 +323,7 @@ public sealed class DatabaseRegionProxyMiddleware(
             };
         }
 
-        var access = await auth.AuthorizeProjectAsync(context, projectId, cancellationToken);
+        var access = await auth.DecideProjectAccessAsync(context, projectId, cancellationToken);
         return access switch
         {
             AuthorizedProjectAccess => null,

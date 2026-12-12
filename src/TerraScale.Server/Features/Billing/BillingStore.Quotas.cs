@@ -120,7 +120,10 @@ public sealed partial class BillingStore
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
-            PlanInfo info => EvaluateStorage(info, await SumOwnerStorageBreakdownAsync(ownerId, cancellationToken), ReservedBytes(ownerId)),
+            PlanInfo info => await WithMeasuredStorageAsync(
+                ownerId,
+                storage => EvaluateStorage(info, storage, _reservedBytes.GetValueOrDefault(ownerId)),
+                cancellationToken),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };

@@ -71,7 +71,8 @@ public sealed class RegionProxyClient : IDisposable
     public static bool HasRequestBody(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.ContentLength is > 0)
+        if (request.ContentLength is > 0
+            || request.HttpContext.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true)
         {
             return true;
         }

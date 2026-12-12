@@ -11,7 +11,7 @@ public sealed class GetAccountUsageEndpoint(RequestAuth auth, BillingStore billi
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Get account usage");
-        Description("Returns the signed-in user's plan, limits and usage across all projects for the current period. Requires a user session.");
+        Description("Returns the signed-in user's plan, limits and usage across owned projects. Monthly requests are summed for the current UTC calendar month (yyyy-MM), with the request limit enforced per project. Storage is shared across owned projects. Requires a user session.");
         Produces<AccountUsageResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
