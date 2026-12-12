@@ -21,7 +21,7 @@ public readonly record struct BackupDeletedEvent(string ProjectId, string Databa
 
 public readonly record struct BillingUpdatedEvent(string UserId, string PlanSlug, string Status, DateTimeOffset OccurredAt);
 
-public readonly record struct DatabaseDeletedEvent(string ProjectId, string DatabaseId, DateTimeOffset OccurredAt);
+public readonly record struct DatabaseDeletedEvent(string ProjectId, string DatabaseName, DateTimeOffset OccurredAt);
 
 public readonly record struct ProjectDeletedEvent(string ProjectId, DateTimeOffset OccurredAt);
 

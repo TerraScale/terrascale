@@ -319,10 +319,13 @@ internal static partial class SqliteAdapter
         {
             await using var connection = new SqliteConnection(BuildDirectConnectionString(path, SqliteOpenMode.ReadWrite));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA busy_timeout = 1000; PRAGMA wal_checkpoint(TRUNCATE);";
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return true;
+            var checkpoint = await CheckpointAsync(connection, truncate: true, cancellationToken).ConfigureAwait(false);
+            return checkpoint switch
+            {
+                SqliteCheckpointed done => done.Complete,
+                SqliteBusy => false,
+                SqliteStorageFailure => false,
+            };
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -332,13 +335,7 @@ internal static partial class SqliteAdapter
 
     private static async ValueTask<SqliteRestoreOutcome?> DrainTargetWalAsync(string targetDbPath, CancellationToken cancellationToken)
     {
-        if (!File.Exists(targetDbPath))
-        {
-            DeleteSidecars(targetDbPath);
-            return null;
-        }
-
-        if (!File.Exists($"{targetDbPath}-wal"))
+        if (!File.Exists(targetDbPath) || !File.Exists($"{targetDbPath}-wal"))
         {
             return null;
         }
@@ -347,10 +344,14 @@ internal static partial class SqliteAdapter
         {
             await using var connection = new SqliteConnection(BuildDirectConnectionString(targetDbPath, SqliteOpenMode.ReadWrite));
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE; ROLLBACK;";
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return null;
+            var checkpoint = await CheckpointCoreAsync(connection, true, "PRAGMA busy_timeout = 5000;", cancellationToken).ConfigureAwait(false);
+            return checkpoint switch
+            {
+                SqliteCheckpointed { Complete: true } => (SqliteRestoreOutcome?)null,
+                SqliteCheckpointed => new SqliteBusy("The live database WAL is still in use. Retry restore."),
+                SqliteBusy busy => busy,
+                SqliteStorageFailure failure => failure,
+            };
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)
         {
@@ -412,8 +413,14 @@ internal static partial class SqliteAdapter
                 FlushToDisk(tempPath);
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(tempPath, fullPath, overwrite: true);
             completed = true;
+            if (durable && Path.GetDirectoryName(fullPath) is { Length: > 0 } parentDir)
+            {
+                SyncDirectory(parentDir);
+            }
+
             return new SqliteBackupCompleted(fullPath, new FileInfo(fullPath).Length);
         }
         catch (SqliteException ex) when (ex.SqliteErrorCode is SqliteBusyCode or SqliteLockedCode)

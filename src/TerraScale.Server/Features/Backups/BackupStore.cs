@@ -112,7 +112,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
             BackupRestoreApplied done => await RecordAppliedEpochAsync(
                 new RestoreEpochInfo(databaseKey, nextEpoch, backupId, restoredByNode, restoredHlc(done), timeProvider.GetUtcNow()),
                 done,
-                cancellationToken),
+                CancellationToken.None),
             BackupConflict conflict => conflict,
             BackupCorrupt corrupt => corrupt,
             BackupStorageFailure failure => failure,
@@ -295,6 +295,7 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
 
         var deleted = await engine.DeleteDocumentAsync(SystemStore.SystemDb, RestoreEpochsCollection, databaseKey, cancellationToken);
         _cachedEpochs.Remove(databaseKey);
+        _ownRestores.Remove(databaseKey);
         return deleted switch
         {
             DocumentDeleted => new BackupRemoved(databaseKey),

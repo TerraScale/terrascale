@@ -378,7 +378,7 @@ public sealed partial class ReplicationCoordinator
 
             if (adoptingCold && Volatile.Read(ref _restoreAdoptedListener) is { } adopted)
             {
-                await adopted(databaseKey, cancellationToken);
+                await adopted(databaseKey, CancellationToken.None);
             }
 
             RecordAdoptionDiscard(databaseKey, settledEpoch, discarded);

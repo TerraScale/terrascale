@@ -4,6 +4,7 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
@@ -13,11 +14,21 @@ public sealed partial class SystemStore(
     CryptoService crypto,
     TimeProvider timeProvider,
     PlatformEventBus events,
+    CloudflarePurgeQueue purgeQueue,
     AuthCache authCache,
     AuthLedger authLedger,
     AuthFailures authFailures,
-    ServerConfig config) : IServerInitializer
+    ServerConfig config) : IServerInitializer, IDisposable
 {
+    private readonly KeyedGatePool _ownerProjectGates = new();
+    private readonly KeyedGatePool _projectDatabaseGates = new();
+
+    public void Dispose()
+    {
+        _ownerProjectGates.Dispose();
+        _projectDatabaseGates.Dispose();
+    }
+
     public const string SystemDb = "_system";
 
     int IServerInitializer.Order => 0;

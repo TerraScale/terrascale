@@ -53,7 +53,11 @@ internal static partial class SqliteAdapter
         }
     }
 
-    public static async ValueTask<SqliteCheckpointOutcome> CheckpointAsync(SqliteConnection connection, bool truncate, CancellationToken cancellationToken)
+    public static ValueTask<SqliteCheckpointOutcome> CheckpointAsync(SqliteConnection connection, bool truncate, CancellationToken cancellationToken) =>
+        CheckpointCoreAsync(connection, truncate, TruncateBusyTimeoutPragma, cancellationToken);
+
+    private static async ValueTask<SqliteCheckpointOutcome> CheckpointCoreAsync(
+        SqliteConnection connection, bool truncate, string busyTimeoutPragma, CancellationToken cancellationToken)
     {
         try
         {
@@ -61,7 +65,7 @@ internal static partial class SqliteAdapter
             {
                 ForgetHandleConfiguration(connection);
                 using var timeout = connection.CreateCommand();
-                timeout.CommandText = TruncateBusyTimeoutPragma;
+                timeout.CommandText = busyTimeoutPragma;
                 await timeout.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
@@ -70,7 +74,7 @@ internal static partial class SqliteAdapter
             using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                return new SqliteCheckpointed(true);
+                return new SqliteStorageFailure("SQLite returned no WAL checkpoint status.");
             }
 
             var busy = reader.GetInt64(0);
@@ -234,6 +238,7 @@ internal static partial class SqliteAdapter
             return drainFailure;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         DeleteSidecars(targetDbPath);
         File.Move(stagedPath, targetDbPath, overwrite: true);
         if (Path.GetDirectoryName(Path.GetFullPath(targetDbPath)) is { Length: > 0 } parentDir)

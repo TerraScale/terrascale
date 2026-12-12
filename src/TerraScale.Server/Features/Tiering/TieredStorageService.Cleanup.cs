@@ -176,14 +176,6 @@ public sealed partial class TieredStorageService
         return new PendingTaskPassResult(tasks.Count, completed, failed);
     }
 
-    public static string ResolveDeletedDatabaseKey(string projectId, string databaseIdOrName)
-    {
-        var keyPrefix = SystemStore.ProjectDbKey(projectId, string.Empty);
-        return databaseIdOrName.StartsWith(keyPrefix, StringComparison.Ordinal)
-            ? databaseIdOrName
-            : SystemStore.ProjectDbKey(projectId, databaseIdOrName);
-    }
-
     public async ValueTask ScheduleDatabasePurgeAsync(string databaseKey, CancellationToken cancellationToken)
     {
         if (ValidateDatabaseKey(databaseKey) is not null)
@@ -384,7 +376,7 @@ public sealed partial class TieredStorageService
     {
         Func<CancellationToken, ValueTask>? work = platformEvent switch
         {
-            Infrastructure.DatabaseDeletedEvent deleted => token => ScheduleDatabasePurgeAsync(ResolveDeletedDatabaseKey(deleted.ProjectId, deleted.DatabaseId), token),
+            Infrastructure.DatabaseDeletedEvent => null,
             ProjectDeletedEvent project => token => ScheduleProjectPurgeAsync(project.ProjectId, token),
             FileUploadedEvent => null,
             FileDeletedEvent => null,

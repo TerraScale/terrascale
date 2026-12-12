@@ -67,14 +67,15 @@ public sealed partial class DocumentEngine
         int limit,
         CancellationToken cancellationToken = default)
     {
-        if (limit <= 0 || (collection is not null && !Identifiers.IsValidName(collection)) || !DatabaseExists(databaseKey))
+        if (limit <= 0 || (collection is not null && !Identifiers.IsValidName(collection)) || !Identifiers.IsValidDatabaseKey(databaseKey))
         {
             return new ChangeFeedPage([], 0, 0);
         }
 
-        var openOutcome = await OpenAndBootstrapAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var openOutcome = await OpenLocalAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return openOutcome switch
         {
+            DatabaseNotLocal => new ChangeFeedPage([], 0, 0),
             SqliteConnection conn => await RunChangeFeedQueryAsync(
                 conn,
                 collection is null ? DatabaseChangeFeedSql : CollectionChangeFeedSql,
