@@ -13,6 +13,7 @@ namespace TerraScale.Engine.Storage;
 internal static partial class DocumentCodec
 {
     private const int MaxRetainedSlabRowsCapacity = 1024;
+    private const int TargetSlabBytes = 32 * 1024;
 
     [ThreadStatic]
     private static List<PendingSlabRow>? _slabRows;
@@ -77,7 +78,7 @@ internal static partial class DocumentCodec
         if (fieldReadSpecs is not null && pStmt != 0)
         {
             var fastBuffer = EngineJson.AcquireBuffer();
-            try { WriteTypedFieldsDirectNative(fieldReadSpecs, pStmt, colOffset: 3, fastBuffer); return new StoredDocument(id, createdAt, updatedAt, new RawJsonDocumentData(fastBuffer.WrittenSpan.ToArray())); }
+            try { WriteTypedFieldsDirectNative(fieldReadSpecs, pStmt, colOffset: 3, fastBuffer); return new StoredDocument(id, createdAt, updatedAt, new RawJsonDocumentData(fastBuffer.WrittenSpan.ToArray(), schema.Fields)); }
             finally { EngineJson.ReleaseBuffer(fastBuffer); }
         }
         var buffer = EngineJson.AcquireBuffer();
@@ -176,9 +177,10 @@ internal static partial class DocumentCodec
             }
             return rc;
         }
-        if (plan is null && compiled is not null && fieldCount > 0 && pStmt != 0)
+        if (compiled is not null && fieldCount > 0 && pStmt != 0 && (plan is null || !includeExtra))
         {
-            return ReadRowsBatchSharedSlabNative(compiled, includeExtra, extraOrdinal, pStmt, capacityHint, captureKeysAtCount, keyOrdinal, keyCount, keyColumnOrdinals, totalOrdinal, out docs, out lastKeys, out total, useFastStep);
+            var specs = plan is null ? compiled.FieldReadSpecs : ProjectReadSpecs(compiled, fields);
+            return ReadRowsBatchSharedSlabNative(fields, specs, includeExtra, extraOrdinal, pStmt, capacityHint, captureKeysAtCount, keyOrdinal, keyCount, keyColumnOrdinals, totalOrdinal, out docs, out lastKeys, out total, useFastStep);
         }
         docs = new List<StoredDocument>(Math.Min(capacityHint, 128));
         var buffer = EngineJson.AcquireBuffer();
@@ -210,13 +212,11 @@ internal static partial class DocumentCodec
     }
 
     private static int ReadRowsBatchSharedSlabNative(
-        CompiledCollection compiled, bool includeExtra, int extraOrdinal, nint pStmt,
+        IReadOnlyList<FieldDefinition> fields, CompiledFieldReadSpec[] specs, bool includeExtra, int extraOrdinal, nint pStmt,
         int capacityHint, int captureKeysAtCount, int keyOrdinal, int keyCount,
         int[]? keyColumnOrdinals, int? totalOrdinal, out List<StoredDocument> docs, out object?[]? lastKeys, out long total, bool useFastStep)
     {
         docs = []; lastKeys = null; total = -1;
-        var specs = compiled.FieldReadSpecs;
-        var fields = compiled.Schema.Fields;
         var buffer = EngineJson.AcquireBuffer();
         var pending = AcquireSlabRows(capacityHint);
         try
@@ -243,22 +243,26 @@ internal static partial class DocumentCodec
                 var sliceStart = buffer.WrittenCount;
                 WriteTypedFieldsDirectNative(specs, pStmt, colOffset: 3, buffer);
                 pending.Add(new PendingSlabRow(id, createdAt, updatedAt, sliceStart, buffer.WrittenCount - sliceStart, null));
+                if (buffer.WrittenCount >= TargetSlabBytes) { FlushSlab(pending, buffer, fields, docs); }
             }
-            if (rc != raw.SQLITE_DONE) { return rc; }
-            var count = pending.Count;
-            if (count > 0)
-            {
-                var slab = buffer.WrittenCount > 0 ? buffer.WrittenSpan.ToArray() : null;
-                docs = new List<StoredDocument>(count);
-                for (var i = 0; i < count; i++)
-                {
-                    var row = pending[i];
-                    docs.Add(new StoredDocument(row.Id, row.CreatedAt, row.UpdatedAt, row.SliceLength < 0 ? row.Materialized! : new RawJsonDocumentData(slab!, row.SliceStart, row.SliceLength)));
-                }
-            }
+            if (rc == raw.SQLITE_DONE && pending.Count > 0) { FlushSlab(pending, buffer, fields, docs); }
             return rc;
         }
         finally { ReleaseSlabRows(pending); EngineJson.ReleaseBuffer(buffer); }
+    }
+
+    private static void FlushSlab(List<PendingSlabRow> pending, ArrayBufferWriter<byte> buffer,
+        IReadOnlyList<FieldDefinition> fields, List<StoredDocument> docs)
+    {
+        var slab = buffer.WrittenSpan.ToArray();
+        docs.EnsureCapacity(docs.Count + pending.Count);
+        foreach (var row in pending)
+        {
+            var data = row.Materialized ?? new RawJsonDocumentData(slab.AsMemory(row.SliceStart, row.SliceLength), fields);
+            docs.Add(new StoredDocument(row.Id, row.CreatedAt, row.UpdatedAt, data));
+        }
+        pending.Clear();
+        buffer.ResetWrittenCount();
     }
 
     public static bool TryWriteRowDirectUtf8(CompiledCollection compiled, sqlite3_stmt stmt, nint pStmt, IBufferWriter<byte> destination, bool idKnownSafe = false)
@@ -538,7 +542,7 @@ internal static partial class DocumentCodec
     }
 
     private static RawJsonDocumentData WriteTypedFieldsToRawJson(IReadOnlyList<FieldDefinition> fields, JsonEncodedText[]? encodedNames, sqlite3_stmt stmt, nint pStmt, int colOffset, ArrayBufferWriter<byte> buffer, Utf8JsonWriter writer)
-    { WriteTypedFieldsToBuffer(fields, encodedNames, stmt, pStmt, colOffset, buffer, writer); return new RawJsonDocumentData(buffer.WrittenSpan.ToArray()); }
+    { WriteTypedFieldsToBuffer(fields, encodedNames, stmt, pStmt, colOffset, buffer, writer); return new RawJsonDocumentData(buffer.WrittenSpan.ToArray(), fields); }
 
     private static Dictionary<string, JsonElement> ReadTypedFieldsMaterialized(IReadOnlyList<FieldDefinition> fields, sqlite3_stmt stmt, nint pStmt, int colOffset)
     {

@@ -9,30 +9,22 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SQLitePCL;
+using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 using SortKey = TerraScale.Engine.Storage.SortKey;
 
 namespace TerraScale.Engine.Query;
 
-internal sealed class RawJsonDocumentData : IReadOnlyDictionary<string, JsonElement>
+internal sealed class RawJsonDocumentData(ReadOnlyMemory<byte> json, IReadOnlyList<FieldDefinition>? fields = null)
+    : IReadOnlyDictionary<string, JsonElement>
 {
     public static readonly RawJsonDocumentData Empty = new("{}"u8.ToArray());
 
-    private readonly byte[] _utf8Json;
-    private readonly int _offset;
-    private readonly int _length;
     private Dictionary<string, JsonElement>? _materialized;
 
-    public RawJsonDocumentData(byte[] utf8Json) : this(utf8Json, 0, utf8Json.Length) { }
+    public RawJsonDocumentData(byte[] utf8Json, int offset, int length) : this(utf8Json.AsMemory(offset, length)) { }
 
-    public RawJsonDocumentData(byte[] utf8Json, int offset, int length)
-    {
-        _utf8Json = utf8Json;
-        _offset = offset;
-        _length = length;
-    }
-
-    public ReadOnlySpan<byte> Utf8Json => _utf8Json.AsSpan(_offset, _length);
+    public ReadOnlySpan<byte> Utf8Json => json.Span;
     public int Count => Materialized().Count;
     public IEnumerable<string> Keys => Materialized().Keys;
     public IEnumerable<JsonElement> Values => Materialized().Values;
@@ -45,17 +37,24 @@ internal sealed class RawJsonDocumentData : IReadOnlyDictionary<string, JsonElem
     private Dictionary<string, JsonElement> Materialized()
     {
         if (Volatile.Read(ref _materialized) is { } existing) { return existing; }
-        var parsed = ParseObject(_utf8Json.AsSpan(_offset, _length));
+        var parsed = ParseObject();
         return Interlocked.CompareExchange(ref _materialized, parsed, null) ?? parsed;
     }
 
-    private static Dictionary<string, JsonElement> ParseObject(ReadOnlySpan<byte> utf8)
+    private Dictionary<string, JsonElement> ParseObject()
     {
-        var result = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
-        if (utf8.Length <= 2) { return result; }
-        var root = EngineJson.ParseStandalone(utf8);
-        if (root.ValueKind != JsonValueKind.Object) { return result; }
-        foreach (var prop in root.EnumerateObject()) { result[prop.Name] = EngineJson.NormalizeDetached(prop.Value); }
+        if (json.Length <= 2) { return new(StringComparer.Ordinal); }
+        var root = JsonElement.Parse(json.Span);
+        if (root.ValueKind != JsonValueKind.Object) { return new(StringComparer.Ordinal); }
+        var result = new Dictionary<string, JsonElement>(root.GetPropertyCount(), StringComparer.Ordinal);
+        var index = 0;
+        foreach (var prop in root.EnumerateObject())
+        {
+            var knownName = fields is not null && index < fields.Count ? fields[index].Name : null;
+            var name = knownName is not null && prop.NameEquals(knownName) ? knownName : prop.Name;
+            result[name] = EngineJson.NormalizeDetached(prop.Value);
+            index++;
+        }
         return result;
     }
 }

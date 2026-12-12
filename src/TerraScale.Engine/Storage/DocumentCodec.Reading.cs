@@ -22,6 +22,23 @@ internal sealed record ProjectedSelectPlan(
 
 internal static partial class DocumentCodec
 {
+    private static CompiledFieldReadSpec[] ProjectReadSpecs(CompiledCollection compiled, IReadOnlyList<FieldDefinition> fields)
+    {
+        var specs = new CompiledFieldReadSpec[fields.Count];
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var index = compiled.FieldIndexMap[fields[i].Name];
+            ref readonly var source = ref compiled.FieldReadSpecs[index];
+            var needsNewPrefix = index != i && (index == 0 || i == 0);
+            specs[i] = needsNewPrefix
+                ? new CompiledFieldReadSpec(source.Type, source.Required, source.EncodedName,
+                    CompiledCollection.BuildKeyPrefixUtf8(source.EncodedName.EncodedUtf8Bytes, i == 0))
+                : source;
+        }
+
+        return specs;
+    }
+
     public static StoredDocument ReadRow(CollectionDefinition schema, SqliteDataReader reader)
     {
         var id = reader.GetString(0);

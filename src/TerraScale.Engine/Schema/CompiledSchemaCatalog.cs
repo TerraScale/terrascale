@@ -690,7 +690,7 @@ internal sealed class CompiledCollection
         }
     }
 
-    private static byte[] BuildKeyPrefixUtf8(ReadOnlySpan<byte> encodedNameUtf8, bool isFirst)
+    internal static byte[] BuildKeyPrefixUtf8(ReadOnlySpan<byte> encodedNameUtf8, bool isFirst)
     {
         var keyPrefix = new byte[encodedNameUtf8.Length + (isFirst ? 3 : 4)];
         var p = 0;
