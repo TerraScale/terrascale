@@ -15,12 +15,8 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var now = timeProvider.GetUtcNow();
-        var listed = await PagedListing.ProjectsAsync(sdk, cancellationToken);
-        return listed switch
-        {
-            IReadOnlyList<ProjectInfo> projects => new ProjectsModel(projects, ActiveOf(projects, requestedProjectId), actionError, now, trigger),
-            ApiFailure failure => new ProjectsModel([], requestedProjectId, DashboardErrorMapper.Map(failure), now, trigger),
-        };
+        var (projects, error) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(sdk, cancellationToken));
+        return new ProjectsModel(projects, ActiveOf(projects, requestedProjectId), error ?? actionError, now, trigger);
     }
 
     public static async ValueTask<ProjectCommandOutcome> CreateAsync(
