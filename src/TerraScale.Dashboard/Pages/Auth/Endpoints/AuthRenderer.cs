@@ -64,6 +64,11 @@ internal static class AuthRenderer
         {
             ArgumentNullException.ThrowIfNull(httpContext);
             httpContext.Response.Headers.CacheControl = "no-store";
+            if (httpContext.Request.QueryString.HasValue)
+            {
+                httpContext.Response.Headers["Referrer-Policy"] = "strict-origin";
+            }
+
             return inner.ExecuteAsync(httpContext);
         }
     }

@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using TerraScale.Dashboard.Pages.Account.Models;
 using TerraScale.Dashboard.Pages.Account.ViewModels;
 using TerraScale.Dashboard.Runtime;
@@ -20,16 +21,23 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         return outcome switch
         {
             AccountMutated mutated => PatchMutated(scope, mutated),
+            AccountIdentityUpdated updated => PatchIdentity(scope, updated),
             AccountRedirected redirected => Redirect(redirected),
             AccountMfaSetupOpened opened => DatastarResults.Stream((writer, ct) => AccountRenderer.PatchMfaSetupAsync(writer, opened.Modal, ct)),
             AccountMfaRecoveryOpened opened => DatastarResults.Stream((writer, ct) => RenderAndOpenRecoveryAsync(writer, scope, opened.Modal, ct)),
+            AccountValidationFailed invalid when ActionPath == AccountRoutes.MfaConfirmAction =>
+                DashboardErrorMapper.Banner(new ValidationFailed(ApiErrorCodes.InvalidMfaCode, invalid.Message), "#ts-mfa-confirm-error"),
             AccountValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
+            AccountApiFailed failed when ActionPath == AccountRoutes.MfaConfirmAction =>
+                DashboardErrorMapper.Banner(failed.Failure, "#ts-mfa-confirm-error"),
             AccountApiFailed failed => failed.RefreshTab
                 ? WorkspaceResponses.Failure(failed.Failure, AccountRenderer.For(viewModel, scope))
                 : DashboardErrorMapper.Toast(failed.Failure),
             AccountRevokePartlyFailed partly => PartlyRevoked(scope, partly),
             AccountStepUpRefused refused => WorkspaceResponses.Failure(refused.Error, AccountRenderer.ForStepUp(viewModel, scope, refused)),
-            AccountDownloadReady download => DatastarResults.Stream((writer, ct) => writer.ExecuteScriptAsync(AccountStepUpViewModel.DownloadScript(download), autoRemove: true, ct)),
+            AccountDownloadReady download => DashboardResponses.ThenReset(
+                DatastarResults.Script(AccountStepUpViewModel.DownloadScript(download)),
+                AccountRoutes.ExportFormId),
         };
     }
 
@@ -48,6 +56,22 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
                 Message = $"Signed out {partly.Revoked} of {partly.Total} other sessions, then the server refused the next one: {error.Message}",
             },
             AccountRenderer.For(viewModel, scope));
+    }
+
+    private DatastarResponse PatchIdentity(DashboardTabScope scope, AccountIdentityUpdated updated)
+    {
+        var user = scope.User with { Info = updated.Info };
+        return WorkspaceResponses.Success(
+            updated.Title,
+            updated.Message,
+            async (writer, error, ct) =>
+            {
+                await AccountRenderer.RenderAsync(viewModel, writer, scope with { User = user }, error, null, ct);
+                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.Initials), ".user-chip-link .avatar", DatastarPatchMode.Inner, ct);
+                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.DisplayName), ".user-chip-link .user-meta strong", DatastarPatchMode.Inner, ct);
+                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.Email), ".user-chip-link .user-meta span", DatastarPatchMode.Inner, ct);
+            },
+            updated.ResetFormId);
     }
 
     private DatastarResponse PatchMutated(DashboardTabScope scope, AccountMutated mutated) =>
@@ -75,8 +99,9 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
         MfaRecoveryModalModel modal,
         CancellationToken cancellationToken)
     {
-        await AccountRenderer.RenderAsync(viewModel, writer, scope, null, null, cancellationToken);
         await AccountRenderer.PatchMfaRecoveryAsync(writer, modal, cancellationToken);
+        await DashboardResponses.ResetFormAsync(writer, AccountRoutes.MfaRegenerateFormId, cancellationToken);
+        await AccountRenderer.RenderAsync(viewModel, writer, scope, null, null, cancellationToken);
     }
 
     private DatastarResponse Redirect(AccountRedirected redirected)
@@ -98,7 +123,7 @@ public sealed class AccountProfileEndpoint(DashboardTabScopes scopes, AccountVie
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        AccountViewModel.UpdateProfileAsync(scope.Client, scope.ProjectId, new UpdateProfileInput(form["name"]), cancellationToken);
+        AccountViewModel.UpdateProfileAsync(scope.Client, new UpdateProfileInput(form["name"]), cancellationToken);
 }
 
 public sealed class AccountPasswordEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)
@@ -209,7 +234,7 @@ public sealed class AccountEmailChangeConfirmEndpoint(DashboardTabScopes scopes,
         DashboardTabScope scope,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        AccountViewModel.ConfirmEmailChangeAsync(scope.Client, scope.ProjectId, form["code"], cancellationToken);
+        AccountViewModel.ConfirmEmailChangeAsync(scope.Client, scope.User.Info, form["code"], cancellationToken);
 }
 
 public sealed class AccountPasskeyRenameEndpoint(DashboardTabScopes scopes, AccountViewModel viewModel) : AccountActionEndpoint(scopes, viewModel)

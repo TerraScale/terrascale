@@ -134,14 +134,17 @@ public sealed class CookieCsrfMiddleware(RequestDelegate next, ServerConfig conf
     public static bool IsBrowserAuthForm(HttpRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var path = request.Path.Value.AsSpan().TrimEnd('/');
         return HttpMethods.IsPost(request.Method)
-            && (request.Path.Equals(DashboardUrls.Login, StringComparison.OrdinalIgnoreCase)
-                || request.Path.Equals(DashboardUrls.LoginMfa, StringComparison.OrdinalIgnoreCase)
-                || request.Path.Equals(DashboardUrls.Register, StringComparison.OrdinalIgnoreCase)
-                || request.Path.Equals(DashboardUrls.Logout, StringComparison.OrdinalIgnoreCase)
-                || request.Path.Equals(DashboardUrls.ForgotPassword, StringComparison.OrdinalIgnoreCase)
-                || request.Path.Equals(DashboardUrls.ResetPassword, StringComparison.OrdinalIgnoreCase)
-                || request.Path.Equals(DashboardUrls.VerifyEmail, StringComparison.OrdinalIgnoreCase));
+            && (path.Equals(DashboardUrls.Login, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.LoginMfa, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.LoginCode, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.LoginMagic, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.Register, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.Logout, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.ForgotPassword, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.ResetPassword, StringComparison.OrdinalIgnoreCase)
+                || path.Equals(DashboardUrls.VerifyEmail, StringComparison.OrdinalIgnoreCase));
     }
 
     private static bool HasSessionCookie(HttpRequest request) =>

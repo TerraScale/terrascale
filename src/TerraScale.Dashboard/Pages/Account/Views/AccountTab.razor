@@ -86,26 +86,46 @@
         <div class="ts-settings-row" id="account-security">
             <div class="ts-settings-info">
                 <h2>Password</h2>
-                <p>Changing your password signs out every other session while keeping this browser active.</p>
+                @if (Tab.Passwordless)
+                {
+                    <p>You haven't set a password yet. Setting one by email signs you out of all sessions, including this browser.</p>
+                }
+                else
+                {
+                    <p>Changing your password signs out every other session while keeping this browser active.</p>
+                }
             </div>
             <section class="card stack" id="account-password">
-                <form action="@Tab.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Tab.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.PasswordUrl)">
-                    <label class="field">
-                        <span class="field-label">Current password</span>
-                        <input class="input" type="password" name="current" autocomplete="current-password" required />
-                    </label>
-                    <div class="form-grid-2">
+                @if (Tab.Passwordless)
+                {
+                    <form action="@DashboardUrls.ForgotPassword" method="post" class="stack-sm">
+                        <input type="hidden" name="email" value="@Tab.User.Email" />
+                        <span>Request a link at @Tab.User.Email to set your first password.</span>
+                        <div><button type="submit" class="btn btn-primary btn-sm">Email me a link</button></div>
+                    </form>
+                }
+                else
+                {
+                    <form action="@Tab.PasswordUrl" method="post" class="stack-sm" id="@AccountRoutes.PasswordFormId" data-indicator="@Tab.Busy("password")" data-on:submit__prevent="@ConsoleActions.Submit(Tab.PasswordUrl)">
                         <label class="field">
-                            <span class="field-label">New password</span>
-                            <input class="input" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                            <span class="field-label">Current password</span>
+                            <input class="input" type="password" name="current" autocomplete="current-password" required />
                         </label>
-                        <label class="field">
-                            <span class="field-label">Confirm new password</span>
-                            <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
-                        </label>
-                    </div>
-                    <div><SubmitButton Busy="@Tab.Busy("password")" Class="btn btn-primary btn-sm">Change password</SubmitButton></div>
-                </form>
+                        <div class="form-grid-2">
+                            <label class="field">
+                                <span class="field-label">New password</span>
+                                <input class="input" type="password" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                            </label>
+                            <label class="field">
+                                <span class="field-label">Confirm new password</span>
+                                <input class="input" type="password" name="confirm" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
+                            </label>
+                        </div>
+                        <span class="field-hint">@PasswordPolicy.Hint</span>
+                        <div><SubmitButton Busy="@Tab.Busy("password")" Class="btn btn-primary btn-sm">Change password</SubmitButton></div>
+                    </form>
+                    <a href="@DashboardUrls.ForgotPassword">Forgot your password?</a>
+                }
             </section>
         </div>
 
@@ -114,7 +134,7 @@
                 <h2>Two-factor authentication</h2>
                 <p>Protect your account with an authenticator app (TOTP) and single-use recovery codes.</p>
             </div>
-            <MfaPanel Model="@Tab.Mfa" />
+            <MfaPanel Model="@Tab.Mfa" PasswordRequired="@Tab.EmailChangeStepUp.Requirements?.PasswordRequired" />
         </div>
 
         <div class="ts-settings-row">

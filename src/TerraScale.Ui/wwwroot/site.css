@@ -2652,6 +2652,16 @@ body.auth-page {
   gap: 8px;
 }
 
+#passkey-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  text-align: center;
+}
+
+[data-passkey-login][hidden] + #passkey-hint {
+  display: none;
+}
+
 .auth-passkey-status {
   grid-column: 1 / -1;
   margin: 2px 0 0;

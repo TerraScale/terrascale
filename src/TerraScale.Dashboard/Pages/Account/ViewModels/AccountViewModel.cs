@@ -55,7 +55,6 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
 
     public static async ValueTask<AccountCommandOutcome> UpdateProfileAsync(
         TerraScaleClient sdk,
-        string? projectId,
         UpdateProfileInput input,
         CancellationToken cancellationToken)
     {
@@ -69,7 +68,7 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
 
         return await sdk.Auth.UpdateMeAsync(name, cancellationToken) switch
         {
-            UserInfo => new AccountRedirected(AccountRoutes.PageUrl(projectId)),
+            UserInfo info => new AccountIdentityUpdated(info, "Profile saved", "Your display name was updated."),
             ApiFailure failure => new AccountApiFailed(failure),
         };
     }
@@ -144,6 +143,8 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         return await sdk.Auth.RevokeSessionAsync(sessionId, cancellationToken) switch
         {
             DeletedResponse => new AccountMutated("Session revoked", "That session was signed out."),
+            ApiFailure failure when failure is NotFound { Code: ApiErrorCodes.SessionNotFound } =>
+                new AccountMutated("Session already signed out", "That session is no longer active."),
             ApiFailure failure => new AccountApiFailed(failure),
         };
     }
@@ -174,12 +175,13 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
 
     public static async ValueTask<AccountCommandOutcome> ConfirmEmailChangeAsync(
         TerraScaleClient sdk,
-        string? projectId,
+        UserInfo current,
         string rawCode,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(rawCode);
+        ArgumentNullException.ThrowIfNull(current);
         var confirmationCode = rawCode.Trim();
         if (confirmationCode.Length != 6 || !confirmationCode.All(char.IsAsciiDigit))
         {
@@ -188,7 +190,16 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
 
         return await sdk.Auth.ConfirmEmailChangeAsync(confirmationCode, cancellationToken) switch
         {
-            EmailChangedResponse => new AccountRedirected(AccountRoutes.PageUrl(projectId)),
+            EmailChangedResponse result => new AccountIdentityUpdated(
+                current with { Email = result.Email, EmailVerified = true },
+                "Sign-in email changed",
+                result.RevokedSessions switch
+                {
+                    0 => "Your new email is verified. This browser is still signed in.",
+                    1 => "Your new email is verified. One other session was signed out.",
+                    var count => $"Your new email is verified. {count} other sessions were signed out.",
+                },
+                AccountRoutes.EmailChangeConfirmFormId),
             ApiFailure failure => new AccountApiFailed(failure, RefreshTab: false),
         };
     }
@@ -268,6 +279,7 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
     private static ApiFailure? FailureOf(RevokeSessionOutcome outcome) => outcome switch
     {
         DeletedResponse => null,
+        ApiFailure failure when failure is NotFound { Code: ApiErrorCodes.SessionNotFound } => null,
         ApiFailure failure => failure,
     };
 }

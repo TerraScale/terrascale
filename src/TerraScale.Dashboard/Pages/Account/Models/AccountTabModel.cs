@@ -71,8 +71,7 @@ public sealed record ConnectedAccountsPanelModel(string UserId, string? ProjectI
 
     public string UnlinkBusy(string provider) => AccountRoutes.Busy(UserId, "social-unlink", provider);
 
-    public static string LinkUrl(string provider) =>
-        DashboardUrls.SocialStart(provider, DashboardTabs.PageUrl(AccountRoutes.Key, null));
+    public string LinkUrl(string provider) => AccountRoutes.SocialStart(provider, AccountRoutes.PageUrl(ProjectId));
 
     public static IEnumerable<string> Providers(SocialIdentityList social)
     {
@@ -110,7 +109,7 @@ public sealed record AccountStepUpModel(
 
     public string FieldId(string name) => $"account-{Section}-{name}";
 
-    public string SignInUrl(string provider) => DashboardUrls.SocialStart(provider, ReturnUrl);
+    public string SignInUrl(string provider) => AccountRoutes.SocialStart(provider, ReturnUrl);
 }
 
 public sealed record AccountTabModel(
@@ -127,6 +126,8 @@ public sealed record AccountTabModel(
     DashboardError? Error,
     DateTimeOffset RenderedAt)
 {
+    public bool Passwordless => EmailChangeStepUp.Requirements is { PasswordRequired: false };
+
     public string ExportUrl => AccountRoutes.ActionUrl(AccountRoutes.ExportAction, ProjectId);
 
     public string EmailChangeUrl => AccountRoutes.ActionUrl(AccountRoutes.EmailChangeAction, ProjectId);

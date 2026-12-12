@@ -1,6 +1,6 @@
 @if (Error is { } error)
 {
-    <div class="alert alert-@error.Tone error-banner" role="alert" id="@Id">
+    <div class="alert alert-@error.Tone error-banner" role="alert" id="@Id" tabindex="@(FocusOnError ? "-1" : null)" autofocus="@FocusOnError">
         <div class="stack-sm">
             <strong>@error.Title</strong>
             <span>@error.Message</span>
@@ -31,6 +31,9 @@ else if (Message is { Length: > 0 })
 @code {
     [Parameter]
     public DashboardError? Error { get; set; }
+
+    [Parameter]
+    public bool FocusOnError { get; set; }
 
     [Parameter]
     public string? Title { get; set; }

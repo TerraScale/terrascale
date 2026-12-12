@@ -21,7 +21,7 @@ public static class AccountSocialViewModel
         {
             SocialIdentityUnlinked => new AccountMutated(
                 "Account unlinked",
-                "That provider can no longer sign in to your TerraScale account."),
+                "Signing in again with a matching verified email can reconnect this provider."),
             ApiFailure failure => new AccountApiFailed(failure),
         };
     }

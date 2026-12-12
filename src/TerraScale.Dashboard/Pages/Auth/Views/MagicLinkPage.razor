@@ -1,8 +1,8 @@
 <AuthLayout PageTitle="Sign in with magic link · TerraScale" Heading="@(Model.Token is { Length: > 0 } ? "Finish signing in" : "Email a sign-in link")" Subtitle="@(Model.Token is { Length: > 0 } ? "Confirm below to complete your sign-in to TerraScale." : "We will email a single-use link that signs you in without a password.")">
     @if (Model.Token is { Length: > 0 })
     {
-        <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" />
+        <form class="stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             <input type="hidden" name="token" value="@Model.Token" />
             <input type="hidden" name="next" value="@Model.Next" />
             <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Signing in…' : 'Continue and sign in'">Continue and sign in</button>
@@ -11,21 +11,36 @@
     else if (Model.Sent is { Length: > 0 } sent)
     {
         <ErrorBanner Id="magic-link-sent" Tone="@DashboardTones.Ok" Title="Check your email" Message="@sent" />
-        <p class="auth-footer">The link expires in 10 minutes. <a href="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)">Send another link</a></p>
+        @if (Model.Next != DashboardUrls.AppHome)
+        {
+            <p class="auth-footer">Open the link in this browser to return to where you left off.</p>
+        }
+        <form class="auth-footer" method="post" action="@DashboardUrls.LoginMagic">
+            <input type="hidden" name="step" value="prepare" />
+            <input type="hidden" name="next" value="@Model.Next" />
+            <input type="hidden" name="email" value="@Model.Email" />
+            The link expires in 10 minutes. Check spam and wait a minute before trying again.
+            <button type="submit" class="btn btn-ghost btn-sm">Request another link</button>
+        </form>
     }
     else
     {
-        <form class="stack" method="post" action="@DashboardUrls.WithNext(DashboardUrls.LoginMagic, Model.Next)" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" />
+        <form class="stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             <input type="hidden" name="next" value="@Model.Next" />
             <label class="field">
                 <span class="field-label">Email</span>
-                <input class="input" type="email" name="email" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus />
+                <input class="input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus="@(Model.Error is null)" />
             </label>
             <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Sending link…' : 'Send sign-in link'">Send sign-in link</button>
         </form>
     }
-    <p class="auth-footer"><a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Back to sign in</a> · <a href="@DashboardUrls.WithNext(DashboardUrls.LoginCode, Model.Next)">Use a 6-digit code instead</a></p>
+    <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
+        <input type="hidden" name="step" value="prepare" />
+        <input type="hidden" name="next" value="@Model.Next" />
+        <input type="hidden" name="email" value="@Model.Email" />
+        <button type="submit" class="btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button> · <button type="submit" class="btn btn-ghost btn-sm">Use a 6-digit code instead</button>
+    </form>
 </AuthLayout>
 
 @code {

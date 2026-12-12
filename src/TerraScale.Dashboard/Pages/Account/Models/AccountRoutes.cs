@@ -37,7 +37,10 @@ public static class AccountRoutes
     public const string MfaDisableFormId = "account-mfa-disable-form";
     public const string MfaRegenerateFormId = "account-mfa-regenerate-form";
     public const string ExportFileName = "terrascale-account-export.json";
-    public const int MaxNameLength = 100;
+    public const int MaxNameLength = 120;
+
+    public static string SocialStart(string provider, string returnUrl) =>
+        DashboardUrls.Append(DashboardUrls.SocialStart(provider, returnUrl), "currentAccount", "true");
 
     public static string PageUrl(string? projectId) => DashboardTabs.PageUrl(Key, projectId);
 
