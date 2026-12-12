@@ -143,6 +143,7 @@ func (r MfaChallengeResponse) Format(f fmt.State, _ rune) {
 func (r MfaSetup) Format(f fmt.State, _ rune) {
 	formatRedacted(f, r, "Secret", "OtpauthURI", "RecoveryCodes")
 }
+func (r AccountStepUp) Format(f fmt.State, _ rune)   { formatRedacted(f, r, "Password", "Code") }
 func (r MfaDisableInput) Format(f fmt.State, _ rune) { formatRedacted(f, r, "Password", "Code") }
 func (r MfaChallengeInput) Format(f fmt.State, _ rune) {
 	formatRedacted(f, r, "ChallengeToken", "Code")
@@ -199,6 +200,7 @@ func (r MfaChallengeResponse) LogValue() slog.Value { return logRedacted(r, "Cha
 func (r MfaSetup) LogValue() slog.Value {
 	return logRedacted(r, "Secret", "OtpauthURI", "RecoveryCodes")
 }
+func (r AccountStepUp) LogValue() slog.Value     { return logRedacted(r, "Password", "Code") }
 func (r MfaDisableInput) LogValue() slog.Value   { return logRedacted(r, "Password", "Code") }
 func (r MfaChallengeInput) LogValue() slog.Value { return logRedacted(r, "ChallengeToken", "Code") }
 func (r ChangePasswordRequest) LogValue() slog.Value {

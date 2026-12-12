@@ -8,7 +8,7 @@ use super::session::{SessionInner, SessionShared};
 use super::store::DeltaOutcome;
 use super::wire::{parse_frame, parse_wire_error, LiveWatermark, LiveWireError, WireDelta, WireFrame};
 use super::{LiveQueryKind, LiveStatus};
-use crate::error::{ErrorKind, SdkError, EVENT_TOO_LARGE};
+use crate::error::{ErrorKind, SdkError, DIGEST_MISMATCH, EVENT_TOO_LARGE};
 use crate::handler::Reply;
 use crate::realtime::{check_event_limit, reconnect_wait, stream_fatal, termination, termination_error};
 use crate::sse::{ServerSentEvent, SseParser};
@@ -198,15 +198,17 @@ impl SessionInner {
             let unchecked = !self.verify || entry.store.kind == LiveQueryKind::Aggregate;
             let mismatch = !unchecked && expected.is_some_and(|expected| entry.store.compute_digest() != expected);
             if mismatch && !reset {
-                entry.store.mark_torn();
+                entry.store.reject_delta();
                 entry.store.needs_publish = false;
+                let error = SdkError::new(ErrorKind::Parse, DIGEST_MISMATCH, "Live query digest mismatch. Resyncing.", None);
+                entry.store.set_status(LiveStatus::Reconnecting, Some(error));
                 resync.push(name.0.into_owned());
                 continue;
             }
+            disable_verify |= mismatch;
             entry.resume = true;
             entry.store.set_status(LiveStatus::Live, None);
             entry.store.needs_publish = true;
-            disable_verify |= mismatch;
             entry.store.set_position(&position);
             applied.insert(name.0.into_owned());
         }

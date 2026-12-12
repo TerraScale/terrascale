@@ -45,6 +45,25 @@ export function isMfaChallenge(response: LoginResponse): response is MfaChalleng
   return response.mfaRequired === true;
 }
 
+export interface AccountStepUp {
+  readonly password?: string;
+  readonly code?: string;
+}
+
+export interface AccountStepUpRequirements {
+  readonly passwordRequired: boolean;
+  readonly codeRequired: boolean;
+  readonly signInRequired: boolean;
+  readonly recentSignInUntil?: string | null;
+}
+
+export function stepUpBody(input: AccountStepUp): AccountStepUp {
+  return {
+    ...(input.password === undefined ? {} : { password: input.password }),
+    ...(input.code === undefined ? {} : { code: input.code }),
+  };
+}
+
 export interface AccountExportProfile {
   readonly id: string;
   readonly email: string;
@@ -208,6 +227,9 @@ export function completeMfaChallenge(
   });
 }
 
-export function exportAccountData(transport: Transport, options?: RequestOptions): Promise<SdkResult<AccountExport>> {
+export function exportAccountData(transport: Transport, options?: RequestOptions & { readonly stepUp?: AccountStepUp }): Promise<SdkResult<AccountExport>> {
+  if (options?.stepUp !== undefined) {
+    return transport.json<AccountExport>({ method: 'POST', path: '/auth/me/export', json: stepUpBody(options.stepUp), options });
+  }
   return transport.json<AccountExport>({ method: 'GET', path: '/auth/me/export', options });
 }

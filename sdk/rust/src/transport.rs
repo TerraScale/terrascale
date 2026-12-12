@@ -476,17 +476,17 @@ impl Transport {
                     }
                 }
             };
+            if plan.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(SdkError::timeout(plan.limit.map_or(0, millis)).classify(true));
+            }
             let error = match self.bounded(&mut prepared, mode, &plan).await {
                 Ok(finished) => return Ok((finished, plan)),
-                Err(error) => error,
+                Err(error) => error.classify(plan.idempotent),
             };
             if let (Some(origin), Some(db_key)) = (pinned_origin.as_deref(), prepared.db_key.as_deref()) {
                 if is_pin_fallback_error(&error) {
                     self.shared.region_hints.evict(db_key, origin);
-                    if prepared.replayable() && !pin_fallback {
-                        pin_fallback = true;
-                        continue;
-                    }
+                    pin_fallback = true;
                 }
             }
             if let Some(entry) = used_read_token {
@@ -505,18 +505,24 @@ impl Transport {
                     }
                 }
             }
-            let error = error.classify(plan.idempotent);
-            if attempt >= attempts || !error.is_retryable() {
+            let fallback = pin_fallback && pinned_origin.is_some() && plan.idempotent && !error.never_retryable();
+            if attempt >= attempts || !(error.is_retryable() || fallback) {
                 return Err(error);
             }
-            let Some(delay) = retry_delay(attempt, &error) else {
+            let delay = if fallback && error.retry_after_seconds.is_none() {
+                Duration::ZERO
+            } else if let Some(delay) = retry_delay(attempt, &error) {
+                delay
+            } else {
                 return Err(error);
             };
             let past_deadline = plan.deadline.is_some_and(|deadline| Instant::now().checked_add(delay).is_none_or(|at| at >= deadline));
             if past_deadline {
                 return Err(error);
             }
-            tokio::time::sleep(delay).await;
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             attempt = attempt.saturating_add(1);
         }
     }

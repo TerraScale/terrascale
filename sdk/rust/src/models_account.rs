@@ -14,6 +14,51 @@ pub struct UserInfo {
     pub email_verified: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AccountSummary {
+    pub user: UserInfo,
+    pub mfa_enabled: bool,
+    pub linked_providers: Vec<String>,
+    pub plan_slug: String,
+    pub plan_name: String,
+    pub subscription_status: String,
+    pub cancel_at_period_end: bool,
+    pub current_period_end: Option<String>,
+    pub owned_projects: i64,
+    pub shared_projects: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialIdentity {
+    pub provider: String,
+    pub email: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SocialIdentityList {
+    pub items: Vec<SocialIdentity>,
+    pub available_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SocialIdentityUnlinked {
+    pub provider: String,
+    pub unlinked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStepUpRequirements {
+    pub password_required: bool,
+    pub code_required: bool,
+    pub sign_in_required: bool,
+    pub recent_sign_in_until: Option<String>,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AuthResponse {
@@ -269,6 +314,7 @@ pub struct PlanLimits {
     pub max_buckets_per_project: i64,
     pub max_storage_bytes: i64,
     pub max_monthly_requests: i64,
+    pub max_members_per_project: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -296,6 +342,8 @@ pub struct BillingSubscription {
     pub current_period_end: Option<String>,
     pub cancel_at_period_end: bool,
     pub limits: PlanLimits,
+    pub checkout_blocked: Option<bool>,
+    pub checkout_blocked_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -625,6 +673,8 @@ pub struct OpenIdConfiguration {
     pub grant_types_supported: Vec<String>,
     pub code_challenge_methods_supported: Vec<String>,
     pub claims_supported: Vec<String>,
+    pub revocation_endpoint: Option<String>,
+    pub revocation_endpoint_auth_methods_supported: Vec<String>,
 }
 
 redacted_debug!(AuthResponse { user } secret { token });

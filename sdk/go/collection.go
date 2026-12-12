@@ -69,16 +69,44 @@ func newCollection[T any](db *Database, name string, def *CollectionDef) *Collec
 	return c
 }
 
+func copySchemaValue[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	return Ptr(*value)
+}
+
 func copyCollectionDef(def CollectionDef) CollectionDef {
 	out := CollectionDef{Name: def.Name, Mode: def.Mode}
 	if def.Fields != nil {
 		out.Fields = append([]NamedField(nil), def.Fields...)
+		for i := range out.Fields {
+			spec := &out.Fields[i].Spec
+			spec.IsRequired = copySchemaValue(spec.IsRequired)
+			spec.IsUnique = copySchemaValue(spec.IsUnique)
+			spec.IsSearchable = copySchemaValue(spec.IsSearchable)
+			spec.DefaultValue = copySchemaValue(spec.DefaultValue)
+			spec.MinValue = copySchemaValue(spec.MinValue)
+			spec.MaxValue = copySchemaValue(spec.MaxValue)
+			spec.MinLen = copySchemaValue(spec.MinLen)
+			spec.MaxLen = copySchemaValue(spec.MaxLen)
+			spec.Allowed = schemaStrings(spec.Allowed)
+		}
 	}
 	if def.Relations != nil {
 		out.Relations = append([]NamedRelation(nil), def.Relations...)
+		for i := range out.Relations {
+			spec := &out.Relations[i].Spec
+			spec.Many = copySchemaValue(spec.Many)
+		}
 	}
 	if def.Indexes != nil {
 		out.Indexes = append([]IndexSpec(nil), def.Indexes...)
+		for i := range out.Indexes {
+			spec := &out.Indexes[i]
+			spec.Fields = schemaStrings(spec.Fields)
+			spec.Unique = copySchemaValue(spec.Unique)
+		}
 	}
 	return out
 }

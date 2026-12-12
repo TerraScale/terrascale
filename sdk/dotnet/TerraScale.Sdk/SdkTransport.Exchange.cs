@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -19,7 +20,7 @@ internal sealed class SdkResponse(HttpResponseMessage message, PooledBufferWrite
     }
 }
 
-internal readonly union HttpExchangeOutcome(SdkResponse, TransportFailure, RequestTimedOut);
+internal readonly union HttpExchangeOutcome(SdkResponse, ApiFailure);
 
 internal sealed partial class SdkTransport
 {
@@ -113,7 +114,7 @@ internal sealed partial class SdkTransport
             var (bearer, unavailable) = Split(resolved);
             if (unavailable is { } failure)
             {
-                return failure;
+                return (ApiFailure)failure;
             }
             using var request = CreateRequest(method, origin, path, body, accept, headers, bearer.Token, forwardBookmark);
             HttpResponseMessage? response = null;
@@ -146,13 +147,7 @@ internal sealed partial class SdkTransport
                 if (pinnedOrigin is not null && dbKey is not null && regionHints is not null && (int)response.StatusCode >= 500)
                 {
                     regionHints.Evict(dbKey, pinnedOrigin);
-                    if (call.Replayable && !pinFallback)
-                    {
-                        pinFallback = true;
-                        response.Dispose();
-                        attempt--;
-                        continue;
-                    }
+                    pinFallback = true;
                 }
                 if (response.StatusCode == HttpStatusCode.Unauthorized && usedEdgeToken is not null && readProjectKey is not null && call.Replayable)
                 {
@@ -173,9 +168,15 @@ internal sealed partial class SdkTransport
                         continue;
                     }
                 }
-                if (attempt < attempts && RetryDelay(response, call, attempt) is { } wait && deadline.Allows(wait) && !await IsQueryTimeoutAsync(response, deadline).ConfigureAwait(false))
+                var fallback = pinnedOrigin is not null && pinFallback;
+                if (attempt < attempts && RetryDelay(response, call, attempt, fallback) is { } wait && deadline.Allows(wait))
                 {
+                    var rejected = await ReadFailureAsync(response, call, deadline, cancellationToken).ConfigureAwait(false);
                     response.Dispose();
+                    if (ApiFailureExtensions.NeverRetryable(rejected.Code) || !deadline.Allows(wait))
+                    {
+                        return rejected;
+                    }
                     await Task.Delay(wait, timeProvider, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -186,14 +187,7 @@ internal sealed partial class SdkTransport
             {
                 response?.Dispose();
                 var timedOut = deadline.TimedOut;
-                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
-                {
-                    if (deadline.TryRearm())
-                    {
-                        attempt--;
-                        continue;
-                    }
-                }
+                pinFallback |= EvictPin(dbKey, pinnedOrigin);
                 if (call.Idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
@@ -202,40 +196,26 @@ internal sealed partial class SdkTransport
                 var message = timedOut
                     ? $"{target} {deadline.Describe()}."
                     : string.Create(CultureInfo.InvariantCulture, $"{target} exceeded HttpClient.Timeout ({httpClient.Timeout.TotalSeconds:0.###}s).");
-                return new RequestTimedOut(message, !call.Idempotent);
+                return (ApiFailure)new RequestTimedOut(message, !call.Idempotent);
             }
             catch (HttpRequestException ex) when (NeverSent(ex) && response is null)
             {
-                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
-                {
-                    if (deadline.TryRearm())
-                    {
-                        attempt--;
-                        continue;
-                    }
-                }
+                pinFallback |= EvictPin(dbKey, pinnedOrigin);
                 if (attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
                 }
-                return new TransportFailure($"{method} {request.RequestUri} could not connect: {ex.Message}");
+                return (ApiFailure)new TransportFailure($"{method} {request.RequestUri} could not connect: {ex.Message}");
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
                 response?.Dispose();
-                if (TryEvictPinnedFallback(dbKey, pinnedOrigin, call.Replayable, ref pinFallback))
-                {
-                    if (deadline.TryRearm())
-                    {
-                        attempt--;
-                        continue;
-                    }
-                }
+                pinFallback |= EvictPin(dbKey, pinnedOrigin);
                 if (call.Idempotent && attempt < attempts && deadline.TryRearm() && await BackoffAsync(attempt, deadline, cancellationToken).ConfigureAwait(false))
                 {
                     continue;
                 }
-                return new TransportFailure($"{method} {request.RequestUri} failed: {ex.Message}", !call.Idempotent);
+                return (ApiFailure)new TransportFailure($"{method} {request.RequestUri} failed: {ex.Message}", !call.Idempotent);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
             {
@@ -244,7 +224,7 @@ internal sealed partial class SdkTransport
                 {
                     continue;
                 }
-                return new TransportFailure($"{method} {request.RequestUri} failed inside the HTTP handler: {ex.GetType().Name}: {ex.Message}", !call.Idempotent) { Code = ApiErrorCodes.CallbackPanicked };
+                return (ApiFailure)new TransportFailure($"{method} {request.RequestUri} failed inside the HTTP handler: {ex.GetType().Name}: {ex.Message}", !call.Idempotent) { Code = ApiErrorCodes.CallbackPanicked };
             }
             finally
             {
@@ -273,8 +253,7 @@ internal sealed partial class SdkTransport
             var opened = exchange switch
             {
                 SdkResponse response => await OpenStreamAsync(response.Message, call, deadline, accept, onSuccess, allowNotModified, cancellationToken).ConfigureAwait(false),
-                TransportFailure failure => (TOutcome.FromFailure(failure), false),
-                RequestTimedOut timeout => (TOutcome.FromFailure(timeout), false),
+                ApiFailure failure => (TOutcome.FromFailure(failure), false),
             };
             handedOff = opened.Item2;
             return opened.Item1;
@@ -433,7 +412,7 @@ internal sealed partial class SdkTransport
         }
     }
 
-    private bool TryEvictPinnedFallback(string? dbKey, Uri? pinnedOrigin, bool replayable, ref bool pinFallback)
+    private bool EvictPin(string? dbKey, Uri? pinnedOrigin)
     {
         if (pinnedOrigin is null || dbKey is null || regionHints is null)
         {
@@ -441,28 +420,24 @@ internal sealed partial class SdkTransport
         }
 
         regionHints.Evict(dbKey, pinnedOrigin);
-        if (!replayable || pinFallback)
-        {
-            return false;
-        }
-
-        pinFallback = true;
         return true;
     }
 
     private static bool Unsafe(HttpMethod method) =>
         method == HttpMethod.Post || method == HttpMethod.Put || method == HttpMethod.Patch || method == HttpMethod.Delete;
 
-    private static bool NeverSent(HttpRequestException exception) => exception.HttpRequestError
-        is HttpRequestError.NameResolutionError
-        or HttpRequestError.ConnectionError
-        or HttpRequestError.SecureConnectionError
-        or HttpRequestError.ProxyTunnelError;
+    private static bool NeverSent(HttpRequestException exception) =>
+        exception.HttpRequestError is HttpRequestError.NameResolutionError or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError
+        || exception is
+        {
+            HttpRequestError: HttpRequestError.ConnectionError,
+            InnerException: SocketException { SocketErrorCode: SocketError.ConnectionRefused or SocketError.HostUnreachable or SocketError.NetworkUnreachable },
+        };
 
-    private TimeSpan? RetryDelay(HttpResponseMessage response, SdkCall call, int attempt)
+    private TimeSpan? RetryDelay(HttpResponseMessage response, SdkCall call, int attempt, bool fallback)
     {
         var status = (int)response.StatusCode;
-        if (status != 429 && !(call.Idempotent && status is 502 or 503 or 504))
+        if (status != 429 && !(call.Idempotent && (fallback || status is 502 or 503 or 504)))
         {
             return null;
         }
@@ -470,7 +445,7 @@ internal sealed partial class SdkTransport
         {
             return after <= MaxRetryAfter ? after : null;
         }
-        return Jitter(attempt);
+        return fallback ? TimeSpan.Zero : Jitter(attempt);
     }
 
     private async Task<bool> BackoffAsync(int attempt, SdkDeadline deadline, CancellationToken cancellationToken)

@@ -29,7 +29,12 @@ public sealed record BillingSubscription(
     string? StripeSubscriptionId,
     DateTimeOffset? CurrentPeriodEnd,
     bool CancelAtPeriodEnd,
-    PlanLimits Limits);
+    PlanLimits Limits)
+{
+    public bool? CheckoutBlocked { get; init; }
+
+    public string? CheckoutBlockedReason { get; init; }
+}
 
 public sealed record CheckoutRequest(string PlanSlug, string SuccessUrl, string CancelUrl);
 

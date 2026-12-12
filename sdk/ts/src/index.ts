@@ -13,6 +13,8 @@ export {
   type AccountExportSession,
   type AccountExportSubscription,
   type AccountExportWebhook,
+  type AccountStepUp,
+  type AccountStepUpRequirements,
   type AccountSummary,
   type LoginResponse,
   type MfaChallengeInput,

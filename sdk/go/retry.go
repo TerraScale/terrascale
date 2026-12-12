@@ -27,11 +27,17 @@ func retryDelay(attempt int) time.Duration {
 	return time.Duration(rand.Int64N(int64(ceiling) + 1))
 }
 
-func (r *reqCtl) retryWait(err *SdkError, attempt int, replayable bool) (time.Duration, bool) {
-	if attempt >= r.attempts || !replayable || !err.Retryable() || r.ctx.Err() != nil {
+func (r *reqCtl) retryWait(err *SdkError, attempt int, replayable, fallback bool) (time.Duration, bool) {
+	if attempt >= r.attempts || !replayable || r.ctx.Err() != nil {
 		return 0, false
 	}
-	delay := retryDelay(attempt)
+	if !err.Retryable() && (!fallback || err.OutcomeUnknown || neverRetryable(err.Code)) {
+		return 0, false
+	}
+	var delay time.Duration
+	if !fallback {
+		delay = retryDelay(attempt)
+	}
 	if err.HasRetryAfter {
 		after := time.Duration(err.RetryAfterSeconds) * time.Second
 		if after > retryAfterLimit {

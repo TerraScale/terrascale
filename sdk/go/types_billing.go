@@ -1,11 +1,12 @@
 package terrascale
 
 type PlanLimits struct {
-	MaxProjects            int64 `json:"maxProjects"`
-	MaxDatabasesPerProject int64 `json:"maxDatabasesPerProject"`
-	MaxBucketsPerProject   int64 `json:"maxBucketsPerProject"`
-	MaxStorageBytes        int64 `json:"maxStorageBytes"`
-	MaxMonthlyRequests     int64 `json:"maxMonthlyRequests"`
+	MaxProjects            int64  `json:"maxProjects"`
+	MaxDatabasesPerProject int64  `json:"maxDatabasesPerProject"`
+	MaxBucketsPerProject   int64  `json:"maxBucketsPerProject"`
+	MaxStorageBytes        int64  `json:"maxStorageBytes"`
+	MaxMonthlyRequests     int64  `json:"maxMonthlyRequests"`
+	MaxMembersPerProject   *int64 `json:"maxMembersPerProject,omitempty"`
 }
 
 type BillingPlan struct {
@@ -19,16 +20,18 @@ type BillingPlan struct {
 }
 
 type BillingSubscription struct {
-	ID                   string     `json:"id"`
-	UserID               string     `json:"userId"`
-	PlanSlug             string     `json:"planSlug"`
-	PlanName             string     `json:"planName"`
-	Status               string     `json:"status"`
-	StripeCustomerID     string     `json:"stripeCustomerId,omitempty"`
-	StripeSubscriptionID string     `json:"stripeSubscriptionId,omitempty"`
-	CurrentPeriodEnd     string     `json:"currentPeriodEnd,omitempty"`
-	CancelAtPeriodEnd    bool       `json:"cancelAtPeriodEnd"`
-	Limits               PlanLimits `json:"limits"`
+	ID                    string     `json:"id"`
+	UserID                string     `json:"userId"`
+	PlanSlug              string     `json:"planSlug"`
+	PlanName              string     `json:"planName"`
+	Status                string     `json:"status"`
+	StripeCustomerID      string     `json:"stripeCustomerId,omitempty"`
+	StripeSubscriptionID  string     `json:"stripeSubscriptionId,omitempty"`
+	CurrentPeriodEnd      string     `json:"currentPeriodEnd,omitempty"`
+	CancelAtPeriodEnd     bool       `json:"cancelAtPeriodEnd"`
+	CheckoutBlocked       *bool      `json:"checkoutBlocked,omitempty"`
+	CheckoutBlockedReason string     `json:"checkoutBlockedReason,omitempty"`
+	Limits                PlanLimits `json:"limits"`
 }
 
 type CheckoutRequest struct {

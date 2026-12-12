@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	HeaderRegions         = "X-TerraScale-Regions"
-	regionHintTTL         = 5 * time.Minute
-	regionHintMaxEntries  = 1024
+	HeaderRegions        = "X-TerraScale-Regions"
+	regionHintTTL        = 5 * time.Minute
+	regionHintMaxEntries = 1024
 )
 
 var canonRegions = http.CanonicalHeaderKey(HeaderRegions)
