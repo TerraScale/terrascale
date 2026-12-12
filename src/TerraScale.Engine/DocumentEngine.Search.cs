@@ -498,23 +498,27 @@ public sealed partial class DocumentEngine
         return new QueryResponse(items, total, request.Limit, request.Offset);
     }
 
+    private static bool TryReadSearchToken(string raw, ref int index, out ReadOnlySpan<char> token)
+    {
+        while (index < raw.Length && !char.IsLetterOrDigit(raw, index)) { index++; }
+        var start = index;
+        while (index < raw.Length && char.IsLetterOrDigit(raw, index))
+        {
+            index += char.IsHighSurrogate(raw[index]) ? 2 : 1;
+        }
+        token = raw.AsSpan(start, index - start);
+        return !token.IsEmpty;
+    }
+
     private static bool TryBuildSafeFtsQueryUtf8(string raw, Span<byte> dest, out int written, out int tokens)
     {
         written = 0;
         tokens = 0;
-        var len = raw.Length;
-        if (len == 0) { return true; }
-
-        var span = raw.AsSpan();
         var i = 0;
         var pos = 0;
         var tokenCount = 0;
-        while (i < len)
+        while (TryReadSearchToken(raw, ref i, out var token))
         {
-            while (i < len && !char.IsLetterOrDigit(span[i])) { i++; }
-            if (i == len) { break; }
-            var start = i;
-            while (i < len && char.IsLetterOrDigit(span[i])) { i++; }
             tokenCount++;
             if (tokenCount > QueryLimits.MaxSearchTokens) { tokens = tokenCount; return true; }
             if (tokenCount > 1)
@@ -528,7 +532,7 @@ public sealed partial class DocumentEngine
                 if (dest.Length - pos < 1) { return false; }
                 dest[pos++] = (byte)'"';
             }
-            var status = Utf8.FromUtf16(span.Slice(start, i - start), dest.Slice(pos), out _, out var bytesWritten, replaceInvalidSequences: true);
+            var status = Utf8.FromUtf16(token, dest.Slice(pos), out _, out var bytesWritten, replaceInvalidSequences: true);
             if (status != OperationStatus.Done) { return false; }
             pos += bytesWritten;
             if (dest.Length - pos < 2) { return false; }
@@ -542,30 +546,19 @@ public sealed partial class DocumentEngine
 
     private static FtsQuery BuildSafeFtsQuery(string raw)
     {
-        var len = raw.Length;
-        if (len == 0) { return new FtsQuery(string.Empty, 0); }
-
         var i = 0;
-        while (i < len && !char.IsLetterOrDigit(raw[i])) { i++; }
-        if (i == len) { return new FtsQuery(string.Empty, 0); }
+        if (!TryReadSearchToken(raw, ref i, out var first)) { return new FtsQuery(string.Empty, 0); }
+        if (!TryReadSearchToken(raw, ref i, out var token)) { return new FtsQuery(string.Concat("\"", first, "\"*"), 1); }
 
-        var firstStart = i;
-        while (i < len && char.IsLetterOrDigit(raw[i])) { i++; }
-        var firstEnd = i;
-        while (i < len && !char.IsLetterOrDigit(raw[i])) { i++; }
-        if (i == len) { return new FtsQuery(string.Concat("\"", raw.AsSpan(firstStart, firstEnd - firstStart), "\"*"), 1); }
-
-        var sb = new StringBuilder(len + 16);
-        sb.Append('"').Append(raw, firstStart, firstEnd - firstStart).Append("\"*");
+        var sb = new StringBuilder(raw.Length + 16);
+        sb.Append('"').Append(first).Append("\"*");
         var tokenCount = 1;
-        while (i < len)
+        do
         {
-            var start = i;
-            while (i < len && char.IsLetterOrDigit(raw[i])) { i++; }
-            sb.Append(" AND \"").Append(raw, start, i - start).Append("\"*");
+            sb.Append(" AND \"").Append(token).Append("\"*");
             tokenCount++;
-            while (i < len && !char.IsLetterOrDigit(raw[i])) { i++; }
         }
+        while (TryReadSearchToken(raw, ref i, out token));
         return new FtsQuery(sb.ToString(), tokenCount);
     }
 

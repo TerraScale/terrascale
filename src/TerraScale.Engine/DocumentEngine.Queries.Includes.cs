@@ -517,7 +517,7 @@ public sealed partial class DocumentEngine
         for (var i = 0; i < relatedDocs.Length; i++)
         {
             var rDoc = relatedDocs[i];
-            if (ExtractKey(rDoc, rel.TargetField) is not { } rKey)
+            if (ExtractKey(rows[i].Document, rel.TargetField) is not { } rKey)
             {
                 continue;
             }

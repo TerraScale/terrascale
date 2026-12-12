@@ -283,7 +283,11 @@ internal static partial class QueryCompiler
         }
         if (element.ValueKind == JsonValueKind.Number)
         {
-            return element.TryGetInt64(out var l) ? l : element.GetDouble();
+            if (element.TryGetInt64(out var integer))
+            {
+                return integer;
+            }
+            return element.GetDouble();
         }
         return element.GetRawText();
     }
