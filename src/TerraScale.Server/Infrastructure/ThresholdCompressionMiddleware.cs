@@ -99,94 +99,64 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return ThresholdCompressionKind.None;
         }
 
-        var preferBrotli = IsDatastarPath(request.Path);
-        if (!preferBrotli && AcceptsEventStream(request))
+        if (!IsDatastarPath(request.Path) && AcceptsEventStream(request))
         {
             return ThresholdCompressionKind.None;
         }
         if (acceptEncoding.Count == 1 && acceptEncoding[0] is { } single && !single.Contains(';', StringComparison.Ordinal))
         {
-            return SelectSimpleEncoding(single.AsSpan(), preferBrotli);
+            return SelectSimpleEncoding(single.AsSpan());
         }
 
         double brWeight = -1;
         double gzipWeight = -1;
         double wildcardWeight = -1;
+        double identityWeight = -1;
         for (var i = 0; i < acceptEncoding.Count; i++)
         {
             if (acceptEncoding[i] is { Length: > 0 } raw)
             {
-                ParseAcceptEncodingHeader(raw.AsSpan(), ref brWeight, ref gzipWeight, ref wildcardWeight);
+                ParseAcceptEncodingHeader(raw.AsSpan(), ref brWeight, ref gzipWeight, ref wildcardWeight, ref identityWeight);
             }
         }
 
         var effectiveBr = brWeight >= 0 ? brWeight : wildcardWeight;
         var effectiveGzip = gzipWeight >= 0 ? gzipWeight : wildcardWeight;
-        if (effectiveBr <= 0 && effectiveGzip <= 0)
+        var preferredWeight = Math.Max(effectiveBr, effectiveGzip);
+        if (preferredWeight <= 0 || identityWeight > preferredWeight)
         {
             return ThresholdCompressionKind.None;
         }
 
-        if (preferBrotli)
-        {
-            return effectiveBr >= effectiveGzip ? ThresholdCompressionKind.Brotli : ThresholdCompressionKind.Gzip;
-        }
-
-        return effectiveGzip >= effectiveBr ? ThresholdCompressionKind.Gzip : ThresholdCompressionKind.Brotli;
+        return effectiveBr >= effectiveGzip ? ThresholdCompressionKind.Brotli : ThresholdCompressionKind.Gzip;
     }
 
-    private static ThresholdCompressionKind SelectSimpleEncoding(ReadOnlySpan<char> header, bool preferBrotli)
+    private static ThresholdCompressionKind SelectSimpleEncoding(ReadOnlySpan<char> header)
     {
-        var hasBr = false;
-        var hasGzip = false;
-        var hasWildcard = false;
-        while (!header.IsEmpty)
+        var fallback = ThresholdCompressionKind.None;
+        foreach (var range in header.Split(','))
         {
-            var comma = header.IndexOf(',');
-            var token = (comma < 0 ? header : header[..comma]).Trim();
-            header = comma < 0 ? ReadOnlySpan<char>.Empty : header[(comma + 1)..];
-            if (token.Equals("br", StringComparison.OrdinalIgnoreCase))
+            var token = header[range].Trim();
+            if (token.Equals("br", StringComparison.OrdinalIgnoreCase) || token.SequenceEqual("*"))
             {
-                if (preferBrotli)
-                {
-                    return ThresholdCompressionKind.Brotli;
-                }
-
-                hasBr = true;
+                return ThresholdCompressionKind.Brotli;
             }
-            else if (token.Equals("gzip", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!preferBrotli)
-                {
-                    return ThresholdCompressionKind.Gzip;
-                }
 
-                hasGzip = true;
-            }
-            else if (token.Equals("*", StringComparison.Ordinal))
+            if (token.Equals("gzip", StringComparison.OrdinalIgnoreCase))
             {
-                hasWildcard = true;
+                fallback = ThresholdCompressionKind.Gzip;
             }
         }
 
-        if (preferBrotli)
-        {
-            return hasGzip || hasWildcard ? ThresholdCompressionKind.Gzip : ThresholdCompressionKind.None;
-        }
-
-        if (hasBr)
-        {
-            return ThresholdCompressionKind.Brotli;
-        }
-
-        return hasWildcard ? ThresholdCompressionKind.Gzip : ThresholdCompressionKind.None;
+        return fallback;
     }
 
     private static void ParseAcceptEncodingHeader(
         ReadOnlySpan<char> header,
         ref double brWeight,
         ref double gzipWeight,
-        ref double wildcardWeight)
+        ref double wildcardWeight,
+        ref double identityWeight)
     {
         while (!header.IsEmpty)
         {
@@ -213,6 +183,10 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             else if (coding.Equals("gzip", StringComparison.OrdinalIgnoreCase))
             {
                 gzipWeight = Math.Max(gzipWeight, weight);
+            }
+            else if (coding.Equals("identity", StringComparison.OrdinalIgnoreCase))
+            {
+                identityWeight = Math.Max(identityWeight, weight);
             }
             else if (coding.Equals("*", StringComparison.Ordinal))
             {

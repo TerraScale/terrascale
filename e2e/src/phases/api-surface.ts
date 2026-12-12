@@ -58,9 +58,14 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
   const col = "items";
 
   await step("OpenAPI 3.1 contract and strict non-API exclusion", async () => {
-    const [primary, alias] = await Promise.all([http.get("/openapi/terrascale.json"), http.get("/openapi.json")]);
+    const [primary, alias] = await Promise.all([
+      http.get("/openapi/terrascale.json", { headers: { "accept-encoding": "gzip, br" } }),
+      http.get("/openapi.json", { headers: { "accept-encoding": "br;q=0, gzip" } }),
+    ]);
     expectStatus(primary, 200, "GET /openapi/terrascale.json");
     expectStatus(alias, 200, "GET /openapi.json");
+    equal(primary.headers.get("content-encoding"), "br", "prefer Brotli at equal weights");
+    equal(alias.headers.get("content-encoding"), "gzip", "respect disabled Brotli");
     ok(primary.text === alias.text, "/openapi.json must be byte-identical to /openapi/terrascale.json");
     ok(!primary.text.includes("reserved platform project"), "API reference omits operator project details");
     const doc = obj(primary.body, "openapi document");
