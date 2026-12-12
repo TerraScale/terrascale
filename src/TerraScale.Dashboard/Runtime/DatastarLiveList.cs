@@ -18,7 +18,8 @@ public sealed record DatastarLiveListView(
     Func<IReadOnlyList<StoredDocument>, IReadOnlyDictionary<string, string>, IReadOnlyDictionary<string, object?>> RowsParameters,
     Func<StoredDocument, string?, IReadOnlyDictionary<string, object?>> RowParameters,
     string TotalSignal,
-    string StatusSignal)
+    string StatusSignal,
+    string ActiveSignal)
 {
     public string IncomingId => DatastarLiveListScript.IncomingId(ListId);
 }
@@ -129,7 +130,7 @@ public sealed class DatastarLiveList<
 
         var stamp = timeProvider.GetUtcNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         var label = changes == 0 ? status : $"Live · {Describe(changes)} at {stamp}";
-        await SignalsAsync(total, label, id, cancellationToken);
+        await SignalsAsync(total, label, id, true, cancellationToken);
         shown = [.. order];
         shownRows = new Dictionary<string, StoredDocument>(rows, StringComparer.Ordinal);
         touched.Clear();
@@ -185,7 +186,7 @@ public sealed class DatastarLiveList<
             return error;
         }
 
-        await SignalsAsync(null, $"Reconnecting · {error.Message}", null, cancellationToken);
+        await SignalsAsync(null, $"Reconnecting · {error.Message}", null, false, cancellationToken);
         return null;
     }
 
@@ -249,9 +250,9 @@ public sealed class DatastarLiveList<
 
     private string? FlashOf(string row) => touched.TryGetValue(row, out var flash) ? flash : null;
 
-    private ValueTask SignalsAsync(long? count, string label, string? id, CancellationToken cancellationToken)
+    private ValueTask SignalsAsync(long? count, string label, string? id, bool active, CancellationToken cancellationToken)
     {
-        var signals = new Dictionary<string, object?>(StringComparer.Ordinal) { [view.StatusSignal] = label };
+        var signals = new Dictionary<string, object?>(StringComparer.Ordinal) { [view.StatusSignal] = label, [view.ActiveSignal] = active };
         if (count is { } value)
         {
             signals[view.TotalSignal] = value;

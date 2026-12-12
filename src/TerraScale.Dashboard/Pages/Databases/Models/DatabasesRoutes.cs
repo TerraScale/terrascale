@@ -14,6 +14,12 @@ public static class DatabasesRoutes
     public const string RelationFormId = "schema-add-relation";
     public const string IndexFormId = "schema-create-index";
 
+    public static string? FormId(string? form, string projectId, string database = "", string collection = "") =>
+        form is null ? null
+        : form == CreateFormId ? $"{form}-{projectId}"
+        : form is BackupFormId or CollectionFormId ? $"{form}-{projectId}-{database}"
+        : $"{form}-{projectId}-{database}-{collection}";
+
     public static string SelectUrl(string projectId, string database, string? collection = null) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseField, database), (CollectionField, collection));
 
@@ -25,6 +31,9 @@ public static class DatabasesRoutes
         ArgumentNullException.ThrowIfNull(live);
         return (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases")
             || live.Kind is DashboardLiveKinds.BackupCompleted
+            or DashboardLiveKinds.BackupFailed
+            or DashboardLiveKinds.BackupRestored
+            or DashboardLiveKinds.BackupDeleted
             or DashboardLiveKinds.DatabaseDeleted
             or DashboardLiveKinds.ProjectDeleted;
     }

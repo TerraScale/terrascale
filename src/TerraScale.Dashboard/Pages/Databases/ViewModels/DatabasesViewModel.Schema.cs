@@ -177,9 +177,9 @@ public sealed partial class DatabasesViewModel
         }
 
         var fields = SchemaForms.List(input.FieldsRaw);
-        if (!SchemaForms.IsName(input.Name) || fields.Count == 0 || !fields.All(SchemaForms.IsFieldName))
+        if (!SchemaForms.IsName(input.Name) || fields.Count == 0 || !fields.All(FieldPaths.IsValid))
         {
-            return new DatabaseValidationFailed("Indexes need a lowercase name and at least one field.");
+            return new DatabaseValidationFailed($"Indexes need a lowercase name and at least one field path. {FieldPaths.Rule}");
         }
 
         return await sdk.Database(projectId, input.Database).Collection(input.Collection).CreateIndexAsync(input.Name, fields, input.Unique, cancellationToken) switch

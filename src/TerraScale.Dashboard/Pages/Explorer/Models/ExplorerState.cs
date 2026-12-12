@@ -21,6 +21,8 @@ public sealed record ExplorerState(
     public const string DefaultSort = "-createdAt";
     public const int DefaultLimit = 25;
     public const int MaxLimit = 200;
+    public const int MaxOffset = int.MaxValue - MaxLimit;
+    public const int MaxSearchLength = 512;
 
     public static IReadOnlyList<(string Value, string Label)> SystemSortOptions { get; } =
     [
@@ -113,20 +115,31 @@ public sealed record ExplorerState(
             problems.Add($"Include at most {MaxIncludes} relations.");
         }
 
+        if (problems.Count > 0)
+        {
+            problems.Add(FieldPaths.Rule);
+        }
+
+        var search = view["q"];
+        if (search.Length > MaxSearchLength)
+        {
+            problems.Add($"Search query may be at most {MaxSearchLength} characters.");
+        }
+
         return new ExplorerState(
             view["db"],
             view["col"],
-            view["q"].Length > 200 ? view["q"][..200] : view["q"],
+            search,
             requestedIncludes,
             sort,
             view.Number("limit", DefaultLimit, 1, MaxLimit),
-            view.Number("offset", 0, 0, 1_000_000),
+            view.Number("offset", 0, 0, MaxOffset),
             field,
             FilterOps.Any(o => string.Equals(o.Value, view["op"], StringComparison.Ordinal)) ? view["op"] : "eq",
             view["value"],
             view[ExplorerRoutes.FeedQuery] == "1")
         {
-            InputError = problems.Count > 0 ? $"{string.Join(" ", problems)} {FieldPaths.Rule}" : null,
+            InputError = problems.Count > 0 ? string.Join(" ", problems) : null,
         };
     }
 
@@ -165,13 +178,22 @@ public sealed record ExplorerState(
             ("value", FilterField.Length > 0 ? FilterValue : null),
             (ExplorerRoutes.FeedQuery, Feed ? "1" : null));
 
-    private string TargetKey => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{Database}\u001f{Collection}")))[..16];
+    public string TargetKey(string projectId) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{projectId}\u001f{Database}\u001f{Collection}")))[..16];
 
-    public string FeedId => $"{ExplorerRoutes.FeedIdPrefix}-{TargetKey}";
+    public string FeedId(string projectId) => $"{ExplorerRoutes.FeedIdPrefix}-{TargetKey(projectId)}";
 
-    public string InsertFormId => $"explorer-insert-{TargetKey}";
+    public string ImportFormId(string projectId) => $"explorer-import-{TargetKey(projectId)}";
 
-    public string InsertBodyId => $"explorer-insert-json-{TargetKey}";
+    public string InsertFormId(string projectId) => $"explorer-insert-{TargetKey(projectId)}";
+
+    public string InsertBodyId(string projectId) => $"explorer-insert-json-{TargetKey(projectId)}";
+
+    public string EditorId(string projectId, string documentId) => $"doceditor-{Collection}-{documentId}-{TargetKey(projectId)}";
+
+    public string InsertBusy(string projectId) => ExplorerRoutes.Busy(projectId, "insert", Database, Collection);
+
+    public string UpdateBusy(string projectId, string documentId) => ExplorerRoutes.Busy(projectId, "update", Database, Collection, documentId);
 
     public string FeedToggleUrl(string projectId) => (this with { Feed = !Feed }).PageUrl(projectId);
 

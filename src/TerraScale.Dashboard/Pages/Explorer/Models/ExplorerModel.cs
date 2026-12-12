@@ -19,5 +19,3 @@ public sealed record ExplorerModel(
 }
 
 public readonly record struct ExplorerResult(QueryResponse? Page, DashboardError? Error);
-
-public readonly record struct ExplorerLiveQueryTarget(DatabaseClient Database, CollectionDefinition? Definition);

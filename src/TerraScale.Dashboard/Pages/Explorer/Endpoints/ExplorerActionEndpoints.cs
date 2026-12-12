@@ -77,19 +77,19 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
     {
         ExplorerRefresh refresh => WorkspaceResponses.Success(refresh.Title, refresh.Message, render),
         ExplorerInserted inserted => Patched(inserted.Title, inserted.Message, (writer, ct) => inserted.Definition is { } definition
-            ? ExplorerRenderer.PatchInsertBodyAsync(writer, state, definition, ct)
+            ? ExplorerRenderer.PatchInsertBodyAsync(writer, projectId, state, definition, ct)
             : ValueTask.CompletedTask),
-        ExplorerImported imported => WorkspaceResponses.Success(imported.Title, imported.Message, render, ExplorerRoutes.ImportFormId),
+        ExplorerImported imported => WorkspaceResponses.Success(imported.Title, imported.Message, render, state.ImportFormId(projectId)),
         ExplorerDocumentSaved saved => Patched(saved.Title, saved.Message, async (writer, ct) =>
         {
-            await ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, ct);
+            await ExplorerRenderer.PatchEditorAsync(writer, projectId, state, saved.Editor, pendingOnly: false, ct);
             await writer.ExecuteScriptAsync(DatastarLiveListScript.Settle(ExplorerRoutes.RowId(saved.Editor.Document.Id)), autoRemove: true, ct);
         }),
         ExplorerDocumentRemoved removed => Patched(removed.Title, removed.Message, (writer, ct) => streamOwnsRows
             ? ValueTask.CompletedTask
-            : writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId), ct)),
+            : writer.RemoveElementsAsync(ExplorerRoutes.RowSelector(removed.DocumentId) + $"[data-target='{state.TargetKey(projectId)}']", ct)),
         ExplorerVersionConflict conflict => Warned(conflict.Error, (writer, ct) => conflict.Editor is { } editor
-            ? ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, ct)
+            ? ExplorerRenderer.PatchEditorAsync(writer, projectId, state, editor, pendingOnly: false, ct)
             : ValueTask.CompletedTask),
         ExplorerDeleteConflict conflict => Warned(conflict.Error, (writer, ct) => streamOwnsRows
             ? ValueTask.CompletedTask

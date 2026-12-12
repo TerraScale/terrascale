@@ -78,7 +78,9 @@ public static class ExplorerQuery
 
         var field = state.FilterField;
         var text = state.FilterValue;
-        var type = definition?.Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal))?.Type;
+        var type = field == "id" ? FieldType.Text
+            : field is "createdAt" or "updatedAt" ? FieldType.DateTime
+            : definition?.Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal))?.Type;
         var op = state.FilterOp;
         return op == "neq" ? Filter.Neq(field, Value(text, type))
             : op == "gt" ? Filter.Gt(field, Value(text, type))
