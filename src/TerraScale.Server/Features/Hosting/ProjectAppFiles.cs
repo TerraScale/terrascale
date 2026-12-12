@@ -307,7 +307,7 @@ internal sealed class ProjectAppFiles(
     {
         using var body = new MemoryStream(bytes, writable: false);
         return await files.UploadStreamAsync(
-            bucket.ProjectId, bucket, key, body, "application/octet-stream", bytes.Length, AppFiles.MaxBytes, new ObjectWriteConditions(IfNoneMatch: "*"), 0L, ct) switch
+            bucket.ProjectId, bucket, key, body, "application/octet-stream", bytes.Length, AppFiles.MaxBytes, new ObjectWriteConditions(default, "*", null), 0L, ct) switch
         {
             FileObjectRecord => new HostingSuccess(),
             FileBlobTooLarge => InvalidFile(),
@@ -333,7 +333,7 @@ internal sealed class ProjectAppFiles(
 
     private async ValueTask<HostingResult> RemoveAsync(Attachment file, bool purge, CancellationToken ct)
     {
-        var result = await catalog.DeleteObjectAsync(file.Record.BucketId, file.Record.Key, ObjectWriteConditions.None, ct);
+        var result = await catalog.DeleteObjectAsync(file.Record.BucketId, file.Record.Key, new ObjectWriteConditions(default, default, null), ct);
         return result switch
         {
             DeletedObjectResult => Deleted(),
