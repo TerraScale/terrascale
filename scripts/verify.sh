@@ -251,6 +251,12 @@ if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
   "$pack_dir/bin/ts" new "$pack_dir/demo"
   test -s "$pack_dir/demo/TerraScale/application.wit"
   test -s "$pack_dir/demo/TerraScale/Storage.cs"
+  for template in typescript rust csharp; do
+    "$pack_dir/bin/ts" new "$pack_dir/$template-demo" --template "$template"
+    "$pack_dir/bin/ts" validate "$pack_dir/$template-demo"
+  done
+  "$pack_dir/bin/ts" new "$pack_dir/counter" --template rust-wasm
+  test -s "$pack_dir/counter/Cargo.lock"
   rm -rf "$pack_dir"
   trap - EXIT
   echo "ok"

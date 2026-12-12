@@ -8,12 +8,17 @@
     <ToolCommandName>ts</ToolCommandName>
     <PackageId>TerraScale.Cli</PackageId>
     <Version>0.1.0</Version>
-    <Description>Develop, deploy and roll back C# WebAssembly apps with TerraScale.</Description>
+    <Description>Deploy, inspect and roll back WebAssembly apps and multi-container stacks on TerraScale.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="templates/*.cs" />
+    <Compile Remove="templates/**/*.cs" />
+    <Content Remove="templates/**/*" />
+    <EmbeddedResource Include="templates/**/*" Exclude="templates/Starter.cs;templates/**/target/**/*;templates/**/bin/**/*;templates/**/obj/**/*" LogicalName="templates/%(RecursiveDir)%(Filename)%(Extension)" />
     <EmbeddedResource Include="templates/Starter.cs" LogicalName="Starter.cs" />
     <EmbeddedResource Include="../../sdk/apps/*" LogicalName="Sdk.%(Filename)%(Extension)" />
+    <PackageReference Include="Tomlyn" />
+    <PackageReference Include="YamlDotNet" />
+    <PackageReference Include="Yarp.ReverseProxy" />
     <ProjectReference Include="../../src/TerraScale.Hosting/TerraScale.Hosting.csproj" />
   </ItemGroup>
 </Project>

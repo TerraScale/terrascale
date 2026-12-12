@@ -39,4 +39,9 @@
   <ItemGroup Label="Billing">
     <PackageVersion Include="Stripe.net" Version="53.0.0" />
   </ItemGroup>
+  <ItemGroup Label="CLI">
+    <PackageVersion Include="Tomlyn" Version="2.11.2" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.1" />
+    <PackageVersion Include="Yarp.ReverseProxy" Version="2.3.0" />
+  </ItemGroup>
 </Project>

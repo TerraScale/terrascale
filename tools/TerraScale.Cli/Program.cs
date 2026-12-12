@@ -7,11 +7,24 @@ namespace TerraScale.Cli;
 internal static class Program
 {
     private const string Help = """
-        TerraScale · C# apps and functions
+        TerraScale · Container stacks and WebAssembly apps
 
-        ts new my-app                 Create a live starter app
-        ts dev [folder]               Run locally with persistent data and hot reload
-        ts build [folder]             Compile to bin/<name>.wasm
+        ts login --url URL --project ID
+                                      Save a project key locally or use --key-stdin
+        ts logout                     Remove the saved profile
+        ts init --image IMAGE         Add terrascale.toml to an existing project
+        ts validate [--file FILE]     Check terrascale.toml or a Compose file
+        ts deploy --file FILE --wait  Deploy a stack and wait for all regions
+        ts stack help                 Manage stacks, releases, regions and health
+        ts deploy --regions gru,fra --primary gru
+                                      Place a Wasm app with one writer region
+        ts new my-app                 Create a live C# Wasm starter
+        ts new my-app --template rust-wasm
+                                      Create a Rust Wasm starter
+        ts new my-app --template typescript
+                                      Create a Stack using typescript, rust or csharp
+        ts dev [folder]               Run a local Stack or hot-reload a Wasm app
+        ts build [folder]             Build a local image or compile bin/<name>.wasm
         ts deploy [folder]            Build, validate and activate a release
         ts deploy --preview           Publish the last successful ts dev build
         ts deploy --wasm FILE         Activate a prebuilt component
@@ -23,8 +36,8 @@ internal static class Program
         ts rollback [app]             Switch back to the previous release
         ts delete APP --yes           Delete the app, releases, accounts and state
 
-        Use --port PORT or --no-watch with dev. Set TS_API_URL, TS_PROJECT_ID and
-        TS_API_KEY for remote commands. Use --name APP to override terrascale.json.
+        Use --port PORT or --no-watch with dev. Use ts login or set TS_API_URL,
+        TS_PROJECT_ID and TS_API_KEY. Use --name APP to override terrascale.json.
         Use --version SHA with rollback or --expected-version SHA with deploy or
         rollback. Add --read-only to limit database access to reads. Specify
         --database for each release. Remote commands support --json for scripts.
@@ -60,12 +73,21 @@ internal static class Program
 
     private static async Task<int> RunAsync(string[] args, CancellationToken ct)
     {
+        if (args[0] is "login" or "logout" or "init")
+        {
+            return await CliSetup.RunAsync(args, ct);
+        }
+        if (StackCommands.Detect(args))
+        {
+            return await StackCommands.RunAsync(args, ct);
+        }
+
         var command = args[0];
         if (command == "new")
         {
-            return args.Length == 2
-                ? await Scaffold.CreateAsync(args[1], new DirectoryInfo(args[1]).Name, ct)
-                : Error("Run ts new my-app.");
+            return args.Length is 2 or 4 && !args[1].StartsWith('-') && (args.Length == 2 || args[2] == "--template")
+                ? await Scaffold.CreateAsync(args[1], new DirectoryInfo(args[1]).Name, args.Length == 4 ? args[3] : "csharp-wasm", ct)
+                : Error("Run ts new my-app [--template csharp-wasm|rust-wasm|typescript|rust|csharp].");
         }
         if (command is not ("dev" or "build" or "deploy" or "list" or "status" or "rollback" or "delete" or "invoke"))
         {
@@ -89,7 +111,7 @@ internal static class Program
                 || (flag == "--no-watch" && command == "dev");
             var valued = (flag == "--port" && command == "dev")
                 || (flag == "--name" && command is "deploy" or "dev" or "build" or "invoke")
-                || (flag is "--wasm" or "--database" && command == "deploy")
+                || (flag is "--wasm" or "--database" or "--regions" or "--primary" && command == "deploy")
                 || (flag == "--version" && command == "rollback")
                 || (flag == "--expected-version" && command is "deploy" or "rollback" or "invoke");
             if (!toggle && (!valued || i + 1 >= args.Length || args[i + 1].StartsWith('-'))
@@ -132,15 +154,18 @@ internal static class Program
             };
         }
 
-        var projectId = Environment.GetEnvironmentVariable("TS_PROJECT_ID");
-        var token = Environment.GetEnvironmentVariable("TS_API_KEY");
-        if (!Uri.TryCreate(Environment.GetEnvironmentVariable("TS_API_URL"), UriKind.Absolute, out var endpoint)
-            || (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.IsLoopback && endpoint.Scheme == Uri.UriSchemeHttp))
-            || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0
-            || string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(token))
+        (CliConnection? Value, string? Issue) connection = await CliProfile.ResolveAsync(ct) switch
         {
-            return Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.");
+            CliConnection value => (value, (string?)null),
+            HostingError problem => ((CliConnection?)null, problem.Message),
+        };
+        if (connection.Issue is { } issue)
+        {
+            return Error(issue);
         }
+        var endpoint = connection.Value!.Endpoint;
+        var projectId = connection.Value.ProjectId;
+        var token = connection.Value.ApiKey;
 
         var version = options.GetValueOrDefault("--version");
         var expected = options.GetValueOrDefault("--expected-version");
@@ -175,8 +200,21 @@ internal static class Program
         {
             return Error("Use --database NAME with an optional --read-only.");
         }
+        var primary = options.GetValueOrDefault("--primary");
+        var regions = options.GetValueOrDefault("--regions")?.Split(',', StringSplitOptions.TrimEntries);
+        TerraScale.Sdk.AppPlacement? placement = null;
+        if (regions is not null || primary is not null)
+        {
+            if (regions is null || regions.Any(r => !StackRules.ValidName(r))
+                || regions.Length != regions.Distinct(StringComparer.Ordinal).Count()
+                || primary is null || !regions.Contains(primary, StringComparer.Ordinal))
+            {
+                return Error("Choose distinct --regions and a --primary from that list, e.g. --regions gru,fra --primary gru.");
+            }
+            placement = new TerraScale.Sdk.AppPlacement(regions, primary);
+        }
         Task<int> RemoteAsync(byte[]? component) =>
-            RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, json, ct);
+            RemoteApps.RunAsync(command, endpoint, projectId, name, token, component, version, expected, database, readOnly, createOnly, placement, json, ct);
         if (command != "deploy")
         {
             return await RemoteAsync(null);

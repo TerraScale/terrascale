@@ -1,0 +1,5 @@
+package terrascale:apps;
+
+world application {
+    export handle: func(request: string) -> string;
+}

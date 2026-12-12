@@ -55,6 +55,7 @@ internal static class RemoteApps
         string? database,
         bool readOnly,
         bool createOnly,
+        AppPlacement? placement,
         bool json,
         CancellationToken ct)
     {
@@ -87,7 +88,7 @@ internal static class RemoteApps
                     return Error($"Deploy requires a WebAssembly component of 1 to {HostingLimits.MaxComponentBytes} bytes.", json);
                 }
 
-                var request = new DeployAppRequest(component, expectedVersion, database, readOnly, createOnly).Compressed();
+                var request = new DeployAppRequest(component, expectedVersion, database, readOnly, createOnly, placement).Compressed();
                 if (request.Component.Length > DeployAppRequest.MaxPackageBytes)
                 {
                     return Error($"Compressed app is {request.Component.Length} bytes. Reduce it to 1 MiB or less.", json);
@@ -157,6 +158,10 @@ internal static class RemoteApps
         Console.WriteLine($"{label} {app.Name}");
         Console.WriteLine($"URL  {app.Url}");
         Console.WriteLine($"Active version  {app.Version}");
+        if (app.Releases[0].Placement is { } placement)
+        {
+            Console.WriteLine($"Regions  {string.Join(", ", placement.Regions)}  ·  primary {placement.PrimaryRegion}");
+        }
         if (app.Releases[0].Database is { } database)
         {
             Console.WriteLine($"Database  {database.Name} ({(database.ReadOnly ? "read-only" : "read/write")})");

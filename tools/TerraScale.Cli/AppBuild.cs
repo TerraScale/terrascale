@@ -9,6 +9,7 @@ internal static class AppBuild
     private static readonly string[] BuildEnvironment =
     [
         "PATH", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP", "TMPDIR", "DOTNET_ROOT", "DOTNET_CLI_HOME", "NUGET_PACKAGES",
+        "CARGO_HOME", "RUSTUP_HOME",
     ];
 
     public static async ValueTask<AppBytesResult> PublishAsync(string directory, CancellationToken ct)
@@ -18,15 +19,23 @@ internal static class AppBuild
         {
             var root = Path.GetFullPath(directory);
             var projects = Directory.EnumerateFiles(root, "*.csproj").Take(2).ToArray();
+            if (projects.Length == 0 && File.Exists(Path.Combine(root, "Cargo.toml")))
+            {
+                return await PublishRustAsync(root, ct);
+            }
             if (projects.Length != 1)
             {
-                return HostingError.Invalid("The app directory must contain exactly one .csproj file.");
+                return HostingError.Invalid("Choose an app with one .csproj or a Rust Wasm project with Cargo.toml.");
             }
 
             var output = Directory.CreateDirectory(Path.Combine(root, "obj", "terrascale", Path.GetRandomFileName()));
             try
             {
-                using var process = new Process { StartInfo = PublishCommand(root, projects[0], output.FullName) };
+                using var process = new Process
+                {
+                    StartInfo = BuildCommand(root, "dotnet", "publish", projects[0], "--configuration", "Release",
+                        "--output", output.FullName, "--nologo", "--verbosity", "quiet", "--disable-build-servers"),
+                };
                 await RunPublishAsync(process, ct);
                 if (process.ExitCode != 0)
                 {
@@ -105,20 +114,61 @@ internal static class AppBuild
         }
     }
 
-    private static ProcessStartInfo PublishCommand(string root, string project, string output)
+    private static async ValueTask<AppBytesResult> PublishRustAsync(string root, CancellationToken ct)
     {
-        var start = new ProcessStartInfo("dotnet")
+        const string target = "wasm32-unknown-unknown";
+        var build = Path.Combine(root, "target", "terrascale");
+        try
+        {
+            using var cargo = new Process
+            {
+                StartInfo = BuildCommand(root, "cargo", "build", "--release", "--lib", "--target", target, "--target-dir", build),
+            };
+            await RunPublishAsync(cargo, ct);
+            if (cargo.ExitCode != 0)
+            {
+                return HostingError.Invalid($"Cargo build failed. Install the target using rustup target add {target}.");
+            }
+            var modules = Directory.GetFiles(Path.Combine(build, target, "release"), "*.wasm");
+            if (modules.Length != 1)
+            {
+                return HostingError.Invalid("Expected one Rust cdylib Wasm module. Check Cargo.toml and clean target/terrascale.");
+            }
+            var output = Path.Combine(build, Path.GetRandomFileName() + ".wasm");
+            try
+            {
+                using var tools = new Process
+                {
+                    StartInfo = BuildCommand(root, "wasm-tools", "component", "new", modules[0], "-o", output),
+                };
+                await RunPublishAsync(tools, ct);
+                return tools.ExitCode == 0 ? await ReadAsync(output, ct)
+                    : HostingError.Invalid("Could not create a component. Check the application's WIT bindings.");
+            }
+            finally
+            {
+                File.Delete(output);
+            }
+        }
+        catch (Win32Exception)
+        {
+            return HostingError.Invalid("Install Rust and wasm-tools (cargo install wasm-tools --locked) and put both on PATH.");
+        }
+    }
+
+    private static ProcessStartInfo BuildCommand(string root, string executable, params string[] args)
+    {
+        var start = new ProcessStartInfo(executable)
         {
             WorkingDirectory = root,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            ArgumentList =
-            {
-                "publish", project, "--configuration", "Release", "--output", output,
-                "--nologo", "--verbosity", "quiet", "--disable-build-servers",
-            },
         };
+        foreach (var argument in args)
+        {
+            start.ArgumentList.Add(argument);
+        }
         start.Environment.Clear();
         foreach (var name in BuildEnvironment)
         {
@@ -152,7 +202,7 @@ internal static class AppBuild
             }
             catch (Exception error) when (error is InvalidOperationException or Win32Exception or AggregateException)
             {
-                Console.Error.WriteLine("Could not stop the entire dotnet publish process tree.");
+                Console.Error.WriteLine("Could not stop the entire build process tree.");
             }
 
             throw;

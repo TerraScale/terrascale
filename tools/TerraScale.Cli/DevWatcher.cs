@@ -78,6 +78,8 @@ internal static class DevWatcher
     {
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
         return name.Equals("terrascale.json", comparison)
+            || name.Equals("Cargo.toml", comparison)
+            || name.EndsWith(".rs", comparison)
             || name.EndsWith(".csproj", comparison)
             || name.EndsWith(".wit", comparison)
             || (name.EndsWith(".props", comparison) && !name.EndsWith(".g.props", comparison))

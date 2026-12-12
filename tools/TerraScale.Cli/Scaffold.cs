@@ -25,7 +25,7 @@ internal static class Scaffold
 
     private static readonly string[] SdkFiles = ["App.props", "application.wit", "Request.cs", "AppDate.cs", "StateTable.cs", "Documents.cs", "Storage.cs", "Wire.cs", "UI.cs"];
 
-    internal static async Task<int> CreateAsync(string directory, string name, CancellationToken ct)
+    internal static async Task<int> CreateAsync(string directory, string name, string template, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (!AppOrigins.IsValidName(name))
@@ -34,6 +34,12 @@ internal static class Scaffold
             return 1;
         }
 
+        if (template is not ("csharp-wasm" or "rust-wasm" or "typescript" or "rust" or "csharp"))
+        {
+            return Program.Error("Choose a template from csharp-wasm, rust-wasm, typescript, rust or csharp.");
+        }
+
+        var wasm = template is "csharp-wasm" or "rust-wasm";
         var created = new Stack<FileSystemInfo>();
         try
         {
@@ -44,17 +50,57 @@ internal static class Scaffold
                 return 1;
             }
 
-            await WriteAsync(root, "app.csproj", Project);
-            await WriteAsync(root, "global.json", GlobalJson);
-            await WriteAsync(root, ".gitignore", "bin/\nobj/\n.terrascale-data/\n*.user\n*.suo\n.DS_Store\n");
-            await WriteAsync(root, "terrascale.json", JsonSerializer.Serialize(new { name }, HostingJson.Options) + "\n");
-            await WriteAsync(root, "App.cs", await ReadAsync("Starter.cs", ct));
-
-            var sdk = root.CreateSubdirectory("TerraScale");
-            created.Push(sdk);
-            foreach (var file in SdkFiles)
+            await WriteAsync(root, ".gitignore", "bin/\nobj/\ntarget/\nnode_modules/\n.terrascale-data/\n*.user\n*.suo\n.DS_Store\n.env\n.env.*\n");
+            if (wasm)
             {
-                await WriteAsync(sdk, file, await ReadAsync($"Sdk.{file}", ct));
+                await WriteAsync(root, "terrascale.json", JsonSerializer.Serialize(new { name }, HostingJson.Options) + "\n");
+            }
+            else
+            {
+                await WriteAsync(root, "terrascale.toml", StackProject(name));
+                await WriteAsync(root, ".dockerignore", ".git\n.env*\n.terrascale-data\n**/bin\n**/obj\ntarget\nnode_modules\n");
+            }
+
+            if (template == "csharp-wasm")
+            {
+                await WriteAsync(root, "app.csproj", Project);
+                await WriteAsync(root, "global.json", GlobalJson);
+                await WriteAsync(root, "App.cs", await ReadAsync("Starter.cs", ct));
+                var sdk = root.CreateSubdirectory("TerraScale");
+                created.Push(sdk);
+                foreach (var file in SdkFiles)
+                {
+                    await WriteAsync(sdk, file, await ReadAsync($"Sdk.{file}", ct));
+                }
+            }
+            else
+            {
+                var prefix = $"templates/{template}/";
+                var resources = typeof(Scaffold).Assembly.GetManifestResourceNames()
+                    .Where(resource => resource.Replace('\\', '/').StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+                if (resources.Length == 0)
+                {
+                    throw new IOException($"Missing template '{template}'. Reinstall the TerraScale CLI.");
+                }
+                foreach (var resource in resources)
+                {
+                    var file = resource[prefix.Length..].Replace('\\', '/');
+                    var folder = root;
+                    foreach (var part in file.Split('/').SkipLast(1))
+                    {
+                        var path = Path.Combine(folder.FullName, part);
+                        if (Directory.Exists(path))
+                        {
+                            folder = new DirectoryInfo(path);
+                        }
+                        else
+                        {
+                            folder = folder.CreateSubdirectory(part);
+                            created.Push(folder);
+                        }
+                    }
+                    await WriteAsync(folder, Path.GetFileName(file), await ReadAsync(resource, ct));
+                }
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
@@ -77,7 +123,13 @@ internal static class Scaffold
             return 1;
         }
 
-        Console.WriteLine($"Created '{name}' in '{directory}'. Run ts dev from that directory and edit App.cs to get started.");
+        Console.WriteLine($"Created {template} app '{name}' in '{directory}'.");
+        if (template == "rust-wasm")
+        {
+            Console.WriteLine("Requires wasm-tools on PATH and the Rust target wasm32-unknown-unknown.");
+        }
+        Console.WriteLine(wasm ? "Run ts dev from that directory to get started." :
+            "Run ts dev from that directory with Docker, Buildx and Compose installed.");
         return 0;
 
         async Task WriteAsync(DirectoryInfo folder, string file, string content)
@@ -90,6 +142,19 @@ internal static class Scaffold
             await stream.WriteAsync(Encoding.UTF8.GetBytes(content), ct);
         }
     }
+
+    private static string StackProject(string name) => $$"""
+        name = "{{name}}"
+        regions = ["gru"]
+
+        [services.web]
+        image = "localhost/{{name}}:dev"
+        port = 8080
+        ready_path = "/health/ready"
+        cpu_milli = 500
+        memory_mib = 256
+
+        """;
 
     private static async Task<string> ReadAsync(string resource, CancellationToken ct)
     {
