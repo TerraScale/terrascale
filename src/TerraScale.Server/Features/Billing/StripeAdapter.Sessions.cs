@@ -24,9 +24,9 @@ public sealed partial class StripeAdapter
 
     private static readonly TimeSpan DefaultSessionLife = TimeSpan.FromHours(24);
 
-    private readonly record struct SessionCursor(string? After, int Pages, IReadOnlyList<CheckoutSession> Collected);
+    private readonly record struct SessionCursor(string? After, int Pages, IReadOnlyList<CheckoutSession> Collected, bool IncludeLatest = false, string? LatestId = null);
 
-    private readonly record struct SessionsListed(IReadOnlyList<CheckoutSession> Items);
+    private readonly record struct SessionsListed(IReadOnlyList<CheckoutSession> Items, string? LatestId);
 
     private readonly union SessionPageStep(SessionCursor, SessionsListed, StripeOwnerFailure);
 
@@ -80,7 +80,7 @@ public sealed partial class StripeAdapter
     private static string? SessionOwner(CheckoutSession session) =>
         Metadata(session.Metadata, UserIdMetadataKey) ?? NonEmpty(session.ClientReferenceId);
 
-    private async ValueTask<SessionListOutcome> ListOpenSessionsAsync(string customerId, CancellationToken cancellationToken)
+    private async ValueTask<SessionListOutcome> ListOpenSessionsAsync(string customerId, CancellationToken cancellationToken, bool includeLatest = false)
     {
         if (_client is not { } client)
         {
@@ -89,7 +89,7 @@ public sealed partial class StripeAdapter
 
         try
         {
-            return await ListSessionPagesAsync(new CheckoutSessionService(client), customerId, new SessionCursor(null, 0, []), cancellationToken);
+            return await ListSessionPagesAsync(new CheckoutSessionService(client), customerId, new SessionCursor(null, 0, [], includeLatest), cancellationToken);
         }
         catch (StripeException ex) when (IsMissing(ex))
         {
@@ -119,7 +119,7 @@ public sealed partial class StripeAdapter
         SessionCursor cursor,
         CancellationToken cancellationToken)
     {
-        var options = new CheckoutSessionListOptions { Customer = customerId, Status = OpenSession, Limit = ListPageSize, StartingAfter = cursor.After };
+        var options = new CheckoutSessionListOptions { Customer = customerId, Status = cursor.IncludeLatest ? null : OpenSession, Limit = ListPageSize, StartingAfter = cursor.After };
         var listed = await ReadAsync(() => service.ListAsync(options, cancellationToken: cancellationToken));
         return NextSessionStep(listed, customerId, cursor) switch
         {
@@ -132,19 +132,27 @@ public sealed partial class StripeAdapter
     private static SessionPageStep NextSessionStep(StripeList<CheckoutSession>? listed, string customerId, SessionCursor cursor)
     {
         if (listed is not { Data: { } data }
-            || data.Any(session => session is not { Id.Length: > 0 } || session.CustomerId != customerId)
+            || data.Any(session => session is not { Id.Length: > 0 } || session.CustomerId != customerId
+                || session.Status is not (OpenSession or "complete" or "expired")
+                || (session.Status == OpenSession && session.Mode is not { Length: > 0 }))
             || (listed.HasMore && data.Count == 0))
         {
             return new StripeOwnerFailure("Stripe answered with something that is not a usable checkout session list");
         }
 
+        if (cursor.IncludeLatest && listed.HasMore)
+        {
+            return new SessionCursor(null, 0, [], LatestId: data[0].Id);
+        }
+
+        var latestId = cursor.IncludeLatest ? data.FirstOrDefault()?.Id : cursor.LatestId;
         IReadOnlyList<CheckoutSession> collected = [.. cursor.Collected, .. data.Where(static session => session.Status == OpenSession)];
-        return !listed.HasMore ? new SessionsListed(collected)
-            : cursor.Pages + 1 >= MaxListPages ? new StripeOwnerFailure("Stripe listed more open checkout sessions than one deletion reads")
-            : new SessionCursor(data[^1].Id, cursor.Pages + 1, collected);
+        return !listed.HasMore ? new SessionsListed(collected, latestId)
+            : cursor.Pages + 1 >= MaxListPages ? new StripeOwnerFailure("Stripe listed more open checkout sessions than one request can check")
+            : cursor with { After = data[^1].Id, Pages = cursor.Pages + 1, Collected = collected };
     }
 
-    private async ValueTask<SessionExpireOutcome> ExpireSessionAsync(string sessionId, CancellationToken cancellationToken)
+    private async ValueTask<SessionExpireOutcome> ExpireSessionAsync(string sessionId, CancellationToken cancellationToken, bool requireExpired = false)
     {
         if (_client is not { } client)
         {
@@ -163,7 +171,7 @@ public sealed partial class StripeAdapter
         }
         catch (StripeException ex)
         {
-            return await SessionClosedAsync(service, sessionId, cancellationToken) ? new SessionClosed() : ToApiFailure(ex);
+            return await SessionClosedAsync(service, sessionId, requireExpired, cancellationToken) ? new SessionClosed() : ToApiFailure(ex);
         }
         catch (HttpRequestException ex)
         {
@@ -174,14 +182,18 @@ public sealed partial class StripeAdapter
             return new StripeApiFailure("Stripe request timed out.");
         }
 
-        return expired is { Id: { } id, Status: not OpenSession and not null } && id == sessionId
+        return Closed(expired, sessionId, requireExpired)
             ? new SessionClosed()
-            : await SessionClosedAsync(service, sessionId, cancellationToken)
+            : await SessionClosedAsync(service, sessionId, requireExpired, cancellationToken)
                 ? new SessionClosed()
                 : new StripeApiFailure($"Stripe did not confirm that checkout session '{sessionId}' is closed.");
     }
 
-    private static async ValueTask<bool> SessionClosedAsync(CheckoutSessionService service, string sessionId, CancellationToken cancellationToken)
+    private static bool Closed(CheckoutSession? session, string sessionId, bool requireExpired) =>
+        session is { Id: { } id } && id == sessionId
+        && (session.Status == "expired" || (!requireExpired && session.Status == "complete"));
+
+    private static async ValueTask<bool> SessionClosedAsync(CheckoutSessionService service, string sessionId, bool requireExpired, CancellationToken cancellationToken)
     {
         CheckoutSession? found;
         try
@@ -201,7 +213,7 @@ public sealed partial class StripeAdapter
             return false;
         }
 
-        return found is { Id: { } id, Status: not OpenSession and not null } && id == sessionId;
+        return Closed(found, sessionId, requireExpired);
     }
 
     private static async ValueTask<CustomerStandingOutcome> CustomerStandingAsync(StripeClient client, string customerId, CancellationToken cancellationToken)

@@ -9,7 +9,8 @@ public sealed record AccountBilling(
     SubscriptionInfo Subscription,
     PlanInfo Effective,
     bool BlocksCheckout,
-    IReadOnlyList<LiveSubscription> LiveSubscriptions);
+    IReadOnlyList<LiveSubscription> LiveSubscriptions,
+    bool SharedCustomer = false);
 
 public readonly union AccountBillingOutcome(AccountBilling, BillingNotFound, BillingStorageError);
 
@@ -47,8 +48,10 @@ public sealed partial class BillingStore
 
     private enum MissingSubscription { Provision, Derive, NotFound }
 
-    public ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken) =>
-        LoadAccountBillingAsync(userId, provision ? MissingSubscription.Provision : MissingSubscription.NotFound, cancellationToken);
+    public async ValueTask<AccountBillingOutcome> GetAccountBillingAsync(string userId, bool provision, CancellationToken cancellationToken) =>
+        await CustomerAccessAsync(
+            await LoadAccountBillingAsync(userId, provision ? MissingSubscription.Provision : MissingSubscription.NotFound, cancellationToken),
+            cancellationToken);
 
     public ValueTask<AccountBillingOutcome> ReadAccountBillingAsync(string userId, CancellationToken cancellationToken) =>
         LoadAccountBillingAsync(userId, MissingSubscription.Derive, cancellationToken);
@@ -72,6 +75,21 @@ public sealed partial class BillingStore
             BillingStorageError s => s,
         };
     }
+
+    private async ValueTask<AccountBillingOutcome> CustomerAccessAsync(AccountBillingOutcome billing, CancellationToken cancellationToken) =>
+        billing switch
+        {
+            AccountBilling { Subscription: { StripeCustomerId: { Length: > 0 } customerId } info } account =>
+                (await CustomerCarriersAsync(info.UserId, customerId, cancellationToken)) switch
+                {
+                    CustomerSoleCarrier => account,
+                    CustomerShared => account with { Subscription = info with { StripeCustomerId = null }, SharedCustomer = true },
+                    BillingStorageError s => s,
+                },
+            AccountBilling account => account,
+            BillingNotFound nf => nf,
+            BillingStorageError s => s,
+        };
 
     private async ValueTask<AccountBillingOutcome> ToAccountBillingAsync(string userId, StoredDocument? account, long epoch, CancellationToken cancellationToken)
     {
@@ -150,7 +168,7 @@ public sealed partial class BillingStore
         new(
             shown with { StripeCustomerId = CustomerOf(sources, derived.All), UserId = userId },
             effective,
-            derived.All.Any(static state => state.Plan is not null && BlocksCheckout(MapStripeStatus(state.Status))),
+            derived.All.Any(static state => (state.Plan is not null || state.Status is not null) && BlocksCheckout(MapStripeStatus(state.Status))),
             [.. derived.All.Where(static state => !IsTerminalStatus(state.Status)).Select(state => new LiveSubscription(state.SubscriptionId, state.CustomerId ?? AccountCustomer(sources.Account)))]);
 
     private static SubscriptionInfo Show(string userId, StoredDocument? account, SubscriptionState state, PlanInfo plan) =>
@@ -374,13 +392,12 @@ public sealed partial class BillingStore
             .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
             .FirstOrDefault();
         var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
-        var heard = rows.Where(static row => row.EventType != BridgedEvent);
+        var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
         var created = heard.Min(static row => row.SubscriptionCreated ?? (long?)row.Created);
+        var checkoutCanActivate = latest is null or { EventType: BridgedEvent, Status: IncompleteStatus, PlanId: null };
         var status = final
             ? CanceledStatus
-            : latest is { } current
-                ? current.Status
-                : rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : null;
+            : checkoutCanActivate && rows.Any(static row => row.CheckoutPaid) ? ActiveStatus : latest?.Status;
         return new SubscriptionState(
             subscriptionId,
             status,

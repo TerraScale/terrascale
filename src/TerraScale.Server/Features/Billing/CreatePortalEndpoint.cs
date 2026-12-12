@@ -41,11 +41,12 @@ public sealed class CreatePortalEndpoint(RequestAuth auth, BillingStore billingS
         {
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", $"returnUrl {BillingUrls.RedirectRule}");
         }
-        var subscription = await billingStore.GetOrCreateSubscriptionAsync(userId, cancellationToken);
-        return subscription switch
+        var billing = await billingStore.GetAccountBillingAsync(userId, provision: true, cancellationToken);
+        return billing switch
         {
-            SubscriptionInfo { StripeCustomerId: { Length: > 0 } customerId } => await CreateSessionAsync(customerId, request.ReturnUrl, cancellationToken),
-            SubscriptionInfo => RequestAuth.ErrorResult(
+            AccountBilling { SharedCustomer: true } => CheckoutGate.SharedCustomerError(),
+            AccountBilling { Subscription.StripeCustomerId: { Length: > 0 } customerId } => await CreateSessionAsync(customerId, request.ReturnUrl, cancellationToken),
+            AccountBilling => RequestAuth.ErrorResult(
                 StatusCodes.Status409Conflict,
                 "no_billing_customer",
                 "No Stripe customer is linked to this account. Start a checkout first."),

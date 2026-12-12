@@ -68,14 +68,13 @@ public sealed partial class StripeReconcileWorker
 
     private async ValueTask<OwnerStep> ReconcileOwnerAsync(ReconcileOwner owner, CancellationToken cancellationToken)
     {
-        var marked = MarkTies(owner.Targets);
         IReadOnlyList<string> customers = [.. new[] { owner.CustomerId }.Concat(owner.CheckoutCustomers).OfType<string>().Distinct(StringComparer.Ordinal)];
         var asked = await AskAsync(customers, owner.Targets, cancellationToken);
         var answers = asked switch
         {
             AskAnswered answered => answered.Answers,
             AskRefused refused => refused.Answers,
-            AskHalted halted => UnmarkTies(marked, halted.Answers),
+            AskHalted halted => halted.Answers,
         };
         var recorded = answers.Count == 0
             ? new ReconcileRecorded(0, [])
@@ -85,11 +84,17 @@ public sealed partial class StripeReconcileWorker
             BillingStorageError s => new OwnerStorageFailed(AskedOf(asked), s.Message),
             ReconcileRecorded done => asked switch
             {
-                AskAnswered answered => new OwnerAnswered(answered.Asked, Written(done, owner.UserId)),
-                AskRefused refused => new OwnerRefused(refused.Asked, Written(done, owner.UserId), refused.Reason, marked),
+                AskAnswered answered => Answered(owner, answered, done),
+                AskRefused refused => new OwnerRefused(refused.Asked, Written(done, owner.UserId), refused.Reason, MarkTies(owner.Targets)),
                 AskHalted halted => new OwnerHalted(halted.Asked, Written(done, owner.UserId), halted.Reason),
             },
         };
+    }
+
+    private OwnerAnswered Answered(ReconcileOwner owner, AskAnswered answered, ReconcileRecorded done)
+    {
+        MarkTies(owner.Targets);
+        return new OwnerAnswered(answered.Asked, Written(done, owner.UserId));
     }
 
     private static int AskedOf(AskOutcome asked) =>
@@ -120,12 +125,6 @@ public sealed partial class StripeReconcileWorker
         }
 
         return marked;
-    }
-
-    private IReadOnlyList<StripeSubscriptionAnswer> UnmarkTies(IReadOnlyList<string> subscriptionIds, IReadOnlyList<StripeSubscriptionAnswer> answers)
-    {
-        UnmarkTies(subscriptionIds);
-        return answers;
     }
 
     private void UnmarkTies(IReadOnlyList<string> subscriptionIds)
