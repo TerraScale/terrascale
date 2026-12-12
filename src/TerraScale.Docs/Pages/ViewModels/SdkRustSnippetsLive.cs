@@ -192,7 +192,13 @@ internal static partial class SdkRustSnippets
             .list_objects("avatars", Some(&ListObjectsOptions { prefix: Some("reports/".into()), limit: Some(100), ..ListObjectsOptions::default() }))
             .await?;
         println!("{}", listing.len());
-        files.delete("avatars", "ada.png", None).await?;
+        let mut guarded = RequestOptions::default();
+        guarded.headers.insert("if-match", format!("\"{}\"", info.sha256).parse()?);
+        match files.delete("avatars", &info.key, Some(&guarded)).await {
+            Ok(_) => {}
+            Err(error) if error.code == "precondition_failed" => println!("content changed, kept the current object"),
+            Err(error) => return Err(error.into()),
+        }
         """;
 
     public const string FilesCaching = """
@@ -267,13 +273,12 @@ internal static partial class SdkRustSnippets
         let subscription = billing.subscription(None).await?;
         println!("{} {} {:?}", subscription.plan_slug, subscription.status, subscription.current_period_end);
 
-        let checkout = billing
-            .checkout("pro", "https://app.example.com/billing/done", "https://app.example.com/billing", None)
-            .await?;
-        println!("{}", checkout.url);
-
-        let portal = billing.portal("https://app.example.com/billing", None).await?;
-        println!("{}", portal.url);
+        let billing_url = "https://terrascale.tech/app/billing";
+        let redirect_url = if manage_existing_subscription {
+            billing.portal(billing_url, None).await?.url
+        } else {
+            billing.checkout("pro", "https://terrascale.tech/app/billing?checkout=success", billing_url, None).await?.url
+        };
 
         let account = billing.account_usage(None).await?;
         let usage = billing.usage(Some(project_id), None).await?;
@@ -303,7 +308,7 @@ internal static partial class SdkRustSnippets
                 None,
             )
             .await?;
-        println!("{} {}", created.id, created.secret);
+        println!("{}", created.id);
 
         let delivery = hooks.test(&created.id, None).await?;
         println!("{} {:?}", delivery.status, delivery.last_status_code);
@@ -316,7 +321,7 @@ internal static partial class SdkRustSnippets
         }
 
         let rotated = hooks.rotate_secret(&created.id, None).await?;
-        println!("{} {}", rotated.secret, rotated.previous_secret_expires_at);
+        println!("{}", rotated.previous_secret_expires_at);
 
         hooks.update(&created.id, &UpdateWebhookRequest { enabled: Some(false), ..UpdateWebhookRequest::default() }, None).await?;
         """;
@@ -347,8 +352,8 @@ internal static partial class SdkRustSnippets
                 &CreateOAuthClientRequest {
                     name: "Dashboard".into(),
                     redirect_uris: vec!["https://app.example.com/callback".into()],
-                    scopes: Some("openid profile email".into()),
-                    is_public: None,
+                    scopes: Some("openid profile email offline_access".into()),
+                    is_public: Some(false),
                 },
                 None,
             )

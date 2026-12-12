@@ -1,5 +1,5 @@
 <h1>Files</h1>
-<p>Files store binary objects in project-scoped buckets on the same <code>terrascale</code> node as your databases. Every object is hashed with SHA-256 on upload, and keys are validated so they can never escape their bucket.</p>
+<p>Store binary objects in project-scoped buckets. The server uses its configured object store or local disk. Every object is hashed with SHA-256 on upload, and keys are validated so they can never escape their bucket.</p>
 <DocsHeadingAnchor Level="2" Id="routes" Text="Routes" />
 <p>With a project API key, use the short <code>/buckets/...</code> routes: the project is inferred from the key. User session tokens use the project-scoped twins under <code>/projects/{projectId}/buckets/...</code>, which take the same requests and return the same responses. A session on a short route gets <code>403 api_key_required</code>; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <div class="table-wrap"><table class="table"><thead><tr><th>Short route (API key)</th><th>Project-scoped twin</th></tr></thead><tbody><tr><td><code>/buckets</code></td><td><code>/projects/{projectId}/buckets</code></td></tr><tr><td><code>/buckets/{bucket}</code></td><td><code>/projects/{projectId}/buckets/{bucket}</code></td></tr><tr><td><code>/buckets/{bucket}/objects</code></td><td><code>/projects/{projectId}/buckets/{bucket}/objects</code></td></tr><tr><td><code>/buckets/{bucket}/objects/{key}</code></td><td><code>/projects/{projectId}/buckets/{bucket}/objects/{key}</code></td></tr></tbody></table></div>
@@ -16,7 +16,7 @@
 <p><code>{key}</code> may contain slashes, so <code>users/ada/avatar.png</code> is one key.</p>
 <DocsHeadingAnchor Level="3" Id="upload" Text="Upload" />
 <p>The request body is the raw file. <code>Content-Type</code> is stored with the object and defaults to <code>application/octet-stream</code> when it is missing, a wildcard or malformed. A <code>PUT</code> to an existing key replaces it. Bodies larger than <code>TS_MAX_OBJECT_BYTES</code> (default 100 MiB) are rejected with <code>413 object_too_large</code>, and uploads that would take the account past its plan storage return <code>402 plan_limit_exceeded</code>.</p>
-<p>Send <code>If-None-Match: *</code> to create the object only if the key is free. When the key already exists the upload is refused with <code>412 precondition_failed</code> and the stored object is untouched, even if two uploads race.</p>
+<p>Send <code>If-None-Match: *</code> to create the object only if the key is free. When the key already exists the upload is refused with <code>412 precondition_failed</code> and the stored object is untouched, even if two uploads race in the same region. To replace content only if it still matches a previous read, send the quoted <code>ETag</code> in <code>If-Match</code>. These conditions apply to the serving region’s catalog. Concurrent writes to independent regions may both succeed.</p>
 <CodeSnippet Language="Shell" Code="@FilesSnippets.S02" Id="files-code-02" />
 <CodeSnippet Language="Shell" Code="@FilesSnippets.S03" Id="files-code-03" />
 <CodeSnippet Language="JSON" Code="@FilesSnippets.S04" Id="files-code-04" />
@@ -38,16 +38,18 @@
 <DocsHeadingAnchor Level="3" Id="list" Text="List" />
 <CodeSnippet Language="Shell" Code="@FilesSnippets.S08" Id="files-code-08" />
 <p>Bucket and object lists use cursor pagination. <code>limit</code> is 1 to 1000 (default 1000). When more items remain, the response carries <code>nextCursor</code>; pass it back as <code>cursor</code> with the same <code>prefix</code> to get the next page. <code>nextCursor</code> is omitted on the last page.</p>
+<p>To browse one level at a time, add <code>delimiter=/</code> to the object list request. With <code>prefix=users/</code>, the key <code>users/ada/photo.png</code> contributes <code>users/ada/</code> to <code>commonPrefixes</code>, while <code>users/index.json</code> appears in <code>items</code>. Each distinct prefix counts once toward the page limit. Keep the same prefix and delimiter when following the cursor.</p>
 <DocsHeadingAnchor Level="3" Id="delete" Text="Delete" />
+<p>To delete only if the content still matches, send the <code>ETag</code> from <code>GET</code> or <code>HEAD</code> in <code>If-Match</code>. Use the quoted tag from your own object in place of the sample value. A mismatch in the serving region returns <code>412 precondition_failed</code> and keeps the current object. A missing object returns <code>404</code>.</p>
 <CodeSnippet Language="Shell" Code="@FilesSnippets.S09" Id="files-code-09" />
 <DocsHeadingAnchor Level="2" Id="sha-256-verification" Text="SHA-256 verification" />
-<p>The server hashes the bytes while it streams them to disk and returns the digest as <code>sha256</code>. Writes go to a temporary file first and are moved into place only when complete, so readers never see a partial object. Compare the digest with your local hash to confirm an upload end to end:</p>
+<p>The server hashes the bytes during upload and returns the digest as <code>sha256</code>. The catalog publishes the new object after the upload completes. Compare the digest with your local hash to confirm an upload end to end:</p>
 <CodeSnippet Language="Shell" Code="@FilesSnippets.S10" Id="files-code-10" />
-<p>With blob tiering on (<code>TS_TIERED_BLOB_ENABLED=true</code>), deleting an object or bucket removes the metadata and local copy first, then the copy in object storage. If that last step fails, the response is <code>502 object_storage_error</code>: the object or bucket is already gone from the API, and the stray blobs in object storage are left for the operator to clean up.</p>
-<DocsHeadingAnchor Level="2" Id="tiering-replication-and-events" Text="Tiering, replication and events" />
+<DocsHeadingAnchor Level="2" Id="tiering-replication-and-events" Text="Storage, replication and events" />
 <ul>
-    <li>With <code>TS_TIERED_BLOB_ENABLED=true</code>, objects idle for <code>TS_TIERED_BLOB_IDLE_SECONDS</code> move to object storage and are fetched back on the next download. See <DocsLink Href="/docs/architecture#tiered-storage">Architecture</DocsLink>.</li>
-    <li>Objects replicate to every peer region with the rest of the project.</li>
+    <li>With remote S3 storage, the server can cache objects locally. <code>TS_FILES_CACHE_MAX_BYTES</code> controls the cache budget.</li>
+    <li>The file catalog replicates across regions. A node importing or synchronizing the catalog can return <code>503</code> with <code>Retry-After</code>.</li>
+    <li>Deleting an object or bucket removes it from the catalog and schedules blob cleanup. A successful response does not indicate that the storage worker has finished removing the bytes.</li>
     <li>Uploads and deletes fire the <code>file.uploaded</code> and <code>file.deleted</code> <DocsLink Href="/docs/webhooks">webhooks</DocsLink>.</li>
     <li>Plan limits cap buckets per project and total storage. Uploads count against the account's whole storage: database files, backups and objects. See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</li>
 </ul>
@@ -59,14 +61,6 @@
     <li>Rust: <DocsLink Href="/docs/sdk-rust#files"><code>client.files(None)</code></DocsLink> with an API key, or <code>client.files(Some(project_id))</code> with a session</li>
 </ul>
 <DocsHeadingAnchor Level="2" Id="key-rules" Text="Key rules" />
-<p>Keys are rejected with <code>400 invalid_key</code> when they:</p>
-<ul>
-    <li>are empty or longer than 512 characters</li>
-    <li>contain a NUL byte</li>
-    <li>contain an empty, <code>.</code> or <code>..</code> path segment, such as <code>a//b</code>, <code>./a</code> or <code>../secrets</code></li>
-    <li>contain a backslash (<code>\</code>), so <code>reports\q1.txt</code> can never alias <code>reports/q1.txt</code></li>
-    <li>resolve outside the bucket directory after normalization</li>
-</ul>
-<p>A leading <code>/</code> is ignored. Path traversal is impossible by construction: every key resolves strictly inside its own project and bucket.</p>
+<p>Use valid Unicode keys of 1 to 512 UTF-8 bytes. Uploads return <code>400 invalid_key</code> for a leading slash, a backslash, a control character or an empty, blank, <code>.</code> or <code>..</code> path segment. For example, <code>users/ada.png</code> is valid and <code>users//ada.png</code> is invalid.</p>
 <DocsHeadingAnchor Level="2" Id="errors" Text="Errors" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Status</th><th><code>code</code></th></tr></thead><tbody><tr><td><code>400</code></td><td><code>invalid_key</code>, <code>validation_error</code></td></tr><tr><td><code>401</code></td><td><code>unauthorized</code></td></tr><tr><td><code>402</code></td><td><code>plan_limit_exceeded</code></td></tr><tr><td><code>403</code></td><td><code>forbidden</code>, <code>insufficient_scope</code>, <code>api_key_required</code></td></tr><tr><td><code>404</code></td><td><code>project_not_found</code>, <code>bucket_not_found</code>, <code>object_not_found</code></td></tr><tr><td><code>409</code></td><td><code>conflict</code></td></tr><tr><td><code>412</code></td><td><code>precondition_failed</code></td></tr><tr><td><code>413</code></td><td><code>object_too_large</code></td></tr><tr><td><code>416</code></td><td>Range not satisfiable</td></tr><tr><td><code>500</code></td><td><code>storage_error</code></td></tr><tr><td><code>502</code></td><td><code>object_storage_error</code></td></tr></tbody></table></div>
+<div class="table-wrap"><table class="table"><thead><tr><th>Status</th><th><code>code</code></th></tr></thead><tbody><tr><td><code>400</code></td><td><code>invalid_key</code>, <code>validation_error</code></td></tr><tr><td><code>401</code></td><td><code>unauthorized</code></td></tr><tr><td><code>402</code></td><td><code>plan_limit_exceeded</code></td></tr><tr><td><code>403</code></td><td><code>forbidden</code>, <code>insufficient_scope</code>, <code>api_key_required</code></td></tr><tr><td><code>404</code></td><td><code>project_not_found</code>, <code>bucket_not_found</code>, <code>object_not_found</code></td></tr><tr><td><code>409</code></td><td><code>conflict</code></td></tr><tr><td><code>412</code></td><td><code>precondition_failed</code></td></tr><tr><td><code>413</code></td><td><code>object_too_large</code></td></tr><tr><td><code>416</code></td><td>Range not satisfiable</td></tr><tr><td><code>500</code></td><td><code>storage_error</code></td></tr><tr><td><code>503</code></td><td><code>files_importing</code>, <code>files_catalog_syncing</code>, <code>object_storage_unavailable</code></td></tr></tbody></table></div>

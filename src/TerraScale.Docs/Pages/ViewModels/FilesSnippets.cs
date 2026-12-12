@@ -60,7 +60,8 @@ internal static class FilesSnippets
 
     public const string S09 = """
         curl -s -X DELETE "$TS_URL/buckets/avatars/objects/users/ada.png" \
-          -H "Authorization: Bearer $TS_KEY"
+          -H "Authorization: Bearer $TS_KEY" \
+          -H 'If-Match: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"'
         """;
 
     public const string S10 = """

@@ -51,40 +51,55 @@ internal static class QuickstartSdkSnippets
                 new Uri(Environment.GetEnvironmentVariable("TS_URL") ?? "https://terrascale.tech"),
                 Environment.GetEnvironmentVariable("TS_KEY"));
 
-            Console.WriteLine(await client.Databases.CreateAsync("main") switch
+            var databaseReady = await client.Databases.CreateAsync("main") switch
             {
-                DatabaseInfo database => $"created database {database.Name}",
-                ApiFailure { StatusCode: 409 } => "database main already exists",
-                ApiFailure failure => $"{failure.Code}: {failure.Message}",
-            });
+                DatabaseInfo => true,
+                ApiFailure { Code: ApiErrorCodes.Conflict } => true,
+                ApiFailure failure => Report(failure),
+            };
+            if (!databaseReady) return 1;
 
             var db = client.Database("main");
-            Console.WriteLine(await db.CreateCollectionAsync("posts", new CollectionSchemaBuilder()
+            var collectionReady = await db.CreateCollectionAsync("posts", new CollectionSchemaBuilder()
                 .Hybrid()
-                .Text("title", required: true)
+                .Text("title", required: true, searchable: true)
                 .Whole("views")) switch
             {
-                CollectionDefinition collection => $"created collection {collection.Name}",
-                ApiFailure { StatusCode: 409 } => "collection posts already exists",
-                ApiFailure failure => $"{failure.Code}: {failure.Message}",
-            });
+                CollectionDefinition => true,
+                ApiFailure { Code: ApiErrorCodes.CollectionExists } => true,
+                ApiFailure failure => Report(failure),
+            };
+            if (!collectionReady) return 1;
 
             var posts = db.Collection("posts");
-            Console.WriteLine(await posts.InsertAsync(new JsonObject { ["title"] = "Hello TerraScale", ["views"] = 42 }) switch
+            var inserted = await posts.InsertAsync(new JsonObject { ["title"] = "Hello TerraScale", ["views"] = 42 }) switch
             {
-                StoredDocument document => $"inserted {document.Id}",
-                ApiFailure failure => $"{failure.Code}: {failure.Message}",
-            });
+                StoredDocument => true,
+                ApiFailure failure => Report(failure),
+            };
+            if (!inserted) return 1;
 
-            Console.WriteLine(await posts.Query()
+            return await posts.Query()
                 .Where(Filter.Gte("views", 10))
                 .SortByDesc("views")
                 .Limit(10)
                 .RunAsync() switch
             {
-                QueryResponse page => $"{page.Total} popular posts: {string.Join(", ", page.Items.Select(static post => post.Data["title"]))}",
-                ApiFailure failure => $"{failure.Code}: {failure.Message}",
-            });
+                QueryResponse page => Show(page),
+                ApiFailure failure => Report(failure),
+            } ? 0 : 1;
+
+            static bool Show(QueryResponse page)
+            {
+                Console.WriteLine($"{page.Total} popular posts: {string.Join(", ", page.Items.Select(static post => post.Data["title"]))}");
+                return true;
+            }
+
+            static bool Report(ApiFailure failure)
+            {
+                Console.Error.WriteLine($"{failure.Code}: {failure.Message}");
+                return false;
+            }
             """),
         new("TypeScript · main.mjs", "TypeScript", """
             import { createClient, defineCollection, field } from '@terrascale/sdk'
@@ -95,7 +110,7 @@ internal static class QuickstartSdkSnippets
             })
 
             const database = await ts.databases.create('main')
-            if (!database.ok && database.error.status !== 409) {
+            if (!database.ok && database.error.code !== 'conflict') {
               throw new Error(`${database.error.code}: ${database.error.message}`)
             }
 
@@ -104,12 +119,12 @@ internal static class QuickstartSdkSnippets
               name: 'posts',
               mode: 'hybrid',
               fields: {
-                title: field.text({ required: true }),
+                title: field.text({ required: true, searchable: true }),
                 views: field.whole(),
               },
             })
             const collection = await db.createCollection(posts)
-            if (!collection.ok && collection.error.status !== 409) {
+            if (!collection.ok && collection.error.code !== 'collection_exists') {
               throw new Error(`${collection.error.code}: ${collection.error.message}`)
             }
 
@@ -157,15 +172,15 @@ internal static class QuickstartSdkSnippets
                 }
                 ctx := context.Background()
 
-                if _, err := client.Databases().Create(ctx, "main"); err != nil && !terrascale.IsConflict(err) {
+                if _, err := client.Databases().Create(ctx, "main"); err != nil && terrascale.ErrorCode(err) != terrascale.CodeConflict {
                     log.Fatal(err)
                 }
 
                 db := client.DB("main")
                 postsDef := terrascale.DefineCollection("posts", terrascale.ModeHybrid).
-                    Field("title", terrascale.Text().Required()).
+                    Field("title", terrascale.Text().Required().Searchable()).
                     Field("views", terrascale.Whole())
-                if _, err := db.CreateCollectionDef(ctx, postsDef); err != nil && !terrascale.IsConflict(err) {
+                if _, err := db.CreateCollectionDef(ctx, postsDef); err != nil && terrascale.ErrorCode(err) != terrascale.CodeCollectionExists {
                     log.Fatal(err)
                 }
 
@@ -192,7 +207,7 @@ internal static class QuickstartSdkSnippets
         new("Rust · src/main.rs", "Rust", """
             use serde_json::{json, Value};
             use terrascale_sdk::{
-                ClientOptions, CollectionMode, CollectionSchema, ErrorCategory, FieldSpec, SdkResult, SortDirection,
+                ClientOptions, CollectionMode, CollectionSchema, FieldSpec, SdkResult, SortDirection,
                 TerraScaleClient,
             };
 
@@ -204,17 +219,17 @@ internal static class QuickstartSdkSnippets
 
                 match client.databases().create("main", None).await {
                     Ok(_) => {}
-                    Err(error) if error.category == ErrorCategory::Conflict => {}
+                    Err(error) if error.code == "conflict" => {}
                     Err(error) => return Err(error),
                 }
 
                 let db = client.db("main");
                 let schema = CollectionSchema::new("posts", CollectionMode::Hybrid)
-                    .field("title", FieldSpec::text().required())
+                    .field("title", FieldSpec::text().required().searchable())
                     .field("views", FieldSpec::whole());
                 match db.create_collection(&schema, None).await {
                     Ok(_) => {}
-                    Err(error) if error.category == ErrorCategory::Conflict => {}
+                    Err(error) if error.code == "collection_exists" => {}
                     Err(error) => return Err(error),
                 }
 

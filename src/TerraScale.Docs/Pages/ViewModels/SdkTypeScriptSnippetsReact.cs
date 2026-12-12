@@ -146,7 +146,7 @@ internal static partial class SdkTypeScriptSnippets
           name: 'posts',
           mode: 'hybrid',
           fields: {
-            title: field.text({ required: true, maxLength: 200 }),
+            title: field.text({ required: true, searchable: true, maxLength: 200 }),
             views: field.whole({ min: 0, defaultValue: '0' }),
             published: field.bool(),
             author_id: field.ref('authors', { required: true })

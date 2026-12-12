@@ -90,9 +90,10 @@
                         <label class="docs-search-field">
                             <span class="sr-only">Search documentation</span>
                             <span class="docs-search-icon" aria-hidden="true">@UiIcons.Svg("Search", 14)</span>
-                            <input id="@DocsNav.SearchInputId" class="input input-sm docs-search-input" type="search" placeholder="Search docs…" autocomplete="off" spellcheck="false" data-bind="@DocsNav.QuerySignal" data-effect="@DocsNav.FocusSearchEffect" data-on:input__debounce.120ms="@DocsNav.Search" data-on:keydown="@DocsNav.ClearSearch" data-ignore-morph />
+                            <input id="@DocsNav.SearchInputId" class="input input-sm docs-search-input" type="search" maxlength="@DocsNav.SearchLimit" aria-controls="@DocsNav.SearchResultsId" placeholder="Search docs…" autocomplete="off" spellcheck="false" data-bind="@DocsNav.QuerySignal" data-effect="@DocsNav.FocusSearchEffect" data-on:input__debounce.120ms="@DocsNav.Search" data-on:keydown="@DocsNav.ClearSearch" data-ignore-morph />
                             <kbd class="docs-search-kbd" aria-hidden="true">/</kbd>
                         </label>
+                        <div class="docs-search-empty" role="status" style="display: none" data-show="@($"${DocsNav.SearchFailedSignal} && ${DocsNav.QuerySignal}.trim().length > 0")">Search failed. Edit your search to try again.</div>
                         <DocsSearchResults />
                     </div>
 
@@ -260,6 +261,7 @@
         [DocsNav.NavSignal] = false,
         [DocsNav.LoadingSignal] = false,
         [DocsNav.QuerySignal] = string.Empty,
+        [DocsNav.SearchFailedSignal] = false,
         [DocsNav.TitleSignal] = CurrentTitle,
         [DocsNav.FocusSignal] = 0,
     });

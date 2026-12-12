@@ -4,18 +4,19 @@
 <ol>
     <li><a href="@DashboardUrls.Register">Create an account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the console at <code>/app</code>.</li>
     <li>Create a project. Project, database, collection, field and bucket names are snake_case, matching <code>^[a-z][a-z0-9_]{0,62}$</code>.</li>
-    <li>Open <strong>API keys</strong>, tick <code>admin</code> next to <code>read</code> and <code>write</code>, and create the key. The secret is shown once.</li>
+    <li>Open <strong>API Keys &amp; OAuth</strong>, choose <strong>Create API key</strong> and enter a name. Select <strong>Full access</strong> to include <code>read</code>, <code>write</code> and <code>admin</code>. Create the key and copy the secret before closing the dialog.</li>
 </ol>
 <p>The program below creates a database and a collection, which needs the <code>admin</code> scope. Once your schema exists, give your application a key with only <code>read</code> and <code>write</code>; see <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>. Export the URL and the key:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSdkSnippets.Environment" Id="quickstart-code-env" />
-<p>The console's <strong>Quick connect</strong> panel shows the same program with your URL and key filled in.</p>
+<p>For a self-hosted server, set <code>TS_URL</code> to its base URL. To see examples with your URL and key filled in, select <strong>Show</strong> in the new key dialog to reveal <strong>Quick connect</strong>.</p>
 <DocsHeadingAnchor Level="2" Id="2-install-an-sdk" Text="2. Install an SDK" />
 <DocsCodeGroup Id="quickstart-cg-install" Tabs="@QuickstartSdkSnippets.Install" />
 <p>The SDKs are not published to NuGet, npm or crates.io yet. The .NET tab (it needs the .NET 11 SDK) and the TypeScript tab (Node.js 20 or newer) build a package from a checkout of the repository. Go (1.24 or newer) and Rust fetch the SDK straight from GitHub. Each SDK page covers the details: <DocsLink Href="/docs/sdk-dotnet">.NET</DocsLink>, <DocsLink Href="/docs/sdk-typescript">TypeScript</DocsLink>, <DocsLink Href="/docs/sdk-go">Go</DocsLink> and <DocsLink Href="/docs/sdk-rust">Rust</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="3-create-insert-and-query" Text="3. Create, insert and query" />
+<p>Select your SDK above the program and again above the run command. In the <code>hello-terrascale</code> directory, save the program under the filename shown in its tab, replacing any starter code. Then run the command for that language.</p>
 <DocsCodeGroup Id="quickstart-cg-program" Tabs="@QuickstartSdkSnippets.Program" />
 <DocsCodeGroup Id="quickstart-cg-run" Tabs="@QuickstartSdkSnippets.Run" />
-<p>The program creates the database <code>main</code> and the hybrid collection <code>posts</code>, where <code>title</code> and <code>views</code> are typed SQLite columns and any other key stays JSON. It then inserts a post and lists the posts with at least 10 views. Run it again and both create steps answer <code>409</code> because the database and collection already exist, so it simply adds another post. A key without <code>admin</code> stops at the first step with <code>403 insufficient_scope</code>.</p>
+<p>The program creates the database <code>main</code> and the hybrid collection <code>posts</code>, where <code>title</code> and <code>views</code> are typed SQLite columns and any other key stays JSON. It then inserts a post and lists the posts with at least 10 views. Run it again and both create steps answer <code>409</code> because the database and collection already exist, so it simply adds another post. Without <code>admin</code>, the first create request returns <code>403 insufficient_scope</code> and the program stops before inserting a post.</p>
 <p>With an API key the SDKs call the short routes, such as <code>/databases/main/collections/posts/documents</code>: the project is inferred from the key. The long form <code>/projects/{projectId}/databases/main/collections/posts/documents</code> accepts the same requests and returns the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 <DocsHeadingAnchor Level="2" Id="use-the-http-api" Text="Use the HTTP API" />
 <p>Every SDK call is a plain HTTPS request. The walkthrough below does everything with <code>curl</code>, from registering an account to keeping a query live.</p>
@@ -27,7 +28,7 @@
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S01" Id="quickstart-code-01" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S02" Id="quickstart-code-02" />
 <DocsHeadingAnchor Level="3" Id="register-and-sign-in" Text="Register and sign in" />
-<p>Passwords need at least 8 characters.</p>
+<p>Replace the example email with your own address and choose a unique password of 8 to 256 characters. The server rejects common or trivial passwords.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
 <CodeSnippet Language="JSON" Code="@QuickstartSnippets.S04" Id="quickstart-code-04" />
 <p>Registering also signs you in. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
@@ -68,8 +69,9 @@
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S21" Id="quickstart-code-21" />
 <p>The response is the same <code>QueryResponse</code> as the <code>GET</code>. To page through large result sets, send the returned <code>nextCursor</code> back as <code>cursor</code>; see <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
 <DocsHeadingAnchor Level="3" Id="keep-a-query-live" Text="Keep a query live" />
-<p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
+<p>TerraScale Live sends the initial query result and then streams changes to that result. In a second terminal, export the same <code>TS_URL</code> and <code>TS_KEY</code> values, then start the stream.</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
+<p>The initial <code>reset</code> contains all three published posts in descending order of views. Only the first row is shown here.</p>
 <CodeSnippet Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
 <p>Now bump a post's views from the first terminal:</p>
 <CodeSnippet Language="Shell" Code="@QuickstartSnippets.S24" Id="quickstart-code-24" />

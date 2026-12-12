@@ -25,7 +25,8 @@ internal static class QuickstartSnippets
             "id": "01JF...",
             "email": "ada@example.com",
             "name": "Ada",
-            "createdAt": "2026-12-03T10:00:00+00:00"
+            "createdAt": "2026-12-03T10:00:00+00:00",
+            "emailVerified": false
           }
         }
         """;
@@ -84,7 +85,7 @@ internal static class QuickstartSnippets
             "name": "posts",
             "mode": "Hybrid",
             "fields": [
-              { "name": "title", "type": "Text", "required": true },
+              { "name": "title", "type": "Text", "required": true, "searchable": true },
               { "name": "views", "type": "Whole", "defaultValue": "0" },
               { "name": "published", "type": "Bool" }
             ]
