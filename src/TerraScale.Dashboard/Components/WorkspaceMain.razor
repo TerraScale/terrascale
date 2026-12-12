@@ -100,8 +100,11 @@
     internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords)
     {
         public bool AvailableTo(ProjectInfo? project) =>
-            Tab == "projects" || project?.Role is ProjectRoles.Owner or ProjectRoles.Admin
-            || (project?.Role == ProjectRoles.Member && Tab is "databases" or "files");
+            Tab == "projects"
+            || (Tab == "keys"
+                ? project is { IsPlatform: false, Role: ProjectRoles.Owner or ProjectRoles.Admin }
+                : project?.Role is ProjectRoles.Owner or ProjectRoles.Admin
+                    || (project?.Role == ProjectRoles.Member && Tab is "databases" or "files"));
 
         public string Url(string? projectId) => DashboardTabs.PageUrl(Tab, projectId) + Anchor;
 

@@ -73,6 +73,10 @@ public static class TeamRoutes
         "relation.dropped",
         "index.created",
         "index.dropped",
+        "app.deployed",
+        "app.invoked",
+        "app.rolled_back",
+        "app.deleted",
     ];
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "audit_logs", "projects" };
