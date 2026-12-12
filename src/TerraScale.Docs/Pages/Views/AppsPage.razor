@@ -1,4 +1,5 @@
-<h1>Apps</h1>
+<h1>WebAssembly apps</h1>
+<p>Write a WebAssembly component in C# or Rust. TerraScale runs it in a fresh Wasmtime instance inside the .NET host for each request. For an existing HTTP server, a TypeScript application or a group of containers, see <DocsLink Href="/docs/stacks">Container Stacks</DocsLink>.</p>
 <p>Build a practice log in C# with one page and one JSON endpoint. Everyone can see the club’s goal. Each member can log sessions and upload private recordings. A project admin can change the goal without deploying another release.</p>
 
 <DocsHeadingAnchor Level="2" Id="run-locally" Text="Run the starter locally" />
@@ -6,6 +7,11 @@
 <CodeSnippet Language="Shell" Code="@AppsSnippets.Start" Id="apps-start" />
 <p>Open <code>http://127.0.0.1:5080</code> and vote in the starter poll. Keep the server running. It recompiles saved changes and keeps serving the last good version if a build fails. Local accounts, state and uploads stay in <code>../practice-club/.terrascale-data/</code>.</p>
 <p>The folder name becomes the app name in <code>terrascale.json</code>. Use 1–32 lowercase ASCII letters, digits or hyphens, starting with a letter and ending with a letter or digit. The generated project uses NetWasm to compile C# to a WebAssembly component on your machine. Review the <a href="https://github.com/zion-sati/NetWasm/blob/main/LICENSE.md">NetWasm license</a> for the compiler and tooling.</p>
+
+<DocsHeadingAnchor Level="2" Id="rust" Text="Run a Rust component" />
+<p>With Rust and Cargo installed, add the Wasm target and make <code>wasm-tools</code> available on your PATH. Stop the C# preview first or choose another port with <code>--port</code>.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Rust" Id="apps-rust" />
+<p>Open the counter in two tabs, press Increment and check <code>/api/results</code>. Edit <code>src/lib.rs</code> to change the page or the function. The generated WIT world exports <code>handle(request: string) -&gt; string</code>. The request and reply contain JSON. The CLI builds the Rust library and wraps the core module in a component.</p>
 
 <DocsHeadingAnchor Level="2" Id="page-and-api" Text="Write the page and API" />
 <p>Replace <code>../practice-club/App.cs</code> with this file. The host calls <code>App.Handle</code> for each request. Return a <code>Page</code> for the built-in UI or a <code>Response.Json</code> or <code>Response.Text</code> body for an API call.</p>
@@ -52,6 +58,13 @@
 <p>Stop the preview with Ctrl+C. In the dashboard, open your project and create an <DocsLink Href="/docs/quickstart#1-create-a-project-and-an-api-key">API key</DocsLink> with <code>read</code> for status and <code>admin</code> for deploy, invoke and rollback. Enter the server’s API base URL over HTTPS, or HTTP on loopback, and the project ID. Keep the key in the CLI environment. Never put it in the WebAssembly guest, app state, browser or invocation body.</p>
 <CodeSnippet Language="Shell" Code="@AppsSnippets.Deploy" Id="apps-deploy" />
 <p><code>--wasm</code> uploads the exact component you built. To build locally and deploy in one step, run <code>./ts deploy ../practice-club</code>. The server checks an anonymous <code>GET /</code> against the current app state before activation. Keep a successful home page available to signed-out visitors. Deployment leaves your local data on your machine.</p>
+
+<DocsHeadingAnchor Level="2" Id="regions" Text="Deploy across regions" />
+<p>On the first deployment, choose the regions that can serve requests and one primary region for writes. For a new practice-club deployment on a cluster with both regions, use the following in place of the first deploy command above.</p>
+<CodeSnippet Language="Shell" Code="@AppsSnippets.Placement" Id="apps-regions" />
+<p>Choose a project database available in every selected region. Subsequent releases and rollbacks keep the same placement. The host can serve anonymous reads from a selected replica and stream replicated changes over SSE. A replica can lag behind the writer. Mutations and authenticated traffic use the primary writer.</p>
+<p>The first release pins one writer node in the primary region. Deploy, rollback, delete and admin invocation requests can enter through any project API node. TerraScale checks project access there and forwards the operation to the writer. When the writer is unavailable, check the release status before resubmitting a change.</p>
+<p>Check <code>X-App-Region</code> and <code>X-App-Primary-Region</code> on responses. A primary outage can leave anonymous reads available while writes return 503. App placement controls execution. It does not guarantee that replicated system state stays in the selected regions.</p>
 
 <DocsHeadingAnchor Level="2" Id="admin-invocation" Text="Invoke a function as a project admin" />
 <p>Run this command against the deployed app. The CLI reads the body from standard input and authenticates to <code>POST /projects/{projectId}/apps/{app}/invoke</code> on the TerraScale API.</p>

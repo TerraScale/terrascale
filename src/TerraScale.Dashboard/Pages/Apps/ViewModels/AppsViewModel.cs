@@ -8,13 +8,42 @@ internal static class AppsViewModel
     internal static async ValueTask<AppsTabModel> LoadAsync(TerraScaleClient client, string projectId, CancellationToken cancellationToken) =>
         await client.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
-            ProjectInfo project => await client.Apps.ListAsync(project.Id, cancellationToken) switch
-            {
-                HostedAppList apps => new AppsTabModel(project.Id, apps.Items, project.Role is ProjectRoles.Owner or ProjectRoles.Admin),
-                ApiFailure failure => new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(failure)),
-            },
-            ApiFailure failure => new AppsTabModel(projectId, [], false, DashboardErrorMapper.Map(failure)),
+            ProjectInfo project => await LoadProjectAsync(client, project, cancellationToken),
+            ApiFailure failure => new AppsTabModel(projectId, [], false, null, [], DashboardErrorMapper.Map(failure)),
         };
+
+    private static async Task<AppsTabModel> LoadProjectAsync(TerraScaleClient client, ProjectInfo project, CancellationToken ct)
+    {
+        var canManage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
+        var appsTask = client.Apps.ListAsync(project.Id, ct);
+        var stacksTask = client.Stacks.ListAsync(project.Id, ct);
+        var regionsTask = canManage ? client.Discovery.ListRegionsAsync(ct) : null;
+        await Task.WhenAll(appsTask, stacksTask, regionsTask ?? Task.CompletedTask);
+        var stacks = StacksOf(project, await stacksTask);
+        IReadOnlyList<string> regions = regionsTask is null ? [] : await regionsTask switch
+        {
+            IReadOnlyList<RegionPeer> peers => [.. peers.Select(peer => peer.Region).Distinct(StringComparer.OrdinalIgnoreCase)],
+            ApiFailure => [],
+        };
+        return await appsTask switch
+        {
+            HostedAppList apps => new AppsTabModel(project.Id, apps.Items, canManage, stacks, regions),
+            ApiFailure failure => new AppsTabModel(project.Id, [], canManage, stacks, [], DashboardErrorMapper.Map(failure)),
+        };
+    }
+
+    internal static async ValueTask<StacksPanelModel> LoadStacksAsync(TerraScaleClient client, string projectId, CancellationToken ct) =>
+        await client.Projects.GetProjectAsync(projectId, ct) switch
+        {
+            ProjectInfo project => StacksOf(project, await client.Stacks.ListAsync(project.Id, ct)),
+            ApiFailure failure => new StacksPanelModel(projectId, [], false, DashboardErrorMapper.Map(failure)),
+        };
+
+    private static StacksPanelModel StacksOf(ProjectInfo project, ListStacksOutcome outcome) => outcome switch
+    {
+        StackList stacks => new StacksPanelModel(project.Id, stacks.Items, project.Role is ProjectRoles.Owner or ProjectRoles.Admin),
+        ApiFailure failure => new StacksPanelModel(project.Id, [], false, DashboardErrorMapper.Map(failure)),
+    };
 
     internal static async ValueTask<ConsoleCommandOutcome> DeployAsync(
         TerraScaleClient client, string projectId, DashboardForm form, IFormFile? file, CancellationToken cancellationToken)
@@ -37,6 +66,14 @@ internal static class AppsViewModel
         {
             return new ConsoleInvalid("Check database access", "Enter a project database and choose its access level, or clear the name and select no access.");
         }
+        var regions = form.All("regions");
+        var primary = form["primary"];
+        if ((primary.Length == 0 && regions.Count > 0) || (!create && primary.Length > 0))
+        {
+            return new ConsoleInvalid("Check region placement", "Choose a primary region when creating the app. Later releases keep that placement.");
+        }
+        var placement = primary.Length == 0 ? null : new AppPlacement(
+            [.. regions.Append(primary).Distinct(StringComparer.OrdinalIgnoreCase)], primary);
         if (file is null || file.Length is < 8 or > DeployAppRequest.MaxComponentBytes)
         {
             return new ConsoleInvalid("Choose a Wasm component", "Select a .wasm file of up to 4 MiB from ts build.");
@@ -51,7 +88,7 @@ internal static class AppsViewModel
             return new ConsoleInvalid("Invalid Wasm component", "Select the component produced by ts build.");
         }
         var request = new DeployAppRequest(bytes, create ? null : expected, access == "none" ? null : database,
-            ReadOnly: access == "read", CreateOnly: create).Compressed();
+            ReadOnly: access == "read", CreateOnly: create, Placement: placement).Compressed();
         if (request.Component.Length > DeployAppRequest.MaxPackageBytes)
         {
             return new ConsoleInvalid("Component too large", "The compressed deployment must fit within 1 MiB.");
@@ -88,6 +125,33 @@ internal static class AppsViewModel
             HostedAppInfo app => new ConsoleApplied(null, DashboardTones.Ok, $"{app.Name} now runs version {AppsTabModel.ShortVersion(app.Version)}.", "App rolled back"),
             ApiFailure failure when WorkspaceResponses.IsConflict(failure) =>
                 new ConsoleInvalid("The active release changed", "Refresh Apps and review the latest releases before rolling back."),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
+    }
+
+    internal static async ValueTask<ConsoleCommandOutcome> RollbackStackAsync(
+        TerraScaleClient client, string projectId, DashboardForm form, CancellationToken cancellationToken)
+    {
+        var name = form["stack"];
+        var version = form["version"];
+        var expected = form["expectedVersion"];
+        if (name.Length is < 1 or > 32 || !char.IsAsciiLetterLower(name[0]) || name[^1] == '-'
+            || name.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-')
+            || version.Length != 64 || expected.Length != 64 || version == expected
+            || !version.All(char.IsAsciiHexDigitLower) || !expected.All(char.IsAsciiHexDigitLower))
+        {
+            return new ConsoleInvalid("Choose a previous release", "Refresh Apps and select a Stack release to restore.");
+        }
+
+        var request = new RollbackStackRequest(Version: version, ExpectedVersion: expected);
+        return await client.Stacks.RollbackAsync(projectId, name, request, cancellationToken) switch
+        {
+            StackInfo { Status: "deploying" } stack => new ConsoleApplied(null, DashboardTones.Info,
+                $"Starting {AppsTabModel.ShortVersion(stack.Version)} for {stack.Name}. Follow readiness by region.", "Rollback requested"),
+            StackInfo stack => new ConsoleApplied(null, DashboardTones.Info,
+                $"{stack.Name} targets {AppsTabModel.ShortVersion(stack.Version)}. Check region status for availability.", "Stack updated"),
+            ApiFailure { Code: "stack_conflict" } => new ConsoleInvalid("The Stack changed", "Refresh Apps and review the latest releases before rolling back."),
+            ApiFailure { Code: "stack_capacity" } failure => new ConsoleInvalid("More capacity needed", failure.Message),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }

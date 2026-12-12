@@ -1,0 +1,138 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+@{
+    var usage = Stack.Usage;
+    var active = Stack.Releases.FirstOrDefault(release => release.Version == Stack.ActiveVersion);
+}
+
+<section class="card stack" id="@($"stack-card-{Stack.Name}")">
+    <div class="row-between">
+        <div class="stack-xs">
+            <div class="row">
+                <h3 class="card-title">@Stack.Name</h3>
+                <Badge Tone="@StacksPanelModel.Tone(Stack.Status)" Dot="true" Text="@Stack.Status" />
+                @if (active?.Stateful == true)
+                {
+                    <Badge Text="Persistent volumes" />
+                }
+            </div>
+            @if (Stack.ActiveVersion is not null && Uri.TryCreate(Stack.Url, UriKind.Absolute, out var url) && url.Scheme is "https" or "http")
+            {
+                <a class="ts-break" href="@url.AbsoluteUri" target="_blank" rel="noopener noreferrer">@Stack.Url @UiIcons.Svg("ExternalLink", 13)</a>
+            }
+        </div>
+        <div class="stack-xs">
+            <div class="row">
+                <span class="muted">Active</span>
+                @if (Stack.ActiveVersion is { } version)
+                {
+                    <CopyPill Value="@version" Display="@AppsTabModel.ShortVersion(version)" Label="active version" />
+                }
+                else
+                {
+                    <span>None</span>
+                }
+            </div>
+            @if (Stack.Version != Stack.ActiveVersion)
+            {
+                <div class="row">
+                    <span class="muted">Requested</span>
+                    <CopyPill Value="@Stack.Version" Display="@AppsTabModel.ShortVersion(Stack.Version)" Label="requested version" />
+                </div>
+            }
+        </div>
+    </div>
+    <ErrorBanner Message="@Stack.Error" Title="Deployment failed" />
+    @if (active is not null)
+    {
+        <div class="row">
+            <span class="muted">Active services</span>
+            @foreach (var service in active.Services)
+            {
+                <Badge Text="@service" Mono="true" />
+            }
+        </div>
+    }
+    @if (Stack.Version != Stack.ActiveVersion)
+    {
+        <span class="field-hint">Region readiness below applies to the requested version.</span>
+    }
+    @if (Stack.Regions.Count > 1)
+    {
+        <RegionMap Regions="@Regions" Compact="true" ShowPings="false" UseDefaultRegions="false" AriaLabel="@($"Region readiness for {Stack.Name}")" />
+    }
+    else
+    {
+        @foreach (var region in Stack.Regions)
+        {
+            <div class="row">
+                <span class="muted">Region</span>
+                <code>@region.Region</code>
+                <span>@RegionCatalog.Resolve(region.Region).Name</span>
+                <Badge Tone="@StacksPanelModel.Tone(region.Status)" Text="@region.Status" Dot="true" />
+                <span>@region.Ready/@region.Desired replicas ready</span>
+            </div>
+        }
+    }
+    <div class="row-between">
+        <span>Reserved · @Cpu(usage.CpuMilli) vCPU · @DashboardFormat.Count(usage.MemoryMiB) MiB</span>
+        <span class="muted">Cumulative · @Cpu(usage.CpuMilliSeconds) vCPU-seconds · @DashboardFormat.Count(usage.MemoryMiBSeconds) MiB-seconds</span>
+    </div>
+    @if (Stack.Releases.Count > 0)
+    {
+        <details id="@($"stack-history-{Stack.Name}")" data-preserve-attr="open" open="@(Stack.Version != Stack.ActiveVersion)">
+            <summary class="card-title" style="cursor: pointer">Releases (@Stack.Releases.Count)</summary>
+            <DataTable TItem="StackRelease" Items="@Stack.Releases" Caption="@($"Stack releases for {Stack.Name}")">
+                <Header>
+                    <th scope="col">Version</th>
+                    <th scope="col">Created</th>
+                    <th scope="col">Services</th>
+                    <th scope="col">Replicas per region</th>
+                    <th scope="col">Deployment</th>
+                </Header>
+                <Row Context="release">
+                    @{ var isActive = release.Version == Stack.ActiveVersion; }
+                    <tr>
+                        <td><CopyPill Value="@release.Version" Display="@AppsTabModel.ShortVersion(release.Version)" Label="full version" /></td>
+                        <td data-label="Created">@DashboardFormat.Date(release.CreatedAt)</td>
+                        <td data-label="Services">@string.Join(", ", release.Services)</td>
+                        <td data-label="Replicas per region">@release.Replicas</td>
+                        <td data-label="Deployment">
+                            @if (Model.RollbackLabel(Stack, release) is { } label)
+                            {
+                                var busy = DashboardBusy.Signal(AppsTabModel.StackRollback, Model.ProjectId, Stack.Name, release.Version);
+                                <form method="post" action="@Model.RollbackUrl" data-indicator="@busy" data-on:submit__prevent="@Model.ConfirmRollback(Stack, release)">
+                                    <input type="hidden" name="stack" value="@Stack.Name" />
+                                    <input type="hidden" name="version" value="@release.Version" />
+                                    <input type="hidden" name="expectedVersion" value="@Stack.Version" />
+                                    <SubmitButton Busy="@busy" Class="btn btn-secondary btn-sm" AriaLabel="@($"{label} · {Stack.Name} · {AppsTabModel.ShortVersion(release.Version)}")">@label</SubmitButton>
+                                </form>
+                            }
+                            else
+                            {
+                                <Badge Tone="@(isActive ? DashboardTones.Ok : DashboardTones.Muted)" Text="@(isActive ? "Active" : release.Version == Stack.Version ? "Requested" : "Previous")" />
+                            }
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </details>
+    }
+    <div class="row-between">
+        <span class="field-hint">Last deployment change @DashboardFormat.Date(Stack.UpdatedAt)</span>
+        <CopyPill Value="@($"ts stack status {Stack.Name}")" Label="status command" />
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public StacksPanelModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public StackInfo Stack { get; set; } = default!;
+
+    private RegionMap.RegionMapItem[] Regions => [.. Stack.Regions.Select(region => new RegionMap.RegionMapItem(
+        region.Region, region.Ready > 0, $"{region.Ready}/{region.Desired} ready", region.Status, StacksPanelModel.Tone(region.Status)))];
+
+    private static string Cpu(long milli) => (milli / 1000m).ToString("#,0.###", CultureInfo.InvariantCulture);
+}

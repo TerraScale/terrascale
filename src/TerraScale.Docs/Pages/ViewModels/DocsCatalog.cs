@@ -56,14 +56,14 @@ public static class DocsCatalog
             "sdk-dotnet",
             ".NET SDK",
             Sdks,
-            "TerraScale.Sdk: a typed, Native AOT compatible .NET 11 client that returns exhaustive union outcomes instead of exceptions.",
+            "TerraScale.Sdk: a typed, Native AOT compatible .NET 11 client with exhaustive union outcomes for documents, live queries, queues, email, container stacks and Wasm apps.",
             typeof(SdkDotnetPage),
             ".NET"),
         new(
             "sdk-typescript",
             "TypeScript SDK",
             Sdks,
-            "@terrascale/sdk: a typed TypeScript client with zero dependencies for Node.js, Bun, Deno, Workers and browsers, plus React hooks.",
+            "@terrascale/sdk: a typed TypeScript client with zero dependencies for Node.js, Bun, Deno, Workers and browsers, plus React hooks, queues, email, stacks and Wasm apps.",
             typeof(SdkTypeScriptPage),
             "TypeScript"),
         new(
@@ -77,7 +77,7 @@ public static class DocsCatalog
             "sdk-rust",
             "Rust SDK",
             Sdks,
-            "terrascale-sdk: a typed, async, panic-free Rust client on Tokio that returns SdkResult from every fallible call.",
+            "terrascale-sdk: a typed, async, panic-free Rust client on Tokio returning SdkResult for documents, live updates, queues, email, container stacks and Wasm apps.",
             typeof(SdkRustPage),
             "Rust"),
         new(
@@ -102,8 +102,20 @@ public static class DocsCatalog
             "apps",
             "Apps",
             Platform,
-            "Build a C# app with a live page, a JSON API and private files, deploy it as a WebAssembly component and roll back a release.",
+            "Deploy C# and Rust WebAssembly components. Build live pages and JSON APIs, choose a primary region and roll back a release.",
             typeof(AppsPage)),
+        new(
+            "stacks",
+            "Container Stacks",
+            Platform,
+            "Deploy containers together in one or more regions. Use a TOML or Docker Compose file for a web service, private sidecars and persistent volumes.",
+            typeof(StacksPage)),
+        new(
+            "queues",
+            "Queues and email",
+            Platform,
+            "Schedule project jobs, lease work from a queue and send transactional email. Handle retries and interruptions across regions.",
+            typeof(QueuesPage)),
         new(
             "operations",
             "Operations",

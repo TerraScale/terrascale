@@ -2,6 +2,18 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class AppsSnippets
 {
+    public const string Rust = """
+        rustup target add wasm32-unknown-unknown
+        cargo install wasm-tools --locked
+        ./ts new ../rust-counter --template rust-wasm
+        ./ts dev ../rust-counter
+        """;
+
+    public const string Placement = """
+        ./ts deploy ../practice-club --create-only --regions gru,fra --primary gru
+        ./ts status practice-club --json
+        """;
+
     public const string Start = """
         ./ts new ../practice-club
         ./ts dev ../practice-club

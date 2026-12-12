@@ -1,0 +1,48 @@
+@using TerraScale.Dashboard.Pages.Apps.Models
+
+<section class="stack" id="@Model.PanelId">
+    <SectionHeader Title="Stacks" Subtitle="A Stack runs one or more containers together on the same host. Each replica gets its own private network." />
+    @if (Model.Error is { Code: "compute_unavailable" } unavailable)
+    {
+        <div class="card stack-sm">
+            <div class="row">
+                <Badge Tone="@DashboardTones.Warn" Text="Compute unavailable" />
+                <span>@unavailable.Message</span>
+            </div>
+            <p class="card-sub">Validate your TOML or Compose file with <code>ts validate</code> and run the Stack locally with <code>ts dev</code>.</p>
+        </div>
+    }
+    else if (Model.Error is { StatusCode: StatusCodes.Status403Forbidden })
+    {
+        <EmptyState Icon="ShieldCheck" Title="You don’t have access to these Stacks" Message="Ask a project owner for read access or choose another project." />
+    }
+    else if (Model.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Model.PageUrl" />
+    }
+    else
+    {
+        @if (Model.Deploying)
+        {
+            <span class="muted" role="status" data-on-interval__duration.5s="@ConsoleActions.Get(Model.RefreshUrl)">Refreshing regional status every 5 seconds during rollout.</span>
+        }
+        @foreach (var stack in Model.Items)
+        {
+            <StackSummary Model="@Model" Stack="@stack" />
+        }
+        <details class="card" id="stacks-getting-started" open="@(Model.Items.Count == 0)">
+            <summary class="card-title" style="cursor: pointer">@(Model.Items.Count == 0 ? "Deploy your first Stack" : "Deploy a Stack with the TerraScale CLI")</summary>
+            <ol class="stack-sm">
+                <li>Configure the CLI for project <CopyPill Value="@Model.ProjectId" Label="project ID" /> and check that it has compute capacity in each target region.</li>
+                <li>Define the services in <code>terrascale.toml</code> or <code>compose.yaml</code>. Publish one HTTP port and keep sidecars private. Pin production images by digest.</li>
+                <li>Run <code>ts validate</code> in that folder. Named volumes require one replica in a single region.</li>
+                <li>Run <code>ts deploy --wait</code> and check progress with <code>ts stack status name</code>, replacing <code>name</code> with your Stack name.</li>
+            </ol>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public StacksPanelModel Model { get; set; } = default!;
+}

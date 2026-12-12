@@ -11,7 +11,22 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
     protected override string TabKey => AppsTabModel.Tab;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        RenderAppsAsync(writer, scope, cancellationToken);
+        DashboardUrls.Query(HttpContext, "progress") == "stacks" && !HttpContext.Request.Query.ContainsKey(DashboardTabs.NavigationQuery)
+            ? RenderStacksAsync(writer, scope, cancellationToken)
+            : RenderAppsAsync(writer, scope, cancellationToken);
+
+    internal static async ValueTask RenderStacksAsync(DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
+    {
+        if (scope.ProjectId is not { Length: > 0 } projectId)
+        {
+            await ConsoleActions.PatchNoProjectAsync(writer, scope.Tab, cancellationToken);
+            return;
+        }
+
+        var model = await AppsViewModel.LoadStacksAsync(scope.Client, projectId, cancellationToken);
+        await writer.PatchComponentAsync<StacksPanel>(DashboardResponses.Parameters((nameof(StacksPanel.Model), model)),
+            "#" + model.PanelId, DatastarPatchMode.Outer, cancellationToken);
+    }
 
     internal static async ValueTask RenderAppsAsync(DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
     {
@@ -24,6 +39,19 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
         var model = await AppsViewModel.LoadAsync(scope.Client, projectId, cancellationToken);
         await DashboardResponses.PatchTabAsync<AppsTab>(writer, DashboardResponses.Parameters((nameof(AppsTab.Model), model)), cancellationToken);
     }
+}
+
+public sealed class RollbackStackActionEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)
+{
+    protected override string TabKey => AppsTabModel.Tab;
+
+    protected override string ActionPath => AppsTabModel.StackRollback;
+
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AppsViewModel.RollbackStackAsync(scope.Client, projectId, form, cancellationToken);
+
+    protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        AppsTabEndpoint.RenderStacksAsync(writer, scope, cancellationToken);
 }
 
 public sealed class RollbackAppActionEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)

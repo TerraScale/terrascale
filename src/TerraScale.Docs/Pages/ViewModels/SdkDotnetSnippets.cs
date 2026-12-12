@@ -26,6 +26,8 @@ internal static partial class SdkDotnetSnippets
         var db = client.Database(projectId, "main");
         """;
 
+    public const string Reminder = "public sealed record Reminder(string AppointmentId);";
+
     public const string S04 = """
         using var tuned = new TerraScaleClient(new TerraScaleClientOptions
         {
@@ -601,19 +603,19 @@ internal static partial class SdkDotnetSnippets
 
     public const string Apps = """
         var component = await File.ReadAllBytesAsync("bin/practice-club.wasm");
-        var deployment = await client.Apps.DeployAsync(projectId, "practice-club", new DeployAppRequest(component));
-        if (deployment is HostedAppInfo app)
+        var placement = new AppPlacement(["gru", "fra"], "gru");
+        var release = new DeployAppRequest(component, CreateOnly: true, Placement: placement);
+        Console.WriteLine(await client.Apps.DeployAsync(projectId, "practice-club", release) switch
         {
-            Console.WriteLine(app.Url);
-            var request = new InvokeAppRequest("/api/goal", "7", app.Version);
-            Console.WriteLine(await client.Apps.InvokeAsync(projectId, app.Name, request) switch
+            HostedAppInfo app => await client.Apps.InvokeAsync(projectId, app.Name,
+                new InvokeAppRequest("/api/goal", "7", app.Version)) switch
             {
-                InvokeAppResponse result => $"{result.Status} {result.Body}",
-                ApiFailure failure => failure.Message,
-            });
-        }
-        else if (deployment is ApiFailure error)
-            Console.WriteLine(error.Message);
+                InvokeAppResponse { Status: >= 200 and < 300 } result => $"{app.Url} {result.Body}",
+                InvokeAppResponse result => $"App returned {result.Status}",
+                ApiFailure failure => $"{failure.Code} {failure.Message}",
+            },
+            ApiFailure failure => $"{failure.Code} {failure.Message}",
+        });
         """;
 
     public const string S45 = """

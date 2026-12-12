@@ -1,0 +1,35 @@
+<h1>Queues and email</h1>
+<p>A project queue hands work to one consumer at a time. A consumer leases a job, performs its work and completes the lease. If it stops before completion, another consumer can receive that job after the lease expires. A delayed job becomes available at the requested time.</p>
+
+<DocsHeadingAnchor Level="2" Id="first-job" Text="Run a worker" />
+<p>Use an empty demo project. Set <code>TS_API_URL</code>, <code>TS_PROJECT_ID</code> and a server-side <code>TS_API_KEY</code> with write and admin scopes. Save this as <code>worker.mjs</code> and run <code>node worker.mjs</code>. It uses Node.js 24 and the HTTP API. The first run should print a job ID and finish with <code>completed</code>. A repeat run finds the completed job without processing it again.</p>
+<CodeSnippet Language="JavaScript" Code="@QueuesSnippets.Worker" Id="queues-worker" />
+<p>For typed producers and workers, use the <DocsLink Href="/docs/sdk-typescript#queues">TypeScript</DocsLink>, <DocsLink Href="/docs/sdk-rust#queues">Rust</DocsLink> or <DocsLink Href="/docs/sdk-dotnet#queues">.NET SDK</DocsLink>. Keep worker credentials off the client.</p>
+
+<DocsHeadingAnchor Level="2" Id="lease" Text="Handle retries and delayed work" />
+<p>Queue paths start with <code>/projects/{projectId}/queues/{queue}</code>. Choose 1–32 lowercase letters, digits, underscores or hyphens starting with a letter. Reserve <code>ts-email</code> for the mail transport.</p>
+<div class="table-wrap">
+    <table class="table">
+        <thead><tr><th>Request</th><th>Access</th><th>Behavior</th></tr></thead>
+        <tbody>
+            <tr><td><code>POST /jobs</code></td><td>Member or write key</td><td>Supply <code>key</code>, <code>payload</code> and optional <code>delaySeconds</code>.</td></tr>
+            <tr><td><code>GET /jobs/{id}</code></td><td>Viewer or read key</td><td>Read status, attempts and timestamps. Payloads and receipts remain private.</td></tr>
+            <tr><td><code>POST /lease</code></td><td>Admin</td><td>Use <code>{}</code> for 30 seconds or set <code>seconds</code> from 1 to 900. An empty result has no job.</td></tr>
+            <tr><td><code>POST /jobs/{id}/complete</code></td><td>Admin</td><td>Supply the current <code>receipt</code> after durable success. Repeating the same completion is safe.</td></tr>
+            <tr><td><code>POST /jobs/{id}/release</code></td><td>Admin</td><td>Supply <code>receipt</code> and an optional <code>delaySeconds</code> to retry later.</td></tr>
+            <tr><td><code>POST /jobs/{id}/cancel</code></td><td>Admin</td><td>Cancel a pending job, including a delayed one.</td></tr>
+        </tbody>
+    </table>
+</div>
+<p>Choose a stable key for each logical job. Keys use 1–128 ASCII letters, digits or <code>- _ : .</code>. Reusing a key with changed content or delay returns 409. After completion, cancellation or failure the key stays reserved for 24 hours. Receipts expire and change on redelivery. Treat 409 as a reason to check the job again.</p>
+<p>Consumers may process a job more than once. Use the job ID to deduplicate external effects. If a consumer sends a payment request and loses connectivity, the next consumer should look up that request before sending again. Apply backoff when the queue is empty or unavailable.</p>
+<p>Job payloads accept non-null JSON up to 16 KiB and 32 levels deep. Delays range from zero to 30 days. Each project can retain 1,000 jobs across all queues, including recently completed jobs. When full, enqueue returns 429. Set your throughput and retention expectations accordingly.</p>
+
+<DocsHeadingAnchor Level="2" Id="email" Text="Queue transactional email" />
+<p>Use an admin credential to <code>POST /projects/{projectId}/email</code>. Replace the example recipient when using a configured mail sender. A successful response confirms enqueueing. A completed job means the configured transport accepted the message. Check <code>GET /projects/{projectId}/queues/ts-email/jobs/{id}</code> for status.</p>
+<CodeSnippet Language="JSON" Code="@QueuesSnippets.Email" Id="queues-email" />
+<p>Send to one address per job with a subject up to 200 characters and a plain text body up to 8 KiB. The server encrypts the queued message with its master key. Only the mail dispatcher can lease it. The dispatcher retries transient errors up to five total attempts. Delivery to the recipient’s inbox depends on the email provider.</p>
+
+<DocsHeadingAnchor Level="2" Id="availability" Text="Handling interruptions" />
+<p>A project needs a configured sender before it can queue email. Otherwise the request returns <code>503 project_email_unavailable</code>. Send a test message to an address you control before enabling customer email.</p>
+<p>Queue operations share one writer across regions. During an interruption you may receive <code>503 queue_unavailable</code>. Keep the same job key when retrying a submission and check the job status before repeating an external action. A lease can expire while your worker is offline.</p>

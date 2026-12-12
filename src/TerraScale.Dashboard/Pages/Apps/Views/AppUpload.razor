@@ -47,6 +47,36 @@
             </label>
         </div>
         <span class="field-hint">Database access covers every collection in the selected database. Only deploy code you trust.</span>
+        @if (Current is null && Model.Regions.Count > 0)
+        {
+            <fieldset class="field-group">
+                <legend class="field-label">Region placement (optional)</legend>
+                <label class="stack-xs">
+                    Primary region for writes
+                    <select class="input" name="primary">
+                        <option value="">Server default</option>
+                        @foreach (var region in Model.Regions)
+                        {
+                            <option value="@region">@region · @RegionCatalog.Resolve(region).Name</option>
+                        }
+                    </select>
+                </label>
+                @if (Model.Regions.Count > 1)
+                {
+                    <div class="field-label">Also run in</div>
+                    <div class="region-picker">
+                        @foreach (var region in Model.Regions)
+                        {
+                            <label class="region-option" title="@RegionCatalog.Resolve(region).Name">
+                                <input type="checkbox" name="regions" value="@region" />
+                                <span class="mono">@region</span>
+                            </label>
+                        }
+                    </div>
+                }
+                <span class="field-hint">Deploy from the primary region. It’s included automatically. Later releases keep this placement. A linked database must cover every selected region.</span>
+            </fieldset>
+        }
         <div>
             <SubmitButton Busy="@busy" Class="btn btn-primary btn-sm">Deploy</SubmitButton>
         </div>

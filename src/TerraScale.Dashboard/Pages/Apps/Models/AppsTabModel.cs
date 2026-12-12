@@ -6,10 +6,13 @@ public sealed record AppsTabModel(
     string ProjectId,
     IReadOnlyList<HostedAppInfo> Apps,
     bool CanManage,
+    StacksPanelModel? Stacks,
+    IReadOnlyList<string> Regions,
     DashboardError? Error = null)
 {
     public const string Tab = "apps";
     public const string Rollback = "rollback";
+    public const string StackRollback = "stack-rollback";
     public const string Deploy = "deploy";
 
     public string PageUrl => DashboardTabs.PageUrl(Tab, ProjectId);
