@@ -299,6 +299,28 @@ public sealed partial class DocumentEngine
         return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
     }
 
+    private static async ValueTask<StorageFailure?> RepairSetNullIndexesAsync(SqliteConnection conn, CancellationToken cancellationToken)
+    {
+        const string markerKey = "fts_set_null_repaired";
+        var marker = await ReadMetaLongAsync(conn, null, markerKey, cancellationToken).ConfigureAwait(false);
+        if (marker is StorageFailure readFailure) { return readFailure; }
+        if (marker is long value && value == 1) { return null; }
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var refused)) { return refused; }
+
+        await using var tx = opened;
+        var loaded = await LoadCatalogSnapshotAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+        var failure = loaded switch
+        {
+            Dictionary<string, Schema.CollectionDefinition> schemas =>
+                MapReplicationWriteFailure(await FtsIndex.RepairSetNullAsync(conn, tx, schemas.Values, cancellationToken).ConfigureAwait(false)),
+            StorageFailure f => f,
+        };
+        if (failure is { } failed) { return failed; }
+
+        var stamped = await WriteMetaAsync(conn, tx, markerKey, "1", cancellationToken).ConfigureAwait(false);
+        return MapReplicationWriteFailure(stamped) ?? MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
+    }
+
     private static string BuildFtsRelinkSql(string collection)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(collection));

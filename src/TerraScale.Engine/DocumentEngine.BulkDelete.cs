@@ -163,7 +163,17 @@ public sealed partial class DocumentEngine
 
         if (!compiled.HasCascadeChildren && !needReinstate && !compiled.HasRefFields)
         {
-            return ApplyBulkDeleteFast(conn, tx, compiled, rows, cancellationToken);
+            if (!compiled.HasDeleteChildren) { return ApplyBulkDeleteFast(conn, tx, compiled, rows, cancellationToken); }
+
+            var refresh = new FtsIndex.PendingRefresh();
+            var failure = await refresh.CollectBulkAsync(conn, tx, compiled, rows.Select(static row => row.Id), cancellationToken).ConfigureAwait(false);
+            if (failure is { } error) { return new BulkApplied(MapBulkWriteError(error), []); }
+
+            var result = ApplyBulkDeleteFast(conn, tx, compiled, rows, cancellationToken);
+            if (result.Outcome is not BulkWriteResponse) { return result; }
+
+            var refreshed = await refresh.ApplyAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            return refreshed is int ? result : new BulkApplied(MapBulkWriteError(refreshed), []);
         }
 
         var pending = new List<PendingOp>(rows.Count);
