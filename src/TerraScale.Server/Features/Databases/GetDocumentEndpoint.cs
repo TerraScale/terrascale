@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config) : Endpoint<GetDocumentRequest, IResult>
+public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache) : Endpoint<GetDocumentRequest, IResult>
 {
     public override void Configure()
     {
@@ -48,7 +48,7 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             var res = await engine.WriteDocumentJsonAsync(db.EngineKey, collection, id, buf, options.Include, options.Select, cancellationToken);
             return res switch
             {
-                DirectJsonWritten => HandOffSuccess(db, collection, id, buf, ref handedOff),
+                DirectJsonWritten => HandOffSuccess(await cache.TagsAsync(db, collection, cancellationToken, include: options.Include, id: id), buf, ref handedOff),
                 CollectionNotFound nf => RequestAuth.MapEngineError(nf),
                 DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
                 EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -64,9 +64,9 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         }
     }
 
-    private IResult HandOffSuccess(AuthorizedDocumentRead db, string collection, string id, PooledUtf8Buffer buf, ref bool handedOff)
+    private IResult HandOffSuccess(string[]? tags, PooledUtf8Buffer buf, ref bool handedOff)
     {
-        if (!db.EdgeCacheable)
+        if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             var uncached = DirectJson.RawUtf8(buf);
@@ -74,12 +74,6 @@ public sealed class GetDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return uncached;
         }
 
-        string[] tags =
-        [
-            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
-            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
-            ReadCacheHeaders.DocumentTag(db.Project.Id, db.Database.Name, collection, id),
-        ];
         var cached = DirectJson.CacheableRawUtf8(buf, config, tags);
         handedOff = true;
         return cached;

@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config) : Endpoint<CountDocumentsRequest, IResult>
+public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache) : Endpoint<CountDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -38,26 +38,21 @@ public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
         var res = await engine.QueryAsync(db.EngineKey, collection, query, cancellationToken);
         return res switch
         {
-            QueryResponse resp => FormatSuccess(db, collection, resp.Total),
+            QueryResponse resp => FormatSuccess(await cache.TagsAsync(db, collection, cancellationToken, query.Where), resp.Total),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
     }
 
-    private IResult FormatSuccess(AuthorizedDocumentRead db, string collection, long count)
+    private IResult FormatSuccess(string[]? tags, long count)
     {
-        if (!db.EdgeCacheable)
+        if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             return DirectJson.Count(count);
         }
 
-        string[] tags =
-        [
-            ReadCacheHeaders.DatabaseTag(db.Project.Id, db.Database.Name),
-            ReadCacheHeaders.CollectionTag(db.Project.Id, db.Database.Name, collection),
-        ];
         return DirectJson.CacheableCount(count, config, tags);
     }
 }

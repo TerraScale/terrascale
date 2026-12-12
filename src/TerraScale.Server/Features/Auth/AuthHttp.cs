@@ -56,7 +56,12 @@ public static class AuthHttp
         && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(state));
 
     public static IResult OAuthError(int statusCode, string errorCode, string description) =>
-        Results.Json(new OAuthErrorResponse(errorCode, description), ServerJson.Options, statusCode: statusCode);
+        Results.Json(
+            new OAuthErrorResponse(errorCode, statusCode >= StatusCodes.Status500InternalServerError
+                ? ApiErrorResult.InternalErrorMessage
+                : description),
+            ServerJson.Options,
+            statusCode: statusCode);
 
     public static string? SessionCookie(HttpContext context) =>
         context.Request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var cookie) && cookie is { Length: > 0 } ? cookie : null;

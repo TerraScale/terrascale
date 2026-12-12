@@ -139,6 +139,7 @@ public static class ServicesExtension
             services.AddHttpClient(CloudflarePurgeQueue.HttpClientName);
             services.AddSingleton<CloudflarePurgeQueue>();
             services.AddHostedService(static sp => sp.GetRequiredService<CloudflarePurgeQueue>());
+            services.AddServerInitializer<ReadCacheDependencies>();
             services.AddSingleton<DatabaseAccess>();
             services.TryAddSingleton<DiscoverySnapshotCache>();
             services.AddSingleton(sp => new ReadinessProbe(

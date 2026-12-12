@@ -1,5 +1,5 @@
 using TerraScale.Engine;
-using TerraScale.Engine.Schema;
+using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
@@ -12,13 +12,15 @@ public readonly record struct ReadyOk(string Region, string Node, IReadOnlyList<
 
 public readonly record struct ReadyStopping;
 
+public readonly record struct ReadyInitialSync;
+
 public readonly record struct ReadySystemUnavailable(string Reason);
 
 public readonly record struct ReadyDiskLow(long AvailableBytes, long RequiredBytes);
 
 public readonly record struct ReadyIssuerConflict;
 
-public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict);
+public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadyInitialSync, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict);
 
 public readonly record struct DiskSpace(long AvailableBytes, long TotalBytes);
 
@@ -57,13 +59,31 @@ public sealed partial class ReadinessProbe(
 
         if (replication is { InitialSyncComplete: false })
         {
-            return new ReadySystemUnavailable("replication_initial_sync");
+            return new ReadyInitialSync();
         }
 
-        var listed = await engine.ListCollectionsAsync(SystemStore.SystemDb, cancellationToken);
-        if (listed is StorageFailure failure)
+        if (!File.Exists(engine.ResolveDatabasePath(SystemStore.SystemDb)))
         {
-            LogSystemUnavailable(logger, failure.Detail);
+            LogSystemUnavailable(logger, "The system database file is missing or inaccessible.");
+            return new ReadySystemUnavailable("system_unreadable");
+        }
+
+        var read = await engine.GetDocumentAsync(
+            SystemStore.SystemDb,
+            SystemStore.ProjectsCol,
+            PlatformIdentity.ProjectId,
+            cancellationToken: cancellationToken);
+        var error = read switch
+        {
+            StoredDocument => null,
+            DocumentNotFound => null,
+            CollectionNotFound => "The system projects collection is missing.",
+            EngineValidationFailure invalid => invalid.Message,
+            StorageFailure failure => failure.Detail,
+        };
+        if (error is not null)
+        {
+            LogSystemUnavailable(logger, error);
             return new ReadySystemUnavailable("system_unreadable");
         }
 
@@ -82,7 +102,13 @@ public sealed partial class ReadinessProbe(
             return new ReadyIssuerConflict();
         }
 
-        return new ReadyOk(config.Region, config.Node, ObjectStorageDegradation());
+        var degraded = ObjectStorageDegradation();
+        if (lifetime.ApplicationStopping.IsCancellationRequested)
+        {
+            return new ReadyStopping();
+        }
+
+        return new ReadyOk(config.Region, config.Node, degraded);
     }
 
     private IReadOnlyList<ReadyDegradation> ObjectStorageDegradation()
