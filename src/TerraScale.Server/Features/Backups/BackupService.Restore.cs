@@ -1,4 +1,5 @@
 using TerraScale.Engine;
+using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -208,7 +209,7 @@ public sealed partial class BackupService
     {
         Func<CancellationToken, Task>? work = platformEvent switch
         {
-            Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseName, token),
+            Infrastructure.DatabaseDeletedEvent deleted => token => PurgeDatabaseBackupsAsync(deleted.ProjectId, deleted.DatabaseName, deleted.OccurredAt, token),
             ProjectDeletedEvent project => token => PurgeProjectBackupsAsync(project.ProjectId, token),
             FileUploadedEvent => null,
             FileDeletedEvent => null,
@@ -224,31 +225,80 @@ public sealed partial class BackupService
         }
     }
 
-    private async Task PurgeDatabaseBackupsAsync(string projectId, string databaseName, CancellationToken cancellationToken)
+    private async Task PurgeDatabaseBackupsAsync(string projectId, string databaseName, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidName(databaseName) || PlatformIdentity.IsSystemDatabase(projectId, databaseName))
         {
             return;
         }
 
-        await PurgePrefixLoggedAsync(BackupObjectStorage.DatabasePrefix(projectId, databaseName), cancellationToken);
-        void LogFailure(string message) => LogPurgeFailed(_logger, BackupObjectStorage.DatabasePrefix(projectId, databaseName), message);
-
-        await foreach (var backup in EnumerateBackupsAsync(projectId, databaseName, LogFailure, cancellationToken))
+        await _snapshotSlot.WaitAsync(cancellationToken);
+        try
         {
-            var removed = await _store.DeleteAsync(backup.Id, cancellationToken);
-            var error = removed switch
-            {
-                BackupRemoved => null,
-                BackupStorageFailure failure => failure.Message,
-            };
-            if (error is not null)
-            {
-                LogFailure(error);
-            }
-        }
+            var prefix = BackupObjectStorage.DatabasePrefix(projectId, databaseName);
+            void LogFailure(string message) => LogPurgeFailed(_logger, prefix, message);
+            var hasNewer = false;
 
-        await _store.DeleteRestoreEpochAsync(SystemStore.ProjectDbKey(projectId, databaseName), cancellationToken);
+            await foreach (var backup in EnumerateBackupsAsync(projectId, databaseName, LogFailure, cancellationToken))
+            {
+                if (backup.CreatedAt > deletedAt)
+                {
+                    hasNewer = true;
+                    continue;
+                }
+
+                if (!string.IsNullOrEmpty(backup.ObjectKey))
+                {
+                    var objRemoved = await _storage.Client.DeleteAsync(backup.ObjectKey, cancellationToken);
+                    if (objRemoved is StorageError objError)
+                    {
+                        LogFailure($"failed to delete object '{backup.ObjectKey}': {objError.Detail}");
+                    }
+                }
+
+                var removed = await _store.DeleteAsync(backup.Id, cancellationToken);
+                var error = removed switch
+                {
+                    BackupRemoved => null,
+                    BackupStorageFailure failure => failure.Message,
+                };
+                if (error is not null)
+                {
+                    LogFailure(error);
+                }
+            }
+
+            if (hasNewer || await DatabaseExistsInCatalogAsync(projectId, databaseName, cancellationToken))
+            {
+                return;
+            }
+
+            await PurgePrefixLoggedAsync(prefix, cancellationToken, deletedAt);
+            await _store.DeleteRestoreEpochAsync(SystemStore.ProjectDbKey(projectId, databaseName), cancellationToken);
+        }
+        finally
+        {
+            _snapshotSlot.Release();
+        }
+    }
+
+    private async ValueTask<bool> DatabaseExistsInCatalogAsync(string projectId, string databaseName, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(
+            FilterOperator.And,
+            Children:
+            [
+                new FilterNode(FilterOperator.Eq, "project_id", SystemDocuments.ToElement(projectId)),
+                new FilterNode(FilterOperator.Eq, "name", SystemDocuments.ToElement(databaseName)),
+            ]);
+        var counted = await _engine.CountDocumentsAsync(SystemStore.SystemDb, SystemStore.DatabasesCol, filter, cancellationToken);
+        return counted switch
+        {
+            long total => total > 0,
+            CollectionNotFound => false,
+            EngineValidationFailure => true,
+            StorageFailure => true,
+        };
     }
 
     private async Task PurgeProjectBackupsAsync(string projectId, CancellationToken cancellationToken)
@@ -266,13 +316,14 @@ public sealed partial class BackupService
         }
     }
 
-    private async Task PurgePrefixLoggedAsync(string prefix, CancellationToken cancellationToken)
+    private async Task PurgePrefixLoggedAsync(string prefix, CancellationToken cancellationToken, DateTimeOffset? maxLastModified = null)
     {
         var deleted = 0;
+        string? continuation = null;
         for (var pages = 0; pages < MaxPurgePages; pages++)
         {
             var listed = await _storage.Client.ListPageAsync(
-                new ObjectListOptions(Prefix: prefix, MaxKeys: PurgeListBatch),
+                new ObjectListOptions(Prefix: prefix, MaxKeys: PurgeListBatch, ContinuationToken: continuation),
                 cancellationToken);
             var page = listed switch
             {
@@ -290,29 +341,51 @@ public sealed partial class BackupService
                 return;
             }
 
-            var keys = new string[page.Objects.Count];
+            List<string> keys = new(page.Objects.Count);
             for (var i = 0; i < page.Objects.Count; i++)
             {
-                keys[i] = page.Objects[i].Key;
+                var item = page.Objects[i];
+                if (maxLastModified is { } cutoff && (item.LastModified is null || item.LastModified.Value > cutoff))
+                {
+                    continue;
+                }
+
+                keys.Add(item.Key);
             }
 
-            var batch = await _storage.Client.DeleteBatchAsync(keys, cancellationToken);
-            var deletedThisPage = batch switch
+            var deletedThisPage = 0;
+            if (keys.Count > 0)
             {
-                BatchDeleteResult result => RecordBatchFailures(prefix, result),
-                StorageError error => LogBatchDeleteFailure(prefix, error),
-            };
-            deleted += deletedThisPage;
+                var batch = await _storage.Client.DeleteBatchAsync(keys, cancellationToken);
+                deletedThisPage = batch switch
+                {
+                    BatchDeleteResult result => RecordBatchFailures(prefix, result),
+                    StorageError error => LogBatchDeleteFailure(prefix, error),
+                };
+                deleted += deletedThisPage;
+            }
+
             if (!page.IsTruncated)
             {
                 LogPurged(_logger, prefix, deleted);
                 return;
             }
 
-            if (deletedThisPage == 0)
+            if (keys.Count == page.Objects.Count && deletedThisPage == 0)
             {
                 LogPurgeFailed(_logger, prefix, $"no object on a {page.Objects.Count}-object page could be deleted; stopping after {deleted} deletions");
                 return;
+            }
+
+            if (keys.Count < page.Objects.Count || deletedThisPage < keys.Count)
+            {
+                if (string.IsNullOrEmpty(page.NextContinuationToken))
+                {
+                    LogPurged(_logger, prefix, deleted);
+                    return;
+                }
+
+                continuation = page.NextContinuationToken;
             }
         }
 
