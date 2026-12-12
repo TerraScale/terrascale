@@ -94,7 +94,7 @@ public sealed partial class ReplicationBackgroundService(
     [LoggerMessage(EventId = 7103, Level = LogLevel.Warning, Message = "Replication startup: {Warning}")]
     private static partial void LogStartupWarning(ILogger logger, string warning);
 
-    [LoggerMessage(EventId = 7104, Level = LogLevel.Information, Message = "Replication shutdown drain finished (all pending pushes delivered: {Drained})")]
+    [LoggerMessage(EventId = 7104, Level = LogLevel.Information, Message = "Replication shutdown drain finished (outbound queue drained: {Drained})")]
     private static partial void LogDrained(ILogger logger, bool drained);
 
     [LoggerMessage(EventId = 7105, Level = LogLevel.Information, Message = "Replication change index closed in {Milliseconds} ms")]

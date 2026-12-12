@@ -1,0 +1,216 @@
+using TerraScale.Engine;
+using TerraScale.Engine.Live;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Tiering;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Databases;
+
+public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig config, CloudflarePurgeQueue purgeQueue) : IServerInitializer, IDisposable
+{
+    private const int MaxTagBytes = 8192;
+    private readonly EventInvalidatedCache<string, Catalog> _catalogs = new(DocumentEngine.ReadMaxHotDatabases(), StringComparer.Ordinal);
+    private IDisposable[] _subscriptions = [];
+
+    public ValueTask<StartupOutcome> InitializeServerAsync(CancellationToken cancellationToken)
+    {
+        if (config.EdgeReadAuthEnabled || config.CloudflarePurgeEnabled)
+        {
+            _subscriptions =
+            [
+                engine.AddLocalCommitListener(OnCommitted),
+                engine.AddRemoteApplyListener(OnCommitted),
+                engine.AddDatabaseOpenedListener(opened => _catalogs.Invalidate(opened.DatabaseKey)),
+                engine.AddDatabaseDeletedListener(deleted => _catalogs.Invalidate(deleted.DatabaseKey)),
+                engine.AddDatabaseRestoredListener(OnRestored),
+            ];
+        }
+
+        return ValueTask.FromResult<StartupOutcome>(new StartupReady());
+    }
+
+    public void Dispose()
+    {
+        foreach (var subscription in _subscriptions)
+        {
+            subscription.Dispose();
+        }
+    }
+
+    internal async ValueTask<string[]?> TagsAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        CancellationToken cancellationToken,
+        FilterNode? where = null,
+        IReadOnlyList<IncludeSpec>? include = null,
+        string? id = null)
+    {
+        if (!db.EdgeCacheable)
+        {
+            return null;
+        }
+
+        if (!_catalogs.TryGet(db.EngineKey, out var catalog))
+        {
+            if (!engine.Gates.TryAcquire(db.EngineKey, out var lease))
+            {
+                return null;
+            }
+
+            var epoch = _catalogs.CaptureEpoch();
+            lease.Dispose();
+            catalog = await engine.ListCollectionsAsync(db.EngineKey, cancellationToken) switch
+            {
+                IReadOnlyList<CollectionDefinition> schemas => new Catalog(schemas),
+                StorageFailure => null,
+            };
+            if (catalog is null || !_catalogs.Set(db.EngineKey, catalog, epoch))
+            {
+                return null;
+            }
+        }
+
+        return catalog.Tags(db.Project.Id, db.Database.Name, collection, where, include, id);
+    }
+
+    private void OnRestored(DatabaseRestoredEvent restored)
+    {
+        _catalogs.Invalidate(restored.DatabaseKey);
+        if (TieredStorageService.TryParseDatabaseKey(restored.DatabaseKey, out var projectId, out var database))
+        {
+            purgeQueue.EnqueueDatabase(projectId, database);
+        }
+    }
+
+    private void OnCommitted(CommittedOpBatch batch)
+    {
+        if (batch.DatabaseKey == SystemStore.SystemDb)
+        {
+            return;
+        }
+
+        string? lastPurged = null;
+        for (var i = 0; i < batch.Entries.Count; i++)
+        {
+            var entry = batch.Entries[i];
+            if (entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+            {
+                continue;
+            }
+
+            if (entry.Kind != OpLogKinds.DocumentDelete)
+            {
+                _catalogs.Invalidate(batch.DatabaseKey);
+            }
+
+            if (config.CloudflarePurgeEnabled && entry.Collection != lastPurged
+                && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or OpLogKinds.CollectionDropField or OpLogKinds.CollectionAddField
+                && TieredStorageService.TryParseDatabaseKey(batch.DatabaseKey, out var projectId, out var database))
+            {
+                purgeQueue.Enqueue(DeleteTag(projectId, database, entry.Collection));
+                lastPurged = entry.Collection;
+            }
+        }
+    }
+
+    private static string DeleteTag(string projectId, string database, string collection) =>
+        $"del:{ReadCacheHeaders.SanitizeTagSegment(projectId)}:{ReadCacheHeaders.SanitizeTagSegment(database)}:{ReadCacheHeaders.SanitizeTagSegment(collection)}";
+
+    private sealed class Catalog
+    {
+        private readonly Dictionary<string, FieldDefinition[]> _deleteActions = new(StringComparer.Ordinal);
+
+        private readonly Dictionary<string, CollectionDefinition> _relations = new(StringComparer.Ordinal);
+
+        public Catalog(IReadOnlyList<CollectionDefinition> schemas)
+        {
+            foreach (var schema in schemas)
+            {
+                var actions = schema.Fields.Where(static field =>
+                    field is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull }).ToArray();
+                if (actions.Length > 0)
+                {
+                    _deleteActions.Add(schema.Name, actions);
+                    _relations.Add(schema.Name, schema with
+                    {
+                        Fields = [.. schema.Fields.Select(static field => field.OnDelete == OnDeleteAction.Restrict
+                            ? field
+                            : field with { OnDelete = OnDeleteAction.Restrict })],
+                    });
+                }
+                else
+                {
+                    _relations.Add(schema.Name, schema);
+                }
+            }
+        }
+
+        public string[]? Tags(string projectId, string database, string collection, FilterNode? where, IReadOnlyList<IncludeSpec>? include, string? id)
+        {
+            if (!_relations.ContainsKey(collection))
+            {
+                return null;
+            }
+
+            var databaseTag = ReadCacheHeaders.DatabaseTag(projectId, database);
+            var collectionTag = ReadCacheHeaders.CollectionTag(projectId, database, collection);
+            var documentTag = id is null ? null : ReadCacheHeaders.DocumentTag(projectId, database, collection, id);
+            var related = include is { Count: > 0 } || UsesRelation(where);
+            if (!related && !_deleteActions.ContainsKey(collection))
+            {
+                return documentTag is null ? [databaseTag, collectionTag] : [databaseTag, collectionTag, documentTag];
+            }
+
+            var tags = new List<string> { databaseTag, collectionTag };
+            if (documentTag is not null)
+            {
+                tags.Add(documentTag);
+            }
+
+            var sources = new HashSet<string>(StringComparer.Ordinal) { collection };
+            if (related)
+            {
+                var spec = new LiveQuerySpec(collection, Query: new QueryRequest(Where: where, Include: include));
+                foreach (var source in LiveDependencyAnalyzer.AnalyzeBatch([spec], _relations).Collections)
+                {
+                    if (sources.Add(source))
+                    {
+                        tags.Add(ReadCacheHeaders.CollectionTag(projectId, database, source));
+                    }
+                }
+            }
+
+            var pending = new Queue<(string Collection, bool Direct)>();
+            foreach (var source in sources)
+            {
+                pending.Enqueue((source, true));
+            }
+
+            while (pending.TryDequeue(out var next))
+            {
+                var (child, direct) = next;
+                if (!_deleteActions.TryGetValue(child, out var actions))
+                {
+                    continue;
+                }
+
+                foreach (var action in actions)
+                {
+                    if ((direct || action.OnDelete == OnDeleteAction.Cascade)
+                        && action.RefCollection is { } parent && sources.Add(parent))
+                    {
+                        tags.Add(DeleteTag(projectId, database, parent));
+                        pending.Enqueue((parent, false));
+                    }
+                }
+            }
+
+            return tags.Sum(static tag => tag.Length + 1) <= MaxTagBytes ? [.. tags] : null;
+        }
+
+        private static bool UsesRelation(FilterNode? node) =>
+            node?.Op == FilterOperator.Relation || node?.Children?.Any(UsesRelation) == true;
+    }
+}
