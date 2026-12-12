@@ -34,19 +34,29 @@ public sealed class RealtimeStreamSession(
         try
         {
             await sse.CommentAsync("subscribed", cancellationToken);
-            _epoch = await ReadEpochAsync(cancellationToken);
-            var liveCursor = long.MinValue;
-            if (cursor is { } resume && scope.DatabaseKey is { } databaseKey)
+            if (!subscription.IsClosed && scope.DatabaseKey is { } databaseKey)
             {
-                if (!await CatchUpAsync(sse, databaseKey, resume, cancellationToken))
+                var read = await engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
+                var epoch = read switch
                 {
-                    return;
+                    long value => (long?)value,
+                    StorageFailure => null,
+                };
+                if (epoch is { } current)
+                {
+                    _epoch = current;
+                    if (!subscription.IsClosed && cursor is { } resume)
+                    {
+                        await CatchUpAsync(sse, databaseKey, resume, cancellationToken);
+                    }
                 }
-
-                liveCursor = resume.AfterSeq;
+                else
+                {
+                    subscription.Terminate(RealtimeEventTypes.Overflow, "catchup_unavailable");
+                }
             }
 
-            await DrainLiveAsync(sse, liveCursor, cancellationToken);
+            await DrainLiveAsync(sse, cursor?.AfterSeq ?? long.MinValue, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -64,80 +74,69 @@ public sealed class RealtimeStreamSession(
         }
     }
 
-    private async ValueTask<long> ReadEpochAsync(CancellationToken cancellationToken)
-    {
-        if (scope.DatabaseKey is not { } databaseKey)
-        {
-            return 0;
-        }
-
-        var read = await engine.GetRestoreEpochAsync(databaseKey, cancellationToken);
-        return read switch
-        {
-            long epoch => epoch,
-            StorageFailure => 0,
-        };
-    }
-
-    private async ValueTask<bool> CatchUpAsync(SseClient sse, string databaseKey, RealtimeCursor resume, CancellationToken cancellationToken)
+    private async ValueTask CatchUpAsync(SseClient sse, string databaseKey, RealtimeCursor resume, CancellationToken cancellationToken)
     {
         if (!resume.Explicit && !string.Equals(resume.NodeId, hub.NodeId, StringComparison.Ordinal))
         {
-            return await OverflowAsync(sse, "catchup_unavailable", cancellationToken);
+            subscription.Terminate(RealtimeEventTypes.Overflow, "catchup_unavailable");
+            return;
         }
 
         if (!resume.Explicit && resume.RestoreEpoch != _epoch)
         {
-            return await OverflowAsync(sse, "restore_epoch_changed", cancellationToken);
-        }
-
-        var summary = await engine.GetReplicationSummaryAsync(databaseKey, cancellationToken);
-        if (summary is DatabaseReplicationSummary current && resume.AfterSeq > current.LastSeq)
-        {
-            return await OverflowAsync(sse, "restore_epoch_changed", cancellationToken);
+            subscription.Terminate(RealtimeEventTypes.Overflow, "restore_epoch_changed");
+            return;
         }
 
         var limit = hub.Config.MaxCatchup;
         var probe = limit < int.MaxValue ? limit + 1 : limit;
         var read = await engine.ReadChangeFeedSinceAsync(databaseKey, scope.Collection, resume.AfterSeq, probe, cancellationToken);
-        return read switch
+        var page = read switch
         {
-            ChangeFeedPage page when page.CompactedThrough > resume.AfterSeq => await OverflowAsync(sse, "catchup_unavailable", cancellationToken),
-            ChangeFeedPage page => await ReplayAsync(sse, databaseKey, page.Entries, limit, cancellationToken),
-            StorageFailure => await OverflowAsync(sse, "catchup_unavailable", cancellationToken),
+            ChangeFeedPage result => result,
+            StorageFailure => null,
         };
-    }
+        if (page is null || page.CompactedThrough > resume.AfterSeq)
+        {
+            subscription.Terminate(RealtimeEventTypes.Overflow, "catchup_unavailable");
+            return;
+        }
 
-    private async ValueTask<bool> ReplayAsync(SseClient sse, string databaseKey, IReadOnlyList<OpLogEntry> entries, int limit, CancellationToken cancellationToken)
-    {
+        if (resume.AfterSeq > page.LastSeq)
+        {
+            subscription.Terminate(RealtimeEventTypes.Overflow, "restore_epoch_changed");
+            return;
+        }
+
+        var entries = page.Entries;
         var count = Math.Min(entries.Count, limit);
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < count && !subscription.IsClosed; i++)
         {
             var entry = entries[i];
             if (hub.ToSerializedPayload(databaseKey, entry, includeDocument: true) is { } payload && scope.Filter.Matches(payload))
             {
                 await SendAsync(sse, payload, cancellationToken);
             }
+            else
+            {
+                _lastEventId = FormatId(entry.Seq, entry.Hlc);
+            }
 
             _caughtUp.Add(entry.Seq);
-            _lastEventId = FormatId(entry.Seq, entry.Hlc);
         }
 
-        return entries.Count <= limit || await OverflowAsync(sse, "catchup_limit", cancellationToken);
-    }
-
-    private async ValueTask<bool> OverflowAsync(SseClient sse, string reason, CancellationToken cancellationToken)
-    {
-        await SendOverflowAsync(sse, reason, cancellationToken);
-        return false;
+        if (entries.Count > limit && !subscription.IsClosed)
+        {
+            subscription.Terminate(RealtimeEventTypes.Overflow, "catchup_limit");
+        }
     }
 
     private async ValueTask DrainLiveAsync(SseClient sse, long liveCursor, CancellationToken cancellationToken)
     {
         var reader = subscription.Reader;
-        while (!subscription.Overflowed && await reader.WaitToReadAsync(cancellationToken))
+        while (!subscription.IsClosed && await reader.WaitToReadAsync(cancellationToken))
         {
-            while (!subscription.Overflowed && reader.TryRead(out var payload))
+            while (reader.TryRead(out var payload) && !subscription.IsClosed)
             {
                 if (payload.Seq <= liveCursor || (_caughtUp.Count > 0 && _caughtUp.Contains(payload.Seq)) || !scope.Filter.Matches(payload))
                 {
@@ -185,6 +184,11 @@ public sealed class RealtimeStreamSession(
             utf8 = JsonSerializer.SerializeToUtf8Bytes(
                 payload with { Document = null, DocumentOmitted = RealtimeEndpointSupport.DocumentOmittedTooLarge },
                 ServerJson.Options);
+        }
+
+        if (subscription.IsClosed)
+        {
+            return;
         }
 
         await sse.SendEventUtf8Async(payload.EventType, utf8, eventId, cancellationToken: cancellationToken);

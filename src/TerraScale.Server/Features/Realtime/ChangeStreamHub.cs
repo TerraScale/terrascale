@@ -30,6 +30,7 @@ public sealed partial class ChangeStreamHub : IDisposable
     private readonly Lock _topicLock = new();
     private readonly IDisposable _localListener;
     private readonly IDisposable _remoteListener;
+    private readonly IDisposable _restoredListener;
     private readonly Channel<CommittedDispatch> _dispatch;
     private readonly AuthCache _authCache;
     private int _activeSubscribers;
@@ -58,13 +59,14 @@ public sealed partial class ChangeStreamHub : IDisposable
         NodeId = engine.NodeId;
         _dispatch = Channel.CreateBounded<CommittedDispatch>(new BoundedChannelOptions(Math.Max(16, admission.Config.DispatchQueueCapacity))
         {
-            FullMode = BoundedChannelFullMode.DropWrite,
+            FullMode = BoundedChannelFullMode.Wait,
             SingleReader = true,
             SingleWriter = false,
         });
         _ = Task.Run(PumpAsync);
         _localListener = engine.AddLocalCommitListener(batch => OnCommitted(new CommittedDispatch(batch, false)));
         _remoteListener = engine.AddRemoteApplyListener(batch => OnCommitted(new CommittedDispatch(batch, true)));
+        _restoredListener = engine.AddDatabaseRestoredListener(OnRestored);
     }
 
     public string NodeId { get; }
@@ -211,6 +213,7 @@ public sealed partial class ChangeStreamHub : IDisposable
 
         _localListener.Dispose();
         _remoteListener.Dispose();
+        _restoredListener.Dispose();
         _dispatch.Writer.TryComplete();
         lock (_topicLock)
         {
@@ -300,6 +303,23 @@ public sealed partial class ChangeStreamHub : IDisposable
         LogReleased(_logger, active, _topics.Count);
     }
 
+    private void OnRestored(DatabaseRestoredEvent restored)
+    {
+        foreach (var (key, subscribers) in _topics)
+        {
+            if (key.Scope is not (RealtimeTopicScope.Collection or RealtimeTopicScope.Database)
+                || !string.Equals(key.Primary, restored.DatabaseKey, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (var subscription in subscribers)
+            {
+                subscription.Terminate(RealtimeEventTypes.Overflow, "restore_epoch_changed");
+            }
+        }
+    }
+
     private void OnCommitted(CommittedDispatch item)
     {
         if (_admission.ActiveSubscribers == 0)
@@ -331,7 +351,14 @@ public sealed partial class ChangeStreamHub : IDisposable
         if (!_dispatch.Writer.TryWrite(item) && Volatile.Read(ref _disposed) == 0)
         {
             Interlocked.Increment(ref _droppedBatches);
-            OverflowAll();
+            try
+            {
+                _admission.HandleSystemChanges(batch, () => _authCache.InvalidateFor(batch, item.Remote));
+            }
+            finally
+            {
+                OverflowAll();
+            }
         }
     }
 

@@ -37,9 +37,11 @@ public readonly record struct MailDisabled(string Reason);
 
 public readonly record struct MailRejected(string Reason, bool ProviderSide = false);
 
+public readonly record struct MailAcceptanceUnconfirmed(string Reason);
+
 public readonly record struct MailTransientFailure(string Reason, TimeSpan? RetryAfter = null);
 
-public readonly union MailSendOutcome(MailSent, MailDisabled, MailRejected, MailTransientFailure);
+public readonly union MailSendOutcome(MailSent, MailDisabled, MailRejected, MailAcceptanceUnconfirmed, MailTransientFailure);
 
 public readonly record struct MailEnqueued(string Id);
 
