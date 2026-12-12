@@ -86,6 +86,8 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
             var current = await GetRestoreEpochAsync(databaseKey, cancellationToken);
             return current switch
             {
+                RestoreEpochInfo info when Math.Max(info.Epoch, localEpoch) == long.MaxValue =>
+                    new BackupStorageFailure("The current restore epoch cannot be advanced."),
                 RestoreEpochInfo info => await ApplyAndRecordAsync(Math.Max(info.Epoch, localEpoch) + 1, databaseKey, backupId, restoredByNode, apply, restoredHlc, timeProvider, cancellationToken),
                 BackupStorageFailure failure => failure,
             };
@@ -110,9 +112,9 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         return applied switch
         {
             BackupRestoreApplied done => await RecordAppliedEpochAsync(
-                new RestoreEpochInfo(databaseKey, nextEpoch, backupId, restoredByNode, restoredHlc(done), timeProvider.GetUtcNow()),
+                new RestoreEpochInfo(databaseKey, done.RestoreEpoch, backupId, restoredByNode, restoredHlc(done), timeProvider.GetUtcNow()),
                 done,
-                cancellationToken),
+                CancellationToken.None),
             BackupConflict conflict => conflict,
             BackupCorrupt corrupt => corrupt,
             BackupStorageFailure failure => failure,
@@ -229,6 +231,20 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
 
     public async ValueTask<BackupListOutcome> ListAsync(string projectId, string databaseName, CancellationToken cancellationToken)
     {
+        var page = await ListPageAsync(projectId, databaseName, null, cancellationToken);
+        return page switch
+        {
+            BackupPage found => new BackupListResponse(found.Items),
+            BackupStorageFailure failure => failure,
+        };
+    }
+
+    internal sealed record BackupPage(IReadOnlyList<BackupInfo> Items, string? NextCursor);
+
+    internal readonly union BackupPageOutcome(BackupPage, BackupStorageFailure);
+
+    internal async ValueTask<BackupPageOutcome> ListPageAsync(string projectId, string databaseName, string? cursor, CancellationToken cancellationToken)
+    {
         var filter = new FilterNode(
             FilterOperator.And,
             Children:
@@ -239,12 +255,12 @@ public sealed partial class BackupStore(DocumentEngine engine) : IDisposable
         var listed = await engine.QueryAsync(
             SystemStore.SystemDb,
             BackupsCollection,
-            new QueryRequest(Where: filter, Limit: MaxListed),
+            new QueryRequest(Where: filter, Sort: [new SortSpec("createdAt", SortDirection.Desc)], Limit: MaxListed, Cursor: cursor, IncludeTotal: false),
             cancellationToken);
         return listed switch
         {
-            QueryResponse response => new BackupListResponse([.. response.Items.Select(ToInfo).Reverse()]),
-            CollectionNotFound => new BackupListResponse([]),
+            QueryResponse response => new BackupPage([.. response.Items.Select(ToInfo)], response.NextCursor),
+            CollectionNotFound => new BackupPage([], null),
             EngineValidationFailure v => new BackupStorageFailure(v.Message),
             StorageFailure s => new BackupStorageFailure(s.Detail),
         };

@@ -108,7 +108,7 @@ public sealed class PendingS3TaskStore(DocumentEngine engine, TimeProvider timeP
         var page = await engine.QueryAsync(
             SystemStore.SystemDb,
             Collection,
-            new QueryRequest(Where: filter, Limit: Math.Clamp(limit, 1, MaxBatch) * 4),
+            new QueryRequest(Where: filter, Sort: [new SortSpec("next_attempt_at")], Limit: Math.Clamp(limit, 1, MaxBatch), IncludeTotal: false),
             cancellationToken);
         var now = timeProvider.GetUtcNow();
         return page switch
