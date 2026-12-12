@@ -126,7 +126,7 @@ public sealed class DatastarLiveList<
 
         var stamp = timeProvider.GetUtcNow().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         var label = changes == 0 ? status : $"Live · {Describe(changes)} at {stamp}";
-        await SignalsAsync(total, label, id, true, cancellationToken);
+        await SignalsAsync(total, label, null, true, cancellationToken);
         shown = [.. order];
         shownRows = new Dictionary<string, StoredDocument>(rows, StringComparer.Ordinal);
         touched.Clear();

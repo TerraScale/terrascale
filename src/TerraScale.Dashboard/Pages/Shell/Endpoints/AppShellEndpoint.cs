@@ -49,7 +49,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         {
             var error = state.ProjectsError ?? new DashboardError(
                 "Project unavailable", "This project no longer exists or you no longer have access.",
-                StatusCodes.Status404NotFound, DashboardTones.Warn, ApiErrorCodes.ProjectNotFound, null);
+                StatusCodes.Status404NotFound, DashboardTones.Warn, ApiErrorCodes.ProjectNotFound);
             var message = state.ProjectsError is null
                 ? new ShellMessageModel("Choose another project", error, DashboardUrls.AppHome, "Open Projects")
                 : new ShellMessageModel("Could not load projects", error, DashboardUrls.CurrentPathAndQuery(HttpContext), "Try again");

@@ -79,7 +79,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             await (outcome switch
             {
                 DatastarLiveListCompleted => ValueTask.CompletedTask,
-                DatastarLiveListRejected => FallbackAsync(writer, scope, list, grid, target.Database.Collection(state.Collection), state, definition, ct),
+                DatastarLiveListRejected => FallbackAsync(writer, scope, list, grid, database.Collection(state.Collection), state, definition, ct),
             });
         });
     }
@@ -99,7 +99,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             return;
         }
 
-        await StatusAsync(writer, null, "Live · change feed", cancellationToken);
+        await StatusAsync(writer, true, "Live · change feed", cancellationToken);
         await feed.FollowAsync(
             writer,
             scope,
