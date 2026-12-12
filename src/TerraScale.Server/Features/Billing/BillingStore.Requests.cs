@@ -116,21 +116,23 @@ public sealed partial class BillingStore
         }
 
         var epoch = _cache.CaptureRequestQuotaEpoch();
-        var now = timeProvider.GetUtcNow();
         var plan = await ResolveEffectivePlanCachedAsync(ownerId, cancellationToken);
+        var now = timeProvider.GetUtcNow();
         var outcome = plan switch
         {
             PlanInfo info => Evaluate(
                 MonthlyRequestsResource,
                 info,
                 info.Limits.MaxMonthlyRequests,
-                await SumProjectRequestsAsync(projectId, CurrentPeriod(), cancellationToken)),
+                await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
         if (IsCacheableQuota(outcome))
         {
-            _cache.SetRequestQuota(key, outcome, now + RequestQuotaCacheTtl, epoch);
+            var expiresAt = now + RequestQuotaCacheTtl;
+            var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
+            _cache.SetRequestQuota(key, outcome, expiresAt < nextMonth ? expiresAt : nextMonth, epoch);
         }
 
         return outcome;
@@ -177,8 +179,10 @@ public sealed partial class BillingStore
             BillingStorageError => false,
         };
 
-    private string CurrentPeriod() =>
-        timeProvider.GetUtcNow().ToString("yyyy-MM", CultureInfo.InvariantCulture);
+    private string CurrentPeriod() => PeriodFor(timeProvider.GetUtcNow());
+
+    private static string PeriodFor(DateTimeOffset utcNow) =>
+        utcNow.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     private async ValueTask<CountOutcome> SumProjectRequestsAsync(string projectId, string period, CancellationToken cancellationToken)
     {

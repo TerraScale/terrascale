@@ -21,7 +21,7 @@ public sealed partial class BillingStore
 {
     private const int DocPageSize = 500;
 
-    private readonly record struct CachedOwnerStorage(string[] ProjectIds, long DatabaseBytes, long BackupBytes);
+    private readonly record struct CachedOwnerStorage(string[] ProjectIds, long DatabaseBytes, long BackupBytes, long MeasuredAt);
 
     private readonly union OwnerStorageOutcome(CachedOwnerStorage, BillingStorageError);
 
@@ -108,7 +108,7 @@ public sealed partial class BillingStore
             _effectivePlans.Set(userId, plan, epoch);
 
         public bool TryGetOwnerStorage(string ownerId, out CachedOwnerStorage storage) =>
-            _ownerStorage.TryGet(ownerId, out storage);
+            _ownerStorage.TryGet(ownerId, out storage) && _timeProvider.GetElapsedTime(storage.MeasuredAt) < RequestQuotaCacheTtl;
 
         public void SetOwnerStorage(string ownerId, CachedOwnerStorage storage, List<string> databaseKeys, long epoch)
         {
@@ -209,6 +209,7 @@ public sealed partial class BillingStore
             {
                 if (_ownerByDbKey.TryGetValue(batch.DatabaseKey, out var ownerId))
                 {
+                    _ownerStorage.Invalidate(ownerId);
                     if (_storageQuota.TryGetValue(ownerId, out var cached)
                         && cached.Outcome is QuotaAvailable
                         && cached.ExpiresAt > _timeProvider.GetUtcNow()
@@ -217,7 +218,6 @@ public sealed partial class BillingStore
                         return;
                     }
 
-                    _ownerStorage.Invalidate(ownerId);
                     InvalidateStorageQuota(ownerId);
                 }
 
@@ -347,7 +347,7 @@ public sealed partial class BillingStore
             Volatile.Write(ref _storageQuotaCount, 0);
         }
 
-        private void InvalidateStorageQuota(string ownerId)
+        public void InvalidateStorageQuota(string ownerId)
         {
             Interlocked.Increment(ref _storageQuotaEpoch);
             if (_storageQuota.TryRemove(ownerId, out _))
@@ -419,7 +419,7 @@ public sealed partial class BillingStore
 
     private CachedOwnerStorage CacheEmptyOwnerStorage(string ownerId, long epoch)
     {
-        var empty = new CachedOwnerStorage([], 0, 0);
+        var empty = new CachedOwnerStorage([], 0, 0, timeProvider.GetTimestamp());
         _cache.SetOwnerStorage(ownerId, empty, [], epoch);
         return empty;
     }
@@ -456,7 +456,7 @@ public sealed partial class BillingStore
             backupBytes += backups is long b ? b : 0;
         }
 
-        var computed = new CachedOwnerStorage(projectIds, databaseBytes, backupBytes);
+        var computed = new CachedOwnerStorage(projectIds, databaseBytes, backupBytes, timeProvider.GetTimestamp());
         _cache.SetOwnerStorage(ownerId, computed, databaseKeys, epoch);
         return computed;
     }
