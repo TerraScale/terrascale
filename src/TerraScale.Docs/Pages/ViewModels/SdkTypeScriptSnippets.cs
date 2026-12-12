@@ -81,79 +81,64 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S07 = """
-        const session = await ts.auth.register({ email: 'ada@example.com', password: 'correct-horse-battery', name: 'Ada' })
-        if (session.ok) {
-          console.log(session.data.user.id)
-        }
+        const registered = unwrap(await ts.auth.register({ email: 'ada@example.com', password: 'correct-horse-battery', name: 'Ada' }))
+        const owner = ts.withToken(registered.token)
+        const project = unwrap(await owner.projects.create('blog'))
+        const key = unwrap(await owner.projects.createKey(project.id, 'backend'))
+        console.log(key.key.id)
 
-        const project = unwrap(await ts.projects.create('blog'))
-        const key = unwrap(await ts.projects.createKey(project.id, 'backend'))
-        console.log(key.secret)
-
-        unwrap(await ts.projects.createDatabase(project.id, 'main'))
+        unwrap(await owner.projects.createDatabase(project.id, 'main'))
         """;
 
     public const string S08 = """
-        unwrap(await ts.auth.updateMe({ name: 'Ada Lovelace' }))
-        unwrap(await ts.auth.changePassword({ currentPassword: 'correct-horse-battery', newPassword: 'even-longer-passphrase' }))
+        unwrap(await owner.auth.updateMe({ name: 'Ada Lovelace' }))
+        unwrap(await owner.auth.changePassword({ currentPassword: 'correct-horse-battery', newPassword: 'even-longer-passphrase' }))
 
-        for (const s of unwrap(await ts.auth.listSessions())) {
+        for (const s of unwrap(await owner.auth.listSessions())) {
           console.log(s.id, s.current, s.createdAt, s.expiresAt)
-        }
-        unwrap(await ts.auth.revokeSession('01JFSESSION...'))
-
-        unwrap(await ts.auth.logoutAll())
-
-        const start = ts.auth.socialStartUrl('github', '/dashboard')
-        if (start.ok) {
-          window.location.assign(start.data)
         }
         """;
 
     public const string S09 = """
-        unwrap(await ts.projects.update(project.id, { name: 'blog-prod' }))
-        console.log(unwrap(await ts.projects.get(project.id)).name)
+        unwrap(await owner.projects.update(project.id, { name: 'blog_prod' }))
+        console.log(unwrap(await owner.projects.get(project.id)).name)
 
         const reader = unwrap(
-          await ts.projects.createKey(project.id, 'analytics-reader', {
+          await owner.projects.createKey(project.id, 'analytics-reader', {
             scopes: ['read'],
             expiresAt: new Date(Date.now() + 30 * 24 * 3600 * 1000)
           })
         )
 
-        const rotated = unwrap(await ts.projects.rotateKey(project.id, reader.key.id))
-        console.log(rotated.secret)
+        const rotated = unwrap(await owner.projects.rotateKey(project.id, reader.key.id))
+        console.log(rotated.key.id)
 
-        for (const k of unwrap(await ts.projects.listKeys(project.id))) {
+        for (const k of unwrap(await owner.projects.listKeys(project.id))) {
           console.log(k.name, k.scopes, k.expiresAt, k.lastUsedAt)
         }
 
-        const details = unwrap(await ts.projects.getDatabase(project.id, 'main'))
+        const details = unwrap(await owner.projects.getDatabase(project.id, 'main'))
         """;
 
     public const string Team = """
-        const invite = unwrap(await ts.projects.inviteMember(project.id, 'grace@example.com', 'viewer'))
-        console.log(invite.acceptUrl)
+        const invite = unwrap(await owner.projects.inviteMember(project.id, 'grace@example.com', 'viewer'))
 
         const joined = unwrap(await graceClient.projects.acceptInvite(invite.token))
         console.log(joined.role)
 
-        const { members, invites } = unwrap(await ts.projects.listMembers(project.id))
-        const viewer = members.find((m) => m.role === 'viewer')
-        if (viewer) {
-          unwrap(await ts.projects.updateMemberRole(project.id, viewer.userId, 'admin'))
-        }
+        const invitee = unwrap(await graceClient.auth.me())
+        unwrap(await owner.projects.updateMemberRole(joined.projectId, invitee.id, 'member'))
 
-        const audit = unwrap(await ts.projects.listAuditLogs(project.id, { action: 'member.joined', limit: 50 }))
+        const audit = unwrap(await owner.projects.listAuditLogs(project.id, { action: 'member.joined', limit: 50 }))
         for (const entry of audit.items) {
-          console.log(entry.createdAt, entry.actorLabel, entry.action, entry.targetId)
+          console.log(entry.createdAt, entry.actorId, entry.action, entry.targetId)
         }
         """;
 
     public const string S10 = """
         let cursor: string | null = null
         do {
-          const result = await ts.projects.listPage({ limit: 50, cursor })
+          const result = await owner.projects.listPage({ limit: 50, cursor })
           const page = unwrap(result)
           for (const p of page.items) {
             console.log(p.id, p.name)
@@ -179,7 +164,7 @@ internal static partial class SdkTypeScriptSnippets
           name: 'posts',
           mode: 'hybrid',
           fields: {
-            title: field.text({ required: true, maxLength: 200 }),
+            title: field.text({ required: true, searchable: true, maxLength: 200 }),
             views: field.whole({ min: 0, defaultValue: '0' }),
             rating: field.real({ min: 0, max: 5 }),
             published: field.bool(),
@@ -529,14 +514,14 @@ internal static partial class SdkTypeScriptSnippets
         for (const obj of unwrap(await avatars.list({ prefix: 'users/', limit: 100 }))) {
           console.log(obj.key, obj.sizeBytes)
         }
-
-        unwrap(await avatars.delete('users/ada.png'))
         """;
 
     public const string S36 = """
         const created = await avatars.put('users/grace.png', bytes, { contentType: 'image/png', ifNoneMatch: '*' })
         if (!created.ok && created.error.code === 'precondition_failed') {
           console.log('already exists')
+        } else {
+          unwrap(created)
         }
 
         const meta = unwrap(await avatars.head('users/ada.png'))
@@ -544,15 +529,24 @@ internal static partial class SdkTypeScriptSnippets
 
         if (meta.etag !== null) {
           const again = unwrap(await avatars.get('users/ada.png', { ifNoneMatch: meta.etag }))
-          if (again.notModified) {
-            await again.close()
-          }
+          console.log(again.notModified)
+          await again.close()
         }
 
         const firstKb = unwrap(await avatars.get('users/ada.png', { range: { start: 0, end: 1023 } }))
         console.log(firstKb.status, firstKb.partial, firstKb.contentRange)
 
+        await firstKb.close()
+
         const preview = unwrap(await avatars.get('users/ada.png', { disposition: 'inline' }))
+        await preview.close()
+
+        const removed = await avatars.delete(info.key, { headers: { 'If-Match': `"${info.sha256}"` } })
+        if (!removed.ok && removed.error.code === 'precondition_failed') {
+          console.log('content changed, kept the current object')
+        } else {
+          unwrap(removed)
+        }
         """;
 
     public const string S37 = """
@@ -583,26 +577,27 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S39 = """
-        for (const plan of unwrap(await ts.billing.plans())) {
+        for (const plan of unwrap(await sessionClient.billing.plans())) {
           console.log(plan.slug, plan.monthlyPriceCents / 100, plan.limits.maxStorageBytes)
         }
 
-        const subscription = unwrap(await ts.billing.subscription())
+        const subscription = unwrap(await sessionClient.billing.subscription())
 
-        const checkout = unwrap(
-          await ts.billing.checkout({
-            planSlug: 'scale',
-            successUrl: 'https://example.com/billing/success',
-            cancelUrl: 'https://example.com/billing/cancel'
-          })
-        )
-
-        const portal = unwrap(await ts.billing.portal({ returnUrl: 'https://example.com/settings' }))
-        const usage = unwrap(await ts.billing.usage(projectId))
+        const usage = unwrap(await sessionClient.billing.usage(projectId))
         console.log(usage.monthlyRequests, usage.limits.maxMonthlyRequests)
 
-        const account = unwrap(await ts.billing.getAccountUsage())
+        const account = unwrap(await sessionClient.billing.getAccountUsage())
         console.log(account.effectivePlanSlug, account.subscriptionStatus, account.storageBytes, account.limits.maxStorageBytes)
+
+        const billingUrl = 'https://terrascale.tech/app/billing'
+        const redirect = manageExistingSubscription
+          ? unwrap(await sessionClient.billing.portal({ returnUrl: billingUrl }))
+          : unwrap(await sessionClient.billing.checkout({
+              planSlug: 'scale',
+              successUrl: billingUrl + '?checkout=success',
+              cancelUrl: billingUrl + '?checkout=canceled'
+            }))
+        window.location.assign(redirect.url)
         """;
 
     public const string S40 = """
@@ -626,7 +621,7 @@ internal static partial class SdkTypeScriptSnippets
             description: 'search indexer'
           })
         )
-        console.log(hook.secret)
+        console.log(hook.id)
 
         unwrap(await hooks.update(hook.id, { enabled: false }))
         const ping = unwrap(await hooks.test(hook.id))
@@ -639,7 +634,7 @@ internal static partial class SdkTypeScriptSnippets
         const older = unwrap(await hooks.listDeliveriesPage(hook.id, { limit: 20, before: page.nextCursor }))
 
         const rotated = unwrap(await hooks.rotateSecret(hook.id))
-        console.log(rotated.secret, rotated.previousSecretExpiresAt)
+        console.log(rotated.previousSecretExpiresAt)
 
         const failed = page.items.find((d) => d.status === 'failed')
         if (failed !== undefined) {
@@ -669,7 +664,7 @@ internal static partial class SdkTypeScriptSnippets
 
     public const string S44 = """
         const oauthClient = unwrap(
-          await ts.oauthClients.create(projectId, { name: 'cli', redirectUris: ['http://127.0.0.1:7777/callback'] })
+          await sessionClient.oauthClients.create(projectId, { name: 'cli', redirectUris: ['http://127.0.0.1:7777/callback'] })
         )
         const clientId = oauthClient.client.clientId
 
@@ -681,13 +676,13 @@ internal static partial class SdkTypeScriptSnippets
         const tokens = unwrap(
           await ts.oauthClients.exchangeCode({
             clientId,
-            code: 'code-from-callback',
+            code,
             redirectUri: 'http://127.0.0.1:7777/callback',
-            codeVerifier: 'pkce-verifier'
+            codeVerifier: verifier
           })
         )
         const me = unwrap(await ts.oauthClients.getUserInfo(tokens.access_token))
-        unwrap(await ts.oauthClients.revokeToken({ clientId, token: tokens.refresh_token ?? '' }))
+        unwrap(await ts.oauthClients.revokeToken({ clientId, token: tokens.refresh_token ?? tokens.access_token }))
         """;
 
     public const string S46 = """

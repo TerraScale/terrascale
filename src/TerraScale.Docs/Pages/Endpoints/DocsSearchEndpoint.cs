@@ -20,15 +20,15 @@ public sealed class DocsSearchEndpoint(DocsIndex index) : EndpointWithoutRequest
     {
         HttpContext.Response.Headers.CacheControl = "no-cache";
         var query = DashboardUrls.Query(HttpContext, DocsNav.SearchQuery).Trim();
-        if (query.Length > 128)
+        if (query.Length > DocsNav.SearchLimit)
         {
-            query = query[..128];
+            query = query[..DocsNav.SearchLimit];
         }
 
         var hits = await index.SearchAsync(query);
         var parameters = DashboardResponses.Parameters(
             (nameof(DocsSearchResults.Query), query),
             (nameof(DocsSearchResults.Hits), hits));
-        return DatastarResults.Patch<DocsSearchResults>(parameters, DocsNav.SearchResultsSelector);
+        return DatastarResults.Patch<DocsSearchResults>(parameters, DocsNav.SearchResultsSelector, DatastarPatchMode.Replace);
     }
 }

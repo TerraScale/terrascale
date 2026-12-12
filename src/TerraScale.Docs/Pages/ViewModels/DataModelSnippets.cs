@@ -56,8 +56,8 @@ internal static class DataModelSnippets
           "name": "posts",
           "mode": "Hybrid",
           "fields": [
-            { "name": "title", "type": "Text", "required": true },
-            { "name": "body", "type": "Text" },
+            { "name": "title", "type": "Text", "required": true, "searchable": true },
+            { "name": "body", "type": "Text", "searchable": true },
             { "name": "views", "type": "Whole", "defaultValue": "0" },
             { "name": "rating", "type": "Real" },
             { "name": "published", "type": "Bool" },

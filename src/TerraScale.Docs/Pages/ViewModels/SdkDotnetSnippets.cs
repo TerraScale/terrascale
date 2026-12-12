@@ -72,69 +72,6 @@ internal static partial class SdkDotnetSnippets
         ApiFailure { Code: ApiErrorCodes.ForeignKeyViolation } failure => $"rolled back: {failure.Message}",
         """;
 
-    public const string S08 = """
-        var registered = await client.Auth.RegisterAsync("ada@example.com", "correct-horse-battery", "Ada");
-        var sessionToken = registered switch
-        {
-            AuthResponse auth => auth.Token,
-            ApiFailure failure => throw new InvalidOperationException(failure.Message),
-        };
-        using var session = client.WithToken(sessionToken);
-
-        var newProjectId = await session.Projects.CreateAsync("blog") switch
-        {
-            ProjectInfo created => created.Id,
-            ApiFailure failure => throw new InvalidOperationException(failure.Message),
-        };
-
-        Console.WriteLine(await session.Projects.CreateApiKeyAsync(newProjectId, "backend") switch
-        {
-            CreatedApiKeyResponse created => created.Secret,
-            ApiFailure failure => failure.Message,
-        });
-
-        await session.Projects.CreateDatabaseAsync(newProjectId, "main");
-        """;
-
-    public const string S09 = """
-        await client.Auth.LoginAsync("ada@example.com", "correct-horse-battery", persistToken: true);
-        """;
-
-    public const string S10 = """
-        await session.Auth.UpdateMeAsync("Ada Lovelace");
-        await session.Auth.ChangePasswordAsync("correct-horse-battery", "even-longer-passphrase");
-
-        if (await session.Auth.ListSessionsAsync() is IReadOnlyList<AccountSession> sessions)
-        {
-            foreach (var s in sessions.Where(s => !s.Current))
-            {
-                await session.Auth.RevokeSessionAsync(s.Id);
-            }
-        }
-
-        await session.Auth.LogoutAllAsync();
-
-        var github = client.Auth.SocialStartUrl(SocialProviders.GitHub, next: "/dashboard");
-        """;
-
-    public const string S11 = """
-        await session.Projects.UpdateProjectAsync(newProjectId, "blog-prod");
-        await session.Projects.GetProjectAsync(newProjectId);
-
-        var reader = await session.Projects.CreateApiKeyAsync(
-            newProjectId,
-            "analytics-reader",
-            [ApiKeyScopes.Read],
-            expiresAt: DateTimeOffset.Parse("2027-01-01T00:00:00Z"));
-
-        if (reader is CreatedApiKeyResponse readerKey)
-        {
-            await session.Projects.RotateApiKeyAsync(newProjectId, readerKey.Key.Id);
-        }
-
-        await session.Projects.GetDatabaseAsync(newProjectId, "main");
-        """;
-
     public const string S12 = """
         string? cursor = null;
         do
@@ -164,7 +101,7 @@ internal static partial class SdkDotnetSnippets
 
         var postsSchema = new CollectionSchemaBuilder()
             .Hybrid()
-            .Text("title", required: true, maxLength: 200)
+            .Text("title", required: true, searchable: true, maxLength: 200)
             .Whole("views", defaultValue: "0", min: 0)
             .Real("rating", min: 0, max: 5)
             .Bool("published")
@@ -533,62 +470,85 @@ internal static partial class SdkDotnetSnippets
 
     public const string S41 = """
         var files = client.Files(projectId);
-        await files.CreateBucketAsync("avatars");
-
-        await using (var upload = File.OpenRead("ada.png"))
+        var bucket = await files.CreateBucketAsync("avatars") switch
         {
-            var uploaded = await files.UploadAsync("avatars", "users/ada.png", upload, "image/png");
-            Console.WriteLine(uploaded switch
-            {
-                ObjectInfo info => $"{info.SizeBytes} bytes, sha256 {info.Sha256}",
-                ApiFailure { StatusCode: 413 } => "object too large",
-                ApiFailure failure => failure.Message,
-            });
+            BucketInfo created => created.Name,
+            ApiFailure { Code: ApiErrorCodes.Conflict } => "avatars",
+            ApiFailure failure => Report<string>(failure),
+        };
+        if (bucket is null) return;
+
+        await using var upload = File.OpenRead("ada.png");
+        var uploaded = await files.UploadAsync(bucket, "users/ada.png", upload, "image/png") switch
+        {
+            ObjectInfo info => info,
+            ApiFailure failure => Report<ObjectInfo>(failure),
+        };
+        if (uploaded is null) return;
+        Console.WriteLine($"{uploaded.SizeBytes} bytes, sha256 {uploaded.Sha256}");
+
+        await using var download = await files.DownloadAsync(bucket, uploaded.Key) switch
+        {
+            DownloadedObject data => data,
+            ApiFailure failure => Report<DownloadedObject>(failure),
+        };
+        if (download is null) return;
+        await using (var target = File.Create("ada-copy.png"))
+        {
+            await download.Content.CopyToAsync(target);
         }
 
-        var downloaded = await files.DownloadAsync("avatars", "users/ada.png");
-        if (downloaded is DownloadedObject downloadedObject)
+        Console.WriteLine(await files.ListObjectsAsync(bucket, prefix: "users/") switch
         {
-            await using (downloadedObject)
-            {
-                await using var target = File.Create("ada-copy.png");
-                await downloadedObject.Content.CopyToAsync(target);
-            }
-        }
-
-        var listing = await files.ListObjectsAsync("avatars", prefix: "users/");
-        await files.DeleteObjectAsync("avatars", "users/ada.png");
+            IReadOnlyList<ObjectInfo> items => $"{items.Count} objects on this page",
+            ApiFailure failure => failure.Message,
+        });
         """;
 
     public const string S42 = """
-        var createOnly = await files.UploadAsync(
-            "avatars",
+        Console.WriteLine(await files.UploadAsync(
+            bucket,
             "users/grace.png",
-            new ReadOnlyMemory<byte>([137, 80, 78, 71]),
-            new UploadOptions { ContentType = "image/png", CreateOnly = true });
-
-        if (await files.HeadObjectAsync("avatars", "users/ada.png") is ObjectHead head)
+            await File.ReadAllBytesAsync("grace.png"),
+            new UploadOptions { ContentType = "image/png", CreateOnly = true }) switch
         {
-            Console.WriteLine($"{head.ETag} {head.LastModified} {head.ContentLength} {head.Sha256}");
+            ObjectInfo info => info.Key,
+            ApiFailure { Code: ApiErrorCodes.PreconditionFailed } => "grace.png already exists",
+            ApiFailure failure => failure.Message,
+        });
 
-            var cached = await files.DownloadAsync("avatars", "users/ada.png", new DownloadOptions { IfNoneMatch = head.ETag });
-            if (cached is DownloadedObject { NotModified: true } unchanged)
-            {
-                await unchanged.DisposeAsync();
-            }
-        }
-
-        var firstKb = await files.DownloadAsync(
-            "avatars",
-            "users/ada.png",
-            new DownloadOptions { Range = DownloadOptions.ByteRange(0, 1023), Inline = true });
-        if (firstKb is DownloadedObject part)
+        var head = await files.HeadObjectAsync(bucket, uploaded.Key) switch
         {
-            await using (part)
-            {
-                Console.WriteLine($"{part.IsPartial} {part.ContentRange}");
-            }
-        }
+            ObjectHead metadata => metadata,
+            ApiFailure failure => Report<ObjectHead>(failure),
+        };
+        if (head is null) return;
+        Console.WriteLine($"{head.ETag} {head.LastModified} {head.ContentLength} {head.Sha256}");
+
+        await using var cached = await files.DownloadAsync(bucket, uploaded.Key, new DownloadOptions { IfNoneMatch = head.ETag }) switch
+        {
+            DownloadedObject data => data,
+            ApiFailure failure => Report<DownloadedObject>(failure),
+        };
+        if (cached is null) return;
+        Console.WriteLine(cached.NotModified);
+
+        await using var part = await files.DownloadAsync(bucket, uploaded.Key,
+            new DownloadOptions { Range = DownloadOptions.ByteRange(0, 1023), Inline = true }) switch
+        {
+            DownloadedObject data => data,
+            ApiFailure failure => Report<DownloadedObject>(failure),
+        };
+        if (part is null) return;
+        Console.WriteLine($"{part.IsPartial} {part.ContentRange}");
+
+        using var guarded = client.WithHeaders([new("If-Match", $"\"{uploaded.Sha256}\"")]);
+        Console.WriteLine(await guarded.Files(projectId).DeleteObjectAsync(bucket, uploaded.Key) switch
+        {
+            DeletedResponse deleted => deleted.Id,
+            ApiFailure { Code: ApiErrorCodes.PreconditionFailed } => "content changed, kept the current object",
+            ApiFailure failure => failure.Message,
+        });
         """;
 
     public const string S43 = """
@@ -640,21 +600,17 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string S45 = """
-        if (await client.Billing.ListPlansAsync() is IReadOnlyList<BillingPlan> plans)
+        Console.WriteLine(await client.Billing.ListPlansAsync() switch
         {
-            foreach (var plan in plans)
-            {
-                Console.WriteLine($"{plan.Slug}: {plan.MonthlyPriceCents / 100m:0.##} {plan.Currency}/mo");
-            }
-        }
+            IReadOnlyList<BillingPlan> plans => string.Join(", ", plans.Select(p => $"{p.Slug}: {p.MonthlyPriceCents / 100m:0.##} {p.Currency}/mo")),
+            ApiFailure failure => failure.Message,
+        });
 
-        var checkout = await session.Billing.CreateCheckoutAsync(
-            "scale",
-            new Uri("https://example.com/billing/success"),
-            new Uri("https://example.com/billing/cancel"));
-
-        await session.Billing.CreatePortalSessionAsync(new Uri("https://example.com/settings"));
-        await session.Billing.GetSubscriptionAsync();
+        Console.WriteLine(await session.Billing.GetSubscriptionAsync() switch
+        {
+            BillingSubscription sub => $"{sub.PlanSlug} ({sub.Status})",
+            ApiFailure failure => failure.Message,
+        });
 
         Console.WriteLine(await client.Billing.GetProjectUsageAsync(projectId) switch
         {
@@ -667,6 +623,22 @@ internal static partial class SdkDotnetSnippets
             AccountUsage account => $"{account.EffectivePlanSlug} ({account.SubscriptionStatus}): {account.StorageBytes}/{account.Limits.MaxStorageBytes} bytes",
             ApiFailure failure => failure.Code,
         });
+        """;
+
+    public const string BillingRedirect = """
+        var billingUrl = new Uri("https://terrascale.tech/app/billing");
+        var redirect = manageExistingSubscription
+            ? await session.Billing.CreatePortalSessionAsync(billingUrl) switch
+            {
+                BillingPortalSession portal => portal.Url,
+                ApiFailure failure => Report<string>(failure),
+            }
+            : await session.Billing.CreateCheckoutAsync("scale", new Uri(billingUrl, "?checkout=success"), new Uri(billingUrl, "?checkout=canceled")) switch
+            {
+                CheckoutSession checkout => checkout.Url,
+                ApiFailure failure => Report<string>(failure),
+            };
+        if (redirect is null) return;
         """;
 
     public const string S46 = """
@@ -687,34 +659,47 @@ internal static partial class SdkDotnetSnippets
             ["document.created", "document.updated", "backup.completed"],
             Description: "search indexer"));
 
-        var hookId = hook switch
+        var createdHook = hook switch
         {
-            CreatedWebhookResponse created => created.Id,
-            ApiFailure failure => throw new InvalidOperationException(failure.Message),
+            CreatedWebhookResponse created => created,
+            ApiFailure failure => Report<CreatedWebhookResponse>(failure),
         };
+        if (createdHook is null) return;
+        var hookId = createdHook.Id;
 
-        await webhooks.UpdateAsync(hookId, new UpdateWebhookRequest(Enabled: false));
-        await webhooks.TestAsync(hookId);
-
-        if (await webhooks.ListDeliveriesPageAsync(hookId, limit: 20) is ItemPage<WebhookDeliveryInfo> deliveries)
+        Console.WriteLine(await webhooks.TestAsync(hookId) switch
         {
-            foreach (var delivery in deliveries.Items)
-            {
-                Console.WriteLine($"{delivery.EventType} {delivery.Status} attempts={delivery.AttemptCount}");
-            }
+            WebhookDeliveryInfo ping => ping.Status,
+            ApiFailure failure => failure.Message,
+        });
 
-            if (deliveries.Items.FirstOrDefault(d => d.Status == "failed") is { } failed)
-            {
-                await webhooks.RedeliverAsync(hookId, failed.Id);
-            }
-
-            await webhooks.ListDeliveriesPageAsync(hookId, limit: 20, before: deliveries.NextCursor);
+        var deliveries = await webhooks.ListDeliveriesPageAsync(hookId, limit: 20) switch
+        {
+            ItemPage<WebhookDeliveryInfo> items => items,
+            ApiFailure failure => Report<ItemPage<WebhookDeliveryInfo>>(failure),
+        };
+        if (deliveries is null) return;
+        foreach (var delivery in deliveries.Items)
+        {
+            Console.WriteLine($"{delivery.EventType} {delivery.Status} attempts={delivery.AttemptCount}");
         }
 
-        if (await webhooks.RotateSecretAsync(hookId) is RotatedWebhookSecret rotated)
+        if (deliveries.Items.FirstOrDefault(d => d.Status == "failed") is { } failed)
         {
-            Console.WriteLine($"{rotated.Secret}, old secret valid until {rotated.PreviousSecretExpiresAt}");
+            Console.WriteLine(await webhooks.RedeliverAsync(hookId, failed.Id) switch
+            {
+                WebhookDeliveryInfo retry => retry.Status,
+                ApiFailure failure => failure.Message,
+            });
         }
+
+        var rotatedHook = await webhooks.RotateSecretAsync(hookId) switch
+        {
+            RotatedWebhookSecret result => result,
+            ApiFailure failure => Report<RotatedWebhookSecret>(failure),
+        };
+        if (rotatedHook is null) return;
+        Console.WriteLine($"Old secret valid until {rotatedHook.PreviousSecretExpiresAt}");
         """;
 
     public const string S48 = """
@@ -736,11 +721,13 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string S49 = """
-        Console.WriteLine(await session.OAuthClients.CreateOAuthClientAsync(projectId, "cli", ["http://127.0.0.1:7777/callback"]) switch
+        const string redirectUri = "http://127.0.0.1:7777/callback";
+        var clientId = await session.OAuthClients.CreateOAuthClientAsync(projectId, "cli", [redirectUri]) switch
         {
             CreatedOAuthClientResponse created => created.Client.ClientId,
-            ApiFailure failure => failure.Code,
-        });
+            ApiFailure failure => Report<string>(failure),
+        };
+        if (clientId is null) return;
 
         Console.WriteLine(await client.Discovery.GetDiscoveryAsync() switch
         {
@@ -750,20 +737,24 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string S50 = """
-        var tokens = await client.OAuthClients.ExchangeCodeAsync(
-            "tsc_...",
-            "code-from-callback",
-            "http://127.0.0.1:7777/callback",
-            "pkce-verifier");
-
-        if (tokens is OAuthTokenResponse issued)
+        var tokens = await client.OAuthClients.ExchangeCodeAsync(clientId, code, redirectUri, verifier) switch
         {
-            await client.OAuthClients.GetUserInfoAsync(issued.AccessToken);
-            if (issued.RefreshToken is { } refresh)
-            {
-                await client.OAuthClients.RevokeTokenAsync("tsc_...", refresh, tokenTypeHint: "refresh_token");
-            }
-        }
+            OAuthTokenResponse issued => issued,
+            ApiFailure failure => Report<OAuthTokenResponse>(failure),
+        };
+        if (tokens is null) return;
+
+        Console.WriteLine(await client.OAuthClients.GetUserInfoAsync(tokens.AccessToken) switch
+        {
+            OidcUserInfo user => user.Subject,
+            ApiFailure failure => failure.Message,
+        });
+
+        Console.WriteLine(await client.OAuthClients.RevokeTokenAsync(clientId, tokens.RefreshToken ?? tokens.AccessToken) switch
+        {
+            OAuthRevokeResponse result => result.Revoked.ToString(),
+            ApiFailure failure => failure.Message,
+        });
         """;
 
     public const string S51 = """

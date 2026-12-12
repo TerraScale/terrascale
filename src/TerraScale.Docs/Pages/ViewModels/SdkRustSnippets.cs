@@ -77,7 +77,7 @@ internal static partial class SdkRustSnippets
     public const string Tokens = """
         let per_user = client.with_token(Some(user_token))?;
         let me = per_user.auth().me(None).await?;
-        println!("{} {:?}", me.email, per_user.token());
+        println!("{}", me.id);
 
         client.set_token(None)?;
         """;
@@ -163,12 +163,12 @@ internal static partial class SdkRustSnippets
     public const string Accounts = """
         let accounts = TerraScaleClient::new(ClientOptions::new("https://terrascale.tech"))?;
         let registered = accounts.auth().register("ada@example.com", "correct-horse-battery", "Ada", true, None).await?;
-        println!("{} {:?}", registered.user.id, accounts.token());
+        println!("{}", registered.user.id);
 
         let projects = accounts.projects();
         let project = projects.create("blog", None).await?;
         let key = projects.create_key(&project.id, "backend", None).await?;
-        println!("{}", key.secret);
+        println!("{}", key.key.id);
 
         projects.create_database(&project.id, "main", None).await?;
         """;
@@ -193,21 +193,11 @@ internal static partial class SdkRustSnippets
         for s in auth.list_sessions(None).await? {
             println!("{} {} {} {}", s.id, s.current, s.created_at, s.expires_at);
         }
-        auth.revoke_session("01JFSESSION", None).await?;
-
-        let setup = auth.setup_mfa(None).await?;
-        println!("{} {}", setup.otpauth_uri, setup.recovery_codes.len());
-        auth.confirm_mfa("123456", None).await?;
-
-        let start = auth.social_start_url("github", Some("/dashboard"))?;
-        println!("{start}");
-
-        auth.logout_all(true, None).await?;
         """;
 
     public const string ProjectsKeys = """
         let projects = session.projects();
-        projects.update(project_id, "blog-prod", None).await?;
+        projects.update(project_id, "blog_prod", None).await?;
 
         let reader = projects
             .create_key(
@@ -222,7 +212,7 @@ internal static partial class SdkRustSnippets
             .await?;
 
         let rotated = projects.rotate_key(project_id, &reader.key.id, None).await?;
-        println!("{}", rotated.secret);
+        println!("{}", rotated.key.id);
 
         for k in projects.list_keys(project_id, None, None).await? {
             println!("{} {:?} {:?} {:?}", k.name, k.scopes, k.expires_at, k.last_used_at);
@@ -250,15 +240,12 @@ internal static partial class SdkRustSnippets
     public const string Team = """
         let projects = session.projects();
         let invite = projects.invite_member(project_id, "grace@example.com", ProjectRole::Viewer, None).await?;
-        println!("{}", invite.accept_url);
 
         let joined = grace.projects().accept_invite(&invite.token, None).await?;
         println!("{}", joined.role);
 
-        let team = projects.list_members(project_id, None).await?;
-        for member in team.members.iter().filter(|m| m.role == "viewer") {
-            projects.update_member_role(project_id, &member.user_id, ProjectRole::Member, None).await?;
-        }
+        let invitee = grace.auth().me(None).await?;
+        projects.update_member_role(&joined.project_id, &invitee.id, ProjectRole::Member, None).await?;
 
         let audit = projects
             .list_audit_logs(
@@ -278,7 +265,7 @@ internal static partial class SdkRustSnippets
 
         fn posts_schema() -> CollectionSchema {
             CollectionSchema::new("posts", CollectionMode::Hybrid)
-                .field("title", FieldSpec::text().required().length(None, Some(200)))
+                .field("title", FieldSpec::text().required().searchable().length(None, Some(200)))
                 .field("views", FieldSpec::whole().default_value("0").range(Some(0.0), None))
                 .field("published", FieldSpec::boolean().default_value("false"))
                 .field("status", FieldSpec::text().allowed_values(["draft", "review", "live"]))

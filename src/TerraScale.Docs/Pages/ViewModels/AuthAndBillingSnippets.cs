@@ -14,7 +14,7 @@ internal static class AuthAndBillingSnippets
     public const string S02 = """
         {
           "token": "ts_sess_...",
-          "user": { "id": "01JF...", "email": "ada@example.com", "name": "Ada", "createdAt": "2026-12-03T10:00:00+00:00" }
+          "user": { "id": "01JF...", "email": "ada@example.com", "name": "Ada", "createdAt": "2026-12-03T10:00:00+00:00", "emailVerified": false }
         }
         """;
 
@@ -54,8 +54,10 @@ internal static class AuthAndBillingSnippets
         """;
 
     public const string S08 = """
-        curl -s https://terrascale.tech/.well-known/openid-configuration
-        curl -s https://terrascale.tech/.well-known/jwks.json
+        curl -fsS "$TS_URL/oauth/revoke" \
+          --data-urlencode "client_id=$CLIENT_ID" \
+          --data-urlencode "token=$ACCESS_TOKEN" \
+          --data-urlencode "token_type_hint=access_token"
         """;
 
     public const string S09 = """
@@ -77,7 +79,8 @@ internal static class AuthAndBillingSnippets
                 "maxDatabasesPerProject": 100,
                 "maxBucketsPerProject": 100,
                 "maxStorageBytes": 536870912000,
-                "maxMonthlyRequests": 50000000
+                "maxMonthlyRequests": 50000000,
+                "maxMembersPerProject": 100
               }
             }
           ]
