@@ -212,6 +212,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
         var manifestRead = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
         if (manifestRead is not TieredManifest manifest
+            || (_config.DocumentIndexEnabled && (manifest.Documents is null || _failedIndexes.TryGet(snapshotKey, out _)))
             || !string.Equals(manifest.SnapshotKey, snapshotKey, StringComparison.Ordinal)
             || !string.Equals(manifest.RawSha256, rawSha, StringComparison.OrdinalIgnoreCase)
             || manifest.RawBytes != state.RawBytes
@@ -334,6 +335,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
                 databaseKey,
                 projectId,
                 databaseName,
+                rawSnapshotPath,
                 snapshotKey,
                 info,
                 lastSeq,
@@ -386,6 +388,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
     {
         DisposeCleanup();
         _snapshotGates.Dispose();
+        _fetchGates.Dispose();
     }
 
     private TierInvalidDatabase? ValidateDatabaseKey(string databaseKey) => ValidateDatabaseKey(NodeId, databaseKey);
@@ -410,6 +413,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         string databaseKey,
         string projectId,
         string databaseName,
+        string rawSnapshotPath,
         string snapshotKey,
         UploadedSnapshotInfo info,
         long lastSeq,
@@ -445,6 +449,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             evictedAt)
         {
             SnapshotKey = snapshotKey,
+            Documents = await UploadDocumentsAsync(rawSnapshotPath, snapshotKey, cancellationToken),
         };
         var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, ServerJson.Options);
         var manifestPut = await _s3.PutBytesAsync(
@@ -460,7 +465,17 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         if (manifestFailure is { } failedManifest)
         {
             await RemoveSnapshotOrEnqueueAsync(snapshotKey, cancellationToken);
+            if (manifest.Documents is not null)
+            {
+                await RemoveSnapshotOrEnqueueAsync(snapshotKey + DocumentSuffix, cancellationToken);
+            }
+
             return failedManifest;
+        }
+
+        if (manifest.Documents is not null)
+        {
+            _indexedSnapshots.Set(snapshotKey, manifest);
         }
 
         if (previous?.SnapshotKey is { Length: > 0 } stale
@@ -468,6 +483,13 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
         {
             await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
+            if (previous.Documents is not null)
+            {
+                _failedIndexes.Remove(stale);
+                _indexedSnapshots.Remove(stale);
+                _blocks.RemovePrefix(stale + DocumentSuffix);
+                await RemoveSnapshotOrEnqueueAsync(stale + DocumentSuffix, cancellationToken);
+            }
         }
 
         var state = new DatabaseStorageState(

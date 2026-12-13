@@ -41,7 +41,7 @@
 <p>One node in each region samples Enterprise storage hourly, counting each database once in its first selected region. A single node counts shared files and backups and processes closed months. Check <code>usageBilling</code> on Pro and Enterprise in <code>GET /billing/plans</code> to verify the mode. Settlement waits for initial system replication and reachable peers. Review events 7950–7953 for pending items, failures and posted counts, and reconcile the usage key against Stripe invoice item metadata <code>terraScaleUsage</code> before resolving any uncertain charge. Automatic creation stops after 23 hours of uncertainty; a posted item is pending until Stripe invoices it.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<p>Databases move between active (<StatusPill Label="hot" Tone="ok" />) and archived (<StatusPill Label="cold" Tone="info" />) tiers without losing data. A cold database loads automatically on the next data request.</p>
+<p>Databases move between active (<StatusPill Label="hot" Tone="ok" />) and archived (<StatusPill Label="cold" Tone="info" />) tiers without losing data. A read by document ID can fetch a compressed block and leave the database cold. This also works with <code>select</code>. Queries, writes and requests that include related documents load the database into active storage. Older snapshots or unavailable indexes also trigger a full load.</p>
 
 <div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
     <svg viewBox="0 0 720 132" width="100%" role="img" aria-label="Database storage tiering lifecycle between hot active database and cold snapshot in Sao Paulo">
@@ -56,12 +56,12 @@
 
         <path d="M 472 84 L 256 84" fill="none" stroke="var(--ts-ok)" stroke-width="1.5" />
         <polygon points="256,79 248,84 256,89" fill="var(--ts-ok)" />
-        <text x="272" y="102" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Hydrate or read</text>
+        <text x="272" y="102" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Hydrate or query</text>
 
         <rect x="472" y="24" width="232" height="84" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-info)" stroke-width="1.25" />
         <text x="488" y="48" fill="var(--ts-info)" font-size="13" font-family="var(--ts-font-mono)">Cold tier</text>
-        <text x="488" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">Snapshot in GRU</text>
-        <text x="488" y="92" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Loads on demand</text>
+        <text x="488" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">Snapshot in São Paulo</text>
+        <text x="488" y="92" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Read by ID or hydrate</text>
     </svg>
 </div>
 

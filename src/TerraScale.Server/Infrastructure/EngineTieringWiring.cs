@@ -35,6 +35,7 @@ public static class EngineTieringWiring
         engine.SetColdHydrator(
             (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, ct),
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
+        engine.SetColdDocumentReader((key, collection, id, ct) => tiering.ReadColdDocumentAsync(coordinator, key, collection, id, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
         coordinator.SetDatabaseRecordChecker((databaseKey, ct) => CheckRecordedAsync(systemStore, databaseKey, ct));

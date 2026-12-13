@@ -25,7 +25,7 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audi
         AuthenticateInHandler();
         Tags("Storage");
         Summary("Evict database");
-        Description("Moves an idle database to cold object storage; it is hydrated again on next access. Requires the admin scope for API keys.");
+        Description("Moves a database to cold object storage. Reads by ID can leave it cold. Queries and writes load it automatically. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<EvictDatabaseResult> HandleAsync(CancellationToken cancellationToken)

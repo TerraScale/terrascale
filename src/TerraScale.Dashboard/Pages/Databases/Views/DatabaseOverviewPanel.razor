@@ -31,7 +31,7 @@
         <div class="ts-row-between">
             <div>
                 <h3 class="card-title">Storage &amp; tiering</h3>
-                <p class="card-sub">Cold databases return to active storage on the next data request. Hydrate now to inspect collections immediately.</p>
+                <p class="card-sub">Reads by ID can leave this database cold. Queries and writes bring it back to active storage. Hydrate now to inspect collections immediately.</p>
             </div>
             <div class="ts-row">
                 @if (DatabasesModel.CanHydrate(Detail.Storage))

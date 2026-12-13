@@ -374,7 +374,7 @@
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <CodeSnippet Language="C#" Title="Evict to cold storage and hydrate" Code="@SdkDotnetSnippets.S44" Id="sdk-dotnet-code-44" />
-<p><code>Tier</code> is <code>StorageTiers.Hot</code> or <code>StorageTiers.Cold</code>. Cold databases hydrate transparently on the next request; <code>db.HydrateAsync()</code> warms one ahead of traffic and returns <code>Hydrated = false</code> when already hot. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
+<p><code>Tier</code> is <code>StorageTiers.Hot</code> or <code>StorageTiers.Cold</code>. A read by ID can leave the database cold. <code>db.HydrateAsync()</code> warms one ahead of traffic and returns <code>Hydrated = false</code> when already hot. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="apps" Text="Deploy apps and invoke functions" />
 <p>Build the <DocsLink Href="/docs/apps#page-and-api">practice club</DocsLink> component locally with a project admin credential on a trusted machine. The SDK compresses the component for upload. Check <code>result.Status</code> before treating a guest invocation as successful:</p>

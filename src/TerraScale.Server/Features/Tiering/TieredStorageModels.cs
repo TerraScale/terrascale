@@ -54,6 +54,8 @@ public sealed record TieredManifest(
     public const string CurrentFormat = "zstd-1";
 
     public string? SnapshotKey { get; init; }
+
+    public ColdDocumentIndex? Documents { get; init; }
 }
 
 public sealed record DatabaseStorageState(

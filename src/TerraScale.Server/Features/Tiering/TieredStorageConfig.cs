@@ -36,6 +36,8 @@ public sealed record TieredStorageConfig(
 
     public int MaxEvictionsPerPass { get; init; } = DefaultMaxEvictionsPerPass;
 
+    public bool DocumentIndexEnabled { get; init; }
+
     public int EvictionConcurrency { get; init; } = DefaultEvictionConcurrency;
 
     public static TieredStorageConfig Disabled { get; } = new(
@@ -72,6 +74,7 @@ public sealed record TieredStorageConfig(
         {
             MaxLivePinnedDatabasesPerProject = (int)Math.Min(maxLivePinned, int.MaxValue),
             MaxEvictionsPerPass = (int)Math.Clamp(maxEvictionsPerPass, 1, 1000),
+            DocumentIndexEnabled = enabled && ParseBool(Read("TS_TIERED_DOCUMENT_INDEX_ENABLED"), true),
             EvictionConcurrency = (int)Math.Clamp(evictionConcurrency, 1, 8),
         };
     }

@@ -71,7 +71,10 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
         IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
-        var outcome = await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
+        var cold = include is not { Count: > 0 } && !_hot.IsHot(databaseKey)
+            ? await ReadColdDocumentAsync(databaseKey, collectionName, id, select, cancellationToken).ConfigureAwait(false)
+            : null;
+        var outcome = cold ?? await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
         return outcome switch
         {
             StoredDocument doc => WriteStoredDocumentDirectOutcome(destination, doc),

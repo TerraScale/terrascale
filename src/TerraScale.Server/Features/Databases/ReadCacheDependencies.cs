@@ -8,7 +8,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig config, CloudflarePurgeQueue purgeQueue) : IServerInitializer, IDisposable
+public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig config, CloudflarePurgeQueue purgeQueue, TieredStorageService tiering) : IServerInitializer, IDisposable
 {
     private const int MaxTagBytes = 8192;
     private readonly EventInvalidatedCache<string, Catalog> _catalogs = new(DocumentEngine.ReadMaxHotDatabases(), StringComparer.Ordinal);
@@ -54,6 +54,13 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
 
         if (!_catalogs.TryGet(db.EngineKey, out var catalog))
         {
+            if (!engine.IsLocalHot(db.EngineKey))
+            {
+                return id is not null && include is not { Count: > 0 } && await tiering.HasIndependentDeletesAsync(db.EngineKey, cancellationToken)
+                    ? DocumentTags(db.Project.Id, db.Database.Name, collection, id)
+                    : null;
+            }
+
             if (!engine.Gates.TryAcquire(db.EngineKey, out var lease))
             {
                 return null;
@@ -74,6 +81,10 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
 
         return catalog.Tags(db.Project.Id, db.Database.Name, collection, where, include, id);
     }
+
+    private static string[] DocumentTags(string projectId, string database, string collection, string id) =>
+        [ReadCacheHeaders.DatabaseTag(projectId, database), ReadCacheHeaders.AllDocumentsTag(projectId, database, collection),
+            ReadCacheHeaders.DocumentTag(projectId, database, collection, id)];
 
     private void OnRestored(DatabaseRestoredEvent restored)
     {
@@ -167,19 +178,18 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
                 return null;
             }
 
-            var databaseTag = ReadCacheHeaders.DatabaseTag(projectId, database);
-            var collectionTag = ReadCacheHeaders.CollectionTag(projectId, database, collection);
-            var documentTag = id is null ? null : ReadCacheHeaders.DocumentTag(projectId, database, collection, id);
             var related = include is { Count: > 0 } || UsesRelation(where);
             if (!related && !_deleteActions.ContainsKey(collection))
             {
-                return documentTag is null ? [databaseTag, collectionTag] : [databaseTag, ReadCacheHeaders.AllDocumentsTag(projectId, database, collection), documentTag];
+                return id is null
+                    ? [ReadCacheHeaders.DatabaseTag(projectId, database), ReadCacheHeaders.CollectionTag(projectId, database, collection)]
+                    : DocumentTags(projectId, database, collection, id);
             }
 
-            var tags = new List<string> { databaseTag, collectionTag };
-            if (documentTag is not null)
+            var tags = new List<string> { ReadCacheHeaders.DatabaseTag(projectId, database), ReadCacheHeaders.CollectionTag(projectId, database, collection) };
+            if (id is not null)
             {
-                tags.Add(documentTag);
+                tags.Add(ReadCacheHeaders.DocumentTag(projectId, database, collection, id));
             }
 
             var sources = new HashSet<string>(StringComparer.Ordinal) { collection };

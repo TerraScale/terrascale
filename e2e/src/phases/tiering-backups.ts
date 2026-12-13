@@ -14,7 +14,7 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     return items.map((item, i) => ({ id: str(item["id"], `ledger[${i}].id`), item })).sort((x, y) => (x.id < y.id ? -1 : 1)).map(({ item }) => item);
   };
 
-  await step("tiering: evict to cold Zstd and transparently hydrate back to hot", async () => {
+  await step("tiering: read individual cold documents and hydrate for a query", async () => {
     const key = await ctx.ensureApiKey();
     const { a } = await ctx.ensureProjects();
     token = key.secret;
@@ -23,7 +23,7 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     expectJson(await http.post(`${base}/collections`, { name: "ledger", mode: "Schemaless" }, { token }), 201, "POST ledger");
     for (let i = 0; i < 15; i += 1) {
       expectJson(
-        await http.post(`${base}/collections/ledger/documents`, { id: `led_${String(i).padStart(2, "0")}`, memo: `repeating tiering payload ${i} `.repeat(10), n: i }, { token }),
+        await http.post(`${base}/collections/ledger/documents`, { id: `led_${String(i).padStart(2, "0")}`, memo: `repeating tiering payload ${i} `.repeat(420), n: i }, { token }),
         201,
         `insert led_${i}`,
       );
@@ -34,10 +34,19 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     equal(evicted["tier"], "cold", "evict tier");
     ok(num(evicted["compressedBytes"], "compressedBytes") < num(evicted["rawBytes"], "rawBytes"), "Zstd must compress below rawBytes");
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage cold")["tier"], "cold", "cold storage");
-    const doc = expectJson(await http.get(`${base}/collections/ledger/documents/led_05`, { token }), 200, "hydrate read");
-    equal(doc, hot[5], "hydrated led_05 body");
-    equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after hydrate")["tier"], "hot", "rehydrated hot");
+    const documents = `${base}/collections/ledger/documents`;
+    const read = await http.get(`${documents}/led_05`, { token });
+    equal(expectJson(read, 200, "cold read"), hot[5], "cold document body");
+    const readToken = str(read.headers.get("x-terrascale-read-token"), "cold read token");
+    const projected = await http.get(`${documents}/led_14?select=n`, { token: readToken });
+    equal(expectJson(projected, 200, "cold projection")["data"], { n: 14 }, "cold projected fields");
+    ok(projected.headers.has("cache-tag"), "cold read supports edge invalidation");
+    expectStatus(await http.get(`${documents}/missing`, { token }), 404, "cold miss");
+    const cold = expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after point reads");
+    equal(cold["tier"], "cold", "point reads keep the database cold");
+    equal(cold["localBytes"], 0, "point reads leave no local database");
     equal(await snapshot(), hot, "every hydrated document body");
+    equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after query")["tier"], "hot", "query rehydrates database");
   });
 
   await step("backups: create, mutate and restore exact pre-mutation state", async () => {

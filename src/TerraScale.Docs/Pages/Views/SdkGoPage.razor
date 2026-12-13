@@ -304,7 +304,7 @@
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <CodeSnippet Language="Go" Title="Evict to cold storage and hydrate" Code="@SdkGoSnippets.Tiering" Id="sdk-go-code-tiering" />
-<p><code>Evict</code> moves idle databases to <code>StorageTierCold</code> and <code>Hydrate</code> brings them back to <code>StorageTierHot</code>. Cold databases also hydrate automatically on the next request. Unavailable cold storage returns non-retryable <code>tiering_disabled</code>.</p>
+<p><code>Evict</code> moves idle databases to <code>StorageTierCold</code> and <code>Hydrate</code> brings them back to <code>StorageTierHot</code>. A read by ID can leave the database cold. Disabled tiering returns non-retryable <code>tiering_disabled</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <p>Use a user session for account billing. Set <code>manageExistingSubscription</code> to <code>false</code> for checkout or <code>true</code> for portal management and redirect to the returned URL:</p>

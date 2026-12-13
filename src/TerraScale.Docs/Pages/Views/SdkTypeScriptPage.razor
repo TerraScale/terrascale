@@ -436,7 +436,7 @@
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <CodeSnippet Language="TypeScript" Title="Evict to cold storage and hydrate" Code="@SdkTypeScriptSnippets.S38" Id="sdk-typescript-code-38" />
-<p><code>tier</code> is <code>hot</code> or <code>cold</code>. Cold databases hydrate transparently on the next request; <code>db.hydrate()</code> warms one ahead of traffic. Unavailable cold storage returns <code>tiering_disabled</code>. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
+<p><code>tier</code> is <code>hot</code> or <code>cold</code>. A read by ID can leave the database cold. <code>db.hydrate()</code> warms one ahead of traffic. Disabled tiering returns <code>tiering_disabled</code>. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
 <p>Use a user session for account billing. Set <code>manageExistingSubscription</code> to <code>false</code> for checkout or <code>true</code> for portal management and redirect to the returned URL:</p>
