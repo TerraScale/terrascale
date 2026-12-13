@@ -59,10 +59,10 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "sh -c 'command -v bun >/dev/null 2>&1 && exec bun scripts/build.ts || exec npx tsc -p tsconfig.json'",
+    "build": "bun scripts/build.ts",
     "build:tsc": "tsc -p tsconfig.json",
     "test": "bun test",
-    "prepack": "npm run build"
+    "prepack": "bun run build"
   },
   "peerDependencies": {
     "react": ">=18"
@@ -73,6 +73,6 @@
     }
   },
   "devDependencies": {
-    "typescript": "^5.8.0"
+    "typescript": "7.0.2"
   }
 }

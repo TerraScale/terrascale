@@ -65,10 +65,6 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
-          cache-dependency-path: |
-            sdk/ts/package-lock.json
-            e2e/package-lock.json
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -194,7 +190,7 @@ jobs:
           set -euo pipefail
           rm -rf "$NPM_OUT"
           mkdir -p "$NPM_OUT"
-          (cd sdk/ts && npm ci --no-audit --no-fund && npm pack --pack-destination "$NPM_OUT")
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build && npm pack --ignore-scripts --pack-destination "$NPM_OUT")
           mapfile -t tarballs < <(find "$NPM_OUT" -maxdepth 1 -type f -name 'terrascale-sdk-*.tgz')
           if [ "${#tarballs[@]}" != 1 ]; then
             ls -la "$NPM_OUT"

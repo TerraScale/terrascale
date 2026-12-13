@@ -187,13 +187,9 @@ for ui_project in "${ui_projects[@]}"; do
 done
 echo "ok"
 
-npm_install() {
+bun_install() {
   if [[ ! -d "$1/node_modules" ]]; then
-    if [[ -f "$1/package-lock.json" ]]; then
-      (cd "$1" && npm ci)
-    else
-      (cd "$1" && npm install)
-    fi
+    (cd "$1" && (bun install --frozen-lockfile || bun install))
   fi
 }
 
@@ -258,15 +254,8 @@ fi
 
 if [[ -f sdk/ts/package.json ]]; then
   step "sdk/ts build & test"
-  if command -v bun >/dev/null 2>&1; then
-    if [[ ! -d sdk/ts/node_modules ]]; then
-      (cd sdk/ts && bun install --frozen-lockfile || bun install)
-    fi
-    (cd sdk/ts && bun test && bun run build && bun run typecheck)
-  else
-    npm_install sdk/ts
-    (cd sdk/ts && npm run build:tsc)
-  fi
+  bun_install sdk/ts
+  (cd sdk/ts && bun test && bun run build && bun run typecheck)
 
   step "sdk/ts pack check"
   pack_listing="$(cd sdk/ts && npm pack --dry-run --json --ignore-scripts)"
@@ -310,13 +299,13 @@ fi
 
 if [[ -f e2e/package.json ]]; then
   step "e2e typecheck"
-  npm_install e2e
-  (cd e2e && npm run typecheck)
+  bun_install e2e
+  (cd e2e && bun run typecheck)
 fi
 
 if ((run_e2e)); then
   step "e2e"
-  (cd e2e && npm run e2e)
+  (cd e2e && bun run e2e)
 fi
 
 step "verify passed"

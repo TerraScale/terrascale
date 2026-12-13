@@ -6,11 +6,11 @@
     "node": ">=24"
   },
   "scripts": {
-    "e2e": "node run.ts",
+    "e2e": "bun run.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "typescript": "^5.9.0"
+    "typescript": "7.0.2"
   }
 }
