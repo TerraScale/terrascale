@@ -234,7 +234,7 @@
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
-                     Description="Runs creates, updates, upserts and deletes inside a single atomic SQLite transaction with local validation before dispatch." />
+                     Description="Runs creates, updates, upserts and deletes inside a single atomic transaction with local validation before dispatch." />
 <CodeSnippet Language="Go" Title="Atomic multi-document transaction" Code="@SdkGoSnippets.Transactions" Id="sdk-go-code-transactions" />
 <p>Returning an error from <code>fn</code> cancels the transaction before dispatch; <code>tx.ValidationError()</code> checks encoding early, and <code>db.BeginTransaction()</code> lets you commit manually.</p>
 

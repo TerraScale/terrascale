@@ -126,7 +126,7 @@
 <div class="docs-note">
     <div class="ts-stack-sm">
         <strong>Single-snapshot evaluation and trailing queries</strong>
-        <p>When writes dirty several queries of a stream, those queries re-evaluate together in one SQLite read transaction, and no change is sent while another query on the stream still waits on a write at or before that snapshot. Related results (a list and its count, or a document and its comments) therefore never disagree, and <code>w</code> names that snapshot.</p>
+        <p>When writes dirty several queries of a stream, those queries re-evaluate together in one read transaction, and no change is sent while another query on the stream still waits on a write at or before that snapshot. Related results (a list and its count, or a document and its comments) therefore never disagree, and <code>w</code> names that snapshot.</p>
         <p>Two cases trail instead: a <em>heavy query</em> whose last two evaluations each took at least one tick slice (50 ms), and a stream whose non-heavy queries together take more than two tick slices (100 ms), which is evaluated in parts. Any trailing query whose snapshot differs from <code>w</code> carries its own watermark in the frame's <code>c</code> map (<code>"c": { "alias": { "s": 41, "vv": { … } } }</code>), and <code>w</code> becomes the oldest snapshot in the frame.</p>
     </div>
 </div>

@@ -283,7 +283,7 @@
 <p>Pass a <code>CancellationToken</code> or break out of the loop to stop fetching immediately.</p>
 
 <DocsHeadingAnchor Level="2" Id="relationships" Text="Relationships" />
-<p><code>Ref</code> fields compile to SQLite foreign keys and expose relations automatically (<code>author_id</code> becomes <code>author</code>). Add named relations to existing collections with <code>AddRelationAsync</code>:</p>
+<p><code>Ref</code> fields compile to real foreign keys and expose relations automatically (<code>author_id</code> becomes <code>author</code>). Add named relations to existing collections with <code>AddRelationAsync</code>:</p>
 <CodeSnippet Language="C#" Title="Add a named relation" Code="@SdkDotnetSnippets.S33" Id="sdk-dotnet-code-33" />
 <p>Parameters are <code>collection</code>, <code>name</code>, <code>targetCollection</code>, <code>localField</code>, <code>targetField</code> (default <code>"id"</code>) and <code>many</code> (default <code>false</code>). <code>CollectionClient</code> and <code>CollectionClient&lt;T&gt;</code> provide the same overload without the collection argument plus one taking <code>RelationDefinition</code>:</p>
 <CodeSnippet Language="C#" Title="Add a relation on a collection handle" Code="@SdkDotnetSnippets.S34" Id="sdk-dotnet-code-34" />
@@ -307,9 +307,9 @@
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
-                     Description="Commits creates, updates, upserts and deletes inside a single atomic SQLite transaction." />
+                     Description="Commits creates, updates, upserts and deletes inside a single atomic transaction." />
 <CodeSnippet Language="C#" Title="Atomic multi-document transaction" Code="@SdkDotnetSnippets.S37" Id="sdk-dotnet-code-37" />
-<p>All operations commit in one SQLite transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>. For types marked <code>[TerraScaleCollection]</code>, <code>Create</code> infers the collection name automatically:</p>
+<p>All operations commit in one transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>. For types marked <code>[TerraScaleCollection]</code>, <code>Create</code> infers the collection name automatically:</p>
 <CodeSnippet Language="C#" Title="Attribute-bound typed transaction create" Code="@SdkDotnetSnippets.S38" Id="sdk-dotnet-code-38" />
 
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />

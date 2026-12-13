@@ -9,7 +9,7 @@ namespace TerraScale.Endpoints;
 internal static class TerraScaleOpenApi
 {
     private const string ApiSummary =
-        "Multi-region document database on SQLite with typed collections, real foreign keys, live queries, files, webhooks, auth, and billing.";
+        "Multi-region document database with typed collections, real foreign keys, live queries, files, webhooks, auth, and billing.";
 
     private const string BearerDescription =
         "Send `Authorization: Bearer <token>`. API keys (`ts_...`) belong to one project, so the short routes such as "

@@ -23,7 +23,7 @@
     <PackageProjectUrl>https://terrascale.tech/docs/sdk-dotnet</PackageProjectUrl>
     <PackageReleaseNotes>Changes for every release: https://github.com/TerraScale/terrascale/commits/main/sdk/dotnet</PackageReleaseNotes>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <PackageTags>terrascale;database;sqlite;baas;sdk;aot</PackageTags>
+    <PackageTags>terrascale;database;baas;sdk;aot</PackageTags>
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>

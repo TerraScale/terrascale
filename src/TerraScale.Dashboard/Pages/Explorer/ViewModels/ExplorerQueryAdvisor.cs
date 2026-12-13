@@ -209,7 +209,7 @@ public static partial class ExplorerQueryAdvisor
             return;
         }
 
-        planSummary = $"No index leads with '{sortField}', so SQLite scans '{definition.Name}' and builds a temporary B-tree to sort.";
+        planSummary = $"No index leads with '{sortField}', so the database scans '{definition.Name}' and builds a temporary B-tree to sort.";
         var suggestion = BuildIndexSuggestion(definition.Name, [sortField], existingNames);
         var defaultNote = string.Equals(sortField, "updatedAt", StringComparison.Ordinal)
             ? "TerraScale creates default indexes on createdAt and Ref fields, but updatedAt is not indexed automatically."
@@ -219,7 +219,7 @@ public static partial class ExplorerQueryAdvisor
             DashboardTones.Warn,
             $"Add index on '{sortField}' to eliminate temp sort",
             defaultNote,
-            $"Create index '{suggestion.IndexName}' on ({suggestion.FieldsText}) in Schema builder so SQLite can stream rows in '{sortField}' order (ascending or descending).",
+            $"Create index '{suggestion.IndexName}' on ({suggestion.FieldsText}) in Schema builder so the database can stream rows in '{sortField}' order (ascending or descending).",
             suggestion,
             BuildCreateIndexSnippet(suggestion),
             definition.Name));
@@ -320,7 +320,7 @@ public static partial class ExplorerQueryAdvisor
                         ExplorerRecommendationKind.CompositeIndex,
                         largeSort ? DashboardTones.Warn : DashboardTones.Info,
                         $"Add composite index ({filterField}, {sortField}) to avoid sorting",
-                        $"Existing index {DescribeIndex(filterIndex)} filters '{filterField}', while SQLite still sorts matched rows by '{sortField}'{(matchedTotal is > 0 ? $" ({DashboardFormat.Count(matchedTotal.Value)} matching)" : string.Empty)}.",
+                        $"Existing index {DescribeIndex(filterIndex)} filters '{filterField}', while the database still sorts matched rows by '{sortField}'{(matchedTotal is > 0 ? $" ({DashboardFormat.Count(matchedTotal.Value)} matching)" : string.Empty)}.",
                         $"Create composite index '{comp.IndexName}' with equality field '{filterField}' first and sort field '{sortField}' second.",
                         comp,
                         BuildCreateIndexSnippet(comp),
@@ -334,7 +334,7 @@ public static partial class ExplorerQueryAdvisor
             pathTone = DashboardTones.Warn;
             matchedIndex = sortIndex is not null ? DescribeIndex(sortIndex) : null;
             planSummary = sortIndex is not null
-                ? $"No index leads with '{filterField}'. SQLite scans '{definition.Name}' or walks {DescribeIndex(sortIndex)} checking every row."
+                ? $"No index leads with '{filterField}'. The database scans '{definition.Name}' or walks {DescribeIndex(sortIndex)} checking every row."
                 : $"Neither '{filterField}' nor '{sortField}' is indexed, causing a full scan and temporary sort.";
 
             if (filterIsRootJson)
@@ -350,7 +350,7 @@ public static partial class ExplorerQueryAdvisor
                     ExplorerRecommendationKind.CompositeIndex,
                     DashboardTones.Warn,
                     $"Add composite index ({filterField}, {sortField})",
-                    $"No index leads with '{filterField}'. Putting equality filter '{filterField}' before sort field '{sortField}' lets SQLite seek directly and avoid a temporary sort.",
+                    $"No index leads with '{filterField}'. Putting equality filter '{filterField}' before sort field '{sortField}' lets the database seek directly and avoid a temporary sort.",
                     $"Create index '{comp.IndexName}' on ({comp.FieldsText}) in Schema builder.",
                     comp,
                     BuildCreateIndexSnippet(comp),
@@ -442,14 +442,14 @@ public static partial class ExplorerQueryAdvisor
                 pathLabel = "Range scan + sort";
                 pathTone = largeSort ? DashboardTones.Info : DashboardTones.Ok;
                 matchedIndex = DescribeIndex(filterIndex);
-                planSummary = $"B-tree range scan on {DescribeIndex(filterIndex)} narrows rows, then SQLite sorts matched rows by '{sortField}'.";
+                planSummary = $"B-tree range scan on {DescribeIndex(filterIndex)} narrows rows, then the database sorts matched rows by '{sortField}'.";
                 if (largeSort)
                 {
                     recommendations.Add(new ExplorerRecommendation(
                         ExplorerRecommendationKind.Schema,
                         DashboardTones.Info,
                         $"Range filter on '{filterField}' cannot share B-tree order with sort on '{sortField}'",
-                        $"A B-tree range scan ({op}) stops prefix sort elimination for a second column, so SQLite sorts the matched subset by '{sortField}'.",
+                        $"A B-tree range scan ({op}) stops prefix sort elimination for a second column, so the database sorts the matched subset by '{sortField}'.",
                         $"If ordering by '{filterField}' fits the use case, sort by '{filterField}' to eliminate the temporary sort step."));
                 }
 
@@ -500,7 +500,7 @@ public static partial class ExplorerQueryAdvisor
                 ExplorerRecommendationKind.Search,
                 DashboardTones.Warn,
                 $"'{op}' on '{filterField}' scans rows — use FTS5 search for text matching",
-                $"TerraScale compiles '{op}' to {compiledForm}, which prevents SQLite from using a B-tree index on '{filterField}'.",
+                $"TerraScale compiles '{op}' to {compiledForm}, which prevents the database from using a B-tree index on '{filterField}'.",
                 action,
                 SdkSnippet: BuildSearchSnippet(definition.Name, spec.Limit),
                 TargetCollection: needsSearchableFlag ? definition.Name : null));
@@ -512,7 +512,7 @@ public static partial class ExplorerQueryAdvisor
                     ExplorerRecommendationKind.Index,
                     DashboardTones.Info,
                     $"Index sort field '{sortField}' for early-exit scans",
-                    $"Because '{op}' scans rows, an index on '{sortField}' lets SQLite read in sort order and stop as soon as {spec.Limit} matches are found.",
+                    $"Because '{op}' scans rows, an index on '{sortField}' lets the database read in sort order and stop as soon as {spec.Limit} matches are found.",
                     $"Create index '{sortSuggestion.IndexName}' on ({sortSuggestion.FieldsText}) if you keep this filter with a small Limit.",
                     sortSuggestion,
                     BuildCreateIndexSnippet(sortSuggestion),
@@ -525,7 +525,7 @@ public static partial class ExplorerQueryAdvisor
         pathLabel = sortIndex is not null ? "Full scan (sort-ordered)" : "Scan + temp sort";
         pathTone = DashboardTones.Info;
         matchedIndex = sortIndex is not null ? DescribeIndex(sortIndex) : null;
-        planSummary = $"Operator '{op}' on '{filterField}' does not narrow to a bounded B-tree range, so SQLite scans rows{(sortIndex is not null ? $" in {DescribeIndex(sortIndex)} order" : string.Empty)}.";
+        planSummary = $"Operator '{op}' on '{filterField}' does not narrow to a bounded B-tree range, so the database scans rows{(sortIndex is not null ? $" in {DescribeIndex(sortIndex)} order" : string.Empty)}.";
         recommendations.Add(new ExplorerRecommendation(
             ExplorerRecommendationKind.Schema,
             DashboardTones.Info,

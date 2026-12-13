@@ -10,7 +10,7 @@ public static class DocsCatalog
         string.Empty,
         "Introduction",
         "Getting Started",
-        "Document database on SQLite with real foreign keys, live queries, webhooks, auth, files and billing on terrascale.tech.",
+        "Document database with real foreign keys, live queries, webhooks, auth, files and billing on terrascale.tech.",
         typeof(DocsOverviewPage));
 
     public static IReadOnlyList<DocsPageEntry> All { get; } =
@@ -26,13 +26,13 @@ public static class DocsCatalog
             "data-model",
             "Data Model",
             "Database Engine",
-            "Each project owns any number of databases, every database is its own SQLite file, and every collection inside it is a real SQLite table.",
+            "Each project owns any number of databases, every database is isolated in its own file, and every collection inside it is a real table.",
             typeof(DataModelPage)),
         new(
             "querying",
             "Querying",
             "Database Engine",
-            "Every read, aggregation and search compiles to parameterized SQLite SQL with shorthand filters, cursor pagination, includes and FTS5 search.",
+            "Every read, aggregation and search compiles to parameterized SQL with shorthand filters, cursor pagination, includes and FTS5 search.",
             typeof(QueryingPage)),
         new(
             "realtime",

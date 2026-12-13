@@ -8,7 +8,7 @@ public sealed class EndpointOptions
     public const string DefaultDescription = """
         ![TerraScale](/assets/logo-terrascale-principal.svg)
 
-        Multi-region document database on SQLite with typed fields, real foreign keys, live reactive queries, object storage, webhooks, auth, and billing in one binary. This reference documents every public HTTP endpoint served by this node.
+        Multi-region document database with typed fields, real foreign keys, live reactive queries, object storage, webhooks, auth, and billing in one binary. This reference documents every public HTTP endpoint served by this node.
 
         [![.NET](/assets/language-icons/dotnet.svg) .NET SDK `C# 15`](/docs/sdk-dotnet) [![TypeScript](/assets/language-icons/typescript.svg) TypeScript SDK `React`](/docs/sdk-typescript) [![Go](/assets/language-icons/go.svg) Go SDK `iter.Seq2`](/docs/sdk-go) [![Rust](/assets/language-icons/rust.svg) Rust SDK `Tokio`](/docs/sdk-rust)
 

@@ -95,7 +95,7 @@
 
 <DocsHeadingAnchor Level="3" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
 <CodeSnippet Title="Create database and hybrid collection" Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
-<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed SQLite columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every available region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
+<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every available region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="insert-documents" Text="Insert documents" />
 <p>Insert one document:</p>
@@ -144,7 +144,7 @@
 <ApiParameterTable Caption="Database migration preview commands" Headers="@MigrateHeaders">
     <tr><td>Firebase Realtime Database JSON</td><td><code>ts migrate firebase export.json --database app --dry-run</code></td></tr>
     <tr><td>Supabase table CSV files</td><td><code>ts migrate supabase ./exports --database app --dry-run</code></td></tr>
-    <tr><td>Turso SQLite export</td><td><code>ts migrate turso replica.db --database app --dry-run</code></td></tr>
+    <tr><td>Turso database export</td><td><code>ts migrate turso replica.db --database app --dry-run</code></td></tr>
 </ApiParameterTable>
 <p>Set <code>TS_API_URL</code> and <code>TS_API_KEY</code> in your shell and remove <code>--dry-run</code> to write. Missing collections start in Schemaless mode; create a typed schema first if you need constraints or indexes. Choose a stable <code>--id-field</code> for CSV rows. The default upsert replaces matching documents (use <code>--mode insert</code> to reject existing IDs), and each batch commits independently so previous batches remain if a later one fails.</p>
 <p>These commands import records — they do not migrate authentication, permissions or server functions. Keep a copy of your original export and rename source fields <code>createdAt</code> and <code>updatedAt</code> before importing if you need their original values.</p>
@@ -165,7 +165,7 @@
             <span>Data Model</span>
             <span class="docs-card-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 15)</span>
         </span>
-        <p>Model collections, typed fields, constraints and real SQLite foreign keys.</p>
+        <p>Model collections, typed fields, constraints and real foreign keys.</p>
     </DocsLink>
     <DocsLink Href="/docs/querying" Class="docs-next-card">
         <span class="docs-card-title">

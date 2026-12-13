@@ -6,7 +6,7 @@
     <a href="#full-text-search">Search by text</a>
 </nav>
 <p>Run a query in Document Explorer and open <strong>Query advisor</strong> to see its elapsed time and suggested indexes. Suggestions use the current filters, ordering and schema to estimate how the query can use indexes; review each suggestion in Schema builder before applying it since extra indexes consume storage and add work to writes.</p>
-<p>Every read, aggregation and search compiles to parameterized SQLite SQL against the collection table. With an API key, collection routes share this short prefix:</p>
+<p>Every read, aggregation and search compiles to parameterized SQL against the collection table. With an API key, collection routes share this short prefix:</p>
 <CodeSnippet Title="Short collection route prefix" Language="Text" Code="@QueryingSnippets.S01" Id="querying-code-01" />
 <p>Every route also exists under <code>/projects/{projectId}/databases/{database}/collections/{collection}</code> for user session tokens. Both forms take the same requests and return the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
 
@@ -159,7 +159,7 @@
     <tr><td><code>StartsWith</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "StartsWith", "field": "email", "value": "ada" }</code></td></tr>
     <tr><td><code>EndsWith</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "EndsWith", "field": "email", "value": "@@example.com" }</code></td></tr>
     <tr><td><code>NotIn</code></td><td><code>field</code>, array <code>value</code></td><td><code>{ "op": "NotIn", "field": "status", "value": ["spam", "deleted"] }</code></td></tr>
-    <tr><td><code>IContains</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "IContains", "field": "title", "value": "sqlite" }</code></td></tr>
+    <tr><td><code>IContains</code></td><td><code>field</code>, string <code>value</code></td><td><code>{ "op": "IContains", "field": "title", "value": "replica" }</code></td></tr>
     <tr><td><code>ArrayContains</code></td><td><code>field</code>, scalar <code>value</code></td><td><code>{ "op": "ArrayContains", "field": "tags", "value": "intro" }</code></td></tr>
     <tr><td><code>Exists</code></td><td><code>field</code>, optional boolean <code>value</code></td><td><code>{ "op": "Exists", "field": "meta.featured" }</code> or <code>"value": false</code> for missing</td></tr>
     <tr><td><code>IsNull</code></td><td><code>field</code>, optional <code>value</code></td><td><code>{ "op": "IsNull", "field": "rating" }</code> or <code>"value": false</code> for <code>IS NOT NULL</code></td></tr>
@@ -170,7 +170,7 @@
 </ApiParameterTable>
 <ul>
     <li><code>Eq</code> and <code>Neq</code> with <code>null</code> compile to <code>IS NULL</code> and <code>IS NOT NULL</code>. <code>Neq</code> with a value also matches documents where the field is <code>null</code>.</li>
-    <li><code>Contains</code>, <code>StartsWith</code> and <code>EndsWith</code> are exact, case-sensitive substring matches. <code>IContains</code> is case-insensitive for ASCII letters (SQLite <code>LIKE</code> with escaped wildcards). An empty string matches any non-null value.</li>
+    <li><code>Contains</code>, <code>StartsWith</code> and <code>EndsWith</code> are exact, case-sensitive substring matches. <code>IContains</code> is case-insensitive for ASCII letters (<code>LIKE</code> with escaped wildcards). An empty string matches any non-null value.</li>
     <li><code>In</code> and <code>NotIn</code> take an array and may include <code>null</code>. An empty <code>In</code> matches nothing and an empty <code>NotIn</code> matches everything. <code>NotIn</code> without <code>null</code> in the list also matches documents where the field is <code>null</code>.</li>
     <li><code>ArrayContains</code> matches when the field is a JSON array holding the value, such as <code>tags</code> containing <code>"intro"</code>. Non-array values never match.</li>
     <li><code>Exists</code> tests whether a key is present. On a JSON path, a key explicitly set to <code>null</code> counts as present, unlike <code>IsNull</code>. On a typed column, it is the same as <code>IsNull</code> with <code>"value": false</code>.</li>
@@ -236,7 +236,7 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Tokenization and pagination rules</strong>
-        <p>Input is tokenized into letters and digits, and every token becomes a prefix term joined with <code>AND</code> (so <code>hybrid sqlite</code> matches words starting with both). Operators and quotes are treated as plain text so user input is safe. Search results are always ordered by BM25 relevance with no <code>cursor</code> or <code>sort</code> — <code>GET .../search</code> rejects both with <code>400 validation_error</code>; page with <code>offset</code>.</p>
+        <p>Input is tokenized into letters and digits, and every token becomes a prefix term joined with <code>AND</code> (so <code>hybrid replica</code> matches words starting with both). Operators and quotes are treated as plain text so user input is safe. Search results are always ordered by BM25 relevance with no <code>cursor</code> or <code>sort</code> — <code>GET .../search</code> rejects both with <code>400 validation_error</code>; page with <code>offset</code>.</p>
     </div>
 </div>
 
@@ -275,7 +275,7 @@
 <p>The console Explorer has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 2 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one SQLite transaction across any collections in the database. Either all operations commit, or none do.</p>
+<p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one transaction across any collections in the database. Either all operations commit, or none do.</p>
 <CodeSnippet Title="Request: multi-collection transaction" Language="JSON" Code="@QueryingSnippets.S29" Id="querying-code-29" />
 <ApiParameterTable Caption="Transaction operation types" Headers="@TransactionOpHeaders">
     <tr><td><code>Create</code></td><td>Optional</td><td>Required</td><td>Inserts a document. A ULID is generated without <code>id</code></td></tr>

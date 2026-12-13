@@ -353,7 +353,7 @@
     private static readonly QuickJumpItem[] QuickJumps =
     [
         new("Quickstart", "Getting Started", "/docs/quickstart", "Create a project, install an SDK, and run your first query."),
-        new("Data Model", "Database Engine", "/docs/data-model", "Schemaless, schema, and hybrid SQLite collections with foreign keys."),
+        new("Data Model", "Database Engine", "/docs/data-model", "Schemaless, schema, and hybrid collections with foreign keys."),
         new("Querying", "Database Engine", "/docs/querying", "Shorthand filters, cursor pagination, includes, and FTS5 search."),
         new("Realtime", "Database Engine", "/docs/realtime", "Reactive live queries and resumable change feeds over SSE."),
         new(".NET SDK", "SDKs", "/docs/sdk-dotnet", "Native AOT-safe C# 15 client with union outcomes."),
@@ -395,7 +395,7 @@
 
     private string DocumentTitle => Page?.DocumentTitle ?? "Not found · TerraScale Docs";
 
-    private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: a document database on SQLite with real foreign keys, live queries, webhooks, auth, files and billing.";
+    private string DocumentDescription => Page?.Summary ?? "TerraScale documentation: a document database with real foreign keys, live queries, webhooks, auth, files and billing.";
 
     private string CanonicalUrl => $"{Options.PublicUri.GetLeftPart(UriPartial.Authority)}{(Page?.Href ?? DashboardUrls.Docs)}";
 

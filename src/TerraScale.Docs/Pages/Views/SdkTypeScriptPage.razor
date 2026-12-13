@@ -242,7 +242,7 @@
 <CodeSnippet Language="TypeScript" Title="Stream paginated management routes" Code="@SdkTypeScriptSnippets.StreamCursorPages" Id="sdk-typescript-code-stream-cursor-pages" />
 
 <DocsHeadingAnchor Level="2" Id="relationships" Text="Relationships" />
-<p><code>Ref</code> fields like <code>author_id</code> compile to SQLite foreign keys and expose relations automatically. Add named relations with <code>addRelation</code>:</p>
+<p><code>Ref</code> fields like <code>author_id</code> compile to real foreign keys and expose relations automatically. Add named relations with <code>addRelation</code>:</p>
 <CodeSnippet Language="TypeScript" Title="Add a named relation" Code="@SdkTypeScriptSnippets.S24" Id="sdk-typescript-code-24" />
 <p>Include reverse (<code>hasMany</code>) relations with nested filters, sorts and limits:</p>
 <CodeSnippet Language="TypeScript" Title="Include nested relations" Code="@SdkTypeScriptSnippets.S25" Id="sdk-typescript-code-25" />
@@ -262,9 +262,9 @@
                      Method="POST"
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
-                     Description="Commits creates, updates, upserts and deletes inside a single atomic SQLite transaction." />
+                     Description="Commits creates, updates, upserts and deletes inside a single atomic transaction." />
 <CodeSnippet Language="TypeScript" Title="Atomic multi-document transaction" Code="@SdkTypeScriptSnippets.S27" Id="sdk-typescript-code-27" />
-<p>All operations commit in one SQLite transaction or roll back with the failing error such as <code>foreign_key_violation</code>.</p>
+<p>All operations commit in one transaction or roll back with the failing error such as <code>foreign_key_violation</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
 <MethodSignatureCard Name="db.live(options)"
@@ -432,7 +432,7 @@
 
 <DocsHeadingAnchor Level="2" Id="backups-and-restore" Text="Backups and restore" />
 <CodeSnippet Language="TypeScript" Title="Create, download and restore backups" Code="@SdkTypeScriptSnippets.S37" Id="sdk-typescript-code-37" />
-<p>Backups are Zstd-compressed SQLite snapshots with SHA-256 checksums; restoring replaces the live database across all selected regions. See <DocsLink Href="/docs/operations#backups-and-restore">Operations</DocsLink>.</p>
+<p>Backups are Zstd-compressed database snapshots with SHA-256 checksums; restoring replaces the live database across all selected regions. See <DocsLink Href="/docs/operations#backups-and-restore">Operations</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <CodeSnippet Language="TypeScript" Title="Evict to cold storage and hydrate" Code="@SdkTypeScriptSnippets.S38" Id="sdk-typescript-code-38" />

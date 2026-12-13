@@ -4,12 +4,12 @@
     <a href="#create-a-collection">Create a collection</a>
     <a href="#relations">Link documents</a>
 </nav>
-<p>TerraScale is a document database on SQLite: you write JSON documents and query them with JSON filters, while declared schema fields become real SQL columns, indexes and foreign keys. Each project owns any number of databases, every database is its own SQLite file, and every collection inside it is a real SQLite table.</p>
+<p>TerraScale is a document database: you write JSON documents and query them with JSON filters, while declared schema fields become real SQL columns, indexes and foreign keys. Each project owns any number of databases, every database is isolated in its own file, and every collection inside it is a real table.</p>
 
 <div class="ts-metric-bar" aria-label="Data model summary">
     <div class="ts-metric-item">
         <span class="muted">Database isolation</span>
-        <strong>1 SQLite file per DB</strong>
+        <strong>1 file per DB</strong>
     </div>
     <div class="ts-metric-item">
         <span class="muted">Collection layout</span>
@@ -26,7 +26,7 @@
 </div>
 
 <div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
-    <svg viewBox="0 0 720 132" width="100%" role="img" aria-label="TerraScale storage hierarchy from project to SQLite database, collection table, and document row">
+    <svg viewBox="0 0 720 132" width="100%" role="img" aria-label="TerraScale storage hierarchy from project to database file, collection table, and document row">
         <rect x="8" y="20" width="140" height="92" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-line-strong)" stroke-width="1.25" />
         <text x="22" y="48" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-mono)">Project</text>
         <text x="22" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">Access &amp; billing</text>
@@ -37,7 +37,7 @@
 
         <rect x="192" y="20" width="164" height="92" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-accent)" stroke-width="1.25" />
         <text x="206" y="48" fill="var(--ts-accent)" font-size="13" font-family="var(--ts-font-mono)">Database</text>
-        <text x="206" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">One SQLite file</text>
+        <text x="206" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">One database file</text>
         <text x="206" y="92" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">WAL · FTS5 · FK ON</text>
 
         <line x1="356" y1="66" x2="392" y2="66" stroke="var(--ts-accent)" stroke-width="1.5" />
@@ -101,7 +101,7 @@
     <tr><td><code>Schema</code></td><td>Required</td><td>Rejected with <code>400 validation_error</code></td><td>Strict relational data</td></tr>
     <tr><td><code>Hybrid</code></td><td>Allowed</td><td>Stored as JSON next to typed columns</td><td>Typed core fields plus flexible extras</td></tr>
 </ApiParameterTable>
-<p>Typed fields become real SQLite columns, so they are indexed, constrained and compared natively. JSON keys are still filterable, sortable and indexable through JSON paths.</p>
+<p>Typed fields become real columns, so they are indexed, constrained and compared natively. JSON keys are still filterable, sortable and indexable through JSON paths.</p>
 
 <DocsHeadingAnchor Level="2" Id="field-types" Text="Field types" />
 <p><code>FieldType</code> values:</p>
@@ -157,7 +157,7 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="schema-evolution" Text="Schema evolution" />
-<p>Collections change online, without downtime or a rebuild. Every change runs in one SQLite transaction with the schema metadata, replicates to every region, and returns the updated <code>CollectionDefinition</code>.</p>
+<p>Collections change online, without downtime or a rebuild. Every change runs in one transaction with the schema metadata, replicates to every region, and returns the updated <code>CollectionDefinition</code>.</p>
 <ApiParameterTable Caption="Online schema evolution routes" Headers="@SchemaChangeHeaders">
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../collections/{collection}/fields</code></td><td><a href="#online-field-addition">Add a typed field</a></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>.../collections/{collection}/fields/{field}</code></td><td><a href="#drop-a-field">Drop a typed field</a></td></tr>
@@ -169,7 +169,7 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="foreign-keys" Text="Foreign keys" />
-<p><code>Ref</code> fields compile to SQLite <code>FOREIGN KEY ... REFERENCES</code> constraints, and every connection runs with <code>PRAGMA foreign_keys = ON</code>. The target collection must already exist (or be the collection itself, for self-references).</p>
+<p><code>Ref</code> fields compile to real <code>FOREIGN KEY ... REFERENCES</code> constraints, and every connection runs with <code>PRAGMA foreign_keys = ON</code>. The target collection must already exist (or be the collection itself, for self-references).</p>
 <ApiParameterTable Caption="Foreign key onDelete rules" Headers="@OnDeleteHeaders">
     <tr><td><code>Restrict</code></td><td>Fails with <code>409 foreign_key_violation</code> while children exist</td></tr>
     <tr><td><code>Cascade</code></td><td>Deletes every child document in the same statement</td></tr>
