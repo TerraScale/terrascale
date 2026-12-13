@@ -1,0 +1,22 @@
+@foreach (var token in Tokens){if (CssClass(token.Kind) is { } css){<span class="@css">@token.Text</span>}else{@token.Text}}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Language { get; set; }
+
+    private IReadOnlyList<CodeSyntaxToken> Tokens => CodeSyntaxTokenizer.Tokenize(Code, Language);
+
+    private static string? CssClass(CodeTokenKind kind) => kind switch
+    {
+        CodeTokenKind.Keyword => "tok-kw",
+        CodeTokenKind.StringLiteral => "tok-str",
+        CodeTokenKind.Number => "tok-num",
+        CodeTokenKind.Type => "tok-type",
+        CodeTokenKind.Function => "tok-fn",
+        CodeTokenKind.Comment => "tok-com",
+        _ => null,
+    };
+}

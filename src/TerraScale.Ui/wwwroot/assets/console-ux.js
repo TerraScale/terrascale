@@ -774,6 +774,41 @@
     observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'inert', 'aria-current'] });
   }
 
+  window.__tsHighlightJson = function (el, text) {
+    if (!el) return;
+    var src = typeof text === 'string' ? text : '';
+    var frag = document.createDocumentFragment();
+    var re = /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(?:\s*:)?|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) frag.appendChild(document.createTextNode(src.slice(last, m.index)));
+      var tok = m[0];
+      var span = document.createElement('span');
+      if (tok[0] === '"') {
+        if (tok[tok.length - 1] === ':') {
+          var colon = tok.lastIndexOf(':');
+          span.className = 'tok-type';
+          span.textContent = tok.slice(0, colon);
+          frag.appendChild(span);
+          frag.appendChild(document.createTextNode(tok.slice(colon)));
+          last = re.lastIndex;
+          continue;
+        }
+        span.className = 'tok-str';
+      } else if (tok === 'true' || tok === 'false' || tok === 'null') {
+        span.className = 'tok-kw';
+      } else {
+        span.className = 'tok-num';
+      }
+      span.textContent = tok;
+      frag.appendChild(span);
+      last = re.lastIndex;
+    }
+    if (last < src.length) frag.appendChild(document.createTextNode(src.slice(last)));
+    el.replaceChildren(frag);
+  };
+
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
   } else {

@@ -72,7 +72,7 @@
     --ts-tok-str: #34d399;
     --ts-tok-num: #fbbf24;
     --ts-tok-type: #38bdf8;
-    --ts-tok-fn: #f5f6f8;
+    --ts-tok-fn: #2dd4bf;
     --ts-tok-com: #7e8694;
     --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 18px 40px -12px rgb(0 0 0 / 0.60);
     --ts-shadow-hover: 0 12px 24px -10px rgb(0 0 0 / 0.42);
@@ -172,7 +172,7 @@
     --ts-tok-str: #059669;
     --ts-tok-num: #b45309;
     --ts-tok-type: #0284c7;
-    --ts-tok-fn: #121418;
+    --ts-tok-fn: #0d9488;
     --ts-tok-com: #6b7280;
     --ts-shadow-overlay: 0 0 0 1px var(--ts-line-strong), 0 18px 40px -12px rgb(18 20 24 / 0.18);
     --ts-shadow-hover: 0 12px 24px -10px rgb(18 20 24 / 0.12);

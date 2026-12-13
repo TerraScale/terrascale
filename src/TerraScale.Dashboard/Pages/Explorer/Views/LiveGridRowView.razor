@@ -152,7 +152,7 @@ else
         + "const idEl = document.getElementById('explorer-inspector-id'); if (idEl) idEl.textContent = row.dataset.docId || ''; "
         + "const createdEl = document.getElementById('explorer-inspector-created'); if (createdEl) createdEl.textContent = row.dataset.docCreated || '—'; "
         + "const updatedEl = document.getElementById('explorer-inspector-updated'); if (updatedEl) updatedEl.textContent = row.dataset.docUpdated || '—'; "
-        + "const codeEl = document.querySelector('#explorer-inspector-snippet code'); if (codeEl) codeEl.textContent = row.dataset.docJson || '{}'; "
+        + "const codeEl = document.querySelector('#explorer-inspector-snippet code'); const json = row.dataset.docJson || '{}'; if (codeEl) { if (window.__tsHighlightJson) window.__tsHighlightJson(codeEl, json); else codeEl.textContent = json; } "
         + "const copyIdEl = document.getElementById('explorer-inspector-copy-id'); if (copyIdEl) copyIdEl.dataset.copyValue = row.dataset.docId || ''; "
         + "if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); } else { dlg.setAttribute('open', ''); }";
 

@@ -39,7 +39,7 @@
                  style="@(index == 0 ? null : "display: none")">
                 <div class="ts-install-row">
                     <span class="ts-install-prompt" aria-hidden="true">@UiIcons.Svg("Terminal", 14)</span>
-                    <pre class="ts-install-code mono"><code>@tab.Code</code></pre>
+                    <pre class="ts-install-code mono"><code><HighlightedCode Code="@tab.Code" Language="@tab.Language" /></code></pre>
                     <button type="button"
                             class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
                             aria-label="@($"Copy {tab.Label} command")"
@@ -61,7 +61,7 @@ else if (SingleCommand is { Length: > 0 })
         <div class="ts-install-panel">
             <div class="ts-install-row">
                 <span class="ts-install-prompt" aria-hidden="true">@UiIcons.Svg("Terminal", 14)</span>
-                <pre class="ts-install-code mono"><code>@SingleCommand</code></pre>
+                <pre class="ts-install-code mono"><code><HighlightedCode Code="@SingleCommand" Language="@SingleLanguage" /></code></pre>
                 <button type="button"
                         class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
                         aria-label="Copy install command"
@@ -132,6 +132,9 @@ else if (SingleCommand is { Length: > 0 })
 
     private string? SingleCommand =>
         ResolvedTabs.Count == 1 ? ResolvedTabs[0].Code : null;
+
+    private string SingleLanguage =>
+        ResolvedTabs.Count == 1 ? ResolvedTabs[0].Language : "Shell";
 
     private string ResolvedId =>
         Id is { Length: > 0 } ? Id : $"ts-install-{Slugify(Label ?? Command)}";

@@ -25,7 +25,7 @@
     </header>
     @if (Signature is { Length: > 0 })
     {
-        <pre class="ts-method-card-sig mono"><code>@Signature</code></pre>
+        <pre class="ts-method-card-sig mono"><code><HighlightedCode Code="@Signature" Language="@ResolvedLanguage" /></code></pre>
     }
     @if (Description is { Length: > 0 })
     {
@@ -45,6 +45,9 @@
 
     [Parameter]
     public string? Signature { get; set; }
+
+    [Parameter]
+    public string? Language { get; set; }
 
     [Parameter]
     public string? Returns { get; set; }
@@ -78,6 +81,33 @@
         "DELETE" => DashboardTones.Danger,
         _ => DashboardTones.Muted,
     };
+
+    private string ResolvedLanguage =>
+        Language is { Length: > 0 }
+            ? Language
+            : Signature is { Length: > 0 } sig
+                ? InferLanguage(sig)
+                : "text";
+
+    private static string InferLanguage(string signature)
+    {
+        if (signature.Contains("fn ", StringComparison.Ordinal) || signature.Contains("pub ", StringComparison.Ordinal) || signature.Contains("::", StringComparison.Ordinal) || signature.Contains("->", StringComparison.Ordinal))
+        {
+            return "Rust";
+        }
+
+        if (signature.Contains("func ", StringComparison.Ordinal) || signature.Contains("context.Context", StringComparison.Ordinal))
+        {
+            return "Go";
+        }
+
+        if (signature.Contains("function ", StringComparison.Ordinal) || signature.Contains("Promise<", StringComparison.Ordinal) || signature.Contains(" | ", StringComparison.Ordinal))
+        {
+            return "TypeScript";
+        }
+
+        return "C#";
+    }
 
     private string RootClass =>
         Class is { Length: > 0 }

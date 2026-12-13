@@ -54,7 +54,7 @@
              aria-labelledby="@tabId"
              data-show="@($"${SignalName} === {index}")"
              style="@(index == 0 ? null : "display: none")">
-            <pre class="code-block" id="@($"{Id}-{index}")" data-language="@tab.Language"><code>@tab.Code</code></pre>
+            <pre class="code-block" id="@($"{Id}-{index}")" data-language="@tab.Language"><code><HighlightedCode Code="@tab.Code" Language="@tab.Language" /></code></pre>
         </div>
     }
 </div>
