@@ -22,6 +22,8 @@ public sealed record BillingPlan(
     string? StripePriceId,
     PlanLimits Limits)
 {
+    public string? UsageBilling { get; init; }
+
     public int? PerMillionRequestsCents { get; init; }
 
     public int? PerGiBMonthCents { get; init; }

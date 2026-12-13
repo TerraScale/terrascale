@@ -56,6 +56,7 @@ public static class PlatformIdentity
         "subscriptions",
         "billing_events",
         "invoice_reviews",
+        "stripe_usage",
         "usage",
         "usage_requests",
         "request_budgets",

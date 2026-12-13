@@ -3,7 +3,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWithoutRequest<IResult>
+public sealed class ListPlansEndpoint(BillingStore billingStore, ServerConfig config) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -21,7 +21,11 @@ public sealed class ListPlansEndpoint(BillingStore billingStore) : EndpointWitho
         var plans = await billingStore.ListPlansAsync(cancellationToken);
         return plans switch
         {
-            IReadOnlyList<PlanInfo> items => Results.Json(new PlanListResponse(items.Where(static plan => plan.Slug != "scale").ToArray()), ServerJson.Options),
+            IReadOnlyList<PlanInfo> items => Results.Json(new PlanListResponse(items.Where(static plan => plan.Slug != "scale")
+                .Select(plan => plan.Slug is "pro" or "enterprise" ? plan with
+                {
+                    UsageBilling = config.AutomaticUsageBilling ? "stripe" : config.PreviewUsageBilling ? "preview" : "off",
+                } : plan).ToArray()), ServerJson.Options),
             BillingStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };
     }

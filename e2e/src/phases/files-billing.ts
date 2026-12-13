@@ -180,6 +180,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId), "activate Hobby");
     equal(expectJson(await http.get("/billing/subscription", { token: paidOwner.token }), 200, "Hobby")["planSlug"], "hobby", "Hobby price mapping");
     equal(plans.map(item => obj(item, "plan")["perMillionRequestsCents"] ?? null), [null, null, 75, 65], "origin request pricing");
+    equal(plans.map(item => obj(item, "plan")["usageBilling"] ?? null), [null, null, "preview", "preview"], "only Pro and Enterprise support usage invoices");
     const hobbyUsage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Hobby usage");
     equal(hobbyUsage["requestBudget"] ?? null, null, "Hobby cannot buy extra requests");
     expectStatus(await http.post("/billing/request-budget", { period: hobbyUsage["period"], planSlug: "pro", rateCentsPerMillion: 75, capCents: 100 }, { token: paidOwner.token }), 400, "Hobby cannot authorize Pro rates");

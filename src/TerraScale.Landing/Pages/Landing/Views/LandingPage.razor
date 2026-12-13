@@ -579,6 +579,7 @@
                         <div>
                             <h2 id="pricing-h">One Personal Project, free on every plan</h2>
                             <p>Your Personal Project stays owner-only. Paid plans add team projects that share your monthly allowance.</p>
+                            <p>Stripe adds usage to your next invoice after each UTC month. Pro requires a spending cap. Enterprise meters requests and storage automatically. <a href="/docs/auth-and-billing#request-alerts">How usage billing works</a></p>
                             <p><strong>Free repeat reads on every plan.</strong> After the first eligible read fills the CDN cache, each cache hit costs $0 and uses no requests or rows. <a href="/docs/architecture#read-cdn">How caching works</a></p>
                         </div>
                         <a href="@(Model.SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register)" class="ts-link">Compare in console →</a>

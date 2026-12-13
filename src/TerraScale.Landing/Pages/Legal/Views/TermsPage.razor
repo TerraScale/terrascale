@@ -26,7 +26,9 @@
     <h2 class="legal-heading" id="billing">4. Plans, quotas, billing and cancellation</h2>
     <ul>
         <li>Each plan sets quotas such as projects, databases, buckets, storage and monthly requests. The current limits are shown on the <a href="/#pricing">pricing section</a> and in the console. Requests that exceed a quota return <code>402 plan_limit_exceeded</code> until you upgrade or usage falls below the limit.</li>
-        <li>Monthly plan fees are billed in advance through Stripe. Enterprise usage is invoiced separately under your service agreement. Prices exclude taxes unless stated otherwise, and Stripe may collect applicable taxes.</li>
+        <li>Monthly plan fees are billed in advance through Stripe. Stripe automatically adds usage for a completed UTC calendar month to the next subscription invoice. CDN cache hits are free. Prices exclude taxes unless stated otherwise, and Stripe may collect applicable taxes.</li>
+        <li>Free and Hobby have fixed request limits. Hobby customers must upgrade to Pro for extra requests. Pro includes 100 million origin requests per UTC month. By authorizing a spending cap, you agree to pay $0.75 per million additional origin requests, prorated to actual usage up to your cap. The cap expires at month end. Stopping early leaves charges already incurred due.</li>
+        <li>Enterprise costs $999 per month plus $0.65 per million origin requests from the first request and $0.80 per GiB-month of storage, measured hourly, unless your service agreement specifies different terms.</li>
         <li>You can upgrade, downgrade or cancel at any time from the Billing page or the Stripe customer portal. Cancellation takes effect at the end of the current billing period, and your account then returns to the Free plan.</li>
         <li>Except where required by law, payments are non-refundable and we do not provide credits for partial periods.</li>
         <li>If a payment fails, we may retry it and, after reasonable notice, downgrade the account to the Free plan.</li>

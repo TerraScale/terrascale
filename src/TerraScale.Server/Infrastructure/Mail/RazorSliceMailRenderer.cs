@@ -26,7 +26,7 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
             (usage.PlanName switch
             {
                 "Hobby" => "Upgrade to Pro for more requests or wait for the next UTC month.",
-                "Pro" => "Requests stop at the limit unless you have authorized additional spending.",
+                "Pro" => "Requests stop at the limit unless you set a cap for this UTC month. Stripe automatically bills extra requests at $0.75 per million up to that cap.",
                 _ => "Upgrade for more requests or wait for the next UTC month.",
             }),
             usage.PlanName,

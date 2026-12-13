@@ -551,13 +551,14 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         var inlineHobby = Metadata(subscription.Metadata, "inlinePlan") == "hobby"
             && Metadata(subscription.Metadata, PlanSlugMetadataKey) == "hobby"
             && firstItem is { Quantity: 1, Price: { Currency: "usd", UnitAmount: BillingStore.HobbyPriceCents, Recurring: { Interval: "month", IntervalCount: 1 } } };
+        var enterprise = firstItem is { Quantity: 1, Price: { } basePrice } && IsEnterprisePrice(basePrice);
         return bare with
         {
             CustomerId = NonEmpty(subscription.CustomerId),
             SubscriptionId = NonEmpty(subscription.Id),
             UserId = Metadata(subscription.Metadata, UserIdMetadataKey),
-            PlanSlug = Metadata(subscription.Metadata, PlanSlugMetadataKey),
-            PriceId = !inlineHobby && firstItem is { Price: { } price } ? NonEmpty(price.Id) : null,
+            PlanSlug = enterprise ? "enterprise" : Metadata(subscription.Metadata, PlanSlugMetadataKey),
+            PriceId = !enterprise && !inlineHobby && firstItem is { Price: { } price } ? NonEmpty(price.Id) : null,
             Status = NonEmpty(subscription.Status),
             CurrentPeriodEnd = firstItem is { } periodItem ? ToUtcOffset(periodItem.CurrentPeriodEnd) : null,
             CancelAtPeriodEnd = subscription.CancelAtPeriodEnd,

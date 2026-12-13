@@ -121,7 +121,8 @@ public sealed record ServerConfig(
 
     public bool IsLocalDev { get; init; }
 
-    public bool ManualRequestOverages { get; init; }
+    public bool AutomaticUsageBilling { get; init; }
+    public bool PreviewUsageBilling { get; init; }
 
     public bool MasterKeyExplicit { get; init; }
 
@@ -258,7 +259,8 @@ public sealed record ServerConfig(
         {
             IsProduction = isProduction,
             PublicUrlExplicit = explicitPublicUrl is not null,
-            ManualRequestOverages = Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING") == "manual",
+            AutomaticUsageBilling = stripe.IsConfigured && Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING") is null or "stripe",
+            PreviewUsageBilling = !isProduction && Environment.GetEnvironmentVariable("TS_REQUEST_OVERAGE_INVOICING") == "preview",
             IsLocalDev = string.Equals(Environment.GetEnvironmentVariable(LocalDevVariable)?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
             MasterKeyExplicit = masterKeySecret.Length > 0,
             InternalBind = resolvedInternalBind,

@@ -41,9 +41,12 @@ public sealed partial class BillingStore
         return used >= limit ? 100 : used * 10m >= limit * 9m ? 90 : used * 10m >= limit * 8m ? 80 : null;
     }
 
+    private string? BudgetCustomer(SubscriptionInfo subscription) =>
+        config.PreviewUsageBilling ? "preview" : subscription.StripeCustomerId;
+
     private int BudgetRate(PlanInfo plan, SubscriptionInfo subscription) =>
-        config.ManualRequestOverages && plan is { Slug: "pro", PerMillionRequestsCents: { } rate }
-            && subscription is { PlanSlug: "pro", Status: ActiveStatus, StripeSubscriptionId.Length: > 0 }
+        (config.AutomaticUsageBilling || config.PreviewUsageBilling) && plan is { Slug: "pro", PerMillionRequestsCents: { } rate }
+            && subscription is { PlanSlug: "pro", Status: ActiveStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0 }
             ? rate
             : 0;
 
@@ -63,6 +66,7 @@ public sealed partial class BillingStore
         {
             DocumentNotFound => new BudgetState(rate, 0, included, included, null),
             StoredDocument doc when OptionalString(doc.Data, "plan_slug") == plan.Slug
+                && OptionalString(doc.Data, "stripe_customer") == BudgetCustomer(subscription)
                 && OptionalString(doc.Data, "subscription_id") == subscription.StripeSubscriptionId
                 && OptionalLong(doc.Data, "rate_cents") == rate
                 && OptionalLong(doc.Data, "cap_cents") is > 0 and <= MaximumBudgetCents
@@ -159,6 +163,7 @@ public sealed partial class BillingStore
                 writer.WriteString("period", request.Period);
                 writer.WriteString("plan_slug", account.Effective.Slug);
                 writer.WriteString("subscription_id", account.Subscription.StripeSubscriptionId);
+                writer.WriteString("stripe_customer", BudgetCustomer(account.Subscription));
                 writer.WriteNumber("cap_cents", next.Cap);
                 writer.WriteNumber("rate_cents", next.Rate);
                 writer.WriteNumber("start_requests", next.Start);

@@ -471,7 +471,7 @@ public sealed partial class BillingStore
         CancellationToken cancellationToken)
     {
         var databaseKeys = new List<string>();
-        var measured = await storageMeter.MeasureDatabasesAsync(projectIds, databaseKeys, cancellationToken);
+        var measured = await storageMeter.MeasureDatabasesAsync(projectIds, databaseKeys, null, cancellationToken);
         return measured switch
         {
             IReadOnlyDictionary<string, DatabaseStorage> projects => CacheOwnerStorage(ownerId, projectIds, projects, databaseKeys, epoch),

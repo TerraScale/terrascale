@@ -1,0 +1,155 @@
+using TerraScale.Server.Features.Analytics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using TerraScale.Engine;
+using TerraScale.Engine.Query;
+using TerraScale.Engine.Storage;
+using TerraScale.Server.Infrastructure;
+
+namespace TerraScale.Server.Features.Billing;
+
+public sealed partial class BillingStore
+{
+    private const string StripeUsage = "stripe_usage";
+
+    private string UsageKey(string subscription, string period, string component) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{(config.PreviewUsageBilling ? "preview" : "stripe")}:{subscription}:{period}:{component}")));
+
+    private void MeterFields(Utf8JsonWriter writer, string subscription, string period, string kind, long quantity)
+    {
+        writer.WriteString("subscription_id", subscription);
+        writer.WriteString("period", period);
+        writer.WriteString("kind", ModeKind(kind));
+        writer.WriteNumber("quantity", quantity);
+    }
+
+    private async ValueTask<RequestsIncrementOutcome> CommitMeterAsync(
+        string projectId, string period, string batch, OriginUsage delta, string bucketId,
+        StoredDocument? bucket, CancellationToken ct)
+    {
+        var payload = BuildObject(writer =>
+        {
+            if (bucket is null)
+            {
+                writer.WriteString("project_id", projectId);
+                writer.WriteString("period", period);
+                writer.WriteString("node_id", engine.NodeId);
+            }
+            WriteUsage(writer, bucket?.Data, delta);
+            writer.WriteString(AppliedBatchField, batch);
+        });
+
+        if ((config.AutomaticUsageBilling || config.PreviewUsageBilling) && delta.Requests > 0 && !PlatformIdentity.IsPlatformProject(projectId))
+        {
+            var owner = await ResolveProjectOwnerAsync(projectId, ct);
+            if (owner is BillingStorageError error)
+            {
+                return error;
+            }
+            if (owner is ProjectOwner project)
+            {
+                var account = await ReadAccountBillingAsync(project.OwnerId, ct);
+                if (account is BillingStorageError failure)
+                {
+                    return failure;
+                }
+                if (account is AccountBilling { Effective.Slug: "enterprise", SharedCustomer: false,
+                    Subscription: { Status: ActiveStatus, PlanSlug: "enterprise", StripeSubscriptionId: { Length: > 0 } subscription,
+                        StripeCustomerId.Length: > 0 } })
+                {
+                    return await CommitEnterpriseAsync(projectId, period, subscription, delta.Requests,
+                        new TransactionOperation(bucket is null ? TransactionOpKind.Create : TransactionOpKind.Update,
+                            UsageRequestsCol, bucketId, payload), ct);
+                }
+            }
+        }
+
+        var write = bucket is null
+            ? await engine.InsertDocumentAsync(Db, UsageRequestsCol, payload, bucketId, ct)
+            : await engine.UpdateDocumentAsync(Db, UsageRequestsCol, bucketId, payload, partial: true, cancellationToken: ct);
+        return await ToRequestsOutcomeAsync(projectId, period, write, ct);
+    }
+
+    private async ValueTask<RequestsIncrementOutcome> CommitEnterpriseAsync(
+        string projectId, string period, string subscription, long requests, TransactionOperation traffic, CancellationToken ct)
+    {
+        var id = UsageKey(subscription, period, traffic.Id!);
+        var prior = await ReadMeterAsync(id, ct);
+        if (prior is BillingStorageError error)
+        {
+            return error;
+        }
+
+        var count = prior is StoredDocument doc ? RequiredLong(doc.Data, "quantity") : 0;
+        var meter = BuildObject(writer => MeterFields(writer, subscription, period, "requests", count + requests));
+        var result = await engine.ExecuteTransactionAsync(Db, new TransactionRequest(
+            [traffic, new TransactionOperation(TransactionOpKind.Upsert, StripeUsage, id, meter)]), ct);
+        return result switch
+        {
+            TransactionResponse => new MonthlyRequestsRecorded(projectId, period, traffic.Data!.Value.GetProperty("requests_count").GetInt64()),
+            ForeignKeyFailure fk => await ProjectGoneOrFailedAsync(projectId, fk, ct),
+            EngineValidationFailure v => new RequestsRejected(v.Message),
+            UniqueConstraintFailure u => Failed(u),
+            DocumentNotFound nf => Failed(nf),
+            CollectionNotFound nf => Failed(nf),
+            StorageFailure s => Failed(s),
+        };
+    }
+
+    private async ValueTask<SubscriptionDocOutcome> ReadMeterAsync(string id, CancellationToken ct) =>
+        await engine.GetDocumentAsync(Db, StripeUsage, id, cancellationToken: ct) switch
+        {
+            StoredDocument doc => doc,
+            DocumentNotFound => new BillingNotFound("Usage record not found."),
+            CollectionNotFound nf => Failed(nf),
+            EngineValidationFailure v => Failed(v),
+            StorageFailure s => Failed(s),
+        };
+
+    private string ModeKind(string kind) => config.PreviewUsageBilling ? $"preview_{kind}" : kind;
+
+    private ValueTask<CountOutcome> MeterSumAsync(string subscription, string period, string kind, CancellationToken ct) =>
+        SumFieldAsync(StripeUsage, new FilterNode(FilterOperator.And, Children:
+            [Eq("subscription_id", subscription), Eq("period", period), Eq("kind", ModeKind(kind))]), "quantity", ct);
+
+    private async ValueTask<BillingStorageError?> SampleStorageAsync(SubscriptionInfo sub, DateTimeOffset now, bool primary, CancellationToken ct)
+    {
+        var period = PeriodFor(now);
+        var id = UsageKey(sub.StripeSubscriptionId!, period, FormattableString.Invariant($"storage-{now:ddHH}-{config.Region}"));
+        var prior = await ReadMeterAsync(id, ct);
+        if (prior is StoredDocument)
+        {
+            return null;
+        }
+        if (prior is BillingStorageError error)
+        {
+            return error;
+        }
+        var projects = await ListCustomerProjectIdsAsync(sub.UserId, ct);
+        return projects switch
+        {
+            string[] ids => await storageMeter.MeasureAsync(ids, (config.Region, primary), ct) switch
+            {
+                IReadOnlyDictionary<string, ProjectStorage> measured when timeProvider.GetUtcNow().ToUnixTimeSeconds() / 3600 == now.ToUnixTimeSeconds() / 3600 =>
+                    await AddMeterAsync(id, BuildObject(writer => MeterFields(writer, sub.StripeSubscriptionId!, period,
+                        "storage", measured.Values.Sum(x => primary ? x.TotalBytes : x.Databases.DatabaseBytes))), ct),
+                IReadOnlyDictionary<string, ProjectStorage> => null,
+                BillingStorageError failure => failure,
+            },
+            BillingStorageError failure => failure,
+        };
+    }
+
+    private async ValueTask<BillingStorageError?> AddMeterAsync(string id, JsonElement fields, CancellationToken ct) =>
+        await engine.InsertDocumentAsync(Db, StripeUsage, fields, id, ct) switch
+        {
+            StoredDocument => null,
+            UniqueConstraintFailure => null,
+            ForeignKeyFailure fk => Failed(fk),
+            DocumentNotFound nf => Failed(nf),
+            CollectionNotFound nf => Failed(nf),
+            EngineValidationFailure v => Failed(v),
+            StorageFailure s => Failed(s),
+        };
+}

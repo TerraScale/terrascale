@@ -55,7 +55,7 @@
         </dl>
         @if (Model.Account?.EstimatedMonthlyCostCents is { } estimate)
         {
-            <p>Estimated monthly cost <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including metered usage. Final usage is invoiced separately.</p>
+            <p>Estimated cost so far <strong>@DashboardFormat.MonthlyPrice(estimate, "usd")</strong> including the monthly fee. Stripe adds usage to your next subscription invoice after the UTC month closes.</p>
         }
         @if (Model.StripeEnabled && Model.PortalBlocked is { } portalHint)
         {
@@ -92,7 +92,7 @@
             {
                 <div class="stack-sm" id="billing-request-budget">
                     <h3 class="card-title">Optional origin requests · @account.Period UTC</h3>
-                    <span>@Dollars(budget.RateCentsPerMillion) per million extra requests. Your cap expires at month end and never renews. Charges are invoiced separately.</span>
+                    <span>@Dollars(budget.RateCentsPerMillion) per million extra requests. Your cap expires at month end and never renews. Stripe automatically bills only the extra requests you use, up to your cap. Stopping keeps charges already incurred.</span>
                     @if (budget.CapCents > 0)
                     {
                         <span>@Count(budget.ExtraRequests) extra requests · @Dollars(budget.EstimatedExtraCents) estimated of @Dollars(budget.CapCents) authorized.</span>
@@ -108,7 +108,7 @@
                             {
                                 <label for="budget-cap">One-time cap (USD)</label>
                                 <input class="input" type="number" id="budget-cap" name="cap" min="0.01" max="1000" step="0.01" required />
-                                <SubmitButton Busy="@BudgetBusy" Class="btn btn-primary btn-sm">Authorize extra spending</SubmitButton>
+                                <SubmitButton Busy="@BudgetBusy" Class="btn btn-primary btn-sm">Authorize automatic billing</SubmitButton>
                             }
                             else
                             {
@@ -347,7 +347,7 @@
             </div>
         }
         <div class="ts-plan-enterprise">
-            <span class="muted">Enterprise service agreement: dedicated regions, custom limits, SLA commitments and invoice billing. Usage is billed separately from the monthly fee. Ask sales to confirm which customer-managed encryption keys, storage providers and compliance reports your agreement covers.</span>
+            <span class="muted">Enterprise agreements cover dedicated regions, custom limits and SLA commitments. Stripe adds origin requests and hourly storage usage to the next invoice. Ask sales to confirm which customer-managed encryption keys, storage providers and compliance reports your agreement covers.</span>
             <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
         </div>
     </section>

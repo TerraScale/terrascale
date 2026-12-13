@@ -33,6 +33,8 @@ public sealed record PlanInfo(
     string? StripePriceId,
     PlanLimits Limits)
 {
+    public string? UsageBilling { get; init; }
+
     public int? PerMillionRequestsCents => Slug switch { "pro" => 75, "enterprise" => 65, _ => null };
 
     public int? PerGiBMonthCents => Slug == "enterprise" ? 80 : null;

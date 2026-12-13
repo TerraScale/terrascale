@@ -229,38 +229,8 @@ public sealed partial class BillingStore
         {
             StoredDocument bucket when string.Equals(OptionalString(bucket.Data, AppliedBatchField), batch, StringComparison.Ordinal) =>
                 new MonthlyRequestsRecorded(projectId, period, RequiredLong(bucket.Data, "requests_count")),
-            StoredDocument bucket => await ToRequestsOutcomeAsync(
-                projectId,
-                period,
-                await engine.UpdateDocumentAsync(
-                    Db,
-                    UsageRequestsCol,
-                    bucketId,
-                    BuildObject(writer =>
-                    {
-                        WriteUsage(writer, bucket.Data, delta);
-                        writer.WriteString(AppliedBatchField, batch);
-                    }),
-                    partial: true,
-                    cancellationToken: cancellationToken),
-                cancellationToken),
-            DocumentNotFound => await ToRequestsOutcomeAsync(
-                projectId,
-                period,
-                await engine.InsertDocumentAsync(
-                    Db,
-                    UsageRequestsCol,
-                    BuildObject(writer =>
-                    {
-                        writer.WriteString("project_id", projectId);
-                        writer.WriteString("period", period);
-                        writer.WriteString("node_id", engine.NodeId);
-                        WriteUsage(writer, null, delta);
-                        writer.WriteString(AppliedBatchField, batch);
-                    }),
-                    bucketId,
-                    cancellationToken),
-                cancellationToken),
+            StoredDocument bucket => await CommitMeterAsync(projectId, period, batch, delta, bucketId, bucket, cancellationToken),
+            DocumentNotFound => await CommitMeterAsync(projectId, period, batch, delta, bucketId, null, cancellationToken),
             CollectionNotFound nf => Failed(nf),
             EngineValidationFailure v => new RequestsRejected(v.Message),
             StorageFailure s => Failed(s),

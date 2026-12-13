@@ -102,6 +102,26 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("stopped_at_requests", FieldType.Whole, Min: 0),
             ]), cancellationToken);
         await EnsureCollectionAsync(new CreateCollectionRequest(
+            StripeUsage,
+            CollectionMode.Schema,
+            [
+                new FieldDefinition("subscription_id", FieldType.Text, Required: true),
+                new FieldDefinition("period", FieldType.Text, Required: true),
+                new FieldDefinition("kind", FieldType.Text, Required: true),
+                new FieldDefinition("quantity", FieldType.Whole, Required: true, Min: 0),
+                new FieldDefinition("user_id", FieldType.Text),
+                new FieldDefinition("customer_id", FieldType.Text),
+                new FieldDefinition("plan_slug", FieldType.Text),
+                new FieldDefinition("requests", FieldType.Whole, Min: 0),
+                new FieldDefinition("byte_hours", FieldType.Whole, Min: 0),
+                new FieldDefinition("invoice_item", FieldType.Text),
+            ],
+            [
+                new IndexDefinition("stripe_usage_month", ["subscription_id", "period", "kind"]),
+                new IndexDefinition("stripe_usage_status", ["kind"]),
+            ]), cancellationToken);
+        await EnsureFieldAsync(RequestBudgets, new FieldDefinition("stripe_customer", FieldType.Text), cancellationToken);
+        await EnsureCollectionAsync(new CreateCollectionRequest(
             RequestAlerts,
             CollectionMode.Schema,
             [

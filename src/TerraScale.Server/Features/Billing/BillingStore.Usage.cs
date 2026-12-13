@@ -59,14 +59,29 @@ public sealed partial class BillingStore
         AccountPlan account,
         CancellationToken cancellationToken)
     {
-        var period = CurrentPeriod();
+        var month = timeProvider.GetUtcNow();
+        var period = PeriodFor(month);
+        long? metered = null;
+        if ((config.AutomaticUsageBilling || config.PreviewUsageBilling) && account.Effective.Slug == "enterprise"
+            && account.Subscription.StripeSubscriptionId is { Length: > 0 } sub)
+        {
+            var total = await EnterpriseTotalAsync(sub, month, cancellationToken);
+            if (total is BillingStorageError error)
+            {
+                return error;
+            }
+            if (total is MeterTotal accrued)
+            {
+                metered = account.Effective.MonthlyPriceCents + accrued.Cents;
+            }
+        }
         return await ListCustomerProjectIdsAsync(userId, cancellationToken) switch
         {
             string[] ids => await BuildProjectUsagesAsync(ids, account, period, cancellationToken) switch
             {
                 List<ProjectUsageResponse> items => await ReadBudgetAsync(userId, period, account.Effective, account.Subscription, cancellationToken) switch
                 {
-                    BudgetState state => AccountTotals(userId, account, period, items, state),
+                    BudgetState state => AccountTotals(userId, account, period, items, state, metered),
                     BillingStorageError failure => failure,
                 },
                 BillingStorageError error => error,
@@ -76,7 +91,7 @@ public sealed partial class BillingStore
     }
 
     private AccountUsageResponse AccountTotals(
-        string userId, AccountPlan account, string period, List<ProjectUsageResponse> items, BudgetState state)
+        string userId, AccountPlan account, string period, List<ProjectUsageResponse> items, BudgetState state, long? metered)
     {
         var requests = items.Sum(static item => item.MonthlyRequests);
         return new AccountUsageResponse(
@@ -107,7 +122,7 @@ public sealed partial class BillingStore
             RequestBudget = state.Estimate(requests),
             EstimatedMonthlyCostCents = state.Cap > 0
                 ? account.Effective.MonthlyPriceCents + state.Charge(requests)
-                : EstimateMonthlyCost(account.Effective, items),
+                : metered ?? EstimateMonthlyCost(account.Effective, items),
         };
     }
 

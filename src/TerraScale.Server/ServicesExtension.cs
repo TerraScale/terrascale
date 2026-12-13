@@ -243,6 +243,7 @@ public static class ServicesExtension
             services.AddSingleton<BillingEmailService>();
             services.AddHostedService<BillingEventIndexWorker>();
             services.AddHostedService<StripeReconcileWorker>();
+            services.AddHostedService<StripeUsageWorker>();
             return services;
         }
 

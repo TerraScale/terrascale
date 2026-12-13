@@ -410,6 +410,7 @@ export interface PlanLimits {
 }
 
 export interface BillingPlan {
+  readonly usageBilling?: 'stripe' | 'preview' | 'off' | null;
   readonly perMillionRequestsCents?: number | null;
   readonly perGiBMonthCents?: number | null;
   readonly id: string;

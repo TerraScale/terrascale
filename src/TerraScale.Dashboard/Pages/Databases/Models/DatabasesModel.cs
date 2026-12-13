@@ -86,6 +86,7 @@ public sealed record DatabasesModel(
         "subscriptions",
         "billing_events",
         "invoice_reviews",
+        "stripe_usage",
         "usage",
         "usage_requests",
         "backups",

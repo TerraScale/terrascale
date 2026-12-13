@@ -11,7 +11,7 @@ public sealed class SetRequestBudgetEndpoint(RequestAuth auth, BillingStore bill
         AuthenticateInHandler();
         Tags("Billing");
         Summary("Authorize or stop a capped origin request budget");
-        Description("Eligible active Pro accounts only. Hobby must upgrade to Pro for extra requests. Supply the current UTC period, plan and rate returned by billing/usage. Set capCents to zero to stop. Budgets expire at month end.");
+        Description("Eligible active Pro accounts only. Hobby must upgrade to Pro for extra requests. Supply the current UTC period, plan and rate returned by billing/usage. Set capCents to zero to stop. Stripe automatically bills actual extra requests up to the authorized cap on the next invoice after UTC month end. Stopping preserves accrued charges. Budgets never renew.");
         Produces<RequestBudget>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);

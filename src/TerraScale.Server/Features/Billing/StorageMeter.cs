@@ -43,7 +43,11 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
 
     private readonly union RowsOutcome(IReadOnlyDictionary<string, JsonElement>[], BillingStorageError);
 
-    public async ValueTask<ProjectStorageOutcome> MeasureAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken)
+    public ValueTask<ProjectStorageOutcome> MeasureAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken)
+        => MeasureAsync(projectIds, null, cancellationToken);
+
+    internal async ValueTask<ProjectStorageOutcome> MeasureAsync(
+        IReadOnlyList<string> projectIds, (string Region, bool Primary)? region, CancellationToken cancellationToken)
     {
         var objects = await MeasureObjectsAsync(projectIds, cancellationToken);
         if (objects is BillingStorageError objectFailure)
@@ -52,7 +56,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         }
 
         var files = objects is IReadOnlyDictionary<string, ProjectFileStats> found ? found : new Dictionary<string, ProjectFileStats>();
-        var databases = await MeasureDatabasesAsync(projectIds, cancellationToken);
+        var databases = await MeasureDatabasesAsync(projectIds, null, region, cancellationToken);
         return databases switch
         {
             IReadOnlyDictionary<string, DatabaseStorage> dbs => Combine(projectIds, files, dbs),
@@ -71,17 +75,17 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
     }
 
     public ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken) =>
-        MeasureDatabasesAsync(projectIds, null, cancellationToken);
+        MeasureDatabasesAsync(projectIds, null, null, cancellationToken);
 
     internal async ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(
         IReadOnlyList<string> projectIds,
         List<string>? databaseKeys,
-        CancellationToken cancellationToken)
+        (string Region, bool Primary)? region, CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, DatabaseStorage>(StringComparer.Ordinal);
         foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
         {
-            var failure = await MeasureChunkAsync(chunk, result, databaseKeys, cancellationToken);
+            var failure = await MeasureChunkAsync(chunk, result, databaseKeys, region, cancellationToken);
             if (failure is { } failed)
             {
                 return failed;
@@ -95,7 +99,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         string[] chunk,
         Dictionary<string, DatabaseStorage> result,
         List<string>? databaseKeys,
-        CancellationToken cancellationToken)
+        (string Region, bool Primary)? region, CancellationToken cancellationToken)
     {
         var inProjects = new FilterNode(FilterOperator.In, "project_id", Element(writer =>
         {
@@ -107,7 +111,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
 
             writer.WriteEndArray();
         }));
-        var databases = await ListAllAsync(DatabasesCol, inProjects, ["project_id", "name"], missingIsEmpty: false, cancellationToken);
+        var databases = await ListAllAsync(DatabasesCol, inProjects, ["project_id", "name", "regions"], missingIsEmpty: false, cancellationToken);
         if (databases is BillingStorageError databaseFailure)
         {
             return databaseFailure;
@@ -143,6 +147,18 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
 
         foreach (var database in databases is List<StoredDocument> docs ? docs : [])
         {
+            if (region is { } sample)
+            {
+                var selected = database.Data.TryGetValue("regions", out var regions)
+                    && regions.ValueKind == JsonValueKind.Array && regions.GetArrayLength() > 0
+                    ? string.Equals(regions[0].GetString(), sample.Region, StringComparison.OrdinalIgnoreCase)
+                    : sample.Primary;
+                if (!selected)
+                {
+                    continue;
+                }
+            }
+
             var projectId = SystemDocuments.ReadRequiredString(database, "project_id");
             var key = SystemStore.ResolveEngineKey(projectId, SystemDocuments.ReadRequiredString(database, "name"));
             databaseKeys?.Add(key);
@@ -151,6 +167,11 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
             result[projectId] = local > 0
                 ? current with { DatabaseCount = current.DatabaseCount + 1, HotBytes = current.HotBytes + local }
                 : current with { DatabaseCount = current.DatabaseCount + 1, ColdBytes = current.ColdBytes + cold.GetValueOrDefault(key) };
+        }
+
+        if (region is { Primary: false })
+        {
+            return null;
         }
 
         return await AddHostingBytesAsync(HostingSchema.Releases, "component", inProjects, result, cancellationToken)
