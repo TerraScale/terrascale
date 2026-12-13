@@ -1235,6 +1235,81 @@
     padding-bottom: 0;
   }
 
+  .ts-read-calc {
+    scroll-margin-top: 80px;
+    margin-top: clamp(48px, 6vw, 88px);
+    padding-top: 40px;
+    border-top: 1px solid var(--ts-line);
+  }
+
+  .ts-read-layout,
+  .ts-read-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--ts-s-5);
+  }
+
+  .ts-read-layout {
+    margin-top: 32px;
+    gap: clamp(32px, 6vw, 88px);
+  }
+
+  .ts-read-layout p {
+    max-width: 66ch;
+    font-size: 0.9375rem;
+    margin-top: 16px;
+    color: var(--ts-muted);
+  }
+
+  .ts-read-layout :is(input, select) {
+    min-width: 0;
+    width: 100%;
+    min-height: 44px;
+    font-size: 1rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ts-read-results {
+    margin-top: 16px;
+  }
+
+  .ts-read-results > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    justify-content: space-between;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--ts-line);
+  }
+
+  .ts-read-results dd {
+    margin: 0;
+    color: var(--ts-ink);
+    font-family: var(--ts-font-mono);
+    font-weight: var(--ts-w-medium);
+  }
+
+  .ts-read-results [data-result="hits"] {
+    color: var(--ts-accent);
+  }
+
+  .ts-read-results [data-result="bill"] {
+    font-family: var(--ts-font-sans);
+    font-size: 1.25rem;
+  }
+
+  @media (max-width: 900px) {
+    .ts-read-layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 520px) {
+    .ts-read-fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
   .ts-faq-grid {
     align-items: start;
     row-gap: var(--ts-s-6);

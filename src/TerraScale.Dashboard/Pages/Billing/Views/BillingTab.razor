@@ -262,7 +262,7 @@
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
-        <p class="ts-hint"><strong>Free repeat reads.</strong> Eligible CDN cache hits are free. Cache misses and reads with a consistency bookmark count as origin requests.</p>
+        <p class="ts-hint"><strong>The first cache fill counts once.</strong> Every identical read served from that cache is free. Another location, a refill or a consistency bookmark can use another origin request. <a href="/#read-calculator">Estimate reads and storage</a>.</p>
         <div class="grid-3">
             @foreach (var plan in Model.SelfServePlans)
             {

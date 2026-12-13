@@ -1,0 +1,63 @@
+<section id="read-calculator" class="ts-read-calc" aria-label="Read and pricing calculator">
+    <SectionHeader Level="3" Eyebrow="Monthly usage calculator" Title="One cache fill. Free repeat reads."
+                   Description="The first read that fills a local cache counts once. Every identical read served from that cache in the same region is free. For example, 10,000 reads in a single burst with one fill use just one origin request.">
+        <Actions>
+            <a class="ts-inline-link" href="/docs/auth-and-billing#free-reads">How reads count @UiIcons.Svg("ArrowRight", 16, "ts-inline-arrow")</a>
+        </Actions>
+    </SectionHeader>
+    <div class="ts-read-layout">
+        <div>
+            <div class="ts-read-fields">
+                <label class="ts-field"><span class="ts-label">Total eligible reads</span>
+                    <input class="ts-input" type="number" name="reads" min="0" max="1000000000000" value="10000" required />
+                </label>
+                <label class="ts-field"><span class="ts-label">Distinct queries</span>
+                    <input class="ts-input" type="number" name="queries" min="1" max="1000000000000" value="1" required />
+                </label>
+                <label class="ts-field"><span class="ts-label">CDN locations per query</span>
+                    <input class="ts-input" type="number" name="locations" min="1" max="1000" value="1" required />
+                </label>
+                <label class="ts-field"><span class="ts-label">Fills per query per location</span>
+                    <input class="ts-input" type="number" name="fills" min="1" max="1000000000000" value="1" required />
+                </label>
+                <label class="ts-field"><span class="ts-label">Other origin requests</span>
+                    <input class="ts-input" type="number" name="other" min="0" max="1000000000000" value="0" required />
+                </label>
+                <label class="ts-field"><span class="ts-label">Storage (GiB)</span>
+                    <input class="ts-input" type="number" name="storage" min="0" max="1000000" step="0.01" value="1" required />
+                </label>
+            </div>
+            <p>One region can have several CDN locations. Count the first fill and any refills after writes, expiry or eviction. The estimate assumes evenly distributed reads and caps fills at total reads.</p>
+            <p>Include writes, read token requests and uncached reads such as bookmark reads under other origin requests. Use constant storage across databases, files and backups for the month.</p>
+        </div>
+        <div>
+            <label class="ts-field"><span class="ts-label">Plan</span>
+                <select name="plan" class="ts-select">
+                    <option value="">Lowest price for requests and storage</option>
+                    @foreach (var plan in Plans.OrderBy(static p => p.MonthlyPriceCents))
+                    {
+                        <option value="@plan.Slug" data-base="@plan.MonthlyPriceCents" data-bytes="@plan.Limits.MaxStorageBytes"
+                                data-included="@plan.Limits.MaxMonthlyRequests" data-rate="@plan.PerMillionRequestsCents"
+                                data-storage="@plan.PerGiBMonthCents">@plan.Name</option>
+                    }
+                </select>
+            </label>
+            <div aria-live="polite" aria-atomic="true">
+                <dl class="ts-read-results tabular-nums">
+                    <div><dt>Reads that reach origin</dt><dd data-result="misses">1</dd></div>
+                    <div><dt>Free repeat reads</dt><dd data-result="hits">9,999</dd></div>
+                    <div><dt>Total origin requests</dt><dd data-result="total">1</dd></div>
+                    <div><dt>Estimated monthly bill</dt><dd data-result="bill">—</dd></div>
+                </dl>
+                <p data-result="detail"></p>
+            </div>
+            <noscript>Enable JavaScript to change the example and estimate your monthly bill.</noscript>
+            <p>Before tax. Check team and database region limits separately. This calculator never changes your plan or spending cap.</p>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public required IReadOnlyList<BillingPlan> Plans { get; set; }
+}

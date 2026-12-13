@@ -92,7 +92,8 @@
 <DocsHeadingAnchor Level="2" Id="read-cdn" Text="Cached reads" />
 <div class="ts-callout ts-callout-ok">
     <div class="ts-stack-xs">
-        <strong>Repeat reads are free on a Cloudflare cache hit</strong>
+        <strong>The first read fills the cache. Repeat hits are free.</strong>
+        <p>Only the read that fills a cache counts toward usage while the entry stays warm. Use the same project, host, path and canonical query string. Changing a filter, sort, projection or page can create a different entry. One database region can serve multiple CDN locations, each with its own cache.</p>
         <p>Check for <code>CF-Cache-Status: HIT</code>. Eligible <code>GET</code> routes include document lookups, lists, counts and searches. Reads that carry an <code>X-TerraScale-Bookmark</code> header always bypass the cache so your app sees recent writes immediately.</p>
     </div>
 </div>
@@ -130,7 +131,7 @@
     </svg>
 </div>
 
-<p>A fresh SDK client may first exchange its API key for a read token; that exchange is never cached. The SDK sends the read token to the project URL on the next eligible read, which can fill the cache. Every origin request counts toward monthly quota, including misses after a write, expiration or a change of location or query. Keep authenticated responses and read tokens private to the requesting user.</p>
+<p>A fresh SDK client may first exchange its API key for a read token; that exchange is never cached. The SDK sends the read token to the project URL on the next eligible read, which can fill the cache. Every origin request counts toward monthly quota, including misses after a write, expiration or a change of location or query. Eviction can also trigger a new fill. Keep authenticated responses and read tokens private to the requesting user. <a href="/#read-calculator">Estimate reads across CDN locations</a>.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <p>Cold databases load automatically on demand, though the first read may take longer. Use <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink> to warm a cold database before traffic arrives.</p>

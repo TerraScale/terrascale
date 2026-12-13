@@ -267,7 +267,7 @@
     <tr><td>Databases per project</td><td>5</td><td>10</td><td>20</td><td>100</td></tr>
     <tr><td>Buckets per project</td><td>5</td><td>10</td><td>20</td><td>100</td></tr>
     <tr><td>Seats per team project</td><td>0</td><td>3</td><td>15</td><td>100</td></tr>
-    <tr><td>Storage (account-wide)</td><td>5 GiB</td><td>10 GiB</td><td>50 GiB</td><td>500 GiB</td></tr>
+    <tr><td>Storage (account-wide)</td><td>5 GiB included</td><td>10 GiB included</td><td>50 GiB included</td><td>$0.80/GiB-month from the first GiB · 500 GiB limit</td></tr>
     <tr><td>Origin requests / month</td><td>3M</td><td>10M · upgrade to Pro for more</td><td>100M · optional $0.75/M extra</td><td>$0.65/M from the first request</td></tr>
     <tr><td>Row reads / month</td><td>500M</td><td>5B</td><td>100B</td><td>Custom</td></tr>
     <tr><td>Row writes / month</td><td>10M</td><td>25M</td><td>100M</td><td>Custom</td></tr>
@@ -275,10 +275,13 @@
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
-        <strong>Repeat reads are free on a CDN cache hit</strong>
-        <p>The first cache fill uses an origin request, and a new SDK client may first make a separate request to get its read token (see <DocsLink Href="/docs/architecture#read-cdn">how to check for a hit</DocsLink>). Row allowances are informational during rollout with no row overage fees or cutoffs — reads count top-level result rows (counts return one row), writes count directly changed documents, and internal index work, scanned rows and realtime frames are excluded.</p>
+        <strong id="free-reads">One cache fill counts once. Every cache hit is free.</strong>
+        <p>For 10,000 identical eligible reads in one region, one cache fill and 9,999 hits use <strong>one origin request</strong>. The hits cost $0 and use no row allowance on any plan. If two locations each fill once, two requests count and 9,998 reads are free.</p>
+        <p>A region can contain multiple CDN locations. Estimate one origin request per distinct query per location each time the cache fills, up to the total reads. Include refills after writes, expiration or eviction. Add separate origin requests such as SDK read token acquisition and reads with a consistency bookmark.</p>
+        <p><a href="/#read-calculator">Calculate monthly reads and storage</a> or <DocsLink Href="/docs/architecture#read-cdn">verify a cache hit</DocsLink>.</p>
     </div>
 </div>
+<p>Row allowances are informational during rollout with no row overage fees or cutoffs. Reads count top-level result rows (counts return one row), writes count directly changed documents, and internal index work, scanned rows and realtime frames are excluded.</p>
 <DocsHeadingAnchor Level="3" Id="request-alerts" Text="Request alerts and spending limits" />
 <p>Billing shows an alert when Free, Hobby or Pro usage reaches 80%, 90% or 100% of the monthly origin allowance. Where email delivery is configured, verified owners also receive usage alerts. <code>GET /billing/usage</code> returns the highest threshold reached in <code>requestAlertPercent</code>. Usage updates in batches, so a burst can cross multiple thresholds between updates.</p>
 <p><strong>Free and Hobby have fixed limits.</strong> Hobby stops at 10 million origin requests — upgrade to Pro for more. Pro includes 100 million requests and stops there by default. Extra requests on Pro cost <strong>$0.75 per million</strong> with an opt-in cap. Active Pro subscribers see a quote in Billing and in <code>requestBudget</code>. To opt in, submit <code>period</code>, <code>planSlug</code>, the quoted <code>rateCentsPerMillion</code> and a <code>capCents</code> from 1 to 100000 to <code>POST /billing/request-budget</code> using your user session. You can authorize one cap per UTC month; it expires automatically, and submitting zero stops early for the rest of the month.</p>
