@@ -33,6 +33,14 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
       }
       if (route === "/") {
         ok(res.text.includes('href="/docs"'), "landing links to /docs");
+        const cards = [...res.text.matchAll(/<article[^>]+data-plan="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)];
+        equal(cards.filter(card => card[2]?.includes('href="/docs/free-reads"')).map(card => card[1]),
+          ["free", "hobby", "pro", "enterprise"], "all pricing plans include the Free Read CDN guide");
+        ok(res.text.includes('id="read-calculator"') && res.text.includes('data-result="hits"'), "pricing includes the free read calculator");
+        const calculator = /<script[^>]+src="(\/read-calculator[^"]*\.js)"/.exec(res.text);
+        const asset = await http.get(str(calculator?.[1], "read calculator script URL"));
+        expectStatus(asset, 200, "read calculator module");
+        ok(asset.headers.get("content-type")?.includes("javascript"), "calculator is a JavaScript asset");
       }
     }
     expectStatus(await http.get("/docs/does-not-exist"), 404, "GET /docs/does-not-exist");
@@ -50,9 +58,14 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
     const docs = await http.get("/docs");
     const articles = Array.from(docs.text.matchAll(/href="(\/docs\/[a-z-]+)"/g), match => match[1]!);
     ok(articles.includes("/docs/auth-and-billing"), "public docs navigation includes billing");
+    ok(articles.includes("/docs/free-reads"), "public docs navigation includes free repeat reads");
     for (const path of new Set(["/health", "/ready", "/regions", "/discovery", "/", "/login", "/terms", "/privacy", "/security", "/docs", "/_/landing/health", ...articles])) {
       const page = await http.get(path);
       expectStatus(page, 200, path);
+      if (path === "/docs/free-reads") {
+        ok(page.text.includes("CF-Cache-Status") && page.text.includes("X-TerraScale-Bookmark")
+          && page.text.includes('href="/#read-calculator"'), "free reads guide explains hits, bypasses and links to the calculator");
+      }
       ok(![serverIdentity.node, "/internal/", "terrascale/system/", "TS_REPLICATION_", "TS_S3_", "TS_ENGINE_"].some(value => page.text.includes(value)), `${path} omits infrastructure details`);
     }
     const ds = await http.get("/_/landing/health", { headers: { "accept-encoding": "br" } });

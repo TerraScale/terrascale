@@ -24,6 +24,8 @@ public sealed record PlanLimits(
     internal static int? RegionsFor(string slug) => slug switch { "free" or "hobby" => 1, "pro" => 3, _ => null };
 }
 
+public sealed record FreeReadCdnPolicy(int MaxAgeSeconds, int StaleWhileRevalidateSeconds, int ReadTokenTtlSeconds);
+
 public sealed record PlanInfo(
     string Id,
     string Slug,
@@ -33,6 +35,8 @@ public sealed record PlanInfo(
     string? StripePriceId,
     PlanLimits Limits)
 {
+    public FreeReadCdnPolicy? FreeReadCdn { get; init; }
+
     public string? UsageBilling { get; init; }
 
     public int? PerMillionRequestsCents => Slug switch { "pro" => 75, "enterprise" => 65, _ => null };

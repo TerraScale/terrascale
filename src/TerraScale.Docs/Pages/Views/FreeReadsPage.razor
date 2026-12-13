@@ -1,0 +1,68 @@
+<h1>Free repeat reads</h1>
+<p><strong>Free, Hobby, Pro and Enterprise all include the Free Read CDN.</strong> There is no switch to turn on or add-on to buy. The first eligible read that fills a local cache uses one origin request. Every identical read served from that entry is free and consumes no request or row allowance.</p>
+<nav class="docs-task-links" aria-label="Free repeat reads">
+    <a href="#verify">Verify a hit</a>
+    <a href="#usage">Count requests</a>
+    <a href="@DashboardUrls.ReadCalculator">Open the calculator</a>
+</nav>
+
+<DocsHeadingAnchor Level="2" Id="how-it-works" Text="What happens on each read" />
+<ol>
+    <li><strong>Get a read token.</strong> Reuse one SDK client for the same credentials. A fresh client can send its first read to the origin with your API key. That read returns data and a short-lived <code>X-TerraScale-Read-Token</code>. It counts once and does not populate the shared cache.</li>
+    <li><strong>Fill the cache.</strong> The SDK uses the token on eligible project-scoped <code>GET</code> requests. The CDN checks access. If it needs the result from TerraScale, that origin request counts.</li>
+    <li><strong>Repeat the query.</strong> The CDN can answer the same request without running it again. A <code>CF-Cache-Status: HIT</code> response costs $0, including after you cross a paid request allowance.</li>
+</ol>
+<p>A database region can serve several CDN locations. Use the same host, project, database, collection, path and query string. Changing a filter, sort, projection, page or cursor can require a separate fill, even in the same region.</p>
+<p>Document lookups, lists, counts and searches can use the CDN. A complex query sent as <code>POST</code> goes to the origin. Live streams do not use this cache. For the HTTP API, use the project URL and send the read token as a bearer token on eligible reads. Keep API keys and tokens private.</p>
+
+<DocsHeadingAnchor Level="2" Id="verify" Text="Verify a hit" />
+<p>After the <DocsLink Href="/docs/quickstart">TypeScript quickstart</DocsLink>, save this as <code>reads.mjs</code> and run <code>node reads.mjs</code> on your server with <code>TS_KEY</code> set to a read-only project key. The example makes three sequential reads of the same page of posts.</p>
+<CodeSnippet Language="JavaScript" Title="Check the same query three times" Id="free-reads-example" Code="@Example" />
+<p>With a new client and an empty cache, the first read can acquire a token, the second can fill the cache and the third can report <code>HIT</code>. That sequence uses two origin requests. A warm cache may return a hit earlier. The example logs status values only.</p>
+<p>For a longer observation, check <code>ts.getReadDiagnostics().counts.cfCacheHits</code>. This counts confirmed hits for this client since creation or reset. A missing header is unknown. Local SDK caching and batching can save additional requests without a CDN hit. See <DocsLink Href="/docs/sdk-typescript#read-savings">SDK diagnostics</DocsLink> and <a href="https://developers.cloudflare.com/cache/concepts/cache-responses/">Cloudflare cache statuses</a>.</p>
+
+<DocsHeadingAnchor Level="2" Id="usage" Text="Count requests and estimate your bill" />
+<p>These examples start with a valid read token and 10,000 identical eligible reads. Each fill reaches the origin once and all other reads hit the cache.</p>
+<ApiParameterTable Caption="Origin usage for 10,000 eligible reads" Headers="@UsageHeaders">
+    <tr><td>One location, already warm</td><td>0</td><td>10,000</td></tr>
+    <tr><td>One location, one fill</td><td>1</td><td>9,999</td></tr>
+    <tr><td>Two locations, one fill each</td><td>2</td><td>9,998</td></tr>
+    <tr><td>Two locations, one fill and one refill each</td><td>4</td><td>9,996</td></tr>
+</ApiParameterTable>
+<p>In the <a href="@DashboardUrls.ReadCalculator">monthly calculator</a>, enter the total eligible reads, distinct queries, CDN locations per query and fills at each location. Use zero fills for an already warm cache with no misses. Add reads that acquire a token, writes and bypasses under other origin requests. Count each request only once. The estimate assumes an even distribution. Check actual usage in <a href="/app/billing">Billing</a>.</p>
+<p>Free reads preserve your included allowance. They reduce charges only for metered requests. Subscription and storage costs are separate. See <DocsLink Href="/docs/auth-and-billing#plans">plan limits and usage rates</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="freshness" Text="Why another read might count" />
+<ul>
+    <li><strong>Writes and expiry.</strong> A write can invalidate related entries. An expired or evicted entry may need a refill. A refresh that reaches the origin counts even when the response is <code>304 Not Modified</code>.</li>
+    <li><strong>Consistency.</strong> Reads carrying <code>X-TerraScale-Bookmark</code> bypass the cache. Keep <DocsLink Href="/docs/architecture#read-your-writes-bookmarks">read-your-writes consistency</DocsLink> when your app must see a recent write.</li>
+    <li><strong>New credentials or client.</strong> A new or expired token may require another credentialed read. Reuse clients within the same access scope.</li>
+</ul>
+<DocsHeadingAnchor Level="2" Id="policy" Text="Check the policy for your deployment" />
+<p><code>GET /billing/plans</code> returns <code>freeReadCdn</code> on every hosted plan. <code>maxAgeSeconds</code> is the freshness window. <code>staleWhileRevalidateSeconds</code> is the additional time the CDN can serve an older entry while checking for changes. <code>readTokenTtlSeconds</code> controls the token lifetime. None guarantees that an entry stays cached.</p>
+<p>Self-hosted servers need a configured signing key and a compatible authenticated CDN. If the server has no signing key, the policy is absent. The policy describes the origin configuration. Check the response header to confirm an individual hit.</p>
+
+@code {
+    private static readonly string[] UsageHeaders = ["Cache activity", "Origin requests", "Free repeat reads"];
+
+    private const string Example = """
+        import { createClient } from '@terrascale/sdk'
+
+        if (!process.env.TS_KEY) throw new Error('Set TS_KEY on the server')
+        const ts = createClient({
+          url: 'https://terrascale.tech',
+          apiKey: process.env.TS_KEY,
+          diagnostics: {
+            onEvent(event) {
+              if (event.kind === 'cf_response') console.log(event.status ?? 'unknown')
+            }
+          }
+        })
+
+        const posts = ts.db('main').collection('posts')
+        for (let i = 0; i < 3; i++) {
+          const page = await posts.query().sort('views', 'desc').limit(10).run()
+          if (!page.ok) throw new Error(page.error.code)
+        }
+        """;
+}

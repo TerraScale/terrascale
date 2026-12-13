@@ -47,7 +47,7 @@
 
 <DocsHeadingAnchor Level="2" Id="read-with-get" Text="Read with GET" />
 <p>The <code>GET</code> routes take everything as query string parameters, so they work from a browser, a cache or a plain <code>curl</code>.</p>
-<p>When a query fills a local CDN cache, one origin request counts toward usage. Every identical read served from that entry is free. Changing the filter, sort or page can require another fill. A <code>POST</code> query goes to origin. <DocsLink Href="/docs/architecture#read-cdn">Check whether a read qualifies</DocsLink> or <a href="/#read-calculator">estimate usage</a>.</p>
+<p>When a query fills a local CDN cache, one origin request counts toward usage. Every identical read served from that entry is free. Changing the filter, sort or page can require another fill. A <code>POST</code> query goes to origin. <DocsLink Href="@DashboardUrls.FreeReads">Check whether a read qualifies</DocsLink> or <a href="@DashboardUrls.ReadCalculator">estimate usage</a>.</p>
 
 <DocsHeadingAnchor Level="3" Id="list-documents" Text="List documents" />
 <p><code>GET .../documents</code></p>

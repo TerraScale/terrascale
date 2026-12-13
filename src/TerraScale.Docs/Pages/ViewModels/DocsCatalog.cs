@@ -35,6 +35,12 @@ public static class DocsCatalog
             "Every read, aggregation and search compiles to parameterized SQL with shorthand filters, cursor pagination, includes and FTS5 search.",
             typeof(QueryingPage)),
         new(
+            "free-reads",
+            "Free repeat reads",
+            "Database Engine",
+            "See how the Free Read CDN counts cache fills, verify a hit and estimate origin requests on every hosted plan.",
+            typeof(FreeReadsPage)),
+        new(
             "realtime",
             "Realtime",
             "Database Engine",

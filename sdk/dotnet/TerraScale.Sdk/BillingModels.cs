@@ -13,6 +13,8 @@ public sealed record PlanLimits(
     public int? MaxMembersPerProject { get; init; }
 }
 
+public sealed record FreeReadCdnPolicy(int MaxAgeSeconds, int StaleWhileRevalidateSeconds, int ReadTokenTtlSeconds);
+
 public sealed record BillingPlan(
     string Id,
     string Slug,
@@ -22,6 +24,8 @@ public sealed record BillingPlan(
     string? StripePriceId,
     PlanLimits Limits)
 {
+    public FreeReadCdnPolicy? FreeReadCdn { get; init; }
+
     public string? UsageBilling { get; init; }
 
     public int? PerMillionRequestsCents { get; init; }

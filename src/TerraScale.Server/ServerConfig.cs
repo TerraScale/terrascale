@@ -638,6 +638,12 @@ public static class ProductionConfigValidator
         {
             problems.Add($"TS_PUBLIC_URL '{config.PublicUrl}' must be a non-loopback https URL in production; for local development on a loopback URL set {ServerConfig.LocalDevVariable}=true.");
         }
+        else if (!config.EdgeReadAuthEnabled
+            && Uri.TryCreate(config.PublicUrl, UriKind.Absolute, out var origin)
+            && string.Equals(origin.IdnHost, "terrascale.tech", StringComparison.OrdinalIgnoreCase))
+        {
+            problems.Add("Hosted Free Read CDN requires TS_EDGE_READ_SIGNING_KEY or TS_EDGE_READ_SIGNING_KEY_FILE.");
+        }
 
         if (!config.Oidc.Issuer.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {

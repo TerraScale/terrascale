@@ -12,14 +12,21 @@ type PlanLimits struct {
 	MaxMembersPerProject       *int64 `json:"maxMembersPerProject,omitempty"`
 }
 
+type FreeReadCDNPolicy struct {
+	MaxAgeSeconds               int `json:"maxAgeSeconds"`
+	StaleWhileRevalidateSeconds int `json:"staleWhileRevalidateSeconds"`
+	ReadTokenTTLSeconds         int `json:"readTokenTtlSeconds"`
+}
+
 type BillingPlan struct {
-	ID                string     `json:"id"`
-	Slug              string     `json:"slug"`
-	Name              string     `json:"name"`
-	MonthlyPriceCents int64      `json:"monthlyPriceCents"`
-	Currency          string     `json:"currency"`
-	StripePriceID     string     `json:"stripePriceId,omitempty"`
-	Limits            PlanLimits `json:"limits"`
+	FreeReadCDN       *FreeReadCDNPolicy `json:"freeReadCdn,omitempty"`
+	ID                string             `json:"id"`
+	Slug              string             `json:"slug"`
+	Name              string             `json:"name"`
+	MonthlyPriceCents int64              `json:"monthlyPriceCents"`
+	Currency          string             `json:"currency"`
+	StripePriceID     string             `json:"stripePriceId,omitempty"`
+	Limits            PlanLimits         `json:"limits"`
 }
 
 type BillingSubscription struct {

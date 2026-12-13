@@ -322,7 +322,16 @@ pub struct PlanLimits {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct FreeReadCdnPolicy {
+    pub max_age_seconds: i64,
+    pub stale_while_revalidate_seconds: i64,
+    pub read_token_ttl_seconds: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct BillingPlan {
+    pub free_read_cdn: Option<FreeReadCdnPolicy>,
     pub id: String,
     pub slug: String,
     pub name: String,

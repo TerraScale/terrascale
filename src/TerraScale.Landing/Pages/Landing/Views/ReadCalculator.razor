@@ -2,7 +2,7 @@
     <SectionHeader Level="3" Eyebrow="Monthly usage calculator" Title="One cache fill. Free repeat reads."
                    Description="The first read that fills a local cache counts once. Every identical read served from that cache in the same region is free. For example, 10,000 reads in a single burst with one fill use just one origin request.">
         <Actions>
-            <a class="ts-inline-link" href="/docs/auth-and-billing#free-reads">How reads count @UiIcons.Svg("ArrowRight", 16, "ts-inline-arrow")</a>
+            <a class="ts-inline-link" href="@DashboardUrls.FreeReads">How reads count @UiIcons.Svg("ArrowRight", 16, "ts-inline-arrow")</a>
         </Actions>
     </SectionHeader>
     <div class="ts-read-layout">
@@ -18,7 +18,7 @@
                     <input class="ts-input" type="number" name="locations" min="1" max="1000" value="1" required />
                 </label>
                 <label class="ts-field"><span class="ts-label">Fills per query per location</span>
-                    <input class="ts-input" type="number" name="fills" min="1" max="1000000000000" value="1" required />
+                    <input class="ts-input" type="number" name="fills" min="0" max="1000000000000" value="1" required />
                 </label>
                 <label class="ts-field"><span class="ts-label">Other origin requests</span>
                     <input class="ts-input" type="number" name="other" min="0" max="1000000000000" value="0" required />
@@ -27,7 +27,7 @@
                     <input class="ts-input" type="number" name="storage" min="0" max="1000000" step="0.01" value="1" required />
                 </label>
             </div>
-            <p>One region can have several CDN locations. Count the first fill and any refills after writes, expiry or eviction. The estimate assumes evenly distributed reads and caps fills at total reads.</p>
+            <p>One region can have several CDN locations. Count the first fill and any refills after writes, expiry or eviction. Enter 0 only if every eligible read hits an already warm cache. The estimate assumes evenly distributed reads and caps fills at total reads.</p>
             <p>Include writes, read token requests and uncached reads such as bookmark reads under other origin requests. Use constant storage across databases, files and backups for the month.</p>
         </div>
         <div>

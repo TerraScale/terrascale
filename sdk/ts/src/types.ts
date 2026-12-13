@@ -409,7 +409,14 @@ export interface PlanLimits {
   readonly maxMembersPerProject?: number;
 }
 
+export interface FreeReadCdnPolicy {
+  readonly maxAgeSeconds: number;
+  readonly staleWhileRevalidateSeconds: number;
+  readonly readTokenTtlSeconds: number;
+}
+
 export interface BillingPlan {
+  readonly freeReadCdn?: FreeReadCdnPolicy | null;
   readonly usageBilling?: 'stripe' | 'preview' | 'off' | null;
   readonly perMillionRequestsCents?: number | null;
   readonly perGiBMonthCents?: number | null;

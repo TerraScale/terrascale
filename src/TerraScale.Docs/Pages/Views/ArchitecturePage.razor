@@ -131,7 +131,7 @@
     </svg>
 </div>
 
-<p>A fresh SDK client may first exchange its API key for a read token; that exchange is never cached. The SDK sends the read token to the project URL on the next eligible read, which can fill the cache. Every origin request counts toward monthly quota, including misses after a write, expiration or a change of location or query. Eviction can also trigger a new fill. Keep authenticated responses and read tokens private to the requesting user. <a href="/#read-calculator">Estimate reads across CDN locations</a>.</p>
+<p>A fresh SDK client may first exchange its API key for a read token; that exchange is never cached. The SDK sends the read token to the project URL on the next eligible read, which can fill the cache. Every origin request counts toward monthly quota, including misses after a write, expiration or a change of location or query. Eviction can also trigger a new fill. Keep authenticated responses and read tokens private to the requesting user. <DocsLink Href="@DashboardUrls.FreeReads">Verify a hit and estimate usage</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <p>Cold databases load automatically on demand, though the first read may take longer. Use <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink> to warm a cold database before traffic arrives.</p>

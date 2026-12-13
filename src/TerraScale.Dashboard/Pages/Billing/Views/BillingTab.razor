@@ -262,7 +262,7 @@
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
-        <p class="ts-hint"><strong>The first cache fill counts once.</strong> Every identical read served from that cache is free. Another location, a refill or a consistency bookmark can use another origin request. <a href="/#read-calculator">Estimate reads and storage</a>.</p>
+        <p class="ts-hint"><strong>The first cache fill counts once.</strong> Every identical read served from that cache is free. Another location, a refill or a consistency bookmark can use another origin request. <a href="@DashboardUrls.FreeReads">How free reads work</a> · <a href="@DashboardUrls.ReadCalculator">Estimate reads and storage</a></p>
         <div class="grid-3">
             @foreach (var plan in Model.SelfServePlans)
             {
@@ -296,6 +296,10 @@
                         }
                         <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(plan.Limits.MaxMonthlyRequests) origin requests / month</li>
                         <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@DashboardFormat.UsageRates(plan)</li>
+                        @if (plan.FreeReadCdn is not null)
+                        {
+                            <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a></li>
+                        }
                         @if (plan.Limits is { IncludedMonthlyRowsRead: { } rowReads, IncludedMonthlyRowsWritten: { } rowWrites })
                         {
                             <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(rowReads) row reads · @Compact(rowWrites) row writes / month</li>
@@ -355,6 +359,10 @@
                         @(" ")<span class="tabular-nums">@DashboardFormat.MonthlyPrice(enterprise.MonthlyPriceCents, enterprise.Currency) @DashboardFormat.UsageRates(enterprise).</span>
                     }
                 </p>
+                @if (enterprise?.FreeReadCdn is not null)
+                {
+                    <p class="ts-hint"><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a> are included with Enterprise.</p>
+                }
                 <p class="ts-hint">Ask sales to confirm which customer-managed encryption keys, storage providers, and compliance reports your agreement covers. <a href="/docs/auth-and-billing#enterprise-options">Enterprise-only options</a></p>
             </div>
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>

@@ -132,6 +132,14 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     const allDocsTag = `docs:${tenant.projectId}:${db}:${col}`;
     const docTag = `doc:${tenant.projectId}:${db}:${col}:a1`;
 
+    const catalog = await createClient({ url: http.baseUrl }).billing.plans();
+    ok(catalog.ok && catalog.data.length > 0, "public plan catalog from the SDK");
+    for (const plan of catalog.data) {
+      equal(plan.freeReadCdn?.maxAgeSeconds, serverFeatures.readCdnTtlSeconds, plan.slug + " CDN freshness window");
+      equal(plan.freeReadCdn?.staleWhileRevalidateSeconds, serverFeatures.readCdnSwrSeconds, plan.slug + " CDN revalidation window");
+      ok((plan.freeReadCdn?.readTokenTtlSeconds ?? 0) > 0, plan.slug + " read token lifetime");
+    }
+
     const mainRecorder = createRecorder();
     const sdk = createClient({ url: http.baseUrl, apiKey: token, fetch: mainRecorder.fetch });
     const articles = sdk.db(db).collection(col);
@@ -196,6 +204,14 @@ export async function readCdnPhase(ctx: Context, step: Step): Promise<void> {
     ok(cachedQueryCall.url.pathname.endsWith(`/collections/${col}/documents`) && cachedQueryCall.url.searchParams.has("where"), "SDK query must route over canonical GET /documents?where=...");
     equal(cachedQueryCall.authorization, `Bearer ${readToken}`, "2nd SDK query uses cached read token");
     assertCacheableHeaders(cachedQueryCall.headers, [dbTag, colTag], "2nd SDK query");
+
+    const callsBeforeRepeat = mainRecorder.calls.length;
+    const repeat = await articles.query().whereEq("category", "cdn").run();
+    ok(repeat.ok, "repeat query succeeds");
+    equal(mainRecorder.calls.length, callsBeforeRepeat + 1, "repeat query reaches the network with local caching off");
+    equal(mainRecorder.last().url.href, cachedQueryCall.url.href, "repeat reads reuse the exact CDN URL");
+    assertCacheableHeaders(mainRecorder.last().headers, [dbTag, colTag], "repeat query remains cacheable");
+    equal(sdk.getReadDiagnostics().counts.cfCacheHits, 0, "direct origin responses never count as CDN hits");
 
     const cachedSearch = await articles.search("Cloudflare");
     ok(cachedSearch.ok && cachedSearch.data.items.length === 1, "2nd SDK canonical GET search must succeed");

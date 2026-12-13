@@ -371,7 +371,7 @@
                             <p>Documents, files, auth, webhooks, and live queries share one HTTP API, one scoped key model, and structured error codes.</p>
                         </div>
                         <div class="ts-architecture-item">
-                            <h3>Free repeat reads</h3>
+                            <h3><a href="@DashboardUrls.FreeReads">Free repeat reads</a></h3>
                             <p>The first eligible read fills a local CDN cache. Every repeat of the same query served from that cache costs $0 and uses no request or row allowance.</p>
                         </div>
                     </div>
@@ -543,6 +543,10 @@
                                     <li>@(plan.Limits.MaxStorageBytes < 0 ? "Unlimited storage" : $"{DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)} storage {(isEnterprise ? "limit" : "included")}")</li>
                                     <li>@(isEnterprise ? "Metered origin requests" : $"{DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests)} origin requests / month")</li>
                                     <li>@DashboardFormat.UsageRates(plan)</li>
+                                    @if (plan.FreeReadCdn is not null)
+                                    {
+                                        <li><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a></li>
+                                    }
                                     @if (plan.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes })
                                     {
                                         <li>@DashboardFormat.Compact(reads) row reads / month</li>
@@ -585,7 +589,7 @@
                             </details>
                             <details class="ts-faq-item">
                                 <summary>Does every read of the same query count? @UiIcons.Svg("ChevronDown", 17)</summary>
-                                <p>The first eligible read fills a local cache and counts once. Every identical read served from that cache is free. Another CDN location in the same region may need its own fill. Changes to the query, writes, expiry, or consistency bookmarks can send reads back to origin. <a href="/docs/architecture#read-cdn">Check which reads qualify</a></p>
+                                <p>The first eligible read fills a local cache and counts once. Every identical read served from that cache is free. Another CDN location in the same region may need its own fill. Changes to the query, writes, expiry, or consistency bookmarks can send reads back to origin. <a href="@DashboardUrls.FreeReads">Check which reads qualify</a></p>
                             </details>
                             <details class="ts-faq-item">
                                 <summary>Can I mix flexible JSON and typed fields? @UiIcons.Svg("ChevronDown", 17)</summary>
