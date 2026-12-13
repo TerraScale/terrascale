@@ -737,9 +737,11 @@
     white-space: nowrap;
   }
 
-  .ts-brand-mark svg {
+  .ts-brand-mark svg,
+  .ts-brand-mark .ts-brand-icon {
     flex: none;
     display: block;
+    color: var(--ts-accent);
   }
 
   .ts-site-footer {
