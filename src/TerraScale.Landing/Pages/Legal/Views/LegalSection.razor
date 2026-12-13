@@ -1,0 +1,24 @@
+<section class="ts-legal-section" aria-labelledby="@Id">
+    <h2 class="ts-legal-heading" id="@Id">
+        <span class="ts-legal-heading-num tabular-nums">@Number.</span>
+        <span>@Title</span>
+        <a class="ts-legal-anchor" href="@($"#{Id}")" aria-label="@($"Link to section {Number}: {Title}")">#</a>
+    </h2>
+    <div class="ts-legal-section-body">
+        @ChildContent
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Number { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}

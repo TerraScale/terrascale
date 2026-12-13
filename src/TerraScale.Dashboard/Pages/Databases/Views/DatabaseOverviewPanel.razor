@@ -1,0 +1,151 @@
+<div class="ts-stack">
+    <MetricSummaryBar Id="database-metrics" AriaLabel="@($"Summary metrics for {Detail.Name}")">
+        <div class="ts-metric-item">
+            <span class="stat-label">Active storage</span>
+            <strong class="stat-value">@(Detail.Storage is { } active ? DashboardFormat.Bytes(active.LocalBytes) : "—")</strong>
+            <span class="stat-sub">Database size</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Raw snapshot</span>
+            <strong class="stat-value">@(Detail.Storage is { } raw ? DashboardFormat.Bytes(raw.RawBytes) : "—")</strong>
+            <span class="stat-sub">Uncompressed</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Compressed</span>
+            <strong class="stat-value">@(Detail.Storage is { } comp ? DashboardFormat.Bytes(comp.CompressedBytes) : "—")</strong>
+            <span class="stat-sub">@(Detail.Storage is { } ratio ? $"Ratio {StorageText.Ratio(ratio.RawBytes, ratio.CompressedBytes)}" : "No snapshot yet")</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Collections</span>
+            <strong class="stat-value">@DashboardFormat.Count(Detail.Collections.Count)</strong>
+            <span class="stat-sub">@(Detail.Cold ? "Cold storage" : "Active schema")</span>
+        </div>
+        <div class="ts-metric-item">
+            <span class="stat-label">Backups</span>
+            <strong class="stat-value">@DashboardFormat.Count(Detail.Backups.Count)</strong>
+            <span class="stat-sub">@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")</span>
+        </div>
+    </MetricSummaryBar>
+
+    <section class="ts-section-flat ts-stack" id="database-storage" data-database="@Detail.Name">
+        <div class="ts-row-between">
+            <div>
+                <h3 class="card-title">Storage &amp; tiering</h3>
+                <p class="card-sub">Cold databases return to active storage on the next data request. Hydrate now to inspect collections immediately.</p>
+            </div>
+            <div class="ts-row">
+                @if (DatabasesModel.CanHydrate(Detail.Storage))
+                {
+                    <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@Model.Busy("hydrate", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                        <SubmitButton Busy="@Model.Busy("hydrate", Detail.Name)" Class="btn btn-primary btn-sm">Hydrate now</SubmitButton>
+                    </form>
+                }
+                <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                    <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+                </form>
+            </div>
+        </div>
+
+        <ErrorBanner Error="@Detail.StorageError" />
+
+        @if (Detail.Storage is { } storage)
+        {
+            <div class="ts-row">
+                <StatusPill Label="@StorageText.Tier(storage.Tier)" Tone="@StorageText.TierTone(storage.Tier)" />
+                <StatusPill Label="@(storage.TieringEnabled ? "Tiering enabled" : "Tiering disabled")" Tone="@(storage.TieringEnabled ? DashboardTones.Ok : DashboardTones.Muted)" ShowDot="false" />
+            </div>
+
+            <KeyValueMetaRow AriaLabel="Storage metadata">
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Database key</dt>
+                    <dd class="mono">@storage.DatabaseKey</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Last sequence</dt>
+                    <dd class="mono">@DashboardFormat.Count(storage.LastSeq)</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Restore epoch</dt>
+                    <dd class="mono">@DashboardFormat.Count(storage.RestoreEpoch)</dd>
+                </div>
+                @if (storage.LastEvictedAt is { } evictedAt)
+                {
+                    <div class="ts-kv-item">
+                        <dt class="stat-label">Last evicted</dt>
+                        <dd class="mono"><time datetime="@evictedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(evictedAt)</time></dd>
+                    </div>
+                }
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Backup policy</dt>
+                    <dd>@Model.BackupScheduleText(Detail)</dd>
+                </div>
+            </KeyValueMetaRow>
+        }
+    </section>
+
+    @if (ActiveRegions.Count > 0)
+    {
+        <section class="ts-section-flat ts-stack">
+            <div class="ts-row-between">
+                <div>
+                    <h3 class="card-title">Region placement</h3>
+                    <p class="card-sub">Active nodes serving reads and replicating writes for <span class="mono">@Detail.Name</span>.</p>
+                </div>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-controls="db-regions" data-on:click="@SelectTabExpression">
+                    @UiIcons.Svg("Globe", 14)
+                    <span>Inspect regions</span>
+                </button>
+            </div>
+            <RegionMap Regions="@RegionItems" Bleed="true" Compact="false" ShowCards="false" ShowPinLabels="true" AriaLabel="@($"Region placement for {Detail.Name}")" />
+            <KeyValueMetaRow AriaLabel="Region placement summary">
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Primary region</dt>
+                    <dd class="mono">@PrimaryRegionLabel</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Active replicas</dt>
+                    <dd class="mono">@DashboardFormat.Count(Math.Max(0, ActiveRegions.Count - 1))</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Backup anchor</dt>
+                    <dd>São Paulo (<code class="mono">gru</code>)</dd>
+                </div>
+            </KeyValueMetaRow>
+        </section>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DatabaseDetail Detail { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> ActiveRegions { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<RegionMap.RegionMapItem> RegionItems { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public string SelectTabExpression { get; set; } = string.Empty;
+
+    private string PrimaryRegionLabel
+    {
+        get
+        {
+            if (ActiveRegions.Count == 0)
+            {
+                return "Plan default";
+            }
+
+            var meta = RegionCatalog.Resolve(ActiveRegions[0]);
+            return $"{meta.Name} ({meta.Code})";
+        }
+    }
+}

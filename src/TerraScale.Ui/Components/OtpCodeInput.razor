@@ -1,0 +1,67 @@
+<div class="@WrapClass">
+    <input id="@Id"
+           name="@Name"
+           type="text"
+           class="ts-input ts-otp-input input mono"
+           value="@Value"
+           placeholder="@Placeholder"
+           inputmode="@(AllowRecoveryCode ? "text" : "numeric")"
+           autocomplete="one-time-code"
+           autocapitalize="off"
+           autocorrect="off"
+           spellcheck="false"
+           maxlength="@MaxLength"
+           pattern="@ResolvedPattern"
+           required="@Required"
+           autofocus="@Autofocus"
+           aria-invalid="@(Invalid ? "true" : null)"
+           aria-describedby="@DescribedBy"
+           aria-label="@AriaLabel"
+           data-otp-input />
+</div>
+
+@code {
+    [Parameter]
+    public string Name { get; set; } = "code";
+
+    [Parameter]
+    public string Id { get; set; } = "code";
+
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public string Placeholder { get; set; } = "000 000";
+
+    [Parameter]
+    public bool Autofocus { get; set; } = true;
+
+    [Parameter]
+    public bool Required { get; set; } = true;
+
+    [Parameter]
+    public bool AllowRecoveryCode { get; set; }
+
+    [Parameter]
+    public bool Invalid { get; set; }
+
+    [Parameter]
+    public int MaxLength { get; set; } = 16;
+
+    [Parameter]
+    public string? DescribedBy { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string WrapClass =>
+        Class is { Length: > 0 } ? $"ts-otp-wrap {Class}" : "ts-otp-wrap";
+
+    private string ResolvedPattern =>
+        AllowRecoveryCode
+            ? "[0-9][0-9\\s\\-]{4,9}[0-9]|[A-Za-z0-9]{4}[\\s\\-]?[A-Za-z0-9]{4}"
+            : "[0-9][0-9\\s\\-]{4,9}[0-9]";
+}

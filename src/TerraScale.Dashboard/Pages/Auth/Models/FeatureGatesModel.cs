@@ -16,6 +16,10 @@ public sealed record FeatureGatesModel(
 
     public FeatureGate? Selected => Gates.FirstOrDefault(gate => string.Equals(gate.Key, SelectedKey, StringComparison.Ordinal));
 
+    public int EnabledCount => Gates.Count(static gate => gate.Enabled);
+
+    public int TotalOverrideCount => Gates.Sum(static gate => gate.Overrides.Count);
+
     public string Filter { get; } = DashboardBusy.Signal("feature-filter", ProjectId, SelectedKey);
 
     public string ChangeUrl => ConsoleActions.Url(Tab, Action, ProjectId, (Selection, SelectedKey));
@@ -26,6 +30,8 @@ public sealed record FeatureGatesModel(
         DashboardNav.InTab(WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Tab, ProjectId), (Selection, key)));
 
     public string Busy(string action, string? tenantId = null) => DashboardBusy.Signal(Tab, ProjectId, SelectedKey, action, tenantId);
+
+    public static string ControlId(string prefix, string value) => $"{prefix}-{DashboardBusy.Signal(prefix, value)}";
 
     public static string State(bool enabled) => enabled ? "Enabled" : "Disabled";
 }

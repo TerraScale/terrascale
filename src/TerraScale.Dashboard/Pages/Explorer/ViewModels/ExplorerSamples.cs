@@ -45,7 +45,7 @@ public static class ExplorerSamples
     {
         ArgumentNullException.ThrowIfNull(definition);
         return definition.Mode == CollectionMode.Schema
-            ? "Schema mode accepts only declared fields and validates every constraint."
+            ? "Schema-full: only declared fields are accepted and every constraint is enforced."
             : definition.Mode == CollectionMode.Hybrid
                 ? "Hybrid: declared fields are validated, extra fields are stored as-is."
                 : "Schemaless: any JSON object is accepted.";
@@ -68,9 +68,9 @@ public static class ExplorerSamples
         {
             node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return new DocumentInputInvalid("The JSON body is invalid.");
+            return new DocumentInputInvalid(FormatJsonError("The JSON body is invalid", ex));
         }
 
         if (node is not JsonObject document)
@@ -130,6 +130,11 @@ public static class ExplorerSamples
 
         return included;
     }
+
+    private static string FormatJsonError(string prefix, JsonException ex) =>
+        ex.LineNumber is { } line && ex.BytePositionInLine is { } column
+            ? string.Create(CultureInfo.InvariantCulture, $"{prefix} (line {line + 1}, column {column + 1}).")
+            : $"{prefix}.";
 
     private static JsonNode? SampleValue(FieldDefinition field)
     {

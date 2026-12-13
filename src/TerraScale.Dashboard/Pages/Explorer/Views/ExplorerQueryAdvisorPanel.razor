@@ -1,7 +1,7 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 @if (Model.Advice is { } advice && Model.Definition is { } definition)
 {
-    <section class="card stack-sm" id="explorer-query-advisor" aria-label="Query performance and index recommendations">
+    <section class="ts-section-flat stack-sm" id="explorer-query-advisor" aria-label="Query performance and index recommendations">
         <div class="row-between">
             <div class="row">
                 <strong>@UiIcons.Svg("Zap", 14) Query advisor</strong>
@@ -46,7 +46,7 @@
             <div class="stack-sm" id="explorer-query-recommendations">
                 @foreach (var item in advice.Recommendations)
                 {
-                    <article class="card ts-card-nested stack-sm" data-recommendation-kind="@item.Kind">
+                    <article class="ts-section-flat stack-sm" data-recommendation-kind="@item.Kind">
                         <div class="row-between">
                             <div class="row">
                                 <Badge Tone="@item.Tone" Text="@item.SeverityLabel" />
@@ -135,7 +135,7 @@
     {
         ExplorerIndexKind.PrimaryKey => DashboardTones.Accent,
         ExplorerIndexKind.Declared => DashboardTones.Info,
-        ExplorerIndexKind.ImplicitUnique => DashboardTones.Warn,
+        ExplorerIndexKind.ImplicitUnique => DashboardTones.Info,
         _ => DashboardTones.Muted,
     };
 }

@@ -1,0 +1,104 @@
+@using TerraScale.Dashboard.Pages.Databases.Models
+
+<div class="stack" data-show="$_explorerView === 'schema'" id="explorer-schema-view" role="tabpanel" aria-labelledby="explorer-schema-tab" style="display: none">
+    @if (Definition.Fields.Count == 0)
+    {
+        <EmptyState Title="@(Definition.Mode == CollectionMode.Schemaless ? "Schemaless collection" : "No declared fields")"
+                    Message="@(Definition.Mode == CollectionMode.Schemaless ? "This collection accepts any JSON object. Choose Schema-full or Hybrid when creating a collection to enforce field types." : "Add fields in the database schema editor to enforce field types and constraints.")"
+                    Icon="Layers">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">Open schema editor</a>
+        </EmptyState>
+    }
+    else
+    {
+        <section class="ts-card ts-card-flush">
+            <div class="ts-card-header">
+                <div class="stack-xs">
+                    <h3 class="card-title">Declared fields (@Definition.Fields.Count)</h3>
+                    <p class="card-sub">@ExplorerSamples.Hint(Definition)</p>
+                </div>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">Edit schema</a>
+            </div>
+            <div>
+                @foreach (var field in Definition.Fields)
+                {
+                    var isIndexed = IndexedFields.Contains(field.Name);
+                    <SchemaFieldRow Name="@field.Name"
+                                    FieldType="@field.Type.ToString()"
+                                    Required="@field.Required"
+                                    Unique="@field.Unique"
+                                    Indexed="@isIndexed"
+                                    RelationTarget="@field.RefCollection"
+                                    DefaultValue="@field.DefaultValue">
+                        <ActionsContent>
+                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@FilterField(field.Name)">
+                                @UiIcons.Svg("Filter", 13)
+                                <span>Filter</span>
+                            </button>
+                        </ActionsContent>
+                    </SchemaFieldRow>
+                }
+            </div>
+        </section>
+    }
+
+    @{
+        var schemaIndexes = Model.Advice?.EffectiveIndexes ?? ExplorerQueryAdvisor.BuildEffectiveIndexes(Definition, null);
+    }
+    <section class="ts-card ts-card-flush">
+        <div class="ts-card-header">
+            <h3 class="card-title">Indexes (@schemaIndexes.Count)</h3>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@SchemaEditUrl" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Manage indexes</a>
+        </div>
+        <div>
+            @foreach (var index in schemaIndexes)
+            {
+                <div class="ts-schema-row">
+                    <div class="row">
+                        <code class="mono">@index.Name</code>
+                        <span class="muted mono">(@index.FieldsText)</span>
+                    </div>
+                    <StatusPill Label="@index.KindLabel" Tone="@(index.Kind is ExplorerIndexKind.Declared or ExplorerIndexKind.ImplicitUnique ? DashboardTones.Info : DashboardTones.Muted)" ShowDot="false" />
+                </div>
+            }
+        </div>
+    </section>
+
+    @if (Definition.Relations.Count > 0)
+    {
+        <section class="ts-card ts-card-flush">
+            <div class="ts-card-header">
+                <h3 class="card-title">Relations (@Definition.Relations.Count)</h3>
+            </div>
+            <div>
+                @foreach (var relation in Definition.Relations)
+                {
+                    <div class="ts-schema-row">
+                        <div class="row">
+                            <code class="mono">@relation.Name</code>
+                            <span class="muted mono">@relation.LocalField → @relation.TargetCollection.@relation.TargetField</span>
+                        </div>
+                        <StatusPill Label="@(relation.Many ? "Has many" : "Belongs to")" Tone="@DashboardTones.Info" ShowDot="false" />
+                    </div>
+                }
+            </div>
+        </section>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ExplorerModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Definition { get; set; } = default!;
+
+    private HashSet<string> IndexedFields =>
+        Definition.Indexes.SelectMany(static index => index.Fields).ToHashSet(StringComparer.Ordinal);
+
+    private string SchemaEditUrl => DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database) + "#databases-schema";
+
+    private static string FilterField(string fieldName) =>
+        $"$_explorerFiltersOpen = true; $_explorerView = 'grid'; "
+        + $"requestAnimationFrame(() => {{ const f = document.querySelector('#explorer-query input[name=field]'); if (f) {{ f.value = {DashboardJson.JsString(fieldName)}; f.focus(); }} }})";
+}

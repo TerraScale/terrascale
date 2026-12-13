@@ -1,73 +1,101 @@
-<AuthLayout PageTitle="Sign in with email code · TerraScale" Heading="@(Model.ShowCodeForm ? "Check your email" : "Email a sign-in code")" Subtitle="@(Model.ShowCodeForm ? "Enter the 6-digit code we sent to your inbox." : "We will email a 6-digit single-use sign-in code.")">
-    @if (Model.ShowCodeForm)
-    {
-        var waitSeconds = ResendWaitSeconds();
-        if (Model.Sent is { Length: > 0 } sent && Model.Error is null)
+@inject DashboardAssets StaticAssets
+<AuthLayout PageTitle="Sign in with email code · TerraScale" Heading="@(Model.ShowCodeForm ? "Check your email" : "Email a sign-in code")" Subtitle="@(Model.ShowCodeForm ? "Use the newest 6-digit code. You can paste it below." : "Enter your account email to get a one-time code. It expires in 30 minutes.")" ShowAside="false">
+    <HeadContent>
+        <script src="@StaticAssets["assets/console-ux.js"]" defer></script>
+    </HeadContent>
+    <ChildContent>
+        @if (Model.ShowCodeForm)
         {
-            <ErrorBanner Id="login-code-sent" Tone="@DashboardTones.Ok" Title="Code sent" Message="@sent" />
+            var waitSeconds = ResendWaitSeconds();
+            if (Model.Sent is { Length: > 0 } sent && Model.Error is null)
+            {
+                <ErrorBanner Id="login-code-sent" Tone="@DashboardTones.Ok" Title="Code sent" Message="@sent" />
+            }
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/[\s-]+/g, ''); } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                <ErrorBanner Error="@CodeError" FocusOnError="true" />
+                <input type="hidden" name="step" value="verify" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <input id="login-email" type="hidden" name="email" value="@Model.Email" />
+                <FormField Label="6-digit code" For="login-code" Hint="@($"Sent to {Model.Email} · expires in 30 minutes")">
+                    <OtpCodeInput Id="login-code" Name="code" Placeholder="000 000" Autofocus="@(Model.Error is null)" Required="true" AllowRecoveryCode="false" Invalid="@(Model.Error is not null)" DescribedBy="login-code-hint" />
+                </FormField>
+                <SubmitButton Busy="_busy" BusyLabel="Verifying…" Variant="primary" Size="lg" Block="true">Verify and sign in</SubmitButton>
+            </form>
+            <p class="ts-hint">No email yet? Check spam and the address above. Requesting a new code cancels the previous one.</p>
+            <form method="post" action="@DashboardUrls.LoginCode" class="ts-stack-sm stack-sm" data-signals="{_resendBusy: false}" data-on:submit="const btn = document.getElementById('resend-code'); if ($_resendBusy || (btn && btn.disabled)) { evt.preventDefault(); return; } $_resendBusy = true; if (btn) { btn.disabled = true; btn.classList.add('is-loading'); } el.submit()" data-on:pageshow__window="evt.persisted && ($_resendBusy = false)">
+                <input type="hidden" name="step" value="resend" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <input type="hidden" name="email" value="@Model.Email" />
+                <button id="resend-code" type="submit" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block btn btn-secondary btn-lg btn-block" data-wait="@waitSeconds" data-email="@Model.Email">@(waitSeconds > 0 ? $"Resend in {waitSeconds}s" : "Resend code")</button>
+            </form>
+            <script>
+                (function () {
+                    const button = document.getElementById('resend-code');
+                    if (!button) return;
+                    const wait = Number(button.dataset.wait);
+                    const key = 'ts_login_code_resend_at:' + (button.dataset.email || '');
+                    let deadline = Date.now() + wait * 1000;
+                    try {
+                        if (wait > 0) sessionStorage.setItem(key, String(deadline));
+                        else deadline = Number(sessionStorage.getItem(key)) || 0;
+                    } catch {}
+                    let timer;
+                    function update() {
+                        clearTimeout(timer);
+                        const remaining = Math.ceil((deadline - Date.now()) / 1000);
+                        button.disabled = remaining > 0;
+                        button.textContent = button.disabled ? 'Resend in ' + remaining + 's' : 'Resend code';
+                        if (button.disabled) timer = setTimeout(update, 1000);
+                    }
+                    window.addEventListener('pageshow', event => {
+                        if (!event.persisted) return;
+                        button.classList.remove('is-loading');
+                        update();
+                    });
+                    update();
+                })();
+            </script>
         }
-        <form class="stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <input type="hidden" name="step" value="verify" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <input id="login-email" type="hidden" name="email" value="@Model.Email" />
-            <label class="field">
-                <span class="field-label">6-digit code</span>
-                <input class="input auth-code-input" type="text" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="(?:[\s\-]*[0-9]){6}[\s\-]*" maxlength="32" title="Enter six digits, with optional spaces or hyphens" placeholder="000 000" required autofocus="@(Model.Error is null)" />
-                <span class="field-hint">Sent to @Model.Email · expires in 30 minutes</span>
-            </label>
-            <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Verifying…' : 'Continue'">Continue</button>
-        </form>
-        <form method="post" action="@DashboardUrls.LoginCode" class="stack-sm">
-            <input type="hidden" name="step" value="resend" />
+        else
+        {
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_emailError: false, _busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+                <input type="hidden" name="step" value="request" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <FormField Label="Email" For="login-email">
+                    <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null)" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
+                    <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
+                </FormField>
+                <SubmitButton Busy="_busy" BusyLabel="Sending code…" Variant="primary" Size="lg" Block="true">Send sign-in code</SubmitButton>
+            </form>
+        }
+        <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block" data-passkey-login data-next="@Model.Next" hidden>
+            @UiIcons.Svg("KeyRound", 16)
+            <span>Use a passkey</span>
+        </button>
+        <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
+        <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
+        <form class="auth-footer" method="post" action="@DashboardUrls.LoginMagic">
+            <input type="hidden" name="step" value="prepare" />
             <input type="hidden" name="next" value="@Model.Next" />
             <input type="hidden" name="email" value="@Model.Email" />
-            <button id="resend-code" type="submit" class="btn btn-secondary btn-block" data-wait="@waitSeconds">@(waitSeconds > 0 ? $"Resend in {waitSeconds}s" : "Resend code")</button>
+            <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
+            @if (Model.ShowCodeForm)
+            {
+                <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.LoginCode">Change email</button>
+            }
+            <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a sign-in link</button>
         </form>
-        <script>
-            (function () {
-                const button = document.getElementById('resend-code');
-                const wait = Number(button.dataset.wait);
-                const key = 'ts_login_code_resend_at';
-                let deadline = Date.now() + wait * 1000;
-                try {
-                    if (wait > 0) sessionStorage.setItem(key, String(deadline));
-                    else deadline = Number(sessionStorage.getItem(key)) || 0;
-                } catch {}
-                function update() {
-                    const remaining = Math.ceil((deadline - Date.now()) / 1000);
-                    button.disabled = remaining > 0;
-                    button.textContent = button.disabled ? 'Resend in ' + remaining + 's' : 'Resend code';
-                    if (button.disabled) setTimeout(update, 1000);
-                }
-                update();
-            })();
-        </script>
-    }
-    else
-    {
-        <form class="stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <input type="hidden" name="step" value="request" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <label class="field">
-                <span class="field-label">Email</span>
-                <input id="login-email" class="input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus="@(Model.Error is null)" />
-            </label>
-            <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Sending code…' : 'Send sign-in code'">Send sign-in code</button>
-        </form>
-    }
-    <form class="auth-footer" method="post" action="@DashboardUrls.LoginMagic">
-        <input type="hidden" name="step" value="prepare" />
-        <input type="hidden" name="next" value="@Model.Next" />
-        <input type="hidden" name="email" value="@Model.Email" />
-        <button type="submit" class="btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button> · <button type="submit" data-on:click="@LoginPage.CarryEmail" class="btn btn-ghost btn-sm">Use a magic link instead</button>
-    </form>
+    </ChildContent>
 </AuthLayout>
 
 @code {
     [Parameter, EditorRequired]
     public LoginCodePageModel Model { get; set; } = default!;
+
+    private DashboardError? CodeError => Model.Error is { Code: "invalid_code" } error
+        ? error with { Title = "Check your code", Message = "Use the newest code from your email. If it expired or you already used it, request another one." }
+        : Model.Error;
 
     private int ResendWaitSeconds()
     {

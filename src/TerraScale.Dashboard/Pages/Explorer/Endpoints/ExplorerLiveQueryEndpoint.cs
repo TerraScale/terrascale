@@ -58,7 +58,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
         return DatastarResults.Stream(async (writer, ct) =>
         {
             var list = new DatastarLiveList<LiveRows, LiveRowView>(writer, view, timeProvider);
-            var grid = new LiveGrid(writer, state, definition);
+            var grid = new LiveGrid(writer, projectId, state, definition);
             DatastarLiveListOutcome outcome;
             await using (var session = ExplorerLive.OpenSession(database))
             {
@@ -149,7 +149,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             }),
             cancellationToken: cancellationToken);
 
-    private sealed class LiveGrid(DatastarWriter writer, ExplorerState state, CollectionDefinition? definition)
+    private sealed class LiveGrid(DatastarWriter writer, string projectId, ExplorerState state, CollectionDefinition? definition)
     {
         private const string BodySelector = "#" + ExplorerRoutes.GridBodyId;
         private IReadOnlyList<string>? columns;
@@ -247,6 +247,7 @@ public sealed class ExplorerLiveQueryEndpoint(DashboardTabScopes scopes, Dashboa
             CancellationToken cancellationToken) =>
             writer.PatchComponentAsync<LiveGridRowView>(
                 DashboardResponses.Parameters(
+                    (nameof(LiveGridRowView.ProjectId), projectId),
                     (nameof(LiveGridRowView.State), state),
                     (nameof(LiveGridRowView.Columns), columns),
                     (nameof(LiveGridRowView.Items), items),

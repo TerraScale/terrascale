@@ -1,0 +1,81 @@
+@if (IsIconVariant)
+{
+    <button type="button"
+            id="@Id"
+            class="@IconButtonClass"
+            data-theme-toggle
+            aria-label="@AriaLabel"
+            title="Switch color theme">
+        <span class="ts-theme-icon-dark" aria-hidden="true">@UiIcons.Svg("Moon", 16)</span>
+        <span class="ts-theme-icon-light" aria-hidden="true">@UiIcons.Svg("Sun", 16)</span>
+        @if (!Compact)
+        {
+            <span class="ts-theme-toggle-label">Theme</span>
+        }
+    </button>
+}
+else
+{
+    <div id="@Id" class="@SegmentedClass" role="group" aria-label="@AriaLabel">
+        <button type="button" class="ts-theme-option ts-segmented-item" data-theme-toggle data-theme-value="system" aria-label="System theme" title="System theme">
+            @UiIcons.Svg("Monitor", 15)
+            @if (!Compact)
+            {
+                <span>System</span>
+            }
+        </button>
+        <button type="button" class="ts-theme-option ts-segmented-item" data-theme-toggle data-theme-value="light" aria-label="Light theme" title="Light theme">
+            @UiIcons.Svg("Sun", 15)
+            @if (!Compact)
+            {
+                <span>Light</span>
+            }
+        </button>
+        <button type="button" class="ts-theme-option ts-segmented-item" data-theme-toggle data-theme-value="dark" aria-label="Dark theme" title="Dark theme">
+            @UiIcons.Svg("Moon", 15)
+            @if (!Compact)
+            {
+                <span>Dark</span>
+            }
+        </button>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public string Variant { get; set; } = "segmented";
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Theme";
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private bool IsIconVariant => string.Equals(Variant, "icon", StringComparison.OrdinalIgnoreCase);
+
+    private string IconButtonClass
+    {
+        get
+        {
+            var compact = Compact ? " ts-theme-toggle-compact ts-btn-icon" : string.Empty;
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"ts-theme-toggle ts-theme-toggle-icon ts-btn ts-btn-ghost{compact}{extra}";
+        }
+    }
+
+    private string SegmentedClass
+    {
+        get
+        {
+            var compact = Compact ? " ts-theme-toggle-compact" : string.Empty;
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"ts-theme-toggle ts-segmented{compact}{extra}";
+        }
+    }
+}

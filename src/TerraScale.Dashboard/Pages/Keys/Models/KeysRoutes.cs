@@ -1,5 +1,6 @@
 using System.Globalization;
 using TerraScale.Dashboard.Runtime;
+using TerraScale.Ui.Components;
 
 namespace TerraScale.Dashboard.Pages.Keys.Models;
 
@@ -11,25 +12,51 @@ public static class KeysRoutes
     public const int MaxApiKeyNameLength = 80;
     public const int MaxNameLength = 100;
 
-    public const string ScopeRequiredMessage = "Choose at least one scope. Pick read, write and admin together for full access.";
+    public const string ScopeRequiredMessage = "Choose at least one permission before creating the key.";
 
     public static readonly IReadOnlyList<string> ApiKeyScopeOptions = [ApiKeyScopes.Read, ApiKeyScopes.Write, ApiKeyScopes.Admin];
 
-    public static readonly IReadOnlyList<(string Scope, string Description)> ApiKeyScopeDescriptions =
+    public static readonly IReadOnlyList<string> DefaultApiKeyScopes = [ApiKeyScopes.Read, ApiKeyScopes.Write];
+
+    public static readonly IReadOnlyList<ScopePillOption> ApiKeyScopePillOptions =
     [
-        (ApiKeyScopes.Read, "View documents, files and analytics."),
-        (ApiKeyScopes.Write, "Create, update and delete documents and files."),
-        (ApiKeyScopes.Admin, "Manage databases, collections, indexes, buckets, webhooks and backups. View the audit log."),
+        new(ApiKeyScopes.Read, "read", "Query data & files"),
+        new(ApiKeyScopes.Write, "write", "Insert, update & delete"),
+        new(ApiKeyScopes.Admin, "admin", "Schema, buckets & webhooks", Danger: true),
     ];
 
-    public static string SubmitWithScope(string url) =>
-        "const boxes = [...el.querySelectorAll('input[name=scopes]')]; const chosen = boxes.some(box => box.checked); "
-        + $"boxes[0].setCustomValidity(chosen ? '' : {DashboardJson.JsString(ScopeRequiredMessage)}); "
-        + $"chosen ? {ConsoleActions.Submit(url)} : boxes[0].reportValidity()";
-
-    public const string ScopeReset = "el.querySelectorAll('input[name=scopes]').forEach(box => box.setCustomValidity(''))";
-
     public static readonly IReadOnlyList<string> OAuthScopeOptions = ["openid", "profile", "email", "offline_access"];
+
+    public static readonly IReadOnlyList<ScopePillOption> OAuthScopePillOptions =
+    [
+        new("openid", "openid", "Confirm identity"),
+        new("profile", "profile", "Read name and profile"),
+        new("email", "email", "Read email and verification status"),
+        new("offline_access", "offline_access", "Stay signed in between visits"),
+    ];
+
+    public static readonly IReadOnlyList<ScopePillOption> OAuthClientTypeOptions =
+    [
+        new("public", "Public", "SPA or mobile (PKCE)"),
+        new("confidential", "Confidential", "Server with secret"),
+    ];
+
+    public static readonly IReadOnlyList<string> DefaultOAuthClientType = ["public"];
+
+    public static string SubmitWithScope(string url) =>
+        "const boxes = [...el.querySelectorAll('input[name=scopes]')]; "
+        + "const chosen = boxes.some(box => box.checked); "
+        + "const err = el.querySelector('[data-scope-error]'); "
+        + $"err && (err.textContent = chosen ? '' : {DashboardJson.JsString(ScopeRequiredMessage)}, err.hidden = chosen); "
+        + $"chosen ? {ConsoleActions.Submit(url)} : boxes[0]?.focus()";
+
+    public const string CloseSlideOversScript =
+        "document.querySelectorAll('[data-tab=\"keys\"] dialog.ts-slideover').forEach(d => { "
+        + "if (d.open && typeof d.close === 'function') { d.close(); } "
+        + "const f = d.querySelector('form'); if (f) { f.reset(); } "
+        + "const err = d.querySelector('[data-scope-error]'); if (err) { err.textContent = ''; err.hidden = true; } "
+        + "const picker = d.querySelector('[data-scope-picker]'); if (picker) { picker.dispatchEvent(new Event('change')); } "
+        + "});";
 
     public static readonly IReadOnlyList<(string Value, string Label)> ExpiryOptions =
     [
@@ -52,7 +79,7 @@ public static class KeysRoutes
     }
 
     public static string ActionUrl(string action, string projectId) =>
-        ConsoleActions.Url(Key, action, projectId, ("section", action.StartsWith("oauth/", StringComparison.Ordinal) ? "oauth" : null));
+        ConsoleActions.Url(Key, action, projectId);
 
     public static bool TryExpiry(string raw, DateTimeOffset now, out DateTimeOffset? expiresAt)
     {

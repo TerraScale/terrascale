@@ -1,115 +1,414 @@
-<section class="row" id="databases-schema" aria-label="Schema changes">
-    <ActionDialog Id="schema-collection-dialog" Label="Create collection" Title="Create collection" Wide="true">
-        <form action="@Model.ActionUrl("collections/create")" method="post" class="stack-sm" id="@DatabasesRoutes.CollectionFormId" data-indicator="@Model.Busy("create-collection", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("collections/create"))">
-            <input type="hidden" name="db" value="@Detail.Name" />
-            <div class="form-grid-3">
-                <label class="field"><span class="field-label">Name</span><input class="input" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" /></label>
-                <label class="field">
-                    <span class="field-label">Mode</span>
-                    <select class="select" name="mode">
-                        @foreach (var mode in StorageText.Modes)
-                        {
-                            <option value="@mode">@StorageText.ModeLabel(mode)</option>
-                        }
-                    </select>
-                </label>
-                <label class="checkbox-row" style="align-self: end; min-height: 36px;"><input type="checkbox" name="searchableText" value="true" /> Make text fields searchable</label>
+<div class="ts-stack" id="databases-schema">
+    <ActionToolbar AriaLabel="Schema builder actions">
+        <LeftContent>
+            <div>
+                <h3 class="card-title" id="schema-builder">Schema builder</h3>
+                <p class="card-sub">Add fields, relations, and indexes to the active collection. Changes take effect immediately.</p>
             </div>
-            <label class="field">
-                <span class="field-label">Fields JSON (optional for schemaless)</span>
-                <textarea class="textarea mono" name="fields" rows="5" placeholder="@FieldsPlaceholder"></textarea>
-                <span class="field-hint">Array of fields: name, type (Text, Whole, Real, Bool, DateTime, Json, Ref), required, unique, min, max, minLength, maxLength, allowedValues, refCollection, onDelete.</span>
-            </label>
-            <div><SubmitButton Busy="@Model.Busy("create-collection", Detail.Name)" Class="btn btn-primary btn-sm">Create collection</SubmitButton></div>
-        </form>
-    </ActionDialog>
-    @if (Detail.Selected is { } selected && !Model.IsProtectedCollection(Detail.Name, selected.Name))
+        </LeftContent>
+        <RightContent>
+            @if (Detail.Browsable)
+            {
+                <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-collection-slideover">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>New collection</span>
+                </button>
+            }
+        </RightContent>
+    </ActionToolbar>
+
+    @if (Detail.Cold)
     {
-        var mutableCollections = Model.MutableCollections(Detail);
-        <ActionDialog Id="schema-field-dialog" Label="Add field" Title="@($"Add field · {selected.Name}")" Wide="true">
-            <form action="@Model.ActionUrl("fields/add")" method="post" class="stack-sm" id="@DatabasesRoutes.FieldFormId" data-signals="{_schemaFieldType: 'Text'}" data-on:reset="$_schemaFieldType = 'Text'" data-indicator="@Model.Busy("add-field", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("fields/add"))">
+        <section class="ts-section-flat">
+            <EmptyState Title="Cold · hydrate to edit schema"
+                        Message="@($"{Detail.Name} is in cold storage. Hydrate the database before adding fields, relations, or indexes.")"
+                        Icon="Database"
+                        Flush="true" />
+        </section>
+    }
+    else if (Detail.Selected is not { } selected)
+    {
+        <section class="ts-section-flat">
+            <EmptyState Title="No collection selected"
+                        Message="Create a collection first, then declare fields, relations, and indexes here."
+                        Icon="Layers"
+                        Flush="true">
+                @if (Detail.Browsable)
+                {
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-collection-slideover">
+                        @UiIcons.Svg("Plus", 14)
+                        <span>New collection</span>
+                    </button>
+                }
+            </EmptyState>
+        </section>
+    }
+    else
+    {
+        <section class="ts-section-flat ts-stack-sm" id="schema-target">
+            <div class="ts-row-between">
+                <div class="ts-row">
+                    <span class="stat-label">Editing collection</span>
+                    <StatusPill Label="@StorageText.ModeLabel(selected.Mode)" Tone="@StorageText.ModeTone(selected.Mode)" ShowDot="false" />
+                </div>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, selected.Name)" data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg("Search", 14)
+                    <span>Explore documents</span>
+                </a>
+            </div>
+            <div class="ts-row" role="navigation" aria-label="Switch collection">
+                @foreach (var col in Detail.Collections)
+                {
+                    var isCurrent = string.Equals(col.Name, selected.Name, StringComparison.Ordinal);
+                    <a class="@(isCurrent ? "ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm mono" : "ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm mono")"
+                       href="@($"{Model.SelectUrl(Detail.Name, col.Name)}#db-schema")"
+                       aria-current="@(isCurrent ? "true" : null)"
+                       data-on:click="@SelectSchemaCollection(col.Name)">
+                        @col.Name
+                    </a>
+                }
+            </div>
+        </section>
+
+        <section class="ts-card card ts-card-flush">
+            <div class="ts-card-header ts-row-between">
+                <h4 class="card-title">Fields on <span class="mono">@selected.Name</span></h4>
+                <StatusPill Label="@($"{selected.Fields.Count} fields")" Tone="@DashboardTones.Muted" ShowDot="false" />
+            </div>
+            @if (selected.Fields.Count == 0)
+            {
+                <EmptyState Title="No declared fields yet"
+                            Message="Add a field below to validate types, ranges, references, or defaults."
+                            Compact="true"
+                            Flush="true" />
+            }
+            else
+            {
+                <div>
+                    @foreach (var field in selected.Fields)
+                    {
+                        var extra = ExtraConstraints(field);
+                        <SchemaFieldRow Name="@field.Name"
+                                        FieldType="@field.Type.ToString()"
+                                        Required="@field.Required"
+                                        Unique="@field.Unique"
+                                        Indexed="@IsFieldIndexed(selected, field.Name)"
+                                        RelationTarget="@FormatRefTarget(field)"
+                                        DefaultValue="@field.DefaultValue"
+                                        Id="@($"schema-field-{selected.Name}-{field.Name}")">
+                            <ActionsContent>
+                                <div class="ts-row">
+                                    @if (extra.Length > 0)
+                                    {
+                                        <span class="muted ts-nowrap">@extra</span>
+                                    }
+                                    <form action="@Model.ActionUrl("fields/drop")" method="post" data-indicator="@Model.Busy("drop-field", Detail.Name, selected.Name, field.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("fields/drop"), $"Field '{selected.Name}.{field.Name}' is removed from the schema and its values are deleted from every document.", "Drop this field?", "Drop field")">
+                                        <input type="hidden" name="db" value="@Detail.Name" />
+                                        <input type="hidden" name="collection" value="@selected.Name" />
+                                        <input type="hidden" name="field" value="@field.Name" />
+                                        <SubmitButton Busy="@Model.Busy("drop-field", Detail.Name, selected.Name, field.Name)" Class="btn btn-ghost btn-sm">Drop field</SubmitButton>
+                                    </form>
+                                </div>
+                            </ActionsContent>
+                        </SchemaFieldRow>
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="ts-section-flat ts-stack">
+            <h4 class="card-title">Add field to <span class="mono">@selected.Name</span></h4>
+            <form action="@Model.ActionUrl("fields/add")" method="post" class="ts-stack" id="@DatabasesRoutes.FormId(DatabasesRoutes.FieldFormId, Model.ProjectId, Detail.Name, selected.Name)"
+                  data-signals="{_schemaFieldType: 'Text', _schemaFieldRequired: false}"
+                  data-on:reset="$_schemaFieldType = 'Text'; $_schemaFieldRequired = false"
+                  data-indicator="@Model.Busy("add-field", Detail.Name)"
+                  data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("fields/add"))">
                 <input type="hidden" name="db" value="@Detail.Name" />
                 <input type="hidden" name="collection" value="@selected.Name" />
-                <div class="form-grid-3">
-                    <label class="field"><span class="field-label">Field name</span><input class="input" name="name" required placeholder="status" /></label>
-                    <label class="field">
-                        <span class="field-label">Type</span>
-                        <select class="select" name="type" data-bind="_schemaFieldType">
+
+                <div class="grid-2">
+                    <FormField Label="Field name" For="schema-field-name" Required="true" Hint="Lowercase letters, digits, or underscores. The name id is reserved.">
+                        <input class="ts-input input mono" id="schema-field-name" name="name" required placeholder="status" pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                    <FormField Label="Type" For="schema-field-type">
+                        <select class="ts-select select" id="schema-field-type" name="type" data-bind="_schemaFieldType" data-on:change="if (['Ref','Json'].includes(el.value)) $_schemaFieldRequired = false">
                             @foreach (var type in StorageText.FieldTypes)
                             {
-                                <option value="@type">@type</option>
+                                <option value="@type">@FieldLabel(type)</option>
                             }
                         </select>
-                    </label>
-                    <label class="field" data-show="@ShowNumeric" style="display: none"><span class="field-label">Min</span><input class="input" name="min" inputmode="decimal" /></label>
-                    <label class="field" data-show="@ShowNumeric" style="display: none"><span class="field-label">Max</span><input class="input" name="max" inputmode="decimal" /></label>
-                    <label class="field" data-show="@ShowText"><span class="field-label">Allowed values</span><input class="input" name="allowedValues" placeholder="draft, paid, shipped" /></label>
-                    <label class="field" data-show="@ShowText"><span class="field-label">Min length</span><input class="input" name="minLength" inputmode="numeric" /></label>
-                    <label class="field" data-show="@ShowText"><span class="field-label">Max length</span><input class="input" name="maxLength" inputmode="numeric" /></label>
-                    <label class="field" data-show="@ShowDefault"><span class="field-label">Default value</span><input class="input" name="defaultValue" /></label>
-                    <label class="field" data-show="@ShowRef" style="display: none"><span class="field-label">Ref collection</span>
-                        <select class="select" name="refCollection">
+                    </FormField>
+                </div>
+
+                <div class="grid-2" data-show="@ShowNumeric" style="display: none">
+                    <FormField Label="Minimum" For="schema-field-min">
+                        <input class="ts-input input mono" id="schema-field-min" name="min" inputmode="decimal" placeholder="0" />
+                    </FormField>
+                    <FormField Label="Maximum" For="schema-field-max">
+                        <input class="ts-input input mono" id="schema-field-max" name="max" inputmode="decimal" placeholder="100" />
+                    </FormField>
+                </div>
+
+                <div class="grid-3" data-show="@ShowText">
+                    <FormField Label="Allowed values" For="schema-field-allowed" Hint="Comma-separated enum values.">
+                        <input class="ts-input input" id="schema-field-allowed" name="allowedValues" placeholder="draft, paid, shipped" />
+                    </FormField>
+                    <FormField Label="Min length" For="schema-field-minlen">
+                        <input class="ts-input input mono" id="schema-field-minlen" name="minLength" inputmode="numeric" placeholder="0" />
+                    </FormField>
+                    <FormField Label="Max length" For="schema-field-maxlen">
+                        <input class="ts-input input mono" id="schema-field-maxlen" name="maxLength" inputmode="numeric" placeholder="255" />
+                    </FormField>
+                </div>
+
+                <div class="grid-2" data-show="@ShowRef" style="display: none">
+                    <FormField Label="Ref collection" For="schema-field-ref" Required="true">
+                        <select class="ts-select select" id="schema-field-ref" name="refCollection" data-attr:required="@ShowRef">
                             <option value="">Choose a collection</option>
-                            @foreach (var target in mutableCollections)
+                            @foreach (var target in Detail.Collections)
                             {
                                 <option value="@target.Name">@target.Name</option>
                             }
                         </select>
-                    </label>
-                    <label class="field" data-show="@ShowRef" style="display: none">
-                        <span class="field-label">On delete</span>
-                        <select class="select" name="onDelete">
+                    </FormField>
+                    <FormField Label="On delete" For="schema-field-ondelete">
+                        <select class="ts-select select" id="schema-field-ondelete" name="onDelete">
                             @foreach (var action in StorageText.DeleteActions)
                             {
                                 <option value="@action">@action</option>
                             }
                         </select>
-                    </label>
-                    <div class="stack-sm">
-                        <label class="checkbox-row"><input type="checkbox" name="required" value="true" /> Required</label>
-                        <label class="checkbox-row"><input type="checkbox" name="unique" value="true" /> Unique</label>
-                        <label class="checkbox-row" data-show="@ShowText"><input type="checkbox" name="searchable" value="true" /> Searchable</label>
+                    </FormField>
+                </div>
+
+                <div class="grid-2">
+                    <div class="ts-stack-xs">
+                        <span class="ts-label">Constraints</span>
+                        <div class="ts-row">
+                            <label class="checkbox-row">
+                                <input type="checkbox" name="required" value="true" data-bind="_schemaFieldRequired" data-attr:disabled="$_schemaFieldType === 'Ref' || $_schemaFieldType === 'Json'" />
+                                <span>Required</span>
+                            </label>
+                            <label class="checkbox-row">
+                                <input type="checkbox" name="unique" value="true" />
+                                <span>Unique</span>
+                            </label>
+                            <label class="checkbox-row" data-show="@ShowText">
+                                <input type="checkbox" name="searchable" value="true" data-attr:disabled="$_schemaFieldType !== 'Text'" />
+                                <span>Searchable</span>
+                            </label>
+                        </div>
+                        <p class="ts-hint" data-show="$_schemaFieldType === 'Ref' || $_schemaFieldType === 'Json'" style="display: none">Add references and JSON fields as optional fields on an existing collection.</p>
+                    </div>
+
+                    <div data-show="@ShowDefault">
+                        <FormField Label="Default value" For="schema-field-default" Hint="Required when adding a required field to an existing collection.">
+                            <input class="ts-input input" id="schema-field-default" name="defaultValue" data-attr:disabled="$_schemaFieldType === 'Ref' || $_schemaFieldType === 'Json'" data-attr:placeholder="({Text:'draft', Whole:'0', Real:'0.5', Bool:'false', DateTime:'2026-01-01T00:00:00Z'})[$_schemaFieldType] || ''" data-attr:required="$_schemaFieldRequired && $_schemaFieldType !== 'Ref' && $_schemaFieldType !== 'Json'" />
+                        </FormField>
                     </div>
                 </div>
-                <div><SubmitButton Busy="@Model.Busy("add-field", Detail.Name)" Class="btn btn-secondary btn-sm">Add field</SubmitButton></div>
+
+                <div>
+                    <SubmitButton Busy="@Model.Busy("add-field", Detail.Name)" Class="btn btn-primary btn-sm">Add field</SubmitButton>
+                </div>
             </form>
-        </ActionDialog>
-        <ActionDialog Id="schema-relation-dialog" Label="Add relation" Title="@($"Add relation · {selected.Name}")" Wide="true">
-            <form action="@Model.ActionUrl("relations/add")" method="post" class="stack-sm" id="@DatabasesRoutes.RelationFormId" data-indicator="@Model.Busy("add-relation", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("relations/add"))">
-                <input type="hidden" name="db" value="@Detail.Name" />
-                <input type="hidden" name="collection" value="@selected.Name" />
-                <label class="field"><span class="field-label">Relation name</span><input class="input" name="name" required placeholder="customer" /></label>
-                <label class="field"><span class="field-label">Target collection</span><input class="input" name="target" required placeholder="customers" /></label>
-                <label class="field"><span class="field-label">Local field</span><input class="input" name="localField" required placeholder="customer_id or meta.owner_id" title="@FieldPaths.Rule" /></label>
-                <label class="field"><span class="field-label">Target field</span><input class="input" name="targetField" value="id" title="@FieldPaths.Rule" /></label>
-                <label class="checkbox-row"><input type="checkbox" name="many" value="true" /> One-to-many</label>
-                <div><SubmitButton Busy="@Model.Busy("add-relation", Detail.Name)" Class="btn btn-secondary btn-sm">Add relation</SubmitButton></div>
-            </form>
-        </ActionDialog>
-        <ActionDialog Id="schema-index-dialog" Label="Create index" Title="@($"Create index · {selected.Name}")" Wide="true">
-            <form action="@Model.ActionUrl("indexes/create")" method="post" class="stack-sm" id="@DatabasesRoutes.IndexFormId" data-indicator="@Model.Busy("create-index", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("indexes/create"))">
-                <input type="hidden" name="db" value="@Detail.Name" />
-                <input type="hidden" name="collection" value="@selected.Name" />
-                <label class="field"><span class="field-label">Index name</span><input class="input" name="name" required placeholder="by_status" /></label>
-                <label class="field"><span class="field-label">Fields (comma separated)</span><input class="input" name="fields" required placeholder="status, createdAt" /></label>
-                <label class="checkbox-row"><input type="checkbox" name="unique" value="true" /> Unique</label>
-                <div><SubmitButton Busy="@Model.Busy("create-index", Detail.Name)" Class="btn btn-secondary btn-sm">Create index</SubmitButton></div>
-            </form>
-        </ActionDialog>
+        </section>
+
+        <div class="ts-split">
+            <section class="ts-section-flat ts-stack">
+                <h4 class="card-title">Relations on <span class="mono">@selected.Name</span></h4>
+
+                @if (selected.Relations.Count > 0)
+                {
+                    <div>
+                        @foreach (var relation in selected.Relations)
+                        {
+                            <div class="ts-schema-row" data-relation="@relation.Name">
+                                <div class="ts-row">
+                                    <StatusPill Label="@(relation.Many ? "Many" : "One")" Tone="@DashboardTones.Info" ShowDot="false" />
+                                    <span class="mono">@relation.Name: @relation.LocalField → @relation.TargetCollection.@relation.TargetField</span>
+                                </div>
+                                <form action="@Model.ActionUrl("relations/drop")" method="post" data-indicator="@Model.Busy("drop-relation", Detail.Name, selected.Name, relation.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("relations/drop"), $"Relation '{selected.Name}.{relation.Name}' is removed. Queries can no longer include it.", "Drop this relation?", "Drop relation")">
+                                    <input type="hidden" name="db" value="@Detail.Name" />
+                                    <input type="hidden" name="collection" value="@selected.Name" />
+                                    <input type="hidden" name="relation" value="@relation.Name" />
+                                    <SubmitButton Busy="@Model.Busy("drop-relation", Detail.Name, selected.Name, relation.Name)" Class="btn btn-ghost btn-sm">Drop relation</SubmitButton>
+                                </form>
+                            </div>
+                        }
+                    </div>
+                    <hr class="ts-divider" />
+                }
+
+                <form action="@Model.ActionUrl("relations/add")" method="post" class="ts-stack-sm" id="@DatabasesRoutes.FormId(DatabasesRoutes.RelationFormId, Model.ProjectId, Detail.Name, selected.Name)" data-indicator="@Model.Busy("add-relation", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("relations/add"))">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="collection" value="@selected.Name" />
+                    <FormField Label="Relation name" For="schema-rel-name" Required="true">
+                        <input class="ts-input input mono" id="schema-rel-name" name="name" required placeholder="customer" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                    <FormField Label="Target collection" For="schema-rel-target" Required="true">
+                        @if (Detail.Collections.Count > 0)
+                        {
+                            <select class="ts-select select" id="schema-rel-target" name="target" required>
+                                <option value="">Choose a collection</option>
+                                @foreach (var target in Detail.Collections)
+                                {
+                                    <option value="@target.Name">@target.Name</option>
+                                }
+                            </select>
+                        }
+                        else
+                        {
+                            <input class="ts-input input mono" id="schema-rel-target" name="target" required placeholder="customers" />
+                        }
+                    </FormField>
+                    <FormField Label="Local field" For="schema-rel-local" Required="true" Hint="Pick a declared field or enter a dotted path such as meta.owner_id.">
+                        <input class="ts-input input mono" id="schema-rel-local" name="localField" list="@($"schema-local-fields-{selected.Name}")" required placeholder="customer_id" title="@FieldPaths.Rule" autocomplete="off" spellcheck="false" />
+                        <datalist id="@($"schema-local-fields-{selected.Name}")">
+                            @foreach (var field in selected.Fields)
+                            {
+                                <option value="@field.Name"></option>
+                            }
+                        </datalist>
+                    </FormField>
+                    <FormField Label="Target field" For="schema-rel-target-field">
+                        <input class="ts-input input mono" id="schema-rel-target-field" name="targetField" value="id" title="@FieldPaths.Rule" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                    <label class="checkbox-row"><input type="checkbox" name="many" value="true" /> One-to-many</label>
+                    <div><SubmitButton Busy="@Model.Busy("add-relation", Detail.Name)" Class="btn btn-secondary btn-sm">Add relation</SubmitButton></div>
+                </form>
+            </section>
+
+            <section class="ts-section-flat ts-stack">
+                <h4 class="card-title">Indexes on <span class="mono">@selected.Name</span></h4>
+
+                @if (selected.Indexes.Count > 0)
+                {
+                    <div>
+                        @foreach (var index in selected.Indexes)
+                        {
+                            <div class="ts-schema-row" data-index="@index.Name">
+                                <div class="ts-row">
+                                    <StatusPill Label="@(index.Unique ? "Unique" : "Index")" Tone="@(index.Unique ? DashboardTones.Accent : DashboardTones.Info)" ShowDot="false" />
+                                    <span class="mono">@index.Name (@string.Join(", ", index.Fields))</span>
+                                </div>
+                                <form action="@Model.ActionUrl("indexes/drop")" method="post" data-indicator="@Model.Busy("drop-index", Detail.Name, selected.Name, index.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("indexes/drop"), $"Index '{index.Name}' on '{selected.Name}' is dropped. Queries that relied on it may slow down.", "Drop this index?", "Drop index")">
+                                    <input type="hidden" name="db" value="@Detail.Name" />
+                                    <input type="hidden" name="collection" value="@selected.Name" />
+                                    <input type="hidden" name="index" value="@index.Name" />
+                                    <SubmitButton Busy="@Model.Busy("drop-index", Detail.Name, selected.Name, index.Name)" Class="btn btn-ghost btn-sm">Drop index</SubmitButton>
+                                </form>
+                            </div>
+                        }
+                    </div>
+                    <hr class="ts-divider" />
+                }
+
+                <form action="@Model.ActionUrl("indexes/create")" method="post" class="ts-stack-sm" id="@DatabasesRoutes.FormId(DatabasesRoutes.IndexFormId, Model.ProjectId, Detail.Name, selected.Name)" data-indicator="@Model.Busy("create-index", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("indexes/create"))">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <input type="hidden" name="collection" value="@selected.Name" />
+                    <FormField Label="Index name" For="schema-index-name" Required="true">
+                        <input class="ts-input input mono" id="schema-index-name" name="name" required pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" placeholder="by_status" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                    <FormField Label="Fields" For="schema-index-fields" Required="true" Hint="Select fields in index order or enter comma-separated paths. Unique prevents duplicate combinations.">
+                        <input class="ts-input input mono" id="schema-index-fields" name="fields" required placeholder="status, createdAt" autocomplete="off" spellcheck="false" />
+                    </FormField>
+                    <div class="ts-row" role="group" aria-label="Quick field chips">
+                        @foreach (var fieldName in IndexFieldSuggestions(selected))
+                        {
+                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono" data-on:click="@AppendIndexField(fieldName)">+ @fieldName</button>
+                        }
+                    </div>
+                    <label class="checkbox-row"><input type="checkbox" name="unique" value="true" /> Unique</label>
+                    <div><SubmitButton Busy="@Model.Busy("create-index", Detail.Name)" Class="btn btn-secondary btn-sm">Create index</SubmitButton></div>
+                </form>
+            </section>
+        </div>
     }
-</section>
+</div>
 
 @code {
+    internal static string FieldLabel(FieldType type) => type switch
+    {
+        FieldType.Text => "Text · names and labels",
+        FieldType.Whole => "Whole · integers",
+        FieldType.Real => "Real · decimal numbers",
+        FieldType.Bool => "Bool · true or false",
+        FieldType.DateTime => "DateTime · ISO 8601 timestamp",
+        FieldType.Json => "JSON · nested data",
+        FieldType.Ref => "Ref · document in another collection",
+        _ => type.ToString(),
+    };
+
     private const string ShowNumeric = "$_schemaFieldType === 'Whole' || $_schemaFieldType === 'Real'";
     private const string ShowText = "$_schemaFieldType === 'Text'";
     private const string ShowRef = "$_schemaFieldType === 'Ref'";
     private const string ShowDefault = "$_schemaFieldType !== 'Ref' && $_schemaFieldType !== 'Json'";
-
-    private const string FieldsPlaceholder = "[{\"name\": \"full_name\", \"type\": \"Text\", \"required\": true}, {\"name\": \"email_address\", \"type\": \"Text\", \"unique\": true}]";
 
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
+
+    private string SelectSchemaCollection(string collectionName) =>
+        $"history.replaceState(history.state, '', '#db-schema'); {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";
+
+    private static string AppendIndexField(string fieldName) =>
+        $"const i = document.getElementById('schema-index-fields'); if (!i) return; "
+        + $"const parts = i.value.split(',').map(s => s.trim()).filter(Boolean); "
+        + $"const name = {DashboardJson.JsString(fieldName)}; "
+        + "if (!parts.includes(name)) parts.push(name); i.value = parts.join(', '); "
+        + "const index = el.form.elements.namedItem('name'); const suggested = ('by_' + parts.join('_')).toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 63); "
+        + "if (!index.value || index.value === index.dataset.suggestion) { index.value = suggested; index.dataset.suggestion = suggested; } i.focus();";
+
+    private static IReadOnlyList<string> IndexFieldSuggestions(CollectionDefinition collection) =>
+        collection.Fields.Select(static f => f.Name)
+            .Concat(["createdAt", "updatedAt"])
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+    private static bool IsFieldIndexed(CollectionDefinition collection, string fieldName) =>
+        collection.Indexes.Any(index => index.Fields.Any(field => string.Equals(field, fieldName, StringComparison.Ordinal)));
+
+    private static string? FormatRefTarget(FieldDefinition field) =>
+        field.RefCollection is { Length: > 0 } target
+            ? $"{target} ({field.OnDelete.ToString().ToLowerInvariant()})"
+            : null;
+
+    private static string ExtraConstraints(FieldDefinition field)
+    {
+        var parts = new List<string>();
+        if (field.Searchable)
+        {
+            parts.Add("searchable");
+        }
+
+        if (field.Min is { } min)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"min {min}"));
+        }
+
+        if (field.Max is { } max)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"max {max}"));
+        }
+
+        if (field.MinLength is { } minLength)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"minLen {minLength}"));
+        }
+
+        if (field.MaxLength is { } maxLength)
+        {
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"maxLen {maxLength}"));
+        }
+
+        if (field.AllowedValues is { Count: > 0 } allowed)
+        {
+            parts.Add($"enum: {string.Join(", ", allowed)}");
+        }
+
+        return string.Join(" · ", parts);
+    }
 }

@@ -75,6 +75,7 @@ public static partial class DocsText
             {
                 "h2" => 2,
                 "h3" => 3,
+                "h4" => 4,
                 _ => 0,
             };
             if (level == 0)

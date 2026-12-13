@@ -1,0 +1,147 @@
+<tr data-delivery-id="@Delivery.Id" data-status="@Delivery.Status" data-filter-text="@FilterText" data-show="@RowVisibleExpression">
+    <td>
+        <div class="ts-row" style="align-items: flex-start; flex-wrap: nowrap; gap: 10px">
+            <button type="button"
+                    class="ts-btn ts-btn-ghost ts-btn-icon ts-btn-sm btn btn-ghost btn-sm"
+                    aria-controls="@DetailRowId"
+                    aria-label="@($"Inspect delivery {Delivery.Id}")"
+                    data-attr:aria-expanded="@($"${ExpandedSignal} === {DeliveryIdJs} ? 'true' : 'false'")"
+                    data-on:click="@ToggleExpression">
+                <span data-show="@($"${ExpandedSignal} !== {DeliveryIdJs}")" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span data-show="@($"${ExpandedSignal} === {DeliveryIdJs}")" style="display: none" aria-hidden="true">@UiIcons.Svg("ChevronDown", 14)</span>
+            </button>
+            <div class="ts-stack-xs" style="min-width: 0">
+                <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@Delivery.EventType" />
+                <CopyPill Value="@Delivery.Id" Display="@WebhooksRoutes.ShortId(Delivery.Id)" Label="delivery ID" />
+            </div>
+        </div>
+    </td>
+    <td data-status-code="@Delivery.LastStatusCode">
+        <div class="ts-stack-xs">
+            <div class="ts-row" style="gap: 6px">
+                <StatusPill Label="@WebhooksRoutes.StatusLabel(Delivery.Status)" Tone="@WebhooksRoutes.StatusTone(Delivery.Status)" />
+                @if (Delivery.LastStatusCode is { } httpCode)
+                {
+                    <StatusPill Label="@($"HTTP {httpCode.ToString(CultureInfo.InvariantCulture)}")" Tone="@WebhooksRoutes.HttpCodeTone(httpCode)" ShowDot="false" Class="mono tabular-nums" />
+                }
+            </div>
+            @if (Delivery.LastError is { Length: > 0 } previewError)
+            {
+                <span class="text-danger truncate" style="max-width: 28ch" title="@previewError">@previewError</span>
+            }
+        </div>
+    </td>
+    <td>
+        <div class="ts-stack-xs tabular-nums">
+            <span class="ts-row" style="gap: 10px">
+                <span class="mono" data-attempts="@Delivery.AttemptCount">@Delivery.AttemptCount / @Delivery.MaxAttempts</span>
+                <span class="muted mono" data-duration-ms="@Delivery.LastDurationMs">@(Delivery.LastDurationMs is { } ms ? $"{ms.ToString(CultureInfo.InvariantCulture)} ms" : "—")</span>
+            </span>
+            <span class="muted">@DashboardFormat.Date(Delivery.CreatedAt)</span>
+            @if (NextAttempt != "—")
+            {
+                <span class="muted" data-next-attempt="@Delivery.NextAttemptAt?.ToString("O", CultureInfo.InvariantCulture)">Next @NextAttempt</span>
+            }
+        </div>
+    </td>
+    <td>
+        @if (WebhookDeliveriesModel.CanRedeliver(Delivery))
+        {
+            <div class="ts-row-actions">
+                <form method="post" action="@RedeliverUrl" data-indicator="@RedeliverBusy" data-on:submit__prevent="@ConsoleActions.Submit(RedeliverUrl)">
+                    <input type="hidden" name="target" value="@Delivery.WebhookId" />
+                    <input type="hidden" name="deliveryId" value="@Delivery.Id" />
+                    <input type="hidden" name="destination" value="@WebhookUrl" />
+                    <SubmitButton Variant="secondary" Size="sm" Icon="RefreshCw" Busy="@RedeliverBusy" BusyLabel="Queueing…" AriaLabel="@($"Redeliver {Delivery.EventType} delivery {Delivery.Id}")">Redeliver</SubmitButton>
+                </form>
+            </div>
+        }
+    </td>
+</tr>
+<tr id="@DetailRowId" style="display: none" data-show="@DetailVisibleExpression">
+    <td colspan="4" style="background: var(--ts-bg-alt); padding: 16px 20px">
+        <div class="ts-stack">
+            @if (Delivery.LastError is { Length: > 0 } errorMessage)
+            {
+                <div class="ts-callout ts-callout-danger">
+                    <div class="ts-stack-xs">
+                        <strong>Delivery error</strong>
+                        <span class="mono">@errorMessage</span>
+                    </div>
+                </div>
+            }
+            <KeyValueMetaRow AriaLabel="Delivery metadata">
+                <div class="ts-kv-item">
+                    <dt class="muted">Delivery ID</dt>
+                    <dd style="margin: 0"><CopyPill Value="@Delivery.Id" Display="@Delivery.Id" Label="delivery ID" /></dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="muted">Event ID</dt>
+                    <dd style="margin: 0"><CopyPill Value="@Delivery.EventId" Display="@Delivery.EventId" Label="event ID" /></dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="muted">Created</dt>
+                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Date(Delivery.CreatedAt)</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="muted">Delivered</dt>
+                    <dd class="tabular-nums" style="margin: 0">@(Delivery.DeliveredAt is { } deliveredAt ? DashboardFormat.Date(deliveredAt) : "—")</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="muted">Next attempt</dt>
+                    <dd class="tabular-nums" style="margin: 0">@NextAttempt</dd>
+                </div>
+            </KeyValueMetaRow>
+            <div class="ts-split">
+                <CodeSnippet Title="Request payload" Language="json" Code="@WebhooksRoutes.FormatRequestSnippet(Delivery, WebhookUrl)" />
+                <CodeSnippet Title="Response summary" Language="json" Code="@WebhooksRoutes.FormatResponseSnippet(Delivery)" />
+            </div>
+        </div>
+    </td>
+</tr>
+
+@code {
+    [Parameter, EditorRequired]
+    public WebhookDeliveryInfo Delivery { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string WebhookUrl { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string RedeliverUrl { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string RedeliverBusy { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string FilterSignal { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string StatusSignal { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string ExpandedSignal { get; set; } = string.Empty;
+
+    private string DetailRowId => $"delivery-detail-{Delivery.Id}";
+
+    private string DeliveryIdJs => DashboardJson.JsString(Delivery.Id);
+
+    private string NextAttempt => WebhooksRoutes.NextAttemptText(Delivery);
+
+    private string FilterText => DashboardFilter.Text(
+        Delivery.Id,
+        Delivery.EventId,
+        Delivery.Status,
+        Delivery.EventType,
+        Delivery.LastStatusCode?.ToString(CultureInfo.InvariantCulture),
+        Delivery.LastError);
+
+    private string ToggleExpression =>
+        $"${ExpandedSignal} = ${ExpandedSignal} === {DeliveryIdJs} ? '' : {DeliveryIdJs}";
+
+    private string RowVisibleExpression =>
+        $"(!${FilterSignal} || (el.dataset.filterText || '').includes(${FilterSignal}.trim().toLowerCase())) && (!${StatusSignal} || el.dataset.status === ${StatusSignal})";
+
+    private string DetailVisibleExpression =>
+        $"${ExpandedSignal} === {DeliveryIdJs} && (!${StatusSignal} || {DashboardJson.JsString(Delivery.Status)} === ${StatusSignal}) && (!${FilterSignal} || {DashboardJson.JsString(FilterText)}.includes(${FilterSignal}.trim().toLowerCase()))";
+}

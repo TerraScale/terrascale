@@ -1,91 +1,95 @@
 <main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression">
     <header class="workspace-header" id="ts-header">
-        <div class="workspace-heading">
-            <h1 class="sr-only">@Tab.Label</h1>
-            @if (Projects.Count > 0)
-            {
-                <ProjectSwitcher Projects="@Projects" Active="@ActiveProject" Tab="@Tab" />
-            }
-            else
-            {
-                <a class="btn btn-secondary btn-sm" href="/app/projects#projects-create" data-on:click="@DashboardNav.Page">New project</a>
-            }
+        <div class="ts-topbar-left">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-mobile-nav-btn sidebar-toggle" aria-controls="ts-sidebar" aria-expanded="false" aria-label="Toggle navigation menu" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
+                @UiIcons.Svg("Menu", 18)
+            </button>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-collapse-btn" data-sidebar-toggle aria-controls="ts-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+                <span class="ts-collapse-icon-open" aria-hidden="true">@UiIcons.Svg("PanelLeftClose", 16)</span>
+                <span class="ts-collapse-icon-closed" aria-hidden="true">@UiIcons.Svg("PanelLeft", 16)</span>
+            </button>
+            <div class="ts-topbar-breadcrumb" aria-label="Current context">
+                <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
+                <span class="ts-topbar-sep" aria-hidden="true">/</span>
+                <span class="workspace-title truncate">@Tab.Label</span>
+            </div>
         </div>
-        <button id="ts-search-toggle" type="button" class="ts-search-trigger" aria-label="Search console" aria-keyshortcuts="Meta+K Control+K">
-            @UiIcons.Svg("Search", 14)
-            <span class="ts-search-trigger-label">Search console…</span>
-            <kbd class="ts-kbd">⌘K</kbd>
-        </button>
-        <div class="row workspace-actions">
+        <div class="ts-topbar-right workspace-actions">
+            <button id="ts-search-toggle" type="button" class="ts-search-trigger" data-cmdk-open aria-label="Open command palette" aria-haspopup="dialog" aria-controls="ts-cmdk" title="Search pages and actions (Ctrl+K or ⌘K)" aria-keyshortcuts="Meta+K Control+K">
+                @UiIcons.Svg("Search", 14)
+                <span class="ts-search-trigger-label">Search…</span>
+                <kbd class="ts-kbd">⌘K</kbd>
+            </button>
             <details class="ts-quick-create">
-                <summary class="ts-quick-create-btn" aria-label="Quick create">
-                    @UiIcons.Svg("Plus", 16)
+                <summary class="ts-quick-create-btn" aria-label="Quick create" title="Quick create">
+                    <span class="ts-quick-create-plus" aria-hidden="true">@UiIcons.Svg("Plus", 14)</span>
                     <span class="ts-quick-create-label">New</span>
-                    @UiIcons.Svg("ChevronDown", 14, "ts-create-chevron")
+                    <span class="ts-quick-create-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 13)</span>
                 </summary>
-                <div class="ts-quick-create-menu" role="menu" aria-label="Quick create">
+                <div class="ts-quick-create-menu">
                     @{ var activeProject = ActiveProject; }
-                    @if (activeProject is { } project && CreateActions.Any(a => a.Tab != "projects" && a.AvailableTo(project)))
-                    {
-                        <div class="create-target">
-                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
-                            <span class="truncate">Create in <strong>@project.Name</strong></span>
-                        </div>
-                    }
+                    <div class="ts-menu-heading">@(activeProject is { IsPlatform: false } ? $"Create in {activeProject.Name}" : "Quick create")</div>
                     @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject)))
                     {
                         @if (action.Tab == "projects" && activeProject?.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member)
                         {
                             <hr class="ts-menu-sep" />
                         }
-                        <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 16) @action.MenuLabel @UiIcons.Svg("ArrowRight", 14, "menu-trailing")</a>
+                        <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span></a>
                     }
                 </div>
             </details>
-            <AccountMenu User="@User" Options="@Options" Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
+            <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
+            <ThemeToggle Variant="icon" Compact="true" />
+            <a class="ts-btn ts-btn-ghost ts-btn-icon ts-topbar-account" href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("account")" data-tab="account" data-on:click="@DashboardNav.Page" aria-label="Account settings" title="Account settings">
+                @UiIcons.Svg("User", 16)
+            </a>
         </div>
-        <div class="workspace-progress" aria-hidden="true" data-class:running="@($"${DashboardTabs.LoadingSignal}")"></div>
     </header>
     <div class="workspace-body" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
-        <div id="ts-alerts" class="workspace-alerts">
-            <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
-            <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
-        </div>
-        <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
-            @if (NeedsProject)
-            {
-                <NoProjectState />
-            }
-            else
-            {
-                <div class="alert alert-danger error-banner tab-failed" id="ts-tab-failed" role="alert" style="display: none" data-show="@($"${DashboardTabs.FailedSignal}")">
-                    <div class="stack-sm">
-                        <strong>This view could not load</strong>
-                        <span>The console could not reach the server or the request failed. It keeps retrying in the background.</span>
+        <div class="@($"ts-page-container {PageWidthClass}")">
+            <div id="ts-alerts" class="workspace-alerts">
+                <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
+                <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
+            </div>
+            <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
+                @if (NeedsProject)
+                {
+                    <NoProjectState />
+                }
+                else
+                {
+                    <div class="ts-callout ts-callout-danger alert alert-danger error-banner tab-failed" id="ts-tab-failed" role="alert" style="display: none" data-show="@($"${DashboardTabs.FailedSignal}")">
+                        <div class="stack-sm">
+                            <strong>This view could not load</strong>
+                            <span>The console could not reach the server or the request failed. It keeps retrying in the background.</span>
+                        </div>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
                     </div>
-                    <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
-                </div>
-                <div class="workspace-loading" role="status" data-show="@($"!${DashboardTabs.FailedSignal}")">
-                    <span aria-hidden="true"></span> Loading @Tab.Label…
-                </div>
-            }
-        </LiveRegion>
+                    <div class="tab-loading" aria-busy="true" data-show="@($"!${DashboardTabs.FailedSignal}")">
+                        <div class="skeleton skeleton-title"></div>
+                        <div class="grid-3">
+                            <div class="skeleton skeleton-card"></div>
+                            <div class="skeleton skeleton-card"></div>
+                            <div class="skeleton skeleton-card"></div>
+                        </div>
+                        <div class="skeleton skeleton-table"></div>
+                    </div>
+                }
+            </LiveRegion>
+        </div>
     </div>
+    <CommandPalette Items="@CommandItems" />
 </main>
 
 @code {
-    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Resource, string Keywords)
+    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords)
     {
-        public string Label => $"New {Resource}";
-
-        public string MenuLabel => Tab == "projects" ? Label : char.ToUpperInvariant(Resource[0]) + Resource[1..];
-
         public bool AvailableTo(ProjectInfo? project) =>
-            Tab == "projects"
-            || (Tab == "keys"
-                ? project is { IsPlatform: false, Role: ProjectRoles.Owner or ProjectRoles.Admin }
-                : project?.Role is ProjectRoles.Owner or ProjectRoles.Admin
-                    || (project?.Role == ProjectRoles.Member && Tab is "databases" or "files"));
+            Tab == "projects" || project is { IsPlatform: false }
+            && (Tab != "team" || !project.IsPersonal)
+            && (project.Role is ProjectRoles.Owner or ProjectRoles.Admin
+                || (project.Role == ProjectRoles.Member && Tab is "databases" or "files" or "explorer"));
 
         public string Url(string? projectId) => DashboardTabs.PageUrl(Tab, projectId) + Anchor;
 
@@ -94,20 +98,26 @@
 
     internal static IReadOnlyList<CreateAction> CreateActions { get; } =
     [
-        new("databases", "#databases-create", "Database", "database", "create database schema collection"),
-        new("files", "#files-create", "FolderOpen", "bucket", "create storage bucket upload file object storage"),
-        new("keys", "#keys-api", "KeyRound", "API key", "create api key token oauth client secret"),
-        new("webhooks", "#webhooks-create", "RadioTower", "webhook", "add webhook endpoint deliveries event"),
-        new("projects", "#projects-create", "FolderKanban", "project", "create project"),
+        new("databases", "#databases-create", "Database", "New database", "create database storage"),
+        new("databases", "#databases-create-collection-slideover", "Layers", "New collection", "create collection table schema"),
+        new("explorer", "#explorer-insert-drawer", "Braces", "Insert document", "new create json row"),
+        new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
+        new("keys", "#keys-api-form", "KeyRound", "New API key", "create api key token secret"),
+        new("keys", "#keys-oauth-form", "ShieldCheck", "New OAuth application", "register create client"),
+        new("apps", "#create-app-drawer", "Rocket", "Deploy app", "new create upload wasm"),
+        new("auth", "#feature-create-section", "ShieldCheck", "New feature gate", "create flag rollout"),
+        new("team", "#team-invite-drawer", "UserPlus", "Invite teammate", "add member invite user email"),
+        new("webhooks", "#webhooks-create", "RadioTower", "New webhook", "add webhook endpoint deliveries event"),
+        new("projects", "#projects-create", "FolderKanban", "New project", "create project"),
     ];
 
     public static readonly string InertExpression = $"${DashboardConfirm.OpenSignal} || ${DashboardTabs.DialogSignal}";
 
-    [Parameter, EditorRequired]
-    public DashboardUser User { get; set; } = default!;
+    [Parameter]
+    public DashboardUser? User { get; set; }
 
-    [Parameter, EditorRequired]
-    public DashboardOptions Options { get; set; } = default!;
+    [Parameter]
+    public DashboardOptions? Options { get; set; }
 
     [Parameter, EditorRequired]
     public DashboardTab Tab { get; set; } = DashboardTabs.Default;
@@ -127,7 +137,132 @@
     [Parameter]
     public AccountSummary? Summary { get; set; }
 
+    [Parameter]
+    public string? PageWidth { get; set; }
+
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 
+    private IReadOnlyList<CommandPaletteItem> CommandItems
+    {
+        get
+        {
+            List<CommandPaletteItem> items = [];
+            foreach (var item in DashboardTabs.All)
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: $"tab-{item.Key}",
+                    Label: item.Key == "auth" ? "Auth · Feature gates" : item.Label,
+                    Href: DashboardTabs.PageUrl(item.Key, ActiveProjectId),
+                    Group: item.Section,
+                    Description: item.Description,
+                    Icon: item.Icon,
+                    Keywords: $"{item.Section} {item.Key}",
+                    OnClick: DashboardNav.Page));
+            }
+
+            foreach (var project in Projects.Where(project => project.Id != ActiveProjectId))
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: $"project-{project.Id}",
+                    Label: project.Name,
+                    Href: DashboardTabs.PageUrl(Tab.Key, project.Id),
+                    Group: "Switch project",
+                    Description: $"{project.Role} · {project.Id}",
+                    Icon: "FolderKanban",
+                    Keywords: $"project switch {project.Id} {project.Role}",
+                    OnClick: DashboardNav.Page));
+            }
+
+            var activeProject = ActiveProject;
+            foreach (var action in CreateActions.Where(a => a.AvailableTo(activeProject)))
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: $"create-{action.Anchor[1..]}",
+                    Label: action.Label,
+                    Href: action.Url(ActiveProjectId),
+                    Group: "Create",
+                    Icon: action.Icon,
+                    Keywords: action.Keywords,
+                    OnClick: DashboardNav.Page));
+            }
+
+            items.Add(new CommandPaletteItem(
+                Id: "theme-toggle",
+                Label: "Toggle light and dark theme",
+                Group: "Appearance",
+                Icon: "Sun",
+                Keywords: "switch color mode",
+                OnClick: "window.__tsTheme.cycle()"));
+            items.Add(new CommandPaletteItem(
+                Id: "theme-dark",
+                Label: "Switch to dark theme",
+                Group: "Appearance",
+                Icon: "Moon",
+                Keywords: "theme dark appearance color",
+                OnClick: "window.__tsTheme && window.__tsTheme.set('dark')"));
+            items.Add(new CommandPaletteItem(
+                Id: "theme-light",
+                Label: "Switch to light theme",
+                Group: "Appearance",
+                Icon: "Sun",
+                Keywords: "theme light appearance color",
+                OnClick: "window.__tsTheme && window.__tsTheme.set('light')"));
+            items.Add(new CommandPaletteItem(
+                Id: "theme-system",
+                Label: "Use system theme",
+                Group: "Appearance",
+                Icon: "Monitor",
+                Keywords: "theme system auto appearance color",
+                OnClick: "window.__tsTheme && window.__tsTheme.set('system')"));
+
+            items.Add(new CommandPaletteItem(
+                Id: "dev-docs",
+                Label: "Documentation",
+                Href: DashboardUrls.Docs,
+                Group: "Developers",
+                Description: "SDK guides and quickstarts",
+                Icon: "BookOpen",
+                Keywords: "docs guide sdk quickstart"));
+            items.Add(new CommandPaletteItem(
+                Id: "dev-api",
+                Label: "API reference",
+                Href: DashboardUrls.ApiDocs,
+                Group: "Developers",
+                Description: "Interactive HTTP API reference",
+                Icon: "Terminal",
+                Keywords: "api reference rest scalar openapi"));
+            items.Add(new CommandPaletteItem(
+                Id: "dev-openapi",
+                Label: "OpenAPI document",
+                Href: DashboardUrls.OpenApi,
+                Group: "Developers",
+                Description: "OpenAPI JSON schema",
+                Icon: "Braces",
+                Keywords: "openapi json schema spec"));
+            items.Add(new CommandPaletteItem(
+                Id: "dev-support",
+                Label: "Contact support",
+                Href: DashboardUrls.Support,
+                Group: "Developers",
+                Icon: "HelpCircle",
+                Keywords: "help support email contact"));
+
+            return items;
+        }
+    }
+
     private bool NeedsProject => Tab.ProjectScoped && ActiveProject is null;
+
+    private string PageWidthClass => PageWidth switch
+    {
+        "readable" or "ts-page-readable" => "ts-page-readable",
+        "standard" or "ts-page-standard" => "ts-page-standard",
+        "fluid" or "ts-page-fluid" => "ts-page-fluid",
+        _ => Tab.Key switch
+        {
+            "explorer" or "databases" or "files" => "ts-page-fluid",
+            "account" or "billing" or "auth" or "webhooks" or "team" => "ts-page-readable",
+            _ => "ts-page-standard",
+        },
+    };
 }

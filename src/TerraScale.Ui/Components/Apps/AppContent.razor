@@ -2,7 +2,7 @@
     var sidebar = Page.Children.FirstOrDefault() is { Kind: "sidebar", Children.Count: > 1 } panel ? panel : null;
     var encoded = Uri.EscapeDataString(PageUrl);
 }
-<main id="ts-content" class="ts-content @(sidebar != null ? "ts-workspace" : null)" data-version="@Version">
+<main id="ts-content" class="ts-content @(sidebar != null ? "ts-workspace" : null)" data-version="@Version" data-signals="{_tsMenuOpen: false}" data-on:keydown__window="evt.key === 'Escape' && ($_tsMenuOpen = false)">
     @if (sidebar?.Children is { } sections)
     {
         <header class="ts-appbar">
@@ -12,19 +12,18 @@
                 <AppNodes Version="@Version" Nodes="@(sections.Take(1).ToArray())" EncodedPage="@encoded" IdPrefix="ts-account" />
             </div>
         </header>
-        <aside class="ts-menu">
-            <input type="checkbox" class="ts-menu-toggle" id="ts-menu-toggle" aria-controls="ts-sections" />
-            <label for="ts-menu-toggle">
+        <aside class="ts-menu" aria-label="@(Page.Language == "pt-BR" ? "Navegação lateral" : "Workspace navigation")">
+            <button type="button" class="ts-menu-btn" aria-expanded="false" aria-controls="ts-sections" data-attr:aria-expanded="$_tsMenuOpen ? 'true' : 'false'" data-on:click="$_tsMenuOpen = !$_tsMenuOpen">
                 <span aria-hidden="true">@UiIcons.Svg("Menu", 18)</span>
-                @(Page.Language == "pt-BR" ? "Navegação" : "Menu")
+                <span>@(Page.Language == "pt-BR" ? "Navegação" : "Menu")</span>
                 <span aria-hidden="true">@UiIcons.Svg("ChevronDown", 17)</span>
-            </label>
-            <div class="ts-sections" id="ts-sections">
+            </button>
+            <div class="ts-sections" id="ts-sections" data-class:is-open="$_tsMenuOpen">
                 @for (var i = 1; i < sections.Count; i++)
                 {
                     var group = sections[i];
                     <div class="ts-section">
-                        <h2>@group.Text</h2>
+                        <span class="ts-section-label">@group.Text</span>
                         <AppNodes Version="@Version" Nodes="@(new[] { group })" EncodedPage="@encoded" IdPrefix="@($"ts-menu-{i}")" />
                     </div>
                 }

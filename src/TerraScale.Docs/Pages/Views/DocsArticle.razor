@@ -1,19 +1,25 @@
-<div id="@DocsNav.ArticleId" class="docs-article-wrap" data-page-href="@Page?.Href" data-page-description="@Page?.Summary" data-page-title="@Page?.DocumentTitle">
+<div id="@DocsNav.ArticleId" class="docs-article-wrap" tabindex="-1">
     @if (Page is { } active)
     {
+        @if (active.Slug.Length > 0)
+        {
+            <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+                <DocsLink Href="@DashboardUrls.Docs">Docs</DocsLink>
+                <span class="docs-breadcrumb-sep" aria-hidden="true">@UiIcons.Svg("ChevronRight", 13)</span>
+                <span>@active.Section</span>
+                <span class="docs-breadcrumb-sep" aria-hidden="true">@UiIcons.Svg("ChevronRight", 13)</span>
+                <span class="docs-breadcrumb-current" aria-current="page">@active.Title</span>
+            </nav>
+        }
+
         @if (active.Slug.Length == 0)
         {
-            <DynamicComponent Type="@active.ComponentType" />
+            <div class="docs-home-wrap">
+                <DynamicComponent Type="@active.ComponentType" />
+            </div>
         }
         else
         {
-            <nav class="docs-breadcrumb" aria-label="Breadcrumb">
-                <ol>
-                    <li><DocsLink Href="@DashboardUrls.Docs">Docs</DocsLink></li>
-                    <li><span>@active.Section</span></li>
-                    <li aria-current="page"><span>@active.Title</span></li>
-                </ol>
-            </nav>
             <article class="docs-prose">
                 <DynamicComponent Type="@active.ComponentType" />
             </article>
@@ -21,24 +27,30 @@
 
         @if (Previous is not null || Next is not null)
         {
-            <nav class="docs-pager" aria-label="Previous and next pages">
+            <nav class="docs-pager" aria-label="Page navigation">
                 @if (Previous is { } prev)
                 {
-                    <DocsLink Href="@prev.Href" Class="docs-pager-link docs-pager-prev">
-                        <span class="docs-pager-dir">@UiIcons.Svg("ArrowLeft", 14) Previous</span>
-                        <span class="docs-pager-title">@prev.Title</span>
+                    <DocsLink Href="@prev.Href" Class="docs-pager-card docs-pager-prev">
+                        <span class="docs-pager-dir">Previous · @prev.Section</span>
+                        <span class="docs-pager-title">
+                            <span class="docs-pager-icon" aria-hidden="true">@UiIcons.Svg("ArrowLeft", 15)</span>
+                            <span>@prev.Title</span>
+                        </span>
                     </DocsLink>
                 }
                 else
                 {
-                    <span></span>
+                    <span class="docs-pager-spacer" aria-hidden="true"></span>
                 }
 
                 @if (Next is { } next)
                 {
-                    <DocsLink Href="@next.Href" Class="docs-pager-link docs-pager-next">
-                        <span class="docs-pager-dir">Next @UiIcons.Svg("ArrowRight", 14)</span>
-                        <span class="docs-pager-title">@next.Title</span>
+                    <DocsLink Href="@next.Href" Class="docs-pager-card docs-pager-next">
+                        <span class="docs-pager-dir">Next step · @next.Section</span>
+                        <span class="docs-pager-title">
+                            <span>@next.Title</span>
+                            <span class="docs-pager-icon" aria-hidden="true">@UiIcons.Svg("ArrowRight", 15)</span>
+                        </span>
                     </DocsLink>
                 }
             </nav>

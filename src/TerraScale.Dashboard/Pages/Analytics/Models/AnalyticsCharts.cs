@@ -44,12 +44,12 @@ public sealed class AnalyticsCharts
         Requests = [new ChartSeries("Requests", requests, DashboardTones.Accent)];
         Errors = [new ChartSeries("Errors", errors, DashboardTones.Danger)];
         Latency = [
-            new ChartSeries("p50", p50, DashboardTones.Ok),
+            new ChartSeries("p50", p50, "sky"),
             new ChartSeries("p95", p95, DashboardTones.Accent),
-            new ChartSeries("p99", p99, "violet"),
+            new ChartSeries("p99", p99, "teal"),
         ];
         Bandwidth = [
-            new ChartSeries("In", bytesIn, DashboardTones.Info),
+            new ChartSeries("In", bytesIn, "sky"),
             new ChartSeries("Out", bytesOut, DashboardTones.Accent),
         ];
     }

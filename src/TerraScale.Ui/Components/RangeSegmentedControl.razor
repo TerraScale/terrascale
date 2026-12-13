@@ -1,0 +1,19 @@
+<div class="@CssClass" id="@Id" role="group" aria-label="@AriaLabel">
+    @ChildContent
+</div>
+
+@code {
+    [Parameter]
+    public string AriaLabel { get; set; } = "Select view";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-segmented {Class}" : "ts-segmented";
+}

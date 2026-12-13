@@ -57,3 +57,16 @@ public sealed class DeployAppActionEndpoint(DashboardTabScopes scopes) : Console
     protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
         AppsTabEndpoint.RenderAppsAsync(writer, scope, cancellationToken);
 }
+
+public sealed class DeleteAppActionEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)
+{
+    protected override string TabKey => AppsTabModel.Tab;
+
+    protected override string ActionPath => AppsTabModel.Delete;
+
+    protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
+        AppsViewModel.DeleteAsync(scope.Client, projectId, form, cancellationToken);
+
+    protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        AppsTabEndpoint.RenderAppsAsync(writer, scope, cancellationToken);
+}

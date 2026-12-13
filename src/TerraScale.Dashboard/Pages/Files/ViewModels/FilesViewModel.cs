@@ -20,11 +20,12 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         var now = timeProvider.GetUtcNow();
         if (projectId.Length == 0)
         {
-            return new FilesTabModel(projectId, [], null, actionError, now, trigger);
+            return new FilesTabModel(projectId, [], null, actionError, now, trigger, null, options.MaxUploadBytes, options.PublicUri);
         }
 
         var files = sdk.Files(projectId);
         var listed = PagedListing.BucketsAsync(files, cancellationToken);
+        var usageTask = sdk.Billing.GetProjectUsageAsync(projectId, cancellationToken);
         GetProjectOutcome project = initialProject is null
             ? await sdk.Projects.GetProjectAsync(projectId, cancellationToken)
             : initialProject;
@@ -32,6 +33,11 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         {
             ProjectInfo info => (info.Role, actionError),
             ApiFailure failure => ((string?)null, actionError ?? DashboardErrorMapper.Map(failure)),
+        };
+        ProjectUsage? usage = await usageTask switch
+        {
+            ProjectUsage projectUsage => projectUsage,
+            ApiFailure => null,
         };
         return await listed switch
         {
@@ -42,8 +48,11 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
                 error,
                 now,
                 trigger,
-                role),
-            ApiFailure failure => new FilesTabModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, role),
+                role,
+                options.MaxUploadBytes,
+                options.PublicUri,
+                usage),
+            ApiFailure failure => new FilesTabModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, role, options.MaxUploadBytes, options.PublicUri, usage),
         };
     }
 

@@ -1,61 +1,82 @@
-<section class="stack" id="account-social">
-    <SectionHeader Title="Connected accounts" Subtitle="A provider links when its verified email matches yours." />
-    @if (Model.Social is not { } social)
-    {
-        <span class="muted">Connected accounts are unavailable right now. Reload the page to try again.</span>
-    }
-    else if (social.AvailableProviders.Count == 0 && social.Items.Count == 0)
-    {
-        <span class="muted" id="account-social-disabled">Google and GitHub sign-in are currently unavailable.</span>
-    }
-    else
-    {
-        <ul class="ts-account-list" id="account-social-list">
-            @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
-            {
-                var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
-                var label = ConnectedAccountsPanelModel.Label(provider);
-                <li class="ts-account-list-item" data-provider="@provider">
-                    <div class="stack-xs">
-                        <div class="row">
-                            <SocialProviderIcon Provider="@provider" Size="16" />
-                            <strong>@label</strong>
+<SecurityMethodCard Id="account-social"
+                    Title="OAuth sign-in providers"
+                    Description="Google and GitHub accounts that can sign in to this TerraScale account when their verified email matches yours."
+                    StatusLabel="@StatusLabel"
+                    StatusTone="@StatusTone"
+                    Icon="Link">
+    <ChildContent>
+        @if (Model.Social is not { } social)
+        {
+            <span class="muted">Connected accounts are unavailable right now. Reload the page to try again.</span>
+        }
+        else if (social.AvailableProviders.Count == 0 && social.Items.Count == 0)
+        {
+            <span class="muted" id="account-social-disabled">Google and GitHub sign-in are currently unavailable.</span>
+        }
+        else
+        {
+            <ul class="ts-account-list" id="account-social-list">
+                @foreach (var provider in ConnectedAccountsPanelModel.Providers(social))
+                {
+                    var linked = social.Items.FirstOrDefault(item => string.Equals(item.Provider, provider, StringComparison.Ordinal));
+                    var label = ConnectedAccountsPanelModel.Label(provider);
+                    <li class="ts-health-row" data-provider="@provider">
+                        <div class="stack-xs">
+                            <div class="ts-row">
+                                <SocialProviderIcon Provider="@provider" Size="18" />
+                                <strong>@label</strong>
+                                @if (linked is not null)
+                                {
+                                    <StatusPill Label="Linked" Tone="@DashboardTones.Ok" />
+                                    @if (!social.AvailableProviders.Contains(provider, StringComparer.Ordinal))
+                                    {
+                                        <StatusPill Label="Sign-in unavailable" Tone="@DashboardTones.Warn" ShowDot="false" />
+                                    }
+                                }
+                                else
+                                {
+                                    <StatusPill Label="Not linked" Tone="@DashboardTones.Muted" ShowDot="false" />
+                                }
+                            </div>
                             @if (linked is not null)
                             {
-                                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Linked" />
-                                @if (!social.AvailableProviders.Contains(provider, StringComparer.Ordinal))
-                                {
-                                    <Badge Tone="@DashboardTones.Warn" Text="Sign-in unavailable" />
-                                }
-                            }
-                            else
-                            {
-                                <Badge Tone="@DashboardTones.Muted" Text="Not linked" />
+                                <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
                             }
                         </div>
                         @if (linked is not null)
                         {
-                            <span class="muted truncate">@linked.Email · since @DashboardFormat.Date(linked.CreatedAt)</span>
+                            <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"This removes the current {label} connection. Signing in again with a matching verified email can reconnect it.", $"Unlink {label}?", "Unlink")">
+                                <input type="hidden" name="provider" value="@provider" />
+                                <SubmitButton Busy="@Model.UnlinkBusy(provider)" Variant="secondary" Size="sm">Unlink</SubmitButton>
+                            </form>
                         }
-                    </div>
-                    @if (linked is not null)
-                    {
-                        <form action="@Model.UnlinkUrl" method="post" data-indicator="@Model.UnlinkBusy(provider)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.UnlinkUrl, $"This removes the current {label} connection. Signing in again with a matching verified email can reconnect it.", $"Unlink {label}?", "Unlink")">
-                            <input type="hidden" name="provider" value="@provider" />
-                            <SubmitButton Busy="@Model.UnlinkBusy(provider)" Class="btn btn-secondary btn-sm">Unlink</SubmitButton>
-                        </form>
-                    }
-                    else
-                    {
-                        <a class="btn btn-secondary btn-sm" href="@Model.LinkUrl(provider)">Link @label</a>
-                    }
-                </li>
-            }
-        </ul>
-    }
-</section>
+                        else
+                        {
+                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.LinkUrl(provider)">Link @label</a>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+    </ChildContent>
+</SecurityMethodCard>
 
 @code {
     [Parameter, EditorRequired]
     public ConnectedAccountsPanelModel Model { get; set; } = default!;
+
+    private string StatusLabel => Model.Social switch
+    {
+        { Items.Count: 1 } => "1 linked",
+        { Items.Count: > 1 } social => $"{DashboardFormat.Count(social.Items.Count)} linked",
+        { AvailableProviders.Count: > 0 } => "None linked",
+        not null => "Not configured",
+        null => "Unavailable",
+    };
+
+    private string StatusTone => Model.Social switch
+    {
+        { Items.Count: > 0 } => DashboardTones.Ok,
+        _ => DashboardTones.Muted,
+    };
 }

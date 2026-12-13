@@ -182,7 +182,7 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(rawCode);
         ArgumentNullException.ThrowIfNull(current);
-        var confirmationCode = rawCode.Trim();
+        var confirmationCode = string.Concat(rawCode.Where(static c => !char.IsWhiteSpace(c)));
         if (confirmationCode.Length != 6 || !confirmationCode.All(char.IsAsciiDigit))
         {
             return new AccountValidationFailed("Enter the 6-digit code sent to your new email address.");

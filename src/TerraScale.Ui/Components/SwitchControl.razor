@@ -1,0 +1,57 @@
+<label class="@WrapperClass" for="@ControlId">
+    @if (UncheckedValue is { Length: > 0 })
+    {
+        <input type="hidden" name="@Name" value="@UncheckedValue" disabled="@Disabled" />
+    }
+    <input type="checkbox" role="switch" id="@ControlId" name="@Name" value="@Value"
+           checked="@Checked" disabled="@Disabled"
+           aria-checked="@(Checked ? "true" : "false")"
+           aria-describedby="@(Description is { Length: > 0 } ? DescId : null)"
+           class="ts-switch-input"
+           data-on:change="@OnChangeExpression" />
+    <span class="ts-switch-track" aria-hidden="true">
+        <span class="ts-switch-thumb"></span>
+    </span>
+    <span class="ts-switch-copy">
+        <span class="ts-switch-label">@Label</span>
+        @if (Description is { Length: > 0 })
+        {
+            <span class="ts-switch-desc" id="@DescId">@Description</span>
+        }
+    </span>
+</label>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter, EditorRequired]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public bool Checked { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string Value { get; set; } = "true";
+
+    [Parameter]
+    public string? UncheckedValue { get; set; }
+
+    [Parameter]
+    public string? OnChangeExpression { get; set; }
+
+    private string ControlId => Id is { Length: > 0 } ? Id : $"ts-switch-{Name}";
+
+    private string DescId => $"{ControlId}-desc";
+
+    private string WrapperClass => Disabled ? "ts-switch is-disabled" : "ts-switch";
+}

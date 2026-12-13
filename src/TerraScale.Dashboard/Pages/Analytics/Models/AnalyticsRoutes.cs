@@ -20,6 +20,8 @@ public static class AnalyticsRoutes
         ("bytes", "Most bytes out"),
     ];
 
+    public const string DefaultRange = "24h";
+
     public static readonly IReadOnlyList<string> Ranges = ["1h", "24h", "7d", "30d"];
 
     private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal)
@@ -37,7 +39,7 @@ public static class AnalyticsRoutes
     public static string PageUrl(string projectId, string range, string? database, string sort) =>
         WorkspaceExpressions.WithQuery(
             DashboardTabs.PageUrl(Key, projectId),
-            (RangeQuery, range == Ranges[0] ? null : range),
+            (RangeQuery, range == DefaultRange ? null : range),
             (DatabaseQuery, database),
             (SortQuery, sort == ByRequests ? null : sort));
 
@@ -51,7 +53,9 @@ public static class AnalyticsRoutes
     public static string RangeOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return view[RangeQuery] is { Length: > 0 } requested && Ranges.Contains(requested, StringComparer.Ordinal) ? requested : Ranges[0];
+        return view[RangeQuery] is { Length: > 0 } requested && Ranges.Contains(requested, StringComparer.Ordinal)
+            ? requested
+            : DefaultRange;
     }
 
     public static string? DatabaseOf(WorkspaceView view)
@@ -64,5 +68,11 @@ public static class AnalyticsRoutes
         ? "<0.01%"
         : rate.ToString("0.##%", CultureInfo.InvariantCulture);
 
-    public static string Milliseconds(double value) => string.Create(CultureInfo.InvariantCulture, $"{value:0.###} ms");
+    public static string Milliseconds(double value) => value switch
+    {
+        <= 0d => "0 ms",
+        < 10d => string.Create(CultureInfo.InvariantCulture, $"{value:0.##} ms"),
+        < 100d => string.Create(CultureInfo.InvariantCulture, $"{value:0.#} ms"),
+        _ => string.Create(CultureInfo.InvariantCulture, $"{Math.Round(value):0} ms"),
+    };
 }

@@ -1,16 +1,42 @@
-<div class="code-snippet" id="@Id" data-language="@Language">
-    <div class="code-header">
-        <span class="code-title">@Title</span>
-        <span class="row">
-            <span class="badge badge-muted mono">@Language</span>
-            <button type="button" class="btn btn-ghost btn-sm" data-on:click="@CopyExpression">Copy</button>
-        </span>
-    </div>
+<div class="@RootClass" id="@Id" data-language="@Language">
+    @if (ShowHeader)
+    {
+        <div class="ts-code-header code-header">
+            @if (Title is { Length: > 0 })
+            {
+                <span class="code-title">@Title</span>
+            }
+            else
+            {
+                <span class="code-title" aria-hidden="true"></span>
+            }
+            <span class="row ts-code-actions">
+                @if (ShowLanguage && Language is { Length: > 0 })
+                {
+                    <span class="badge badge-muted mono">@Language</span>
+                }
+                <button type="button"
+                        class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                        aria-label="@CopyAriaLabel"
+                        data-on:click="@CopyExpression">Copy</button>
+            </span>
+        </div>
+    }
+    else
+    {
+        <div class="ts-code-floating-actions">
+            <button type="button"
+                    class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                    aria-label="@CopyAriaLabel"
+                    data-on:click="@CopyExpression">Copy</button>
+        </div>
+    }
     <pre class="code-block"><code>@Code</code></pre>
 </div>
 
 @code {
-    private static readonly string CopyExpression = DashboardResponses.CopyText("el.closest('.code-snippet').querySelector('code')");
+    private static readonly string CopyExpression =
+        DashboardResponses.CopyText("el.closest('.code-snippet').querySelector('code')");
 
     [Parameter, EditorRequired]
     public string Code { get; set; } = string.Empty;
@@ -23,4 +49,21 @@
 
     [Parameter]
     public string? Id { get; set; }
+
+    [Parameter]
+    public bool ShowHeader { get; set; } = true;
+
+    [Parameter]
+    public bool ShowLanguage { get; set; } = true;
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string RootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-code-block code-snippet {Class}"
+            : "ts-code-block code-snippet";
+
+    private string CopyAriaLabel =>
+        Title is { Length: > 0 } ? $"Copy {Title}" : $"Copy {Language} code";
 }

@@ -1,21 +1,27 @@
 @if (Model.SignInRequired)
 {
-    <div class="alert alert-@DashboardTones.Warn" role="status" id="@Model.FieldId("sign-in")">
+    <div class="ts-callout ts-callout-warn" role="status" id="@Model.FieldId("sign-in")">
         <div class="stack-sm">
-            <strong>Sign in again first</strong>
-            <span>Your account has no password, so this needs a sign-in from the last 10 minutes.</span>
+            <div class="ts-row">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Shield", 16)</span>
+                <strong class="ts-callout-title">Sign in again to continue</strong>
+            </div>
+            <span class="ts-callout-message">Your account has no password, so sensitive actions require a fresh sign-in from the last 10 minutes.</span>
             @if (Model.SignInProviders.Count > 0)
             {
-                <span class="row">
+                <div class="ts-row">
                     @foreach (var provider in Model.SignInProviders)
                     {
-                        <a class="btn btn-secondary btn-sm" href="@Model.SignInUrl(provider)">Sign in again with @ConnectedAccountsPanelModel.Label(provider)</a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.SignInUrl(provider)">
+                            <SocialProviderIcon Provider="@provider" Size="14" />
+                            <span>Sign in again with @ConnectedAccountsPanelModel.Label(provider)</span>
+                        </a>
                     }
-                </span>
+                </div>
             }
             else
             {
-                <span>Sign out, sign in again, then come back to this page.</span>
+                <span class="ts-hint">Sign out, sign in again, then return to this page.</span>
             }
         </div>
     </div>
@@ -24,26 +30,35 @@ else
 {
     @if (Model.AskPassword || Model.AskCode)
     {
-        <div class="form-grid-2">
-            @if (Model.AskPassword)
-            {
-                <label class="field">
-                    <span class="field-label">Current password</span>
-                    <input class="input" type="password" name="password" id="@Model.FieldId("password")" autocomplete="current-password" required="@Model.PasswordRequired" />
-                </label>
-            }
-            @if (Model.AskCode)
-            {
-                <label class="field">
-                    <span class="field-label">Authenticator or recovery code</span>
-                    <input class="input mono" name="code" id="@Model.FieldId("code")" autocomplete="one-time-code" spellcheck="false" maxlength="32" placeholder="123456 or ABCD-EFGH" required="@Model.CodeRequired" />
-                </label>
-            }
+        <div class="ts-callout ts-callout-info stack-sm">
+            <div class="ts-row">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Lock", 15)</span>
+                <strong class="ts-callout-title">Confirm your identity</strong>
+            </div>
+            <div class="@(Model.AskPassword && Model.AskCode ? "form-grid-2" : "stack-sm")">
+                @if (Model.AskPassword)
+                {
+                    <FormField Label="Current password" For="@Model.FieldId("password")" Required="@Model.PasswordRequired">
+                        <input class="ts-input input" type="password" name="password" id="@Model.FieldId("password")" autocomplete="current-password" required="@Model.PasswordRequired" />
+                    </FormField>
+                }
+                @if (Model.AskCode)
+                {
+                    <FormField Label="Authenticator or recovery code" For="@Model.FieldId("code")" Required="@Model.CodeRequired">
+                        <input class="ts-input input mono" name="code" id="@Model.FieldId("code")" autocomplete="one-time-code" spellcheck="false" maxlength="32" placeholder="000 000 or ABCD-EFGH" required="@Model.CodeRequired" data-otp-input />
+                    </FormField>
+                }
+            </div>
         </div>
     }
     @if (Model.RecentUntil is { } until)
     {
-        <span class="muted" id="@Model.FieldId("recent")">You signed in recently, so this works without a password until @DashboardFormat.Time(until).</span>
+        <div class="ts-callout ts-callout-ok" role="status" id="@Model.FieldId("recent")">
+            <div class="ts-row">
+                <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CheckCircle", 16)</span>
+                <span class="ts-callout-message">Recent sign-in verified. No password needed until <span class="mono">@DashboardFormat.Time(until)</span>.</span>
+            </div>
+        </div>
     }
 }
 <ErrorBanner Error="@Model.Error" Id="@Model.FieldId("error")" />

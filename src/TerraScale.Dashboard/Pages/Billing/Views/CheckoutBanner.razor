@@ -1,19 +1,27 @@
 @if (Checkout == BillingRoutes.CheckoutSuccess)
 {
-    <div class="alert alert-ok error-banner" role="status" id="billing-checkout-banner">
-        <div class="stack-sm">
-            <strong>Payment submitted.</strong>
-            <span>Stripe received your checkout. Your plan and limits change on this page when Stripe confirms the payment.</span>
+    <div class="ts-callout ts-callout-ok" role="status" id="billing-checkout-banner">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CheckCircle", 18)</span>
+        <div class="ts-callout-body">
+            <strong class="ts-callout-title">Payment submitted</strong>
+            <p class="ts-callout-text">Stripe received your checkout. Your plan and limits update here as soon as payment confirms.</p>
         </div>
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Dismiss notice" data-on:click="el.closest('#billing-checkout-banner')?.remove()">
+            @UiIcons.Svg("X", 16)
+        </button>
     </div>
 }
 else if (Checkout == BillingRoutes.CheckoutCanceled)
 {
-    <div class="alert alert-warn error-banner" role="status" id="billing-checkout-banner">
-        <div class="stack-sm">
-            <strong>Checkout canceled.</strong>
-            <span>No charge was made. Your plan is unchanged.</span>
+    <div class="ts-callout ts-callout-warn" role="status" id="billing-checkout-banner">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+        <div class="ts-callout-body">
+            <strong class="ts-callout-title">Checkout canceled</strong>
+            <p class="ts-callout-text">No charge was made. Your current plan is unchanged.</p>
         </div>
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Dismiss notice" data-on:click="el.closest('#billing-checkout-banner')?.remove()">
+            @UiIcons.Svg("X", 16)
+        </button>
     </div>
 }
 

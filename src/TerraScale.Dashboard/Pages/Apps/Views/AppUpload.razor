@@ -1,25 +1,68 @@
 @using TerraScale.Dashboard.Pages.Apps.Models
 
 @{
-    var access = Current?.Releases.FirstOrDefault(release => release.Version == Current.Version)?.Database;
-    var busy = DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, AppsTabModel.UploadId(Current?.Name));
-    var confirmation = ConsoleActions.ConfirmSubmit(Model.DeployUrl, Current == null
-        ? "This component will start serving at a new public address with the database access you selected."
-        : $"The new component will replace {AppsTabModel.ShortVersion(Current.Version)} immediately and keep your app data.",
-        Current == null ? "Deploy a new app?" : $"Deploy to {Current.Name}?", "Deploy", danger: false);
-}
+    var access = Current is not null ? AppsTabModel.ActiveRelease(Current)?.Database : null;
+    var key = AppsTabModel.SignalKey(Current?.Name);
+    var formId = AppsTabModel.UploadId(Current?.Name);
+    var busy = BusySignalOverride is { Length: > 0 } ? BusySignalOverride : DashboardBusy.Signal(AppsTabModel.Tab, Model.ProjectId, formId);
+    var nameSig = $"_appBundleName_{key}";
+    var sizeSig = $"_appBundleSize_{key}";
+    var pctSig = $"_appBundlePct_{key}";
+    var stateSig = $"_appBundleState_{key}";
+    var msgSig = $"_appBundleMsg_{key}";
+    var initSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
+    {
+        [nameSig] = string.Empty,
+        [sizeSig] = string.Empty,
+        [pctSig] = 0,
+        [stateSig] = "idle",
+        [msgSig] = string.Empty,
+    });
+    var resetSignals = $"${nameSig} = ''; ${sizeSig} = ''; ${pctSig} = 0; ${stateSig} = 'idle'; ${msgSig} = ''";
+    var resetFromFormExpr =
+        $"if (evt.target && evt.target.contains(el)) {{ {resetSignals}; "
+        + "const fi = el.querySelector('input[type=\"file\"]'); if (fi) fi.setCustomValidity(''); "
+        + "const m = el.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = 'Accepts .wasm app bundles up to 4 MiB'; } }";
+    var fileChangeExpr =
+        $"const f = el.files && el.files[0]; "
+        + $"if (!f) {{ {resetSignals}; el.setCustomValidity(''); return; }} "
+        + string.Create(CultureInfo.InvariantCulture, $"const max = {DeployAppRequest.MaxComponentBytes}; ")
+        + $"const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB'; "
+        + $"${nameSig} = f.name; ${sizeSig} = fmt(f.size) + ' / 4 MB'; ${pctSig} = Math.min(100, Math.round((f.size / max) * 100)); "
+        + $"if (f.size < 8 || f.size > max) {{ ${stateSig} = 'error'; ${msgSig} = f.size > max ? 'Bundle exceeds the 4 MiB uncompressed limit.' : 'File is too small to be a valid Wasm app bundle.'; el.setCustomValidity(${msgSig}); return; }} "
+        + $"${stateSig} = 'checking'; ${msgSig} = 'Checking Wasm bundle header...'; el.setCustomValidity(''); "
+        + $"f.slice(0, 8).arrayBuffer().then(buf => {{ "
+        + $"const b = new Uint8Array(buf); "
+        + $"const ok = b.length === 8 && b[0] === 0 && b[1] === 97 && b[2] === 115 && b[3] === 109 && b[4] === 13 && b[5] === 0 && b[6] === 1 && b[7] === 0; "
+        + $"if (!ok) {{ ${stateSig} = 'error'; ${msgSig} = 'Invalid Wasm app bundle. Run ts build and choose the generated .wasm file.'; el.setCustomValidity(${msgSig}); }} "
+        + $"else if (f.size > 2097152) {{ ${stateSig} = 'warn'; ${msgSig} = 'Valid Wasm bundle. Large file — compressed size must stay under 1 MiB.'; el.setCustomValidity(''); }} "
+        + $"else {{ ${stateSig} = 'valid'; ${msgSig} = 'Valid Wasm app bundle ready to deploy.'; el.setCustomValidity(''); }} "
+        + $"}});";
+    var appInputId = $"{formId}-name";
+    var fileInputId = $"{formId}-bundle";
+    var dbInputId = $"{formId}-database";
+    var accessInputId = $"{formId}-access";
+    var dbOptions = Model.DatabaseNames.ToList();
+    if (access is { Name.Length: > 0 } && !dbOptions.Contains(access.Name, StringComparer.Ordinal))
+    {
+        dbOptions.Insert(0, access.Name);
+    }
+    var submitExpression = Current is null
+        ? ConsoleActions.Submit(Model.DeployUrl)
+        : ConsoleActions.ConfirmSubmit(
+            Model.DeployUrl,
+            $"The new app bundle will replace {AppsTabModel.ShortVersion(Current.Version)} immediately and keep your app data.",
+            $"Deploy release to {Current.Name}?",
+            "Deploy release",
+            danger: false);
 
-<ActionDialog Id="@($"{AppsTabModel.UploadId(Current?.Name)}-dialog")" Title="@(Current is null ? "Deploy a new app" : $"Deploy to {Current.Name}")" Label="@(Current is null ? "New app" : "Deploy release")" Primary="@(Current is null)">
-    <form id="@AppsTabModel.UploadId(Current?.Name)" method="post" action="@Model.DeployUrl" class="stack"
-          enctype="multipart/form-data" data-indicator="@busy" data-on:submit__prevent="@confirmation">
+    RenderFragment fields = @<div class="ts-stack" data-signals="@initSignals" data-on:reset__window="@resetFromFormExpr">
         @if (Current is null)
         {
             <input type="hidden" name="mode" value="create" />
-            <label class="field">
-                <span class="field-label">App name</span>
-                <input class="input mono" name="app" placeholder="my-app" required maxlength="32" autocomplete="off" spellcheck="false" />
-                <span class="field-hint">Start with a lowercase letter. Use lowercase letters, numbers and hyphens.</span>
-            </label>
+            <FormField Label="App name" For="@appInputId" Required="true" Hint="1–32 lowercase letters, numbers or hyphens. Start with a letter and end with a letter or number.">
+                <input class="ts-input input mono" id="@appInputId" name="app" placeholder="my-app" required maxlength="32" pattern="[a-z][a-z0-9-]{0,31}" autocomplete="off" spellcheck="false" />
+            </FormField>
         }
         else
         {
@@ -27,36 +70,122 @@
             <input type="hidden" name="app" value="@Current.Name" />
             <input type="hidden" name="expectedVersion" value="@Current.Version" />
         }
-        <label class="field">
-            <span class="field-label">Wasm component</span>
-            <input class="input" type="file" name="component" accept=".wasm,application/wasm" required />
-            <span class="field-hint">Run <code>ts build</code> and choose its .wasm file (up to 4 MiB uncompressed, 1 MiB compressed).</span>
-        </label>
-        <div class="form-grid-2">
-            <label class="field">
-                <span class="field-label">Database (optional)</span>
-                <input class="input mono" name="database" value="@access?.Name" placeholder="main" autocomplete="off" spellcheck="false" />
+
+        <FormField Label="App bundle (.wasm)" For="@fileInputId" Required="true" Hint="Build with ts build and drop the generated .wasm file. Up to 4 MiB uncompressed and 1 MiB gzipped.">
+            <label class="ts-files-drop" for="@fileInputId" data-max-bytes="@DeployAppRequest.MaxComponentBytes">
+                <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
+                <strong>Drop your .wasm app bundle here or click to browse</strong>
+                <span class="muted" data-drop-meta>Accepts .wasm app bundles up to 4 MiB</span>
+                <input type="file" id="@fileInputId" name="component" accept=".wasm,application/wasm" required data-max-bytes="@DeployAppRequest.MaxComponentBytes" data-on:change="@fileChangeExpr" />
             </label>
-            <label class="field">
-                <span class="field-label">Database access</span>
-                <select class="select" name="access">
-                    <option value="none" selected="@(access == null)">No access</option>
+        </FormField>
+
+        <div class="ts-stack-sm" style="display: none; padding-top: 10px; border-top: 1px solid var(--ts-line)" data-show="@($"${stateSig} !== 'idle'")">
+            <div class="ts-row-between">
+                <span class="mono" style="overflow-wrap: anywhere" data-text="@($"${nameSig}")"></span>
+                <div class="ts-row">
+                    <span class="mono muted" style="font-variant-numeric: tabular-nums" data-text="@($"${sizeSig}")"></span>
+                    <span class="ts-status-pill is-ok" style="display: none" data-show="@($"${stateSig} === 'valid'")">
+                        <span class="ts-status-dot is-ok" aria-hidden="true"></span>Valid bundle
+                    </span>
+                    <span class="ts-status-pill is-warn" style="display: none" data-show="@($"${stateSig} === 'warn'")">
+                        <span class="ts-status-dot is-warn" aria-hidden="true"></span>Large bundle
+                    </span>
+                    <span class="ts-status-pill is-danger" style="display: none" data-show="@($"${stateSig} === 'error'")">
+                        <span class="ts-status-dot is-danger" aria-hidden="true"></span>Invalid
+                    </span>
+                    <span class="ts-status-pill is-info" style="display: none" data-show="@($"${stateSig} === 'checking'")">
+                        <span class="ts-status-dot is-info" aria-hidden="true"></span>Validating
+                    </span>
+                </div>
+            </div>
+            <div class="ts-breakdown-bar" role="progressbar" aria-label="Bundle size against 4 MiB cap" aria-valuemin="0" aria-valuemax="100" data-attr:aria-valuenow="@($"${pctSig}")">
+                <span data-style:width="@($"${pctSig} + '%'")" data-style:background="@($"${stateSig} === 'error' ? 'var(--ts-danger)' : ${stateSig} === 'warn' ? 'var(--ts-warn)' : 'var(--ts-ok)'")"></span>
+            </div>
+            <p class="ts-field-error" role="alert" style="display: none" data-show="@($"${stateSig} === 'error'")" data-text="@($"${msgSig}")"></p>
+            <p class="ts-hint" role="status" style="display: none" data-show="@($"${stateSig} !== 'error'")" data-text="@($"${msgSig}")"></p>
+        </div>
+
+        <div class="ts-stack-xs" style="display: none" role="status" aria-live="polite" data-show="@($"${busy}")">
+            <div class="ts-row-between">
+                <span class="stat-label">Uploading and verifying bundle</span>
+                <span class="muted">Please wait...</span>
+            </div>
+            <div class="ts-breakdown-bar">
+                <span style="width: 100%; background: var(--ts-accent)"></span>
+            </div>
+        </div>
+
+        <div class="form-grid-2">
+            <FormField Label="Project database" For="@dbInputId">
+                @if (dbOptions.Count > 0)
+                {
+                    <select class="ts-select select mono" id="@dbInputId" name="database" data-on:change="@DatabaseSyncExpr">
+                        <option value="" selected="@(access is null)">No database</option>
+                        @foreach (var dbName in dbOptions)
+                        {
+                            <option value="@dbName" selected="@(string.Equals(access?.Name, dbName, StringComparison.Ordinal))">@dbName</option>
+                        }
+                    </select>
+                }
+                else
+                {
+                    <input class="ts-input input mono" id="@dbInputId" name="database" value="@access?.Name" placeholder="Optional database name" autocomplete="off" spellcheck="false" data-on:input="@DatabaseSyncExpr" />
+                }
+            </FormField>
+            <FormField Label="Database access" For="@accessInputId">
+                <select class="ts-select select" id="@accessInputId" name="access" data-on:change="@AccessSyncExpr">
+                    <option value="none" selected="@(access is null)">No access</option>
                     <option value="read" selected="@(access?.ReadOnly == true)">Read only</option>
                     <option value="write" selected="@(access?.ReadOnly == false)">Read and write</option>
                 </select>
-            </label>
+            </FormField>
         </div>
-        <span class="field-hint">Database access covers every collection in the selected database. Only deploy code you trust.</span>
-        <div>
-            <SubmitButton Busy="@busy" Class="btn btn-primary btn-sm">Deploy</SubmitButton>
+
+        <p class="ts-hint">Database access covers every collection in the selected database. Only deploy code you trust.</p>
+    </div>;
+}
+
+@if (EmbeddedInSlideOver)
+{
+    @fields
+}
+else
+{
+    <form id="@formId"
+          method="post"
+          action="@Model.DeployUrl"
+          class="ts-stack"
+          style="max-width: 44rem"
+          enctype="multipart/form-data"
+          data-indicator="@busy"
+          data-on:reset="@resetSignals"
+          data-on:submit__prevent="@submitExpression">
+        @fields
+        <div class="ts-row">
+            <SubmitButton Busy="@busy" Class="ts-btn ts-btn-primary btn btn-primary">
+                @UiIcons.Svg("Upload", 15) @(Current is null ? "Deploy app" : "Deploy release")
+            </SubmitButton>
         </div>
     </form>
-</ActionDialog>
+}
 
 @code {
+    private const string DatabaseSyncExpr =
+        "const s = el.form?.elements.namedItem('access'); if (!s) return; if (!el.value.trim()) s.value = 'none'; else if (s.value === 'none') s.value = 'read';";
+
+    private const string AccessSyncExpr =
+        "const d = el.form?.elements.namedItem('database'); if (!d) return; if (el.value === 'none') d.value = ''; else if (d.tagName === 'SELECT' && !d.value && d.options.length > 1) d.selectedIndex = 1;";
+
     [Parameter, EditorRequired]
     public AppsTabModel Model { get; set; } = default!;
 
     [Parameter]
     public HostedAppInfo? Current { get; set; }
+
+    [Parameter]
+    public bool EmbeddedInSlideOver { get; set; }
+
+    [Parameter]
+    public string? BusySignalOverride { get; set; }
 }

@@ -1,4 +1,4 @@
-<a href="@Href" class="@Class" data-on:click="@DocsNav.Link" @attributes="Attributes">@ChildContent</a>
+<a href="@Href" class="@Class" data-on:click="@DocsNav.Link" @attributes="CombinedAttributes">@ChildContent</a>
 
 @code {
     [Parameter, EditorRequired]
@@ -12,4 +12,36 @@
 
     [Parameter]
     public IReadOnlyDictionary<string, object>? Attributes { get; set; }
+
+    [Parameter(CaptureUnmatchedValues = true)]
+    public IReadOnlyDictionary<string, object>? AdditionalAttributes { get; set; }
+
+    private IReadOnlyDictionary<string, object>? CombinedAttributes
+    {
+        get
+        {
+            if (Attributes is null)
+            {
+                return AdditionalAttributes;
+            }
+
+            if (AdditionalAttributes is null || AdditionalAttributes.Count == 0)
+            {
+                return Attributes;
+            }
+
+            var merged = new Dictionary<string, object>(Attributes.Count + AdditionalAttributes.Count, StringComparer.Ordinal);
+            foreach (var pair in Attributes)
+            {
+                merged[pair.Key] = pair.Value;
+            }
+
+            foreach (var pair in AdditionalAttributes)
+            {
+                merged[pair.Key] = pair.Value;
+            }
+
+            return merged;
+        }
+    }
 }

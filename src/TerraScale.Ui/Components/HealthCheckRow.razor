@@ -1,0 +1,62 @@
+<div class="ts-health-row" id="@Id">
+    <div class="ts-health-row-main">
+        <div class="ts-health-row-head">
+            <span class="ts-health-row-name">@Name</span>
+            @if (Target is { Length: > 0 })
+            {
+                <code class="ts-health-row-target mono">@Target</code>
+            }
+        </div>
+        @if (Detail is { Length: > 0 })
+        {
+            <span class="ts-health-row-detail">@Detail</span>
+        }
+    </div>
+    <div class="ts-health-row-meta">
+        @if (LatencyMs is { } latency && double.IsFinite(latency))
+        {
+            <span class="ts-health-row-latency mono">@FormatLatency(latency)</span>
+        }
+        <span class="@($"ts-status-pill is-{SafeTone}")">
+            <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
+            @StatusLabel
+        </span>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Target { get; set; }
+
+    [Parameter, EditorRequired]
+    public string StatusLabel { get; set; } = string.Empty;
+
+    [Parameter]
+    public string StatusTone { get; set; } = DashboardTones.Ok;
+
+    [Parameter]
+    public double? LatencyMs { get; set; }
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string SafeTone => StatusTone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "info" or "accent" => DashboardTones.Info,
+        _ => DashboardTones.Muted,
+    };
+
+    private static string FormatLatency(double latencyMs) =>
+        latencyMs < 1d
+            ? string.Create(CultureInfo.InvariantCulture, $"{latencyMs:0.0} ms")
+            : string.Create(CultureInfo.InvariantCulture, $"{Math.Round(latencyMs):0} ms");
+}

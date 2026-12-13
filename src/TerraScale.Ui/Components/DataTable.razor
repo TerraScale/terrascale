@@ -2,12 +2,12 @@
 
 @if (Items.Count == 0)
 {
-    <EmptyState Title="@EmptyTitle" Message="@EmptyMessage" Id="@Id">@EmptyActions</EmptyState>
+    <EmptyState Title="@EmptyTitle" Message="@EmptyMessage" Icon="@EmptyIcon" Flush="@Flush" Id="@Id">@EmptyActions</EmptyState>
 }
 else
 {
-    <div class="table-wrap" id="@Id" tabindex="0" role="region" aria-label="@(string.IsNullOrWhiteSpace(Caption) ? "Data table" : Caption)">
-        <table class="table">
+    <div class="@WrapClass" id="@Id" role="region" tabindex="0" aria-label="@RegionLabel">
+        <table class="@TableClass">
             @if (Caption is { Length: > 0 })
             {
                 <caption class="sr-only">@Caption</caption>
@@ -42,6 +42,9 @@ else
     public string EmptyMessage { get; set; } = "Items you create will appear here.";
 
     [Parameter]
+    public string? EmptyIcon { get; set; }
+
+    [Parameter]
     public RenderFragment? EmptyActions { get; set; }
 
     [Parameter]
@@ -49,4 +52,27 @@ else
 
     [Parameter]
     public string? Id { get; set; }
+
+    [Parameter]
+    public bool Flush { get; set; }
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string RegionLabel => string.IsNullOrWhiteSpace(Caption) ? "Data table" : Caption;
+
+    private string WrapClass
+    {
+        get
+        {
+            var flush = Flush ? " ts-table-wrap-flush" : string.Empty;
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"table-wrap ts-table-wrap{flush}{extra}";
+        }
+    }
+
+    private string TableClass => Compact ? "table ts-table ts-table-compact" : "table ts-table";
 }

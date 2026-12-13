@@ -1,0 +1,103 @@
+<section class="@RootClass" role="@AriaRole">
+    <div class="ts-status-page-card ts-card">
+        <div class="ts-status-page-icon is-@NormalizedTone" aria-hidden="true">
+            @UiIcons.Svg(ResolvedIcon, 26)
+        </div>
+        @if (HeadingLevel == 2)
+        {
+            <h2 class="ts-status-page-title">@Title</h2>
+        }
+        else
+        {
+            <h1 class="ts-status-page-title">@Title</h1>
+        }
+        @if (Description is { Length: > 0 })
+        {
+            <p class="ts-status-page-desc">@Description</p>
+        }
+        @if (ChildContent is not null)
+        {
+            <div class="ts-status-page-body">
+                @ChildContent
+            </div>
+        }
+        @if (HasActions)
+        {
+            <div class="ts-status-page-actions">
+                @if (PrimaryHref is { Length: > 0 } && PrimaryLabel is { Length: > 0 })
+                {
+                    <a class="ts-btn ts-btn-primary btn btn-primary" href="@PrimaryHref">@PrimaryLabel</a>
+                }
+                @if (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 })
+                {
+                    <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SecondaryHref">@SecondaryLabel</a>
+                }
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public string Tone { get; set; } = DashboardTones.Info;
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public string? PrimaryHref { get; set; }
+
+    [Parameter]
+    public string? PrimaryLabel { get; set; }
+
+    [Parameter]
+    public string? SecondaryHref { get; set; }
+
+    [Parameter]
+    public string? SecondaryLabel { get; set; }
+
+    [Parameter]
+    public int HeadingLevel { get; set; } = 1;
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string NormalizedTone => Tone.ToLowerInvariant() switch
+    {
+        "ok" or "success" => "ok",
+        "warn" or "warning" => "warn",
+        "danger" or "error" => "danger",
+        _ => "info",
+    };
+
+    private string AriaRole => NormalizedTone is "danger" or "warn" ? "alert" : "status";
+
+    private string ResolvedIcon =>
+        Icon is { Length: > 0 }
+            ? Icon
+            : NormalizedTone switch
+            {
+                "ok" => "CheckCircle",
+                "warn" => "AlertTriangle",
+                "danger" => "XCircle",
+                _ => "Info",
+            };
+
+    private bool HasActions =>
+        (PrimaryHref is { Length: > 0 } && PrimaryLabel is { Length: > 0 })
+        || (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 });
+
+    private string RootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-status-page is-{NormalizedTone} {Class}"
+            : $"ts-status-page is-{NormalizedTone}";
+}

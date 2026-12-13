@@ -1,0 +1,49 @@
+<div class="ts-domain-badge" id="@Id">
+    <a class="ts-domain-badge-link" href="@ResolvedHref" target="_blank" rel="noopener noreferrer">
+        <span class="ts-domain-badge-icon" aria-hidden="true">@UiIcons.Svg("Globe", 14)</span>
+        <span class="ts-domain-badge-host mono">@Host</span>
+        <span class="ts-domain-badge-ext" aria-hidden="true">@UiIcons.Svg("ExternalLink", 13)</span>
+    </a>
+    @if (StatusLabel is { Length: > 0 })
+    {
+        <span class="@($"ts-status-pill is-{SafeTone}")">
+            <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
+            @StatusLabel
+        </span>
+    }
+    <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-copy-btn copy-btn"
+            data-copy="@ResolvedHref" data-copy-value="@ResolvedHref" aria-label="@($"Copy {Host}")" title="@($"Copy {Host}")">
+        @UiIcons.Svg("Copy", 14)
+    </button>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Host { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Href { get; set; }
+
+    [Parameter]
+    public string? StatusLabel { get; set; }
+
+    [Parameter]
+    public string StatusTone { get; set; } = DashboardTones.Ok;
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string ResolvedHref =>
+        Href is { Length: > 0 } href ? href
+        : Host.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || Host.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? Host
+        : $"https://{Host}";
+
+    private string SafeTone => StatusTone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "info" or "accent" => DashboardTones.Info,
+        _ => DashboardTones.Muted,
+    };
+}

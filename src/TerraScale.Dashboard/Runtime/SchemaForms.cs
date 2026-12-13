@@ -57,7 +57,7 @@ public static class SchemaForms
 
         if (parsed is null || parsed.Count > MaxFields)
         {
-            return new SchemaInputInvalid("Fields JSON must be an array of at most {MaxFields} field objects.");
+            return new SchemaInputInvalid($"Fields JSON must be an array of at most {MaxFields} field objects.");
         }
 
         foreach (var field in parsed)
@@ -170,7 +170,7 @@ public static class SchemaForms
 
         if (mode == CollectionMode.Schema && fields.Count == 0)
         {
-            return new SchemaInputInvalid("Schema collections need at least one field in the fields JSON.");
+            return new SchemaInputInvalid("Schema-full collections need at least one field in the fields JSON.");
         }
 
         foreach (var field in fields)

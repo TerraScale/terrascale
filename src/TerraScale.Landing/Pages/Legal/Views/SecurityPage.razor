@@ -1,52 +1,147 @@
-<LegalLayout Title="Security" Description="How TerraScale protects your account, credentials and data, and how to report a vulnerability." Path="@DashboardUrls.Security" SignedIn="@SignedIn">
-    <p>Security is built into every layer of TerraScale, from how we store credentials to how data moves between regions. This page summarizes the controls that protect your account and Customer Data. For a deeper technical view, read the <a href="/docs/architecture">architecture documentation</a>.</p>
+<LegalLayout Title="Security"
+             Description="How TerraScale protects your account, credentials, and data, and how to report a vulnerability."
+             Path="@DashboardUrls.Security"
+             CategoryLabel="Trust and security"
+             EffectiveDate="@Effective"
+             UpdatedDate="@Updated"
+             Sections="@Sections"
+             SummaryFacts="@SummaryFacts"
+             ContactHeading="Report a security vulnerability"
+             ContactDescription="Send vulnerability reports with affected endpoints and reproduction steps to our security team. We acknowledge reports within 3 business days."
+             ContactEmail="@LegalLayout.SecurityEmail"
+             Previous="@PreviousDoc"
+             Next="@NextDoc"
+             SignedIn="@SignedIn">
+    <p>This page summarizes the authentication, encryption, isolation, webhook verification, and operational controls that protect your TerraScale account and Customer Data. For a deeper technical view, read the <a href="/docs/architecture">architecture documentation</a>.</p>
 
-    <h2 class="legal-heading" id="credentials">Credentials and authentication</h2>
-    <ul>
-        <li><strong>Password hashing:</strong> passwords are hashed with <strong>Argon2id</strong>, a memory-hard algorithm resistant to GPU and ASIC cracking. Plain-text passwords are never stored or logged.</li>
-        <li><strong>Scoped API keys:</strong> every key carries explicit <code>read</code>, <code>write</code> or <code>admin</code> scopes and belongs to a single project. Keys are shown once at creation and stored only as HMAC-SHA256 hashes, so a database leak cannot reveal them. Revocation takes effect immediately.</li>
-        <li><strong>Sessions:</strong> the console session cookie <code>ts_session</code> is <code>HttpOnly</code>, <code>Secure</code> and <code>SameSite=Lax</code>, and session tokens are also stored only as hashes.</li>
-        <li><strong>CSRF protection:</strong> every cookie-authenticated write is checked against the request <code>Origin</code>, and cross-origin writes are rejected with <code>403 csrf_blocked</code>.</li>
-        <li><strong>Social sign-in and OAuth:</strong> Google and GitHub sign-in use state-protected authorization flows, and the TerraScale OpenID Connect provider issues tokens signed with rotating keys.</li>
-    </ul>
+    <LegalSection Id="credentials" Number="1" Title="Credentials and authentication">
+        <ul>
+            <li><strong>Password hashing:</strong> passwords are hashed with <strong>Argon2id</strong>, a memory-hard algorithm resistant to GPU and ASIC cracking. Plain-text passwords are never stored or logged.</li>
+            <li><strong>Scoped API keys:</strong> every key carries explicit <code>read</code>, <code>write</code>, or <code>admin</code> scopes and belongs to a single project. Keys are shown once at creation and stored only as HMAC-SHA256 hashes, so a database leak cannot reveal them. Revocation takes effect immediately.</li>
+            <li><strong>Sessions:</strong> the console session cookie <code>ts_session</code> is <code>HttpOnly</code>, <code>Secure</code>, and <code>SameSite=Lax</code>, and session tokens are also stored only as hashes.</li>
+            <li><strong>CSRF protection:</strong> every cookie-authenticated write is checked against the request <code>Origin</code>, and cross-origin writes are rejected with <code>403 csrf_blocked</code>.</li>
+            <li><strong>Social sign-in and OAuth:</strong> Google and GitHub sign-in use state-protected authorization flows, and the TerraScale OpenID Connect provider issues tokens signed with rotating keys.</li>
+        </ul>
+    </LegalSection>
 
-    <h2 class="legal-heading" id="encryption">Encryption</h2>
-    <ul>
-        <li>HTTPS protects data in transit. The console restricts embedding in other sites.</li>
-        <li><strong>At rest:</strong> secrets such as OAuth client secrets, webhook signing secrets and signing keys are encrypted at rest.</li>
-        <li><strong>Backups:</strong> database snapshots are encrypted at rest. Restores verify checksums before any data is replaced.</li>
-    </ul>
+    <LegalSection Id="encryption" Number="2" Title="Encryption">
+        <div class="ts-card ts-card-flush ts-legal-table-card">
+            <div class="ts-table-wrap">
+                <table class="ts-table ts-legal-table">
+                    <caption class="sr-only">Encryption controls across transport, secrets, and backups</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Layer</th>
+                            <th scope="col">Control</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>In transit</strong></td>
+                            <td>HTTPS protects data in transit. The console restricts embedding in other sites.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>At rest</strong></td>
+                            <td>Secrets such as OAuth client secrets, webhook signing secrets, and signing keys are encrypted at rest.</td>
+                        </tr>
+                        <tr>
+                            <td><strong>Backups</strong></td>
+                            <td>Database snapshots are encrypted at rest. Restores verify checksums before any data is replaced.</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </LegalSection>
 
-    <h2 class="legal-heading" id="webhooks">Signed webhooks</h2>
-    <p>Every webhook delivery is signed with HMAC-SHA256 over a timestamp and the raw request body and sent in the <code>X-TerraScale-Signature</code> header, together with unique <code>X-TerraScale-Delivery</code> and <code>X-TerraScale-Event</code> headers so receivers can reject forged or replayed requests. When you rotate a signing secret, deliveries are signed with both the new and the previous secret during a grace period, so you can update receivers without dropping events.</p>
+    <LegalSection Id="webhooks" Number="3" Title="Signed webhooks">
+        <p>Every webhook delivery is signed with HMAC-SHA256 over a timestamp and the raw request body so receivers can reject forged or replayed requests. When you rotate a signing secret, deliveries are signed with both the new and the previous secret during a grace period so you can update receivers without dropping events.</p>
+        <div class="ts-card ts-card-flush ts-legal-table-card">
+            <div class="ts-table-wrap">
+                <table class="ts-table ts-legal-table">
+                    <caption class="sr-only">Webhook verification headers</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Header</th>
+                            <th scope="col">Purpose</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>X-TerraScale-Signature</code></td>
+                            <td>HMAC-SHA256 signature computed over the delivery timestamp and raw request body</td>
+                        </tr>
+                        <tr>
+                            <td><code>X-TerraScale-Delivery</code></td>
+                            <td>Unique delivery identifier used to detect and reject replayed requests</td>
+                        </tr>
+                        <tr>
+                            <td><code>X-TerraScale-Event</code></td>
+                            <td>Event type identifier describing the webhook payload</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </LegalSection>
 
-    <h2 class="legal-heading" id="infrastructure">Infrastructure and resilience</h2>
-    <ul>
-        <li><strong>Multi-region replication:</strong> changes are copied across the selected database regions.</li>
-        <li><strong>Tenant isolation:</strong> each project database is a separate storage unit, and every request is authorized against the owning project before it reaches the engine.</li>
-        <li>Traffic protections and rate limits help maintain availability. Each project is subject to its plan’s request and storage quotas.</li>
-        <li><strong>Observability without leaks:</strong> every response carries an <code>X-Request-ID</code> for support. Error reports are scrubbed of secrets, API keys, cookies and personal data before they are sent to our monitoring system.</li>
-        <li><strong>Availability:</strong> live service and region health is published at <a href="@DashboardUrls.RegionHealth">terrascale.tech/regions</a>.</li>
-    </ul>
+    <LegalSection Id="infrastructure" Number="4" Title="Infrastructure and resilience">
+        <ul>
+            <li><strong>Multi-region replication:</strong> changes are copied across the selected database regions.</li>
+            <li><strong>Tenant isolation:</strong> each project database is a separate storage unit, and every request is authorized against the owning project before it reaches the engine.</li>
+            <li><strong>Rate limits and quotas:</strong> traffic protections and rate limits help maintain availability. Each project is subject to its plan’s request and storage quotas.</li>
+            <li><strong>Observability without leaks:</strong> every response carries an <code>X-Request-ID</code> for support. Error reports are scrubbed of secrets, API keys, cookies, and personal data before they are sent to our monitoring system.</li>
+            <li><strong>Availability:</strong> live service and region health is published on the <a href="@DashboardUrls.RegionHealth">region health status page</a>.</li>
+        </ul>
+    </LegalSection>
 
-    <h2 class="legal-heading" id="practices">Engineering practices</h2>
-    <ul>
-        <li>Every change passes a release build with warnings treated as errors, policy checks and critical end-to-end tests against real running services before it ships.</li>
-        <li>Production access is limited to the smallest set of people and systems that need it, and secrets are injected at deploy time rather than stored in source control.</li>
-        <li>Expected failures are modeled as explicit, exhaustively handled outcomes, so error paths are compiled and reviewed rather than left to chance.</li>
-    </ul>
+    <LegalSection Id="practices" Number="5" Title="Engineering practices">
+        <ul>
+            <li><strong>Release verification:</strong> every change passes a release build with warnings treated as errors, policy checks, and critical end-to-end tests against real running services before it ships.</li>
+            <li><strong>Least-privilege operations:</strong> production access is limited to the smallest set of people and systems that need it, and secrets are injected at deploy time rather than stored in source control.</li>
+            <li><strong>Explicit error modeling:</strong> expected failures are modeled as explicit, exhaustively handled outcomes, so error paths are compiled and reviewed rather than left to chance.</li>
+        </ul>
+    </LegalSection>
 
-    <h2 class="legal-heading" id="disclosure">Responsible disclosure</h2>
-    <p>If you believe you have found a security vulnerability in TerraScale, please email <a href="mailto:@LegalLayout.SecurityEmail">@LegalLayout.SecurityEmail</a> with a description, the affected endpoint or component, and steps to reproduce. We acknowledge reports within 3 business days and keep you updated until the issue is resolved.</p>
-    <ul>
-        <li>Test only against accounts and data you own, and stop as soon as you have confirmed an issue.</li>
-        <li>Do not access, modify or delete other customers' data, and do not run denial-of-service or social-engineering attacks.</li>
-        <li>Give us a reasonable time to fix the issue before disclosing it publicly.</li>
-    </ul>
-    <p>We will not pursue legal action against researchers who follow these guidelines in good faith, and we are happy to credit you once the fix ships.</p>
+    <LegalSection Id="disclosure" Number="6" Title="Responsible disclosure">
+        <div class="ts-callout ts-callout-ok ts-legal-callout">
+            <p class="ts-legal-callout-title">Security intake and acknowledgement SLA</p>
+            <p>If you believe you have found a security vulnerability in TerraScale, email <a href="@($"mailto:{LegalLayout.SecurityEmail}")">@LegalLayout.SecurityEmail</a> with a description, the affected endpoint or component, and steps to reproduce. We acknowledge reports within 3 business days and keep you updated until the issue is resolved.</p>
+        </div>
+        <ul>
+            <li>Test only against accounts and data you own, and stop as soon as you have confirmed an issue.</li>
+            <li>Do not access, modify, or delete other customers’ data, and do not run denial-of-service or social-engineering attacks.</li>
+            <li>Give us a reasonable time to fix the issue before disclosing it publicly.</li>
+        </ul>
+        <p>We will not pursue legal action against researchers who follow these guidelines in good faith, and we are happy to credit you once the fix ships.</p>
+    </LegalSection>
 </LegalLayout>
 
 @code {
+    private static readonly LegalDate Effective = new("2026-12-06", "December 6, 2026");
+    private static readonly LegalDate Updated = new("2026-12-06", "December 6, 2026");
+
+    private static readonly IReadOnlyList<LegalSectionItem> Sections =
+    [
+        new("credentials", "1", "Credentials and authentication"),
+        new("encryption", "2", "Encryption"),
+        new("webhooks", "3", "Signed webhooks"),
+        new("infrastructure", "4", "Infrastructure and resilience"),
+        new("practices", "5", "Engineering practices"),
+        new("disclosure", "6", "Responsible disclosure"),
+    ];
+
+    private static readonly IReadOnlyList<LegalSummaryFact> SummaryFacts =
+    [
+        new("Password hashing", "Argon2id (memory-hard)"),
+        new("API keys and sessions", "Stored as hashes; immediate revocation"),
+        new("Webhook signing", "HMAC-SHA256 with dual-secret rotation"),
+        new("Disclosure SLA", "3-business-day acknowledgement"),
+    ];
+
+    private static readonly LegalCrossLink PreviousDoc = new("Previous", "Privacy Policy", DashboardUrls.Privacy);
+    private static readonly LegalCrossLink NextDoc = new("Next", "Terms of Service", DashboardUrls.Terms);
+
     [Parameter]
     public bool SignedIn { get; set; }
 }

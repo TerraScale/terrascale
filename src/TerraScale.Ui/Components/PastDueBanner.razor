@@ -1,11 +1,14 @@
 @if (Visible)
 {
-    <div class="alert alert-danger error-banner" role="alert" id="@Id">
-        <div class="stack-sm">
-            <strong>Payment failed for your @PlanName plan</strong>
-            <span>Stripe could not collect your latest payment, so your @PlanName limits are suspended and every project you own runs on the Free plan limits until a payment succeeds. Open billing to update your payment method.</span>
+    <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="@Id">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+        <div class="ts-callout-body">
+            <strong class="ts-callout-title">Payment failed for your @PlanName plan</strong>
+            <p class="ts-callout-text">Owned projects run on Free limits until a payment succeeds. Update your payment method to restore @PlanName limits.</p>
         </div>
-        <a class="btn btn-secondary btn-sm" href="@BillingUrl">Open billing</a>
+        <div class="ts-callout-actions">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@BillingUrl" data-on:click="@DashboardNav.Page">Open billing</a>
+        </div>
     </div>
 }
 

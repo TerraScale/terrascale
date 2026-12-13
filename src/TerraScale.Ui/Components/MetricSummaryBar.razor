@@ -1,0 +1,19 @@
+<div class="@CssClass" id="@Id" role="region" aria-label="@AriaLabel">
+    @ChildContent
+</div>
+
+@code {
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Summary metrics";
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-metric-bar {Class}" : "ts-metric-bar";
+}

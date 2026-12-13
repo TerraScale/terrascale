@@ -1,21 +1,37 @@
-<div class="stack-sm" id="@State.EditorId(ProjectId, Editor.Document.Id)" data-ignore-morph data-live-unsaved="@Unsaved">
+<div class="stack-sm" id="@EditorId" data-ignore-morph data-live-unsaved="@Unsaved">
     <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(Editor.Document.UpdatedAt)" />
     <input type="hidden" name="@ExplorerVersion.OriginalFieldName" value="@Original" />
     @if (Editor.Conflict is { } conflict)
     {
-        <div class="alert alert-warn stack-sm" role="alert" data-conflict>
-            <strong>Changed by someone else while you edited</strong>
-            <span>The editor now holds the latest version with your edits applied on top. Review the merged document and the selected write mode before saving again.</span>
-            <span>Their changes: @Paths(conflict.Theirs)</span>
-            <span>Your changes: @Paths(conflict.Yours)</span>
-            @if (conflict.Both.Count > 0)
-            {
-                <span>Changed by both, your value kept: @Paths(conflict.Both)</span>
-            }
+        <div class="ts-callout ts-callout-warn stack-sm" role="alert" data-conflict>
+            <div class="stack-xs">
+                <strong>Changed by someone else while you edited</strong>
+                <span>The editor now holds the latest version with your edits applied on top. Review the merged document and write mode before saving again.</span>
+                <span>Their changes: <span class="mono">@Paths(conflict.Theirs)</span></span>
+                <span>Your changes: <span class="mono">@Paths(conflict.Yours)</span></span>
+                @if (conflict.Both.Count > 0)
+                {
+                    <span>Changed by both (your value kept): <span class="mono">@Paths(conflict.Both)</span></span>
+                }
+            </div>
+            <div>
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-on:click="@UseLatestVersion">
+                    @UiIcons.Svg("Refresh", 13)
+                    <span>Use latest version</span>
+                </button>
+            </div>
         </div>
     }
-    <textarea class="textarea mono" spellcheck="false" name="json" rows="6" required data-attr:readonly="@($"${UpdateBusy}")" aria-label="@($"Document {Editor.Document.Id} JSON")">@(Editor.EditorJson ?? Original)</textarea>
-    <div><SubmitButton Busy="@UpdateBusy" Class="btn btn-secondary btn-sm">Save changes</SubmitButton></div>
+    <JsonCodeEditor Name="json"
+                    Id="@($"{EditorId}-json")"
+                    Label="@($"Document {Editor.Document.Id} JSON")"
+                    Value="@(Editor.EditorJson ?? Original)"
+                    Rows="10"
+                    Hint="Tab indents at the start of a line. Shift+Tab leaves the editor."
+                    Required="true" />
+    <div class="row">
+        <SubmitButton Busy="@UpdateBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Save changes</SubmitButton>
+    </div>
 </div>
 
 @code {
@@ -34,9 +50,16 @@
 
     protected override void OnParametersSet() => Original = ExplorerSamples.Editable(Editor.Document, []);
 
+    private string EditorId => State.EditorId(ProjectId, Editor.Document.Id);
+
     private bool Unsaved => Editor.EditorJson is { } edited && !string.Equals(edited, Original, StringComparison.Ordinal);
 
     private string UpdateBusy => State.UpdateBusy(ProjectId, Editor.Document.Id);
+
+    private const string UseLatestVersion =
+        "const root = el.closest('[data-ignore-morph]'); const area = root?.querySelector('textarea[name=json]'); "
+        + "const orig = root?.querySelector('input[name=original]'); "
+        + "if (area && orig) { area.value = orig.value; area.dispatchEvent(new Event('input', { bubbles: true })); area.focus(); }";
 
     private static string Paths(IReadOnlyList<string> paths) => paths.Count == 0
         ? "none"

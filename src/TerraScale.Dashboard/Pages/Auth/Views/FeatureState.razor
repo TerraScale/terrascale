@@ -1,4 +1,4 @@
-<Badge Tone="@(Enabled ? DashboardTones.Ok : DashboardTones.Muted)" Dot="true" Text="@FeatureGatesModel.State(Enabled)" />
+<StatusPill Label="@FeatureGatesModel.State(Enabled)" Tone="@(Enabled ? DashboardTones.Ok : DashboardTones.Muted)" ShowDot="true" />
 
 @code {
     [Parameter, EditorRequired]

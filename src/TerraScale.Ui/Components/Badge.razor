@@ -30,7 +30,28 @@
     public string? Title { get; set; }
 
     [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private string CssClass => Mono ? $"badge badge-{Tone} mono" : $"badge badge-{Tone}";
+    private string SafeTone => Tone.ToLowerInvariant() switch
+    {
+        "ok" or "emerald" or "success" => DashboardTones.Ok,
+        "warn" or "amber" or "warning" => DashboardTones.Warn,
+        "danger" or "rose" or "error" => DashboardTones.Danger,
+        "info" or "sky" or "teal" => DashboardTones.Info,
+        "accent" or "blue" or "indigo" or "violet" or "purple" or "fuchsia" or "lavender" => DashboardTones.Accent,
+        _ => DashboardTones.Muted,
+    };
+
+    private string CssClass
+    {
+        get
+        {
+            var mono = Mono ? " mono" : string.Empty;
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"badge badge-{SafeTone}{mono}{extra}";
+        }
+    }
 }

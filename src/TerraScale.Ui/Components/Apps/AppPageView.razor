@@ -1,8 +1,12 @@
+@{
+    var pt = Page.Language?.StartsWith("pt", StringComparison.OrdinalIgnoreCase) == true;
+}
 <!DOCTYPE html>
 <html lang="@(Page.Language ?? "en")">
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <title>@Page.Title</title>
     @if (Page.Description is { Length: > 0 })
     {
@@ -12,7 +16,8 @@
     <link rel="stylesheet" href="/apps.css" />
     <script type="module" src="/vendor/datastar/datastar.js"></script>
 </head>
-<body class="ts-app" data-accent="@(Page.Accent ?? "indigo")" data-app-view="@Guid.NewGuid().ToString("N")">
+<body class="ts-app" data-accent="@(Page.Accent ?? "blue")" data-app-view="@Guid.NewGuid().ToString("N")">
+    <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
     <AppContent Page="@Page" PageUrl="@PageUrl" Version="@Version" />
 </body>
 </html>

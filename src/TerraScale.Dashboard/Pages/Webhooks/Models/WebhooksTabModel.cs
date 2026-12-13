@@ -1,3 +1,4 @@
+using System.Text.Json;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Webhooks.Models;
@@ -29,6 +30,14 @@ public sealed record WebhookDeliveriesModel(
 
     public int Failed => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Failed);
 
+    public int Retrying => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Retrying);
+
+    public int Pending => Deliveries.Count(static delivery => delivery.Status == WebhookDeliveryStatuses.Pending);
+
+    public string PagerSummary => IsNewestPage
+        ? $"Showing {Deliveries.Count} newest deliveries"
+        : $"Showing {Deliveries.Count} older deliveries";
+
     public static bool CanRedeliver(WebhookDeliveryInfo delivery) =>
         delivery.Status is WebhookDeliveryStatuses.Failed or WebhookDeliveryStatuses.Delivered;
 }
@@ -41,6 +50,8 @@ public sealed record WebhooksTabModel(
     string LiveLabel)
 {
     private string? SelectedId => Deliveries.Webhook?.Id;
+
+    public WebhookInfo? SelectedWebhook => Deliveries.Webhook;
 
     public string CreateUrl => ActionUrl("create");
 
@@ -63,7 +74,44 @@ public sealed record WebhooksTabModel(
 
     public int EnabledCount => Webhooks.Count(static webhook => webhook.Enabled);
 
+    public int DisabledCount => Webhooks.Count - EnabledCount;
+
     public bool IsSelected(WebhookInfo webhook) => string.Equals(SelectedId, webhook?.Id, StringComparison.Ordinal);
+
+    public int? KnownFailureCount(WebhookInfo webhook)
+    {
+        ArgumentNullException.ThrowIfNull(webhook);
+        if (IsSelected(webhook))
+        {
+            return Deliveries.Failed;
+        }
+
+        if (webhook.Extra is not { Count: > 0 } extra)
+        {
+            return null;
+        }
+
+        if (TryReadCount(extra, "failedCount", out var failedCount)
+            || TryReadCount(extra, "failed_count", out failedCount)
+            || TryReadCount(extra, "failureCount", out failedCount)
+            || TryReadCount(extra, "failure_count", out failedCount))
+        {
+            return failedCount;
+        }
+
+        return null;
+    }
+
+    private static bool TryReadCount(IDictionary<string, JsonElement> extra, string key, out int count)
+    {
+        if (extra.TryGetValue(key, out var element) && element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out count))
+        {
+            return true;
+        }
+
+        count = 0;
+        return false;
+    }
 
     private string ActionUrl(string action) => WebhooksRoutes.ActionUrl(action, ProjectId, SelectedId, Deliveries.Before);
 }

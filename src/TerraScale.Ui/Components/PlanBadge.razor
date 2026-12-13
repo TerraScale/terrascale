@@ -1,10 +1,17 @@
 @if (Summary is { } summary)
 {
-    <a class="badge badge-@Tone(summary) plan-badge" href="@DashboardTabs.PageUrl("billing", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("billing")" id="ts-plan-badge" title="@Title(summary)">
+    var tone = Tone(summary);
+    <a class="@($"ts-status-pill is-{tone} badge badge-{tone} plan-badge")"
+       href="@DashboardTabs.PageUrl("billing", ActiveProjectId)"
+       data-attr:href="@DashboardNav.NavHref("billing")"
+       data-on:click="@DashboardNav.Page"
+       id="ts-plan-badge"
+       title="@Title(summary)">
+        <span class="@($"ts-status-dot is-{tone}")" aria-hidden="true"></span>
         <span>@summary.PlanName plan</span>
         @if (summary.IsPastDue)
         {
-            <span aria-hidden="true">· payment due</span>
+            <span class="plan-badge-due">· payment due</span>
         }
     </a>
 }
@@ -17,12 +24,12 @@
     public string? ActiveProjectId { get; set; }
 
     private static string Tone(AccountSummary summary) =>
-        summary.IsPastDue ? DashboardTones.Warn
-        : string.Equals(summary.PlanSlug, "free", StringComparison.Ordinal) ? DashboardTones.Muted
-        : DashboardTones.Accent;
+        summary.IsPastDue ? DashboardTones.Danger
+        : string.Equals(summary.PlanSlug, "free", StringComparison.OrdinalIgnoreCase) ? DashboardTones.Muted
+        : DashboardTones.Info;
 
     private static string Title(AccountSummary summary) =>
         summary.IsPastDue
-            ? $"{summary.PlanName} plan: the latest payment failed. Open billing to update your payment method."
+            ? $"{summary.PlanName} plan: payment due. Open billing to update your payment method."
             : $"{summary.PlanName} plan ({summary.SubscriptionStatus}). Open billing.";
 }

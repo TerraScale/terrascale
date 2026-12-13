@@ -1,9 +1,20 @@
-<div class="table-filter" role="search">
-    <label class="table-filter-field">
-        <span class="sr-only">@Label</span>
-        <span class="table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 14)</span>
-        <input class="input input-sm" type="search" placeholder="@Placeholder" autocomplete="off" spellcheck="false" aria-controls="@TableId" data-signals__ifmissing="@InitialSignals" data-bind="@Signal" data-on:keydown="@ClearOnEscape" data-ignore-morph />
-    </label>
+<div class="table-filter ts-table-filter" id="@Id" role="search">
+    <div class="ts-table-filter-row">
+        <div class="table-filter-field ts-table-filter-field">
+            <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+            <input class="ts-input input ts-table-filter-input" type="search" placeholder="@Placeholder" autocomplete="off" spellcheck="false"
+                   aria-label="@Label" aria-controls="@TableId" data-signals__ifmissing="@InitialSignals" data-bind="@Signal"
+                   data-on:keydown="@ClearOnEscape" data-ignore-morph />
+            <button type="button" class="ts-table-filter-clear" style="display: none" aria-label="Clear filter"
+                    data-show="@($"${Signal}.trim().length > 0")" data-on:click="@ClearExpression">
+                @UiIcons.Svg("X", 14)
+            </button>
+        </div>
+        @if (ChildContent is not null)
+        {
+            <div class="ts-table-filter-controls">@ChildContent</div>
+        }
+    </div>
     <span class="table-filter-empty muted" style="display: none" role="status" data-show="@DashboardFilter.NoMatches(Signal, TableId)" data-text="@($"'No rows match ' + JSON.stringify(${Signal}.trim())")">No rows match the filter</span>
 </div>
 
@@ -20,7 +31,15 @@
     [Parameter]
     public string Label { get; set; } = "Filter rows";
 
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
     private string InitialSignals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [Signal] = string.Empty });
 
     private string ClearOnEscape => $"evt.key === 'Escape' && (${Signal} = '')";
+
+    private string ClearExpression => $"${Signal} = ''; el.parentElement.querySelector('input').focus()";
 }

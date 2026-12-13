@@ -1,7 +1,12 @@
-<span class="ts-copy-pill">
-    <code class="ts-copy-pill-code" title="@Value">@DisplayText</code>
-    <button type="button" class="ts-copy-pill-btn" data-copy-value="@Value" title="@($"Copy {Label}")" aria-label="@($"Copy {Label}")">
-        @UiIcons.Svg("Copy", 12)
+<span class="@RootClass">
+    <code class="ts-copy-pill-code mono" title="@Value">@DisplayText</code>
+    <button type="button"
+            class="ts-copy-pill-btn ts-copy-btn copy-btn"
+            data-copy="@Value"
+            data-copy-value="@Value"
+            title="@($"Copy {Label}")"
+            aria-label="@($"Copy {Label}")">
+        @UiIcons.Svg("Copy", 14)
         <span data-copy-label class="ts-copy-pill-label">Copy</span>
     </button>
 </span>
@@ -16,5 +21,11 @@
     [Parameter]
     public string Label { get; set; } = "value";
 
+    [Parameter]
+    public string? Class { get; set; }
+
     private string DisplayText => Display is { Length: > 0 } ? Display : Value;
+
+    private string RootClass =>
+        Class is { Length: > 0 } ? $"ts-copy-pill {Class}" : "ts-copy-pill";
 }

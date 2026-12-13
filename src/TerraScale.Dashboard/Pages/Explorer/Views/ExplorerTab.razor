@@ -1,317 +1,288 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
-<div class="stack-lg" data-tab="explorer" id="explorer-tab" data-signals="{_explorerView: 'grid'}">
-    <nav class="ts-tabs" aria-label="Database sections">
-        <a class="ts-tab" href="@DashboardTabs.PageUrl("databases", Model.ProjectId)" data-on:click="@DashboardNav.Page">Databases</a>
-        @if (Model.State.Database.Length > 0)
-        {
-            <a class="ts-tab" href="@DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database, Model.State.Collection)" data-on:click="@DashboardNav.Page">@Model.State.Database</a>
-        }
-        <span class="ts-tab active" aria-current="page">Document Explorer</span>
-    </nav>
+
+<div class="ts-page-fluid ts-wrap-fluid stack"
+     data-tab="explorer"
+     id="explorer-tab"
+     data-signals:_explorer-view__ifmissing="@InitialViewSignal"
+     data-signals:_explorer-filters-open__ifmissing="@(HasActiveFilter ? "true" : "false")">
     <ErrorBanner Error="@Model.Error" Id="explorer-error" />
 
-    <div class="ts-studio" id="explorer-studio">
-        <aside class="ts-studio-rail" aria-label="Collection explorer">
-            <div class="ts-studio-section-head">
-                <span>@(CanOpenSchema ? $"Collections ({Model.Collections.Count})" : "Collections")</span>
-                @if (CanOpenSchema)
-                {
-                    <a class="muted" href="@CreateCollectionUrl" title="Create collection" aria-label="Create collection" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Plus", 14)</a>
-                }
-            </div>
-            @if (Model.Collections.Count > 0)
-            {
-                <nav class="ts-studio-tree" aria-label="Collections">
-                    @foreach (var collection in Model.Collections)
-                    {
-                        var isSelected = string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal);
-                        <a class="@(isSelected ? "ts-studio-node active" : "ts-studio-node")" href="@SelectUrl(Model.State.Database, collection.Name)" aria-current="@(isSelected ? "page" : null)" data-on:click="@SelectClick(Model.State.Database, collection.Name)">
-                            <span class="row truncate">@UiIcons.Svg("Table", 14)<span class="mono truncate">@collection.Name</span></span>
-                            <Badge Tone="@StorageText.ModeTone(collection.Mode)" Text="@ShortMode(collection.Mode)" />
-                        </a>
-                        @if (isSelected && collection.Fields.Count > 0)
-                        {
-                            <div class="ts-studio-fields">
-                                @foreach (var field in collection.Fields)
-                                {
-                                    <button type="button" class="ts-studio-field" aria-label="@($"Filter by {field.Name} ({field.Type})")" title="@($"Filter by {field.Name}")" data-on:click="@($"var f = document.querySelector('#explorer-query input[name=field]'); if (f) {{ f.value = {DashboardJson.JsString(field.Name)}; f.focus(); }}")">
-                                        <span class="truncate">@field.Name</span>
-                                        <span class="ts-studio-field-type">@field.Type</span>
-                                    </button>
-                                }
-                            </div>
-                        }
-                    }
-                </nav>
-            }
-        </aside>
-
-        <div class="ts-studio-main">
+    <MasterDetailLayout Id="explorer-studio" SidebarWidth="248px" AriaLabel="Database and collection explorer" HasSelection="true">
+        <MasterContent>
+            <ExplorerSidebar Model="@Model" />
+        </MasterContent>
+        <DetailContent>
             @if (Model.Definition is { } definition)
             {
-                <div class="ts-studio-bar">
-                    <div class="row">
-                        <strong class="mono">@Model.State.Database / @definition.Name</strong>
-                        <Badge Tone="@StorageText.ModeTone(definition.Mode)" Text="@StorageText.ModeLabel(definition.Mode)" />
-                        <span class="muted">@definition.Fields.Count fields · @definition.Indexes.Count indexes</span>
+                <div class="stack">
+                    <div class="row-between">
+                        <div class="row">
+                            <strong class="mono">@Model.State.Database / @definition.Name</strong>
+                            <StatusPill Label="@StorageText.ModeLabel(definition.Mode)" Tone="@StorageText.ModeTone(definition.Mode)" ShowDot="false" />
+                            <span class="muted">@definition.Fields.Count fields · @definition.Indexes.Count indexes</span>
+                            @if (Model.IsLive)
+                            {
+                                <span class="ts-status-pill is-muted"
+                                      id="explorer-live-query"
+                                      data-signals="@LiveSignals"
+                                      data-signals:_explorer-live-status__ifmissing="'Connecting…'"
+                                      data-signals:_explorer-live-active__ifmissing="false"
+                                      data-on:datastar-fetch="@LiveFetch"
+                                      data-init="@LiveInit"
+                                      data-class:is-ok="@($"${ExplorerRoutes.LiveActiveSignal}")"
+                                      data-class:is-muted="@($"!${ExplorerRoutes.LiveActiveSignal}")"
+                                      data-preserve-attr="class"
+                                      role="status">
+                                    <span class="ts-status-dot" aria-hidden="true"></span>
+                                    <span class="ts-status-pill-label" id="explorer-live-query-status" data-text="@($"${ExplorerRoutes.LiveStatusSignal}")">Connecting…</span>
+                                </span>
+                            }
+                            else if (Model.State.Offset > 0)
+                            {
+                                <StatusPill Label="@($"Page refresh every {DashboardLiveFeed.MinRenderInterval.TotalSeconds.ToString(CultureInfo.InvariantCulture)}s")" Tone="@DashboardTones.Muted" ShowDot="false" />
+                            }
+                        </div>
+
+                        <SlideOverForm Id="explorer-insert-drawer"
+                                       FormId="@Model.State.InsertFormId(Model.ProjectId)"
+                                       Title="New document"
+                                       Description="@($"Insert a JSON document into {Model.State.Database}.{definition.Name}.")"
+                                       TriggerLabel="New document"
+                                       TriggerIcon="Plus"
+                                       TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                                       Action="@Model.ActionUrl("insert")"
+                                       Method="post"
+                                       SubmitLabel="Insert document"
+                                       SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("insert"))">
+                            <ExplorerStateFields State="@Model.State" />
+                            <ExplorerInsertBody ProjectId="@Model.ProjectId" State="@Model.State" Definition="@definition" />
+                        </SlideOverForm>
                     </div>
-                    <div class="row">
-                        <ActionDialog Id="explorer-insert-dialog" Label="Insert document" Title="Insert document" Primary="true" Wide="true">
-                            <form action="@Model.ActionUrl("insert")" method="post" class="stack-sm" id="@Model.State.InsertFormId(Model.ProjectId)" data-indicator="@InsertBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("insert"))">
-                                <ExplorerStateFields State="@Model.State" />
-                                <label class="field">
-                                    <span class="field-label">JSON body · @StorageText.ModeLabel(definition.Mode)</span>
-                                    <ExplorerInsertBody ProjectId="@Model.ProjectId" State="@Model.State" Definition="@definition" />
-                                </label>
-                                <span class="field-hint">@ExplorerSamples.Hint(definition) Include a string <code>id</code> or omit it to generate one.</span>
-                                <div><SubmitButton Busy="@InsertBusy" Class="btn btn-primary btn-sm">@UiIcons.Svg("Plus", 13) Insert</SubmitButton></div>
-                            </form>
-                        </ActionDialog>
-                        <div class="ts-segmented" role="tablist" aria-label="Result view" data-on:keydown="@SwitchTab">
-                            <button type="button" role="tab" class="ts-segment active" aria-selected="true" id="explorer-grid-tab" aria-controls="explorer-grid-view" tabindex="0" data-attr:tabindex="$_explorerView === 'grid' ? '0' : '-1'" data-class:active="$_explorerView === 'grid'" data-attr:aria-selected="$_explorerView === 'grid' ? 'true' : 'false'" data-on:click="$_explorerView = 'grid'">@UiIcons.Svg("Table", 13) Table grid</button>
-                            <button type="button" role="tab" class="ts-segment" aria-selected="false" id="explorer-cards-tab" aria-controls="explorer-cards-view" tabindex="-1" data-attr:tabindex="$_explorerView === 'cards' ? '0' : '-1'" data-class:active="$_explorerView === 'cards'" data-attr:aria-selected="$_explorerView === 'cards' ? 'true' : 'false'" data-on:click="$_explorerView = 'cards'">@UiIcons.Svg("Code", 13) Live cards</button>
-                            <button type="button" role="tab" class="ts-segment" aria-selected="false" id="explorer-schema-tab" aria-controls="explorer-schema-view" tabindex="-1" data-attr:tabindex="$_explorerView === 'schema' ? '0' : '-1'" data-class:active="$_explorerView === 'schema'" data-attr:aria-selected="$_explorerView === 'schema' ? 'true' : 'false'" data-on:click="$_explorerView = 'schema'">@UiIcons.Svg("Layers", 13) Schema</button>
+
+                    <SubTabBar Id="explorer-subtabs" AriaLabel="Explorer views">
+                        <div class="row" role="tablist" aria-label="Explorer views" data-on:keydown="@SwitchTab">
+                            <button type="button"
+                                    role="tab"
+                                    class="ts-subtab is-active"
+                                    id="explorer-docs-tab"
+                                    aria-controls="explorer-grid-view"
+                                    aria-selected="true"
+                                    tabindex="0"
+                                    data-attr:tabindex="($_explorerView === 'grid' || $_explorerView === 'cards') ? '0' : '-1'"
+                                    data-class:is-active="$_explorerView === 'grid' || $_explorerView === 'cards'"
+                                    data-attr:aria-selected="($_explorerView === 'grid' || $_explorerView === 'cards') ? 'true' : 'false'"
+                                    data-on:click="if ($_explorerView !== 'cards') $_explorerView = 'grid'">
+                                @UiIcons.Svg("Table", 14)
+                                <span>Documents</span>
+                                <span class="muted mono" data-text="@(Model.IsLive ? TotalExpression : null)">@(Model.Page is { } page ? DashboardFormat.Count(page.Total) : "—")</span>
+                            </button>
+                            <button type="button"
+                                    role="tab"
+                                    class="ts-subtab"
+                                    id="explorer-query-tab"
+                                    aria-controls="explorer-query-builder"
+                                    aria-selected="false"
+                                    tabindex="-1"
+                                    data-attr:tabindex="$_explorerView === 'query' ? '0' : '-1'"
+                                    data-class:is-active="$_explorerView === 'query'"
+                                    data-attr:aria-selected="$_explorerView === 'query' ? 'true' : 'false'"
+                                    data-on:click="$_explorerView = 'query'">
+                                @UiIcons.Svg("Sliders", 14)
+                                <span>Query</span>
+                            </button>
+                            <button type="button"
+                                    role="tab"
+                                    class="ts-subtab"
+                                    id="explorer-schema-tab"
+                                    aria-controls="explorer-schema-view"
+                                    aria-selected="false"
+                                    tabindex="-1"
+                                    data-attr:tabindex="$_explorerView === 'schema' ? '0' : '-1'"
+                                    data-class:is-active="$_explorerView === 'schema'"
+                                    data-attr:aria-selected="$_explorerView === 'schema' ? 'true' : 'false'"
+                                    data-on:click="$_explorerView = 'schema'">
+                                @UiIcons.Svg("Layers", 14)
+                                <span>Schema</span>
+                                <span class="muted mono">@definition.Fields.Count</span>
+                            </button>
+                            <button type="button"
+                                    role="tab"
+                                    class="ts-subtab"
+                                    id="explorer-transfer-tab"
+                                    aria-controls="explorer-transfer-view"
+                                    aria-selected="false"
+                                    tabindex="-1"
+                                    data-attr:tabindex="$_explorerView === 'transfer' ? '0' : '-1'"
+                                    data-class:is-active="$_explorerView === 'transfer'"
+                                    data-attr:aria-selected="$_explorerView === 'transfer' ? 'true' : 'false'"
+                                    data-on:click="$_explorerView = 'transfer'">
+                                @UiIcons.Svg("Upload", 14)
+                                <span>Import &amp; export</span>
+                            </button>
+                            <button type="button"
+                                    role="tab"
+                                    class="ts-subtab"
+                                    id="explorer-feed-tab"
+                                    aria-controls="explorer-feed-view"
+                                    aria-selected="false"
+                                    tabindex="-1"
+                                    data-attr:tabindex="$_explorerView === 'feed' ? '0' : '-1'"
+                                    data-class:is-active="$_explorerView === 'feed'"
+                                    data-attr:aria-selected="$_explorerView === 'feed' ? 'true' : 'false'"
+                                    data-on:click="$_explorerView = 'feed'">
+                                @UiIcons.Svg("Activity", 14)
+                                <span>Live feed</span>
+                                @if (Model.State.Feed)
+                                {
+                                    <span class="ts-status-dot is-ok" aria-hidden="true"></span>
+                                }
+                            </button>
                         </div>
+                    </SubTabBar>
+
+                    <ExplorerQueryToolbar Model="@Model" Definition="@definition" />
+
+                    <div data-show="$_explorerView === 'grid' || $_explorerView === 'cards'">
+                        <ExplorerQueryAdvisorPanel Model="@Model" />
                     </div>
-                </div>
 
-                <div class="ts-studio-body">
-                    <form class="ts-query-bar explorer-filter-bar" id="explorer-query" method="get" data-on:keydown="@RunQuery" aria-keyshortcuts="Control+Enter Meta+Enter" action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)" data-signals="@FilterOpSignals" data-indicator="@QueryBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("query"))">
-                        <input type="hidden" name="projectId" value="@Model.ProjectId" />
-                        <input type="hidden" name="db" value="@Model.State.Database" />
-                        <input type="hidden" name="col" value="@Model.State.Collection" />
-                        <input type="hidden" name="@ExplorerRoutes.FeedQuery" value="@(Model.State.Feed ? "1" : null)" />
-                        <div class="ts-query-clause">
-                            <label class="field">
-                                <span class="field-label">Filter field</span>
-                                <input class="input input-sm mono" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(definition)" list="explorer-fields" title="@FieldPaths.Rule" />
-                                <datalist id="explorer-fields">
-                                    @foreach (var name in ExplorerRoutes.System)
-                                    {
-                                        <option value="@name">system</option>
-                                    }
-                                    @foreach (var field in definition.Fields)
-                                    {
-                                        <option value="@field.Name">@field.Type</option>
-                                    }
-                                </datalist>
-                            </label>
-                            <label class="field">
-                                <span class="field-label">Operator</span>
-                                <select class="select input-sm" name="op" data-bind="@ExplorerRoutes.FilterOpSignal">
-                                    @foreach (var (value, label) in ExplorerState.FilterOps)
-                                    {
-                                        <option value="@value" selected="@(value == Model.State.FilterOp)">@label</option>
-                                    }
-                                </select>
-                            </label>
-                            <label class="field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)">
-                                <span class="field-label">Value</span>
-                                <input class="input input-sm" name="value" value="@Model.State.FilterValue" placeholder="value" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" />
-                            </label>
-                            <div class="ts-query-actions">
-                                <SubmitButton Busy="@QueryBusy" Class="btn btn-primary btn-sm" Title="Run query (Ctrl+Enter)">@UiIcons.Svg("Play", 13) Run</SubmitButton>
-                                <a class="btn btn-ghost btn-sm" href="@SelectUrl(Model.State.Database, Model.State.Collection)" data-on:click="@SelectClick(Model.State.Database, Model.State.Collection)">Reset</a>
-                            </div>
-                        </div>
-                        <div class="ts-query-options">
-                            <label class="field">
-                                <span class="field-label">Search</span>
-                                <input class="input input-sm" name="q" maxlength="@ExplorerState.MaxSearchLength" value="@Model.State.Search" placeholder="Full-text…" />
-                            </label>
-                            <label class="field">
-                                <span class="field-label">Sort</span>
-                                <input class="input input-sm mono" name="sort" value="@Model.State.Sort" placeholder="@ExplorerState.DefaultSort" list="explorer-sorts" title="Prefix a field path with - to sort descending, for example -address.city." />
-                                <datalist id="explorer-sorts">
-                                    @foreach (var (value, label) in Model.State.SortOptionsFor(definition))
-                                    {
-                                        <option value="@value">@label</option>
-                                    }
-                                </datalist>
-                            </label>
-                            <label class="field">
-                                <span class="field-label">Include relations</span>
-                                <input class="input input-sm" name="include" value="@Model.State.IncludeText" placeholder="@RelationHint(definition)" list="explorer-relations" />
-                                <datalist id="explorer-relations">
-                                    @foreach (var relation in definition.Relations)
-                                    {
-                                        <option value="@relation.Name">@relation.Name → @relation.TargetCollection</option>
-                                    }
-                                </datalist>
-                            </label>
-                            <label class="field">
-                                <span class="field-label">Limit</span>
-                                <input class="input input-sm mono" name="limit" type="number" min="1" max="@ExplorerState.MaxLimit" value="@Model.State.Limit" />
-                            </label>
-                        </div>
-                    </form>
-
-                    @if (Model.IsLive)
-                    {
-                        <div class="ts-live-strip explorer-live-bar" id="explorer-live-query" data-signals="@LiveSignals" data-signals:_explorer-live-status__ifmissing="'Connecting to LiveQuery…'" data-signals:_explorer-live-active__ifmissing="false" data-on:datastar-fetch="@LiveFetch" data-init="@LiveInit">
-                            <span class="badge badge-muted" data-class:badge-ok="@($"${ExplorerRoutes.LiveActiveSignal}")" data-preserve-attr="class" role="status">
-                                <span class="badge-dot" aria-hidden="true"></span>
-                                <span id="explorer-live-query-status" data-text="@($"${ExplorerRoutes.LiveStatusSignal}")">Connecting to LiveQuery…</span>
-                            </span>
-                            <span class="muted ts-meta-text">Updates live on commit</span>
-                        </div>
-                    }
-                    else if (Model.State.Offset > 0)
-                    {
-                        <p class="muted ts-meta-text" id="explorer-live-query">Later pages refresh at most every @DashboardLiveFeed.MinRenderInterval.TotalSeconds.ToString(CultureInfo.InvariantCulture)s while documents change.</p>
-                    }
-
-                    <ExplorerQueryAdvisorPanel Model="@Model" />
-
-                    <div data-show="$_explorerView === 'grid'" id="explorer-grid-view" role="tabpanel" tabindex="0" aria-labelledby="explorer-grid-tab">
+                    <div class="stack-sm" data-show="$_explorerView === 'grid'" id="explorer-grid-view" role="tabpanel" aria-labelledby="explorer-docs-tab">
                         @{
                             var gridItems = Model.Page?.Items ?? [];
                             var columns = ExplorerRoutes.GridColumns(definition, gridItems);
                         }
                         @if (definition.Fields.Count > ExplorerRoutes.MaxGridColumns)
                         {
-                            <p class="field-hint">Showing the first @ExplorerRoutes.MaxGridColumns of @definition.Fields.Count declared fields. Open Live cards for the full documents.</p>
+                            <p class="ts-hint field-hint">Showing the first @ExplorerRoutes.MaxGridColumns of @definition.Fields.Count declared fields. Click Inspect on any row for the full JSON.</p>
                         }
-                        <div class="table-wrap">
-                            <table class="table" id="explorer-grid-table">
-                                <caption class="sr-only">Documents in @definition.Name</caption>
-                                <thead>
-                                    <LiveGridRowView Columns="@columns" State="@Model.State" Header="true" />
-                                </thead>
-                                <tbody id="@ExplorerRoutes.GridBodyId">
-                                    <LiveGridRowView Columns="@columns" State="@Model.State" Items="@gridItems" />
-                                </tbody>
-                            </table>
+                        <div class="ts-card ts-card-flush">
+                            <div class="ts-table-wrap table-wrap">
+                                <table class="ts-table table" id="explorer-grid-table">
+                                    <caption class="sr-only">Documents in @definition.Name</caption>
+                                    <thead>
+                                        <LiveGridRowView ProjectId="@Model.ProjectId" Columns="@columns" State="@Model.State" Header="true" />
+                                    </thead>
+                                    <tbody id="@ExplorerRoutes.GridBodyId">
+                                        <LiveGridRowView ProjectId="@Model.ProjectId" Columns="@columns" State="@Model.State" Items="@gridItems" />
+                                    </tbody>
+                                </table>
+                            </div>
                         </div>
                     </div>
 
-                    <div data-show="$_explorerView === 'cards'" id="explorer-cards-view" role="tabpanel" tabindex="0" aria-labelledby="explorer-cards-tab" style="display: none">
+                    <div data-show="$_explorerView === 'cards'" id="explorer-cards-view" role="tabpanel" aria-labelledby="explorer-docs-tab" style="display: none">
                         <DocumentList Items="@Model.Page?.Items" ProjectId="@Model.ProjectId" State="@Model.State" />
                     </div>
 
-                    <div data-show="$_explorerView === 'schema'" id="explorer-schema-view" class="stack" role="tabpanel" tabindex="0" aria-labelledby="explorer-schema-tab" style="display: none">
-                        @if (definition.Fields.Count == 0)
+                    <div data-show="$_explorerView === 'grid' || $_explorerView === 'cards'">
+                        @if (Model.IsLive)
                         {
-                            <EmptyState Title="@(definition.Mode == CollectionMode.Schemaless ? "Schemaless collection" : "No declared fields")" Message="@(definition.Mode == CollectionMode.Schemaless ? "This collection accepts JSON objects. Choose Schema-full or Hybrid when creating a collection to enforce field types." : "Declare fields in Databases to enforce types.")" Icon="Layers" />
+                            <nav class="ts-pagination" id="explorer-pager" aria-label="Document pages">
+                                <span class="ts-pagination-summary"><span data-text="@LiveSummary">@PageSummary</span> · <span class="mono">@definition.Name</span></span>
+                                <div class="ts-pagination-actions">
+                                    <span class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-disabled" aria-disabled="true">
+                                        @UiIcons.Svg("ArrowLeft", 14)
+                                        <span>Previous</span>
+                                    </span>
+                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                       data-show="@LiveNext"
+                                       style="@(HasNext ? null : "display: none")"
+                                       href="@NextPageUrl"
+                                       data-on:click="@NextPageClick">
+                                        <span>Next</span>
+                                        @UiIcons.Svg("ArrowRight", 14)
+                                    </a>
+                                    <span class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-disabled"
+                                          data-show="@($"!({LiveNext})")"
+                                          style="@(HasNext ? "display: none" : null)"
+                                          aria-disabled="true">
+                                        <span>Next</span>
+                                        @UiIcons.Svg("ArrowRight", 14)
+                                    </span>
+                                </div>
+                            </nav>
                         }
                         else
                         {
-                            <div class="table-wrap">
-                                <table class="table">
-                                    <caption class="sr-only">Schema for @definition.Name</caption>
-                                    <thead><tr><th scope="col">Field</th><th scope="col">Type</th><th scope="col">Constraints</th></tr></thead>
-                                    <tbody>
-                                        @foreach (var field in definition.Fields)
-                                        {
-                                            <tr>
-                                                <td class="mono">@field.Name</td>
-                                                <td><Badge Tone="@DashboardTones.Muted" Mono="true" Text="@field.Type.ToString()" /></td>
-                                                <td class="muted">@StorageText.Constraints(field)</td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
+                            <PaginationBar Id="explorer-pager"
+                                           AriaLabel="Document pages"
+                                           Summary="@($"{PageSummary} · {definition.Name}")"
+                                           PrevHref="@(Model.State.Offset > 0 ? PrevPageUrl : null)"
+                                           PrevOnClick="@(Model.State.Offset > 0 ? PrevPageClick : null)"
+                                           NextHref="@(HasNext ? NextPageUrl : null)"
+                                           NextOnClick="@(HasNext ? NextPageClick : null)" />
                         }
-                        @{
-                            var schemaIndexes = Model.Advice?.EffectiveIndexes ?? ExplorerQueryAdvisor.BuildEffectiveIndexes(definition, null);
-                        }
-                        <div class="stack-sm">
-                            <div class="row-between">
-                                <strong>Indexes (@schemaIndexes.Count)</strong>
-                                <a class="btn btn-secondary btn-sm" href="@(DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database, definition.Name) + "#databases-schema")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Layers", 13) Manage indexes</a>
-                            </div>
-                            <div class="table-wrap">
-                                <table class="table">
-                                    <caption class="sr-only">Indexes for @definition.Name</caption>
-                                    <thead><tr><th scope="col">Index</th><th scope="col">Fields</th><th scope="col">Source</th></tr></thead>
-                                    <tbody>
-                                        @foreach (var index in schemaIndexes)
-                                        {
-                                            <tr>
-                                                <td class="mono">@index.Name</td>
-                                                <td class="mono">@index.FieldsText</td>
-                                                <td><Badge Tone="@(index.Kind == ExplorerIndexKind.Declared ? DashboardTones.Info : index.Kind == ExplorerIndexKind.ImplicitUnique ? DashboardTones.Warn : DashboardTones.Muted)" Text="@index.KindLabel" /></td>
-                                            </tr>
-                                        }
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
                     </div>
 
-                    <nav class="ts-studio-footer" id="explorer-pager" aria-label="Document pages">
-                        <span><span data-text="@(Model.IsLive ? LiveSummary : null)">@PageSummary</span> · <span class="mono">@definition.Name</span></span>
-                        <div class="row">
-                            @if (Model.State.Offset > Model.State.Limit)
-                            {
-                                <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, 0)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, 0))">First</a>
-                            }
-                            @if (Model.State.Offset > 0)
-                            {
-                                <a class="btn btn-ghost btn-sm" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset - Model.State.Limit))">Previous</a>
-                            }
-                            @if (Model.IsLive || HasNext)
-                            {
-                                <a class="btn btn-ghost btn-sm" data-show="@(Model.IsLive ? LiveNext : null)" style="@(HasNext ? null : "display: none")" href="@Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit)" data-on:click="@DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset + Model.State.Limit))">Next</a>
-                            }
-                        </div>
-                    </nav>
+                    <ExplorerSchemaView Model="@Model" Definition="@definition" />
 
-                    <ExplorerTransferPanel Model="@Model" />
-
-                    <div class="ts-feed-bar" id="explorer-feed-toggle">
-                        <span class="muted ts-meta-text">@(Model.State.Feed ? "Streaming raw commits for this collection." : "Watch raw inserts, updates, and deletes in real time.")</span>
-                        <a class="btn btn-ghost btn-sm" href="@Model.State.FeedToggleUrl(Model.ProjectId)" data-on:click="@DashboardNav.InTab(Model.State.FeedToggleFragment(Model.ProjectId))">@UiIcons.Svg("Activity", 13) @(Model.State.Feed ? "Hide change feed" : "Show change feed")</a>
+                    <div data-show="$_explorerView === 'transfer'" id="explorer-transfer-view" role="tabpanel" aria-labelledby="explorer-transfer-tab" style="display: none">
+                        <ExplorerTransferPanel Model="@Model" />
                     </div>
-                    @if (Model.State.Feed)
-                    {
-                        <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
-                    }
+
+                    <div data-show="$_explorerView === 'feed'" id="explorer-feed-view" role="tabpanel" aria-labelledby="explorer-feed-tab" style="display: none">
+                        @if (Model.State.Feed)
+                        {
+                            <LiveFeedPanel ProjectId="@Model.ProjectId" State="@Model.State" />
+                        }
+                        else
+                        {
+                            <EmptyState Title="Realtime change feed"
+                                        Message="@($"Stream inserts, updates and deletes in {Model.State.Database}.{definition.Name} as they commit.")"
+                                        Icon="Activity"
+                                        Id="explorer-feed-toggle">
+                                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                                   href="@Model.State.FeedToggleUrl(Model.ProjectId)"
+                                   data-on:click="@DashboardNav.InTab(Model.State.FeedToggleFragment(Model.ProjectId))">
+                                    @UiIcons.Svg("Activity", 13)
+                                    <span>Connect live feed</span>
+                                </a>
+                            </EmptyState>
+                        }
+                    </div>
                 </div>
+
+                <ExplorerInspectorDrawer />
             }
             else if (Model.Cold)
             {
-                <div class="ts-studio-body">
-                    <EmptyState Title="Cold · hydrate to browse" Message="@($"{Model.State.Database} is in cold storage. Hydrate it to browse its collections and documents.")" Icon="Database" Id="explorer-cold">
-                        <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@HydrateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
-                            <ExplorerStateFields State="@Model.State" />
-                            <SubmitButton Busy="@HydrateBusy" Class="btn btn-primary btn-sm">Hydrate to browse</SubmitButton>
-                        </form>
-                    </EmptyState>
-                </div>
+                <EmptyState Title="Cold storage" Message="@($"{Model.State.Database} is in cold storage. Hydrate it to browse its collections and documents.")" Icon="Database" Id="explorer-cold">
+                    <form action="@Model.ActionUrl("hydrate")" method="post" data-indicator="@HydrateBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("hydrate"))">
+                        <ExplorerStateFields State="@Model.State" />
+                        <SubmitButton Busy="@HydrateBusy" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">Hydrate to browse</SubmitButton>
+                    </form>
+                </EmptyState>
+            }
+            else if (Model.Error is not null)
+            {
+                <EmptyState Title="Explorer unavailable" Message="Check the error above and reload this view." Icon="Search">
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.State.PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Retry</a>
+                </EmptyState>
+            }
+            else if (Model.Databases.Count == 0)
+            {
+                <EmptyState Title="No databases yet" Message="Start with an empty database or seed sample orders, customers and events." Icon="Database">
+                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", Model.ProjectId) + "#databases-create")" data-on:click="@DashboardNav.Page">Create database</a>
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
+                </EmptyState>
             }
             else
             {
-                <div class="ts-studio-body">
-                    @if (Model.Error is not null)
-                    {
-                        <EmptyState Title="Explorer unavailable" Message="Check the error above and reload this view." Icon="Search">
-                            <a class="btn btn-secondary btn-sm" href="@Model.State.PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Retry</a>
-                        </EmptyState>
-                    }
-                    else if (Model.Databases.Count == 0)
-                    {
-                        <EmptyState Title="No databases yet" Message="Start with an empty database or try sample orders, customers and events." Icon="Database">
-                            <a class="btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", Model.ProjectId) + "#databases-create")" data-on:click="@DashboardNav.Page">Create database</a>
-                            <a class="btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
-                        </EmptyState>
-                    }
-                    else
-                    {
-                        <EmptyState Title="@($"No collections in {Model.State.Database}")" Message="Create a collection to start adding and querying documents." Icon="Layers">
-                            <a class="btn btn-primary btn-sm" href="@CreateCollectionUrl" data-on:click="@DashboardNav.Page">Create collection</a>
-                        </EmptyState>
-                    }
-                </div>
+                <EmptyState Title="@($"No collections in {Model.State.Database}")" Message="Create a collection to start adding and querying documents." Icon="Layers">
+                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@CreateCollectionUrl" data-on:click="@DashboardNav.Page">Create collection</a>
+                </EmptyState>
             }
-        </div>
-    </div>
+        </DetailContent>
+    </MasterDetailLayout>
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
+
+    private string InitialViewSignal => Model.State.Feed ? "'feed'" : "'grid'";
+
+    private bool HasActiveFilter => Model.State.FilterField.Length > 0 || Model.State.Include.Count > 0;
 
     private string PageSummary => Model.Page is { } page
         ? page.Items.Count == 0
@@ -323,6 +294,14 @@
         && Model.State.Offset + Model.State.Limit <= ExplorerState.MaxOffset
         && Model.State.Offset + page.Items.Count < page.Total;
 
+    private string PrevPageUrl => Model.State.PageAt(Model.ProjectId, Model.State.Offset - Model.State.Limit);
+
+    private string PrevPageClick => DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset - Model.State.Limit));
+
+    private string NextPageUrl => Model.State.PageAt(Model.ProjectId, Model.State.Offset + Model.State.Limit);
+
+    private string NextPageClick => DashboardNav.InTab(Model.State.FragmentAt(Model.ProjectId, Model.State.Offset + Model.State.Limit));
+
     private string LiveNext => $"${ExplorerRoutes.LiveTotalSignal} > {Model.State.Limit.ToString(CultureInfo.InvariantCulture)}";
 
     private string LiveSummary =>
@@ -333,51 +312,20 @@
         + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
         + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
 
-    private const string RunQuery =
-        "if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey) && !evt.isComposing) { evt.preventDefault(); if (!evt.repeat) el.requestSubmit(); }";
-
-    private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
-
     private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US')";
 
-    private bool CanOpenSchema => Model.Databases.Count > 0 && !Model.Cold && (Model.Definition is not null || Model.Error is null);
-
-    private string CreateCollectionUrl => DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database) + "#schema-collection-dialog";
-    private string QueryBusy => ExplorerRoutes.Busy(Model.ProjectId, "query");
+    private string CreateCollectionUrl => DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database) + "#databases-create-collection-slideover";
 
     private string HydrateBusy => ExplorerRoutes.Busy(Model.ProjectId, "hydrate", Model.State.Database);
-
-    private string InsertBusy => Model.State.InsertBusy(Model.ProjectId);
-
-    private string FilterOpSignals => $"{{{ExplorerRoutes.FilterOpSignal}: {DashboardJson.JsString(Model.State.FilterOp)}}}";
 
     private string LiveSignals => $"{{{ExplorerRoutes.LiveTotalSignal}: {(Model.Page?.Total ?? 0).ToString(CultureInfo.InvariantCulture)}}}";
 
     private const string LiveFetch =
         "if (evt.detail.el === el) { "
-        + "if (evt.detail.type === 'started') { $_explorerLiveActive = false; $_explorerLiveStatus = 'Connecting to LiveQuery…' } "
-        + "if (evt.detail.type === 'retrying') { $_explorerLiveActive = false; if (!$_explorerLiveStatus.startsWith('Filter unavailable')) $_explorerLiveStatus = 'Reconnecting to LiveQuery…' } "
-        + "if (evt.detail.type === 'retries-failed') { $_explorerLiveActive = false; $_explorerLiveStatus = 'Live updates stopped. Reload to reconnect.' } }";
+        + "if (evt.detail.type === 'started') { $_explorerLiveActive = false; $_explorerLiveStatus = 'Connecting…' } "
+        + "if (evt.detail.type === 'retrying') { $_explorerLiveActive = false; if (!$_explorerLiveStatus.startsWith('Filter unavailable')) $_explorerLiveStatus = 'Reconnecting…' } "
+        + "if (evt.detail.type === 'retries-failed') { $_explorerLiveActive = false; $_explorerLiveStatus = 'Updates stopped' } }";
 
     private string LiveInit =>
         $"@get({DashboardJson.JsString(Model.State.LiveQueryUrl(Model.ProjectId))}, {{requestCancellation: 'cleanup', retry: 'always', retryInterval: 2000, retryScaler: 2, retryMaxWait: 30000, retryMaxCount: 20}})";
-
-    private string SelectUrl(string database, string collection) => ExplorerState.Initial(database, collection).PageUrl(Model.ProjectId);
-
-    private string SelectClick(string database, string collection) =>
-        DashboardNav.InTab(ExplorerState.Initial(database, collection).FragmentUrl(Model.ProjectId));
-
-    private static string RelationHint(CollectionDefinition definition) =>
-        definition.Relations.Count > 0 ? string.Join(", ", definition.Relations.Select(static r => r.Name)) : "No relations defined";
-
-    private static string FieldHint(CollectionDefinition definition) =>
-        definition.Fields.Count > 0 ? definition.Fields[0].Name : "any_field";
-
-    private static string ShortMode(CollectionMode mode) => mode switch
-    {
-        CollectionMode.Schema => "schema",
-        CollectionMode.Hybrid => "hybrid",
-        CollectionMode.Schemaless => "json",
-        _ => "json",
-    };
 }

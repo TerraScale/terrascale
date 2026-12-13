@@ -1,22 +1,23 @@
 @if (Options.GoogleEnabled || Options.GitHubEnabled)
 {
-    <div class="auth-providers" role="group" aria-label="Continue with a provider">
+    var providerCount = (Options.GoogleEnabled ? 1 : 0) + (Options.GitHubEnabled ? 1 : 0);
+    <SocialAuthGroup Columns="@providerCount" AriaLabel="Continue with an existing account" Class="auth-providers">
         @if (Options.GoogleEnabled)
         {
-            <a class="btn btn-secondary" href="@DashboardUrls.SocialStart("google", Next)" aria-label="Continue with Google">
+            <a class="ts-btn ts-btn-secondary ts-btn-lg btn btn-secondary btn-lg" href="@DashboardUrls.SocialStart("google", Next)" aria-label="Continue with Google">
                 <SocialProviderIcon Provider="google" />
-                <span>Google</span>
+                <span>@(providerCount == 1 ? "Continue with Google" : "Google")</span>
             </a>
         }
         @if (Options.GitHubEnabled)
         {
-            <a class="btn btn-secondary" href="@DashboardUrls.SocialStart("github", Next)" aria-label="Continue with GitHub">
+            <a class="ts-btn ts-btn-secondary ts-btn-lg btn btn-secondary btn-lg" href="@DashboardUrls.SocialStart("github", Next)" aria-label="Continue with GitHub">
                 <SocialProviderIcon Provider="github" />
-                <span>GitHub</span>
+                <span>@(providerCount == 1 ? "Continue with GitHub" : "GitHub")</span>
             </a>
         }
-    </div>
-    <div class="auth-divider">or continue with email</div>
+    </SocialAuthGroup>
+    <DividerLabel Text="@DividerText" />
 }
 
 @code {
@@ -25,4 +26,7 @@
 
     [Parameter]
     public string Next { get; set; } = DashboardUrls.AppHome;
+
+    [Parameter]
+    public string DividerText { get; set; } = "Or continue with email";
 }

@@ -1,12 +1,13 @@
 @inject DashboardAssets StaticAssets
 <header class="ts-api-header">
+    <a class="ts-api-skip" href="#app">Skip to API reference</a>
     <div class="ts-api-header-inner">
         <div class="ts-api-brand-group">
             <a class="ts-api-brand" href="/" aria-label="TerraScale home">
                 <img class="ts-api-brand-mark" src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="24" height="27" />
                 <strong class="ts-api-brand-word">TerraScale</strong>
             </a>
-            <a class="ts-api-brand-badge" href="/api/docs/" aria-current="page">API Reference</a>
+            <a class="ts-api-brand-badge" href="@DashboardUrls.ApiDocs" aria-current="page">API reference</a>
         </div>
 
         <nav class="ts-api-nav" aria-label="Primary">
@@ -21,49 +22,55 @@
         </nav>
 
         <div class="ts-api-actions">
-            <a class="ts-api-icon-btn" href="https://github.com/TerraScale" target="_blank" rel="external noopener noreferrer" aria-label="TerraScale on GitHub">
+            <button type="button" class="ts-api-icon-btn" data-theme-toggle aria-label="Switch color theme" aria-pressed="false">
+                <span class="ts-api-theme-icon-dark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+                </span>
+                <span class="ts-api-theme-icon-light" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+                </span>
+            </button>
+            <a class="ts-api-icon-btn ts-api-github" href="https://github.com/TerraScale" target="_blank" rel="external noopener noreferrer" aria-label="TerraScale on GitHub">
                 <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 .297c-6.63 0-12 5.373-12 12c0 5.303 3.438 9.8 8.205 11.385c.6.113.82-.258.82-.577c0-.285-.01-1.04-.015-2.04c-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729c1.205.084 1.838 1.236 1.838 1.236c1.07 1.835 2.809 1.305 3.495.998c.108-.776.417-1.305.76-1.605c-2.665-.3-5.466-1.332-5.466-5.93c0-1.31.465-2.38 1.235-3.22c-.135-.303-.54-1.523.105-3.176c0 0 1.005-.322 3.3 1.23c.96-.267 1.98-.399 3-.405c1.02.006 2.04.138 3 .405c2.28-1.552 3.285-1.23 3.285-1.23c.645 1.653.24 2.873.12 3.176c.765.84 1.23 1.91 1.23 3.22c0 4.61-2.805 5.625-5.475 5.92c.42.36.81 1.096.81 2.22c0 1.606-.015 2.896-.015 3.286c0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
             </a>
             @if (SignedIn)
             {
-                <a class="ts-api-btn ts-api-btn-primary" href="@DashboardUrls.AppHome">Open console</a>
+                <a class="ts-api-btn ts-api-btn-primary ts-api-cta" href="@DashboardUrls.AppHome">Open console</a>
             }
             else
             {
-                <a class="ts-api-btn ts-api-btn-ghost" href="@DashboardUrls.Login">Sign in</a>
-                <a class="ts-api-btn ts-api-btn-primary" href="@DashboardUrls.Register">Start free</a>
+                <a class="ts-api-btn ts-api-btn-ghost ts-api-signin" href="@DashboardUrls.Login">Sign in</a>
+                <a class="ts-api-btn ts-api-btn-primary ts-api-cta" href="@DashboardUrls.Register">Start free</a>
             }
-        </div>
-
-        <details class="ts-api-menu">
-            <summary class="ts-api-btn ts-api-btn-ghost" aria-label="Open navigation menu">
-                @UiIcons.Svg("Menu", 16)
+            <button type="button" class="ts-api-btn ts-api-btn-secondary ts-api-menu-toggle" data-api-menu-toggle aria-expanded="false" aria-controls="ts-api-mobile-menu" aria-label="Open navigation menu">
+                @UiIcons.Svg("Menu", 18)
                 <span>Menu</span>
-            </summary>
-            <nav class="ts-api-menu-panel" aria-label="Mobile navigation">
-                <a href="/">Home</a>
-                <a href="@DashboardUrls.Docs">Documentation</a>
-                <a href="/docs/quickstart">Quickstart</a>
-                <a href="/docs/sdk-dotnet">.NET SDK</a>
-                <a href="/docs/sdk-typescript">TypeScript SDK</a>
-                <a href="/docs/sdk-go">Go SDK</a>
-                <a href="/docs/sdk-rust">Rust SDK</a>
-                <a href="@DashboardUrls.RegionHealth">Regions</a>
-                <a href="@DashboardUrls.OpenApi">OpenAPI 3.1</a>
-                <a href="https://github.com/TerraScale" target="_blank" rel="external noopener noreferrer">GitHub</a>
-                <span class="ts-api-menu-divider" aria-hidden="true"></span>
-                @if (SignedIn)
-                {
-                    <a class="ts-api-menu-cta" href="@DashboardUrls.AppHome">Open console</a>
-                }
-                else
-                {
-                    <a href="@DashboardUrls.Login">Sign in</a>
-                    <a class="ts-api-menu-cta" href="@DashboardUrls.Register">Start free</a>
-                }
-            </nav>
-        </details>
+            </button>
+        </div>
     </div>
+
+    <nav id="ts-api-mobile-menu" class="ts-api-mobile-sheet" aria-label="Mobile navigation" hidden>
+        <a href="/">Home</a>
+        <a href="@DashboardUrls.Docs">Documentation</a>
+        <a href="/docs/quickstart">Quickstart</a>
+        <a href="/docs/sdk-dotnet">.NET SDK</a>
+        <a href="/docs/sdk-typescript">TypeScript SDK</a>
+        <a href="/docs/sdk-go">Go SDK</a>
+        <a href="/docs/sdk-rust">Rust SDK</a>
+        <a href="@DashboardUrls.RegionHealth">Regions</a>
+        <a href="@DashboardUrls.OpenApi">OpenAPI 3.1</a>
+        <a href="https://github.com/TerraScale" target="_blank" rel="external noopener noreferrer">GitHub</a>
+        <hr class="ts-api-mobile-divider" />
+        @if (SignedIn)
+        {
+            <a href="@DashboardUrls.AppHome">Open console</a>
+        }
+        else
+        {
+            <a href="@DashboardUrls.Login">Sign in</a>
+            <a href="@DashboardUrls.Register">Start free</a>
+        }
+    </nav>
 </header>
 
 @code {

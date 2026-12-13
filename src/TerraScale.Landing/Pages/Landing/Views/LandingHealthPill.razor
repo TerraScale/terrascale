@@ -1,7 +1,7 @@
-<a class="status-pill status-@Health.Tone" href="/app/health" title="@($"Checked {DashboardFormat.Time(Health.CheckedAt)}")">
-    <span class="live-dot" aria-hidden="true"></span>
-    <span class="status-pill-label">@Health.Label</span>
-</a>
+<StatusPill Label="@Health.Label"
+            Tone="@Health.Tone"
+            Href="@DashboardUrls.RegionHealth"
+            Title="@($"Checked {DashboardFormat.Time(Health.CheckedAt)}")" />
 
 @code {
     [Parameter, EditorRequired]

@@ -1,21 +1,60 @@
-<section class="ts-feed-panel stack-sm" id="@($"{FeedId}-panel")" data-ignore-morph data-collection="@State.Collection" data-signals="{_explorerFeedGap: false, _explorerFeedRetrying: false, _explorerFeedStatus: 'Connecting to the SDK change feed…'}">
-    <div class="ts-toolbar">
-        <div class="ts-toolbar-meta">
-            <strong class="card-title">Change feed</strong>
-            <span class="muted mono ts-meta-text">@State.Collection</span>
+<section class="ts-card ts-card-flush" id="@($"{FeedId}-panel")" data-ignore-morph data-collection="@State.Collection" data-signals="@FeedSignals">
+    <div class="ts-card-header">
+        <div class="stack-xs">
+            <h3 class="card-title">Realtime change feed</h3>
+            <p class="card-sub">Showing up to @ExplorerRoutes.MaxFeedItems changes in <span class="mono">@State.Database.@State.Collection</span>, newest first.</p>
         </div>
-        <span class="badge badge-muted" data-class:badge-ok="@($"${ExplorerRoutes.FeedIndicatorSignal}")" data-preserve-attr="class" role="status">
-            <span class="badge-dot" aria-hidden="true"></span>
-            <span id="@($"{FeedId}-status")" data-text="$_explorerFeedRetrying ? 'Reconnecting… ' + ($_explorerFeedStatus.startsWith('Feed ') ? $_explorerFeedStatus : '') : $_explorerFeedStatus">Connecting to the SDK change feed…</span>
+        <span class="ts-status-pill is-muted"
+              data-class:is-warn="$_explorerFeedPaused"
+              data-class:is-ok="@($"!$_explorerFeedPaused && ${ExplorerRoutes.FeedIndicatorSignal}")"
+              data-class:is-muted="@($"!$_explorerFeedPaused && !${ExplorerRoutes.FeedIndicatorSignal}")"
+              data-preserve-attr="class"
+              role="status">
+            <span class="ts-status-dot" aria-hidden="true"></span>
+            <span id="@($"{FeedId}-status")" data-text="@StatusText">Connecting to change feed…</span>
         </span>
     </div>
-    <p class="alert alert-warn" role="status" style="display: none" data-show="$_explorerFeedGap">The feed reconnected before it received a checkpoint. Some changes may be missing.</p>
+    <div class="ts-card-body stack-sm">
+        <ActionToolbar AriaLabel="Live feed controls">
+            <LeftContent>
+                <RangeSegmentedControl AriaLabel="Filter events by type">
+                    <button type="button" class="ts-segmented-item" aria-pressed="true" data-attr:aria-pressed="$_explorerFeedFilter === 'all' ? 'true' : 'false'" data-on:click="$_explorerFeedFilter = 'all'">All</button>
+                    <button type="button" class="ts-segmented-item" aria-pressed="false" data-attr:aria-pressed="@FilterPressed(ChangeEventTypes.Insert)" data-on:click="@FilterClick(ChangeEventTypes.Insert)">Insert</button>
+                    <button type="button" class="ts-segmented-item" aria-pressed="false" data-attr:aria-pressed="@FilterPressed(ChangeEventTypes.Update)" data-on:click="@FilterClick(ChangeEventTypes.Update)">Update</button>
+                    <button type="button" class="ts-segmented-item" aria-pressed="false" data-attr:aria-pressed="@FilterPressed(ChangeEventTypes.Delete)" data-on:click="@FilterClick(ChangeEventTypes.Delete)">Delete</button>
+                </RangeSegmentedControl>
+            </LeftContent>
+            <RightContent>
+                <div class="row">
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-pressed="false" data-attr:aria-pressed="$_explorerFeedPaused ? 'true' : 'false'" data-on:click="@TogglePause">
+                        <span data-show="!$_explorerFeedPaused">@UiIcons.Svg("Pause", 13) Pause</span>
+                        <span data-show="$_explorerFeedPaused" style="display: none">@UiIcons.Svg("Play", 13) Resume</span>
+                    </button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ClearFeed">
+                        @UiIcons.Svg("Trash", 13)
+                        <span>Clear</span>
+                    </button>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@State.FeedToggleUrl(ProjectId)" data-on:click="@DashboardNav.InTab(State.FeedToggleFragment(ProjectId))">
+                        @UiIcons.Svg("Close", 13)
+                        <span>Disconnect</span>
+                    </a>
+                </div>
+            </RightContent>
+        </ActionToolbar>
+        <p class="ts-callout ts-callout-warn" role="status" style="display: none" data-show="$_explorerFeedGap">The feed reconnected before it received a checkpoint. Some changes may be missing.</p>
+    </div>
     <LiveRegion Id="@FeedId" StreamUrl="@State.LiveUrl(ProjectId)" IndicatorSignal="@ExplorerRoutes.FeedIndicatorSignal" FailedSignal="_explorerFeedRetrying" Class="explorer-live-feed">
-        <p class="muted ts-meta-text" id="@($"{FeedId}-empty")">Changes to @State.Database.@State.Collection appear here the moment they commit.</p>
+        <p class="muted ts-card-body" id="@($"{FeedId}-empty")">Changes to @State.Database.@State.Collection appear here as they commit.</p>
     </LiveRegion>
 </section>
 
 @code {
+    private const string FeedSignals =
+        "{_explorerFeedGap: false, _explorerFeedRetrying: false, _explorerFeedPaused: false, _explorerFeedPausedSeq: 0, _explorerFeedFilter: 'all', _explorerFeedStatus: 'Connecting to change feed…'}";
+
+    private const string StatusText =
+        "$_explorerFeedPaused ? 'Paused' : $_explorerFeedRetrying ? 'Reconnecting… ' + ($_explorerFeedStatus.startsWith('Feed ') ? $_explorerFeedStatus : '') : $_explorerFeedStatus";
+
     private string FeedId => State.FeedId(ProjectId);
 
     [Parameter, EditorRequired]
@@ -23,4 +62,16 @@
 
     [Parameter, EditorRequired]
     public ExplorerState State { get; set; } = default!;
+
+    private string TogglePause =>
+        $"if (!$_explorerFeedPaused) {{ const items = document.querySelectorAll('#{FeedId} > article[data-event-seq]'); $_explorerFeedPausedSeq = items.length ? Math.max(...[...items].map(a => +a.dataset.eventSeq || 0)) : -1; $_explorerFeedPaused = true; }} else {{ $_explorerFeedPaused = false; }}";
+
+    private string ClearFeed =>
+        $"document.querySelectorAll('#{FeedId} > article').forEach(a => a.remove())";
+
+    private static string FilterPressed(string eventType) =>
+        $"$_explorerFeedFilter === {DashboardJson.JsString(eventType)} ? 'true' : 'false'";
+
+    private static string FilterClick(string eventType) =>
+        $"$_explorerFeedFilter = {DashboardJson.JsString(eventType)}";
 }

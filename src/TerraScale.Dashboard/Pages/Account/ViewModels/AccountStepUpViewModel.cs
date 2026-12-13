@@ -86,7 +86,7 @@ public static class AccountStepUpViewModel
             {
                 EmailChangePendingResponse pending => new AccountMutated(
                     "Confirmation code sent",
-                    $"We sent a 6-digit code to {pending.NewEmail}. Select ‘Enter confirmation code’ within 10 minutes to finish changing your email.",
+                    $"We sent a 6-digit code to {pending.NewEmail}. Enter it below within 10 minutes to finish changing your email.",
                     AccountRoutes.EmailChangeFormId),
                 ApiFailure failure => Refused(AccountRoutes.EmailChangeSection, failure),
             },
@@ -103,8 +103,11 @@ public static class AccountStepUpViewModel
         : required.CodeRequired && input.Code.Trim().Length == 0 ? "Enter an authenticator code or a recovery code."
         : null;
 
-    private static AccountStepUp StepUp(StepUpInput input) =>
-        new(input.Password.Length == 0 ? null : input.Password, input.Code.Trim() is { Length: > 0 } code ? code : null);
+    private static AccountStepUp StepUp(StepUpInput input)
+    {
+        var normalizedCode = string.Concat(input.Code.Where(static c => !char.IsWhiteSpace(c)));
+        return new(input.Password.Length == 0 ? null : input.Password, normalizedCode.Length > 0 ? normalizedCode : null);
+    }
 
     private static AccountStepUpRefused Invalid(string section, string message) =>
         new(section, new DashboardError("Check the details", message, StatusCodes.Status400BadRequest, DashboardTones.Warn, "validation_error"));

@@ -1,29 +1,60 @@
-<AuthLayout PageTitle="Accept project invite · TerraScale" Heading="Join a TerraScale project" Subtitle="You were invited to collaborate on a project.">
-    @if (Model.Error is not null)
-    {
-        <ErrorBanner Error="@Model.Error" />
-    }
-    @if (Model.User is not null && Model.Token.Length > 0)
-    {
-        <div class="consent-meta">
-            <span>Signed in as <strong class="text-secondary">@Model.User.DisplayName</strong> · @Model.User.Email</span>
-            <span>Signed in with the wrong email? Sign out and sign in with the invited address.</span>
-        </div>
-        <form class="stack-sm" method="post" action="@TeamRoutes.AcceptInviteRoute">
-            <input type="hidden" name="@TeamRoutes.TokenField" value="@Model.Token" />
-            <button type="submit" class="btn btn-primary btn-block">Accept invite</button>
-        </form>
-        <a class="btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Decline / Back to projects</a>
-        <form method="post" action="@DashboardUrls.Logout">
-            <button type="submit" class="btn btn-ghost btn-block">Sign out</button>
-            <span class="field-hint">After signing in, reopen your invite link.</span>
-        </form>
-    }
-    else
-    {
-        <a class="btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Back to projects</a>
-    }
-</AuthLayout>
+@if (Model.User is not null && Model.Token.Length > 0)
+{
+    <AuthLayout PageTitle="Accept project invite · TerraScale" Heading="Join a TerraScale project" Subtitle="Review your account details before accepting this project invitation.">
+        <ChildContent>
+            @if (Model.Error is not null)
+            {
+                <ErrorBanner Error="@Model.Error" />
+            }
+            <div class="ts-card ts-stack-sm">
+                <div class="ts-row-between">
+                    <div class="ts-media">
+                        <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(Model.User.Id)" aria-hidden="true">@Model.User.Initials</span>
+                        <div class="ts-stack-xs">
+                            <strong class="ts-break">@Model.User.DisplayName</strong>
+                            <span class="muted mono ts-break">@Model.User.Email</span>
+                        </div>
+                    </div>
+                    <form method="post" action="@DashboardUrls.Logout">
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Switch account</button>
+                    </form>
+                </div>
+                <KeyValueMetaRow AriaLabel="Invitation summary">
+                    <div class="ts-kv-item">
+                        <dt class="ts-label">Workspace access</dt>
+                        <dd>
+                            <StatusPill Label="Ready to join" Tone="@DashboardTones.Ok" ShowDot="true" />
+                        </dd>
+                    </div>
+                    <div class="ts-kv-item">
+                        <dt class="ts-label">Assigned role</dt>
+                        <dd>Activated immediately upon acceptance</dd>
+                    </div>
+                </KeyValueMetaRow>
+            </div>
+            <div class="ts-stack-sm">
+                <form class="ts-stack-sm" method="post" action="@TeamRoutes.AcceptInviteRoute">
+                    <input type="hidden" name="@TeamRoutes.TokenField" value="@Model.Token" />
+                    <button type="submit" class="ts-btn ts-btn-primary ts-btn-lg ts-btn-block btn btn-primary btn-lg btn-block" style="min-height: 48px;">Accept invite</button>
+                </form>
+                <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@DashboardUrls.AppHome">Not now</a>
+            </div>
+            <p class="ts-hint">The signed-in email must match the invited address. If you switch accounts, reopen your invite link after signing in.</p>
+        </ChildContent>
+    </AuthLayout>
+}
+else
+{
+    <DocumentShell Title="Accept project invite · TerraScale" BodyClass="auth-page">
+        <ChildContent>
+            <StatusPage Title="@(Model.Error?.Title ?? "Invite unavailable")"
+                        Description="@(Model.Error?.Message ?? "This invite link is incomplete or expired. Open the full link from your invitation email.")"
+                        Tone="@(Model.Error?.Tone ?? DashboardTones.Warn)"
+                        PrimaryHref="@DashboardUrls.AppHome"
+                        PrimaryLabel="Back to projects" />
+        </ChildContent>
+    </DocumentShell>
+}
 
 @code {
     [Parameter, EditorRequired]

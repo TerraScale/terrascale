@@ -61,6 +61,8 @@ public static class BillingRoutes
 
     public static bool IsPaymentPending(string status) => string.Equals(status, "incomplete", StringComparison.Ordinal);
 
+    public static bool IsPastDue(string status) => status is "past_due" or "unpaid" or "incomplete";
+
     public static string StatusText(string status) => StatusTexts.TryGetValue(status, out var text) ? text : status;
 
     public static string Title(string slug) =>

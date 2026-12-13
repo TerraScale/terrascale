@@ -1,151 +1,231 @@
-<div class="stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole">
-    <AuthNavigation ProjectId="@Model.ProjectId" Selected="@Section" />
-    @if (Section == "team")
-    {
-        <section class="stack" id="team-members">
-            <ErrorBanner Error="@Model.MembersError" />
-            <div class="ts-toolbar">
-                <span class="muted">@TeamSummary</span>
-                <div class="ts-toolbar-actions">
-                    @if (Model.Members.Count > 1)
-                    {
-                        <TableFilter Signal="@MembersFilter" TableId="team-members-table" Placeholder="Filter members by name, email, role or user id…" Label="Filter members" />
-                    }
-                    <ActionDialog Id="team-roles" Title="Role permissions" Label="Role permissions">
-                        <dl class="role-guide" id="team-role-guide">
-                            @foreach (var (role, description) in TeamRoutes.RoleDescriptions)
-                            {
-                                <div class="role-guide-row" data-role="@role">
-                                    <dt><Badge Tone="@TeamRoutes.RoleTone(role)" Text="@RoleLabel(role)" /></dt>
-                                    <dd class="muted">@description</dd>
-                                </div>
-                            }
-                        </dl>
-                    </ActionDialog>
-                </div>
-            </div>
-            @if (Model.IsPersonal)
+<div class="ts-page-readable ts-stack-lg stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole">
+    <SectionHeader Id="team-header" Level="2" Eyebrow="Project access" Title="@HeaderTitle" Description="@HeaderDescription">
+        <Actions>
+            <CopyPill Value="@Model.ProjectId" Label="project ID" />
+            @if (Model.CanManage && !Model.IsPersonal)
             {
-                <p class="alert">Your Personal Project stays owner-only on every plan. To invite teammates, create a separate project on a paid plan.</p>
-            }
-            <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project.">
-                <Header>
-                    <th>Member</th>
-                    <th>Role</th>
-                    <th>Joined</th>
-                    <th><span class="sr-only">Actions</span></th>
-                </Header>
-                <Row Context="member">
-                    @{
-                        var displayName = string.IsNullOrWhiteSpace(member.Name) ? member.Email : member.Name;
-                        var isSelf = Model.IsSelf(member);
-                    }
-                    <tr id="@($"team-member-{Model.ProjectId}-{member.UserId}")" data-user-id="@member.UserId" data-role="@member.Role" data-filter-text="@DashboardFilter.Text(member.Name, member.Email, member.Role, member.UserId)" data-show="@MembersFilterShow">
-                        <td>
-                            <div class="ts-media">
-                                <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(member.UserId)" aria-hidden="true">@RegionCatalog.InitialOf(displayName)</span>
-                                <div class="stack-sm">
-                                    <div class="row">
-                                        <strong class="ts-break">@displayName</strong>
-                                        @if (isSelf)
-                                        {
-                                            <Badge Tone="@DashboardTones.Accent" Text="You" />
-                                        }
-                                    </div>
-                                    @if (displayName != member.Email)
-                                    {
-                                        <span class="muted mono ts-break">@member.Email</span>
-                                    }
-                                    <CopyPill Value="@member.UserId" Label="user id" />
-                                </div>
-                            </div>
-                        </td>
-                        <td>
-                            <Badge Tone="@TeamRoutes.RoleTone(member.Role)" Text="@RoleLabel(member.Role)" />
-                            @if (Model.CanEdit(member))
-                            {
-                                <ActionDialog Id="@($"team-edit-{member.UserId}")" Title="@($"Edit role for {displayName}")" Label="Edit role">
-                                    <form class="stack" method="post" action="@Model.UpdateRoleUrl" data-indicator="@Model.Busy("role", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateRoleUrl)">
-                                        <input type="hidden" name="userId" value="@member.UserId" />
-                                        <select class="select input-sm" name="role" aria-label="@($"Role for {member.Email}")">
-                                            @foreach (var role in Model.AssignableRoles)
-                                            {
-                                                <option value="@role" selected="@(role == member.Role)" title="@TeamRoutes.RoleDescription(role)">@RoleLabel(role)</option>
-                                            }
-                                        </select>
-                                        <SubmitButton Busy="@Model.Busy("role", member.UserId)" Class="btn btn-secondary btn-sm" AriaLabel="@($"Save role for {displayName}")">Save</SubmitButton>
-                                    </form>
-                                </ActionDialog>
-                            }
-                        </td>
-                        <td class="muted">
-                            <div class="stack-sm">
-                                <span class="ts-nowrap" title="@DashboardFormat.Date(member.JoinedAt)">@member.JoinedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)</span>
-                                @if (!string.IsNullOrWhiteSpace(member.InvitedBy))
-                                {
-                                    <span class="ts-break">Invited by <span class="mono">@member.InvitedBy</span></span>
-                                }
-                            </div>
-                        </td>
-                        <td class="ts-nowrap">
-                            @if (Model.CanRemove(member))
-                            {
-                                <div class="ts-row-actions">
-                                    <form method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)">
-                                        <input type="hidden" name="userId" value="@member.UserId" />
-                                        <input type="hidden" name="email" value="@member.Email" />
-                                        <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Class="btn btn-danger btn-sm" AriaLabel="@(isSelf ? "Leave project" : $"Remove {member.Email}")">@(isSelf ? "Leave" : "Remove")</SubmitButton>
-                                    </form>
-                                </div>
-                            }
-                        </td>
-                    </tr>
-                </Row>
-            </DataTable>
-        </section>
-    }
-    else if (Section == "invites" && Model.IsPersonal)
-    {
-        <section class="stack" id="team-invites">
-            <p class="alert">Your Personal Project stays owner-only on every plan. To invite teammates, create a separate project on a paid plan.</p>
-        </section>
-    }
-    else if (Section == "invites" && !Model.CanManage)
-    {
-        <ErrorBanner Error="@Model.MembersError" />
-        <AdminRoleNotice Id="team-invites" What="Project invitations" />
-    }
-    else if (Section == "invites")
-    {
-        <section class="stack" id="team-invites">
-            <div class="ts-toolbar">
-                <span class="muted">@($"{DashboardFormat.Count(Model.Invites.Count)} {(Model.Invites.Count == 1 ? "pending invite" : "pending invites")}")</span>
-                <ActionDialog Id="team-invite" Title="Invite teammate" Label="Invite teammate" Primary="true">
-                    <span class="muted">The link is tied to this email address and expires after seven days.</span>
-                    <form class="stack" id="@TeamRoutes.InviteFormId" method="post" action="@Model.InviteUrl" data-indicator="@Model.Busy("invite")" data-on:submit__prevent="@ConsoleActions.Submit(Model.InviteUrl)">
-                        <div class="form-grid-2">
-                            <div class="field">
-                                <label class="field-label" for="team-invite-email">Email</label>
-                                <input id="team-invite-email" class="input" type="email" name="email" maxlength="@TeamRoutes.MaxEmailLength" placeholder="teammate@example.com" required />
-                            </div>
-                            <div class="field">
-                                <label class="field-label" for="team-invite-role">Role</label>
-                                <select id="team-invite-role" class="select" name="role">
+                <SlideOverForm Id="team-invite-drawer"
+                               FormId="@TeamRoutes.InviteFormId"
+                               Title="Invite member"
+                               Description="Invites expire after 7 days. Re-inviting an email replaces its previous link."
+                               TriggerLabel="Invite member"
+                               TriggerIcon="UserPlus"
+                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                               Action="@Model.InviteUrl"
+                               SubmitLabel="Send invite"
+                               SubmitExpression="@ConsoleActions.Submit(Model.InviteUrl)">
+                    <div class="ts-stack stack">
+                        <FormField Label="Email address" For="team-invite-email" Required="true">
+                            <ChildContent>
+                                <input id="team-invite-email" class="ts-input input" type="email" name="email" maxlength="@TeamRoutes.MaxEmailLength" placeholder="teammate@example.com" autocomplete="email" required />
+                            </ChildContent>
+                        </FormField>
+                        <FormField Label="Role" For="team-invite-role" Hint="Choose the lowest level of access needed for this teammate." Required="true">
+                            <ChildContent>
+                                <select id="team-invite-role" class="ts-select select" name="role">
                                     @foreach (var role in Model.AssignableRoles)
                                     {
-                                        <option value="@role" selected="@(role == ProjectRoles.Member)" title="@TeamRoutes.RoleDescription(role)">@RoleLabel(role)</option>
+                                        <option value="@role" selected="@(role == ProjectRoles.Member)">@RoleLabel(role)</option>
                                     }
                                 </select>
-                                <span class="field-hint">What each role can do is listed under Members › Role permissions.</span>
+                            </ChildContent>
+                        </FormField>
+                        <div class="ts-stack-sm">
+                            <span class="ts-label">Role permissions</span>
+                            <ul class="ts-scope-list">
+                                @foreach (var role in Model.AssignableRoles)
+                                {
+                                    <li>
+                                        <Badge Tone="@TeamRoutes.RoleTone(role)" Text="@RoleLabel(role)" />
+                                        <span class="muted">@TeamRoutes.RoleDescription(role)</span>
+                                    </li>
+                                }
+                            </ul>
+                        </div>
+                    </div>
+                </SlideOverForm>
+            }
+        </Actions>
+    </SectionHeader>
+
+    @if (Model.IsPersonal)
+    {
+        <div class="ts-callout ts-callout-info" role="status" id="team-personal-notice">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">Personal Project is owner-only</strong>
+                <p class="ts-callout-text">To collaborate with teammates, create a separate project on a paid plan.</p>
+            </div>
+            <div class="ts-callout-actions">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@TeamTabModel.ProjectsUrl" data-on:click="@DashboardNav.Page">Open projects</a>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">View plans</a>
+            </div>
+        </div>
+    }
+
+    <MetricSummaryBar Id="team-metrics" AriaLabel="Team summary">
+        <div class="ts-metric-item" id="team-stat-members">
+            <span class="stat-label">Members</span>
+            <strong class="stat-value tabular-nums">@DashboardFormat.Count(Model.Members.Count)</strong>
+            <span class="stat-sub">Owner included</span>
+        </div>
+        <div class="ts-metric-item" id="team-stat-invites">
+            <span class="stat-label">Pending invites</span>
+            <strong class="stat-value tabular-nums">@(Model.CanManage ? DashboardFormat.Count(Model.Invites.Count) : "—")</strong>
+            <span class="stat-sub">@(Model.CanManage ? "Expire after 7 days" : "Admin access required")</span>
+        </div>
+        <div class="ts-metric-item" id="team-stat-admins">
+            <span class="stat-label">Admins</span>
+            <strong class="stat-value tabular-nums">@DashboardFormat.Count(Model.AdminCount)</strong>
+            <span class="stat-sub">Manage keys and members</span>
+        </div>
+        <div class="ts-metric-item" id="team-stat-role">
+            <span class="stat-label">Your role</span>
+            <div>
+                <StatusPill Label="@(Model.CallerRole.Length > 0 ? RoleLabel(Model.CallerRole) : "Member")" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" ShowDot="true" />
+            </div>
+            <span class="stat-sub">@Model.LiveLabel</span>
+        </div>
+    </MetricSummaryBar>
+
+    <SubTabBar Id="team-sections" AriaLabel="Team sections">
+        <a class="@(Section != "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}#team-members")">Members</a>
+        @if (Model.CanManage)
+        {
+            <a class="ts-subtab" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites")">Invites</a>
+            <a class="@(Section == "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=audit#team-audit")">Audit log</a>
+        }
+    </SubTabBar>
+
+    <section class="ts-card ts-card-flush" id="team-members">
+        <header class="ts-card-header">
+            <div class="ts-stack-xs">
+                <h2 class="card-title">Members</h2>
+                <p class="card-sub">Each member's role controls what they can manage in this project.</p>
+            </div>
+            @if (Model.Members.Count > 1)
+            {
+                <TableFilter Signal="@MembersFilter" TableId="team-members-table" Placeholder="Filter members…" Label="Filter members" />
+            }
+        </header>
+        @if (Model.MembersError is not null)
+        {
+            <div class="ts-card-body">
+                <ErrorBanner Error="@Model.MembersError" />
+            </div>
+        }
+        <DataTable TItem="ProjectMemberInfo" Items="@Model.Members" Id="team-members-table" Flush="true" Caption="Project members" EmptyTitle="No members" EmptyMessage="Invite teammates to collaborate on this project." EmptyIcon="Users">
+            <Header>
+                <th>Member</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Joined</th>
+                <th><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="member">
+                @{
+                    var displayName = string.IsNullOrWhiteSpace(member.Name) ? member.Email : member.Name;
+                    var isSelf = Model.IsSelf(member);
+                    var roleSignal = RoleSignal(member.UserId);
+                    var roleSignals = RoleSignalsJson(roleSignal, member.Role);
+                }
+                <tr id="@($"team-member-{Model.ProjectId}-{member.UserId}")" data-user-id="@member.UserId" data-role="@member.Role" data-filter-text="@DashboardFilter.Text(member.Name, member.Email, member.Role, member.UserId)" data-show="@MembersFilterShow">
+                    <td>
+                        <div class="ts-media">
+                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(member.UserId)" aria-hidden="true">@RegionCatalog.InitialOf(displayName)</span>
+                            <div class="ts-stack-xs">
+                                <div class="ts-row">
+                                    <strong class="ts-break">@displayName</strong>
+                                    @if (isSelf)
+                                    {
+                                        <Badge Tone="@DashboardTones.Accent" Text="You" />
+                                    }
+                                </div>
+                                @if (!string.Equals(displayName, member.Email, StringComparison.Ordinal))
+                                {
+                                    <span class="muted mono ts-break">@member.Email</span>
+                                }
                             </div>
                         </div>
-                        <div><SubmitButton Busy="@Model.Busy("invite")">@UiIcons.Svg("UserPlus", 14) Create invite</SubmitButton></div>
-                    </form>
-                </ActionDialog>
-            </div>
-            <DataTable TItem="ProjectInviteInfo" Items="@Model.Invites" Id="team-invites-table" Caption="Pending invites" EmptyTitle="No pending invites" EmptyMessage="Invites you create appear here until they are accepted, revoked or expire.">
+                    </td>
+                    <td>
+                        @if (Model.CanEdit(member))
+                        {
+                            <form class="ts-role-form" method="post" action="@Model.UpdateRoleUrl" data-signals="@roleSignals" data-indicator="@Model.Busy("role", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.UpdateRoleUrl)">
+                                <input type="hidden" name="userId" value="@member.UserId" />
+                                <select class="ts-select select input-sm" name="role" data-bind="@roleSignal" aria-label="@($"Role for {member.Email}")">
+                                    @foreach (var role in Model.AssignableRoles)
+                                    {
+                                        <option value="@role" selected="@(role == member.Role)" title="@TeamRoutes.RoleDescription(role)">@RoleLabel(role)</option>
+                                    }
+                                </select>
+                                <SubmitButton Busy="@Model.Busy("role", member.UserId)" Variant="secondary" Size="sm" DisabledWhen="@($"${roleSignal} === {DashboardJson.JsString(member.Role)}")" AriaLabel="@($"Save role for {displayName}")">Save</SubmitButton>
+                            </form>
+                        }
+                        else
+                        {
+                            <Badge Tone="@TeamRoutes.RoleTone(member.Role)" Text="@RoleLabel(member.Role)" />
+                        }
+                    </td>
+                    <td>
+                        <StatusPill Label="Active" Tone="@DashboardTones.Ok" ShowDot="true" />
+                    </td>
+                    <td class="muted tabular-nums">
+                        <div class="ts-stack-xs">
+                            <span class="ts-nowrap" title="@DashboardFormat.Date(member.JoinedAt)">@member.JoinedAt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)</span>
+                            @if (!string.IsNullOrWhiteSpace(member.InvitedBy))
+                            {
+                                <span class="ts-break">Invited by @Model.ResolveMemberLabel(member.InvitedBy)</span>
+                            }
+                        </div>
+                    </td>
+                    <td class="ts-nowrap">
+                        @if (Model.CanRemove(member))
+                        {
+                            <div class="ts-row-actions">
+                                <form method="post" action="@Model.PreviewRemoveUrl" data-indicator="@Model.Busy("remove", member.UserId)" data-on:submit__prevent="@ConsoleActions.Submit(Model.PreviewRemoveUrl)">
+                                    <input type="hidden" name="userId" value="@member.UserId" />
+                                    <input type="hidden" name="email" value="@member.Email" />
+                                    <SubmitButton Busy="@Model.Busy("remove", member.UserId)" Variant="danger" Size="sm" AriaLabel="@(isSelf ? "Leave project" : $"Remove {member.Email}")">@(isSelf ? "Leave" : "Remove")</SubmitButton>
+                                </form>
+                            </div>
+                        }
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+        <footer class="ts-card-footer">
+            <details class="inline-edit" data-preserve-attr="open">
+                <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Role permissions guide</summary>
+                <dl class="role-guide" id="team-role-guide">
+                    @foreach (var (role, description) in TeamRoutes.RoleDescriptions)
+                    {
+                        <div class="role-guide-row" data-role="@role">
+                            <dt><Badge Tone="@TeamRoutes.RoleTone(role)" Text="@RoleLabel(role)" /></dt>
+                            <dd class="muted">@description</dd>
+                        </div>
+                    }
+                </dl>
+            </details>
+        </footer>
+    </section>
+
+    @if (Model.CanManage && !Model.IsPersonal)
+    {
+        <section class="ts-card ts-card-flush" id="team-invites">
+            <header class="ts-card-header">
+                <div class="ts-stack-xs">
+                    <h2 class="card-title">Pending invites</h2>
+                    <p class="card-sub">Invites expire after 7 days. Generate a fresh link to copy or share it again.</p>
+                </div>
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-slideover-open="team-invite-drawer" aria-haspopup="dialog" aria-controls="team-invite-drawer">
+                    @UiIcons.Svg("UserPlus", 14)
+                    <span>Invite member</span>
+                </button>
+            </header>
+            <DataTable TItem="ProjectInviteInfo" Items="@Model.Invites" Id="team-invites-table" Flush="true" Caption="Pending invites" EmptyTitle="No pending invites" EmptyMessage="Invites you send appear here until accepted, revoked, or expired." EmptyIcon="Mail">
                 <Header>
-                    <th>Email</th>
+                    <th>Invitee</th>
                     <th>Role</th>
                     <th>Status</th>
                     <th>Invited by</th>
@@ -154,57 +234,86 @@
                 </Header>
                 <Row Context="invite">
                     <tr id="@($"team-invite-{Model.ProjectId}-{invite.Id}")" data-invite-id="@invite.Id">
-                        <td><span class="mono">@invite.Email</span></td>
+                        <td>
+                            <div class="ts-stack-xs">
+                                <span class="mono ts-break">@invite.Email</span>
+                                <CopyPill Value="@invite.Id" Label="invite ID" />
+                            </div>
+                        </td>
                         <td><Badge Tone="@TeamRoutes.RoleTone(invite.Role)" Text="@RoleLabel(invite.Role)" /></td>
-                        <td><Badge Tone="@DashboardTones.Info" Dot="true" Text="Pending" /></td>
-                        <td class="muted mono">@(string.IsNullOrWhiteSpace(invite.InvitedBy) ? "—" : invite.InvitedBy)</td>
-                        <td class="muted ts-nowrap">@DashboardFormat.Date(invite.ExpiresAt)</td>
+                        <td><StatusPill Label="Pending" Tone="@DashboardTones.Warn" ShowDot="true" /></td>
+                        <td class="muted">@Model.ResolveMemberLabel(invite.InvitedBy)</td>
+                        <td class="muted ts-nowrap tabular-nums">@DashboardFormat.Date(invite.ExpiresAt)</td>
                         <td class="ts-nowrap">
-                            @if (Model.CanRevoke(invite))
-                            {
-                                <div class="ts-row-actions">
+                            <div class="ts-row-actions">
+                                @if (Model.AssignableRoles.Contains(invite.Role, StringComparer.Ordinal))
+                                {
+                                    <form method="post" action="@Model.InviteUrl" data-indicator="@Model.Busy("resend", invite.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.InviteUrl)">
+                                        <input type="hidden" name="email" value="@invite.Email" />
+                                        <input type="hidden" name="role" value="@invite.Role" />
+                                        <SubmitButton Busy="@Model.Busy("resend", invite.Id)" Variant="secondary" Size="sm" AriaLabel="@($"Generate a new invite link for {invite.Email}")">New link</SubmitButton>
+                                    </form>
+                                }
+                                @if (Model.CanRevoke(invite))
+                                {
                                     <form method="post" action="@Model.RevokeInviteUrl" data-indicator="@Model.Busy("revoke", invite.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RevokeInviteUrl, $"The invite link for {invite.Email} stops working immediately.", "Revoke this invite?", "Revoke invite")">
                                         <input type="hidden" name="inviteId" value="@invite.Id" />
-                                        <SubmitButton Busy="@Model.Busy("revoke", invite.Id)" Class="btn btn-danger btn-sm" AriaLabel="@($"Revoke invite for {invite.Email}")">Revoke</SubmitButton>
+                                        <SubmitButton Busy="@Model.Busy("revoke", invite.Id)" Variant="danger" Size="sm" AriaLabel="@($"Revoke invite for {invite.Email}")">Revoke</SubmitButton>
                                     </form>
-                                </div>
-                            }
+                                }
+                            </div>
                         </td>
                     </tr>
                 </Row>
             </DataTable>
         </section>
     }
-    else if (Model.AuditError is { NeedsAdminRole: true })
+
+    @if (Model.AuditError is { NeedsAdminRole: true })
     {
-        <AdminRoleNotice Id="team-audit" What="The audit log" />
+        <AdminRoleNotice Id="team-audit" What="Audit log" />
     }
     else
     {
-        <section class="stack" id="team-audit">
-            <form class="inline-form ts-toolbar-form" method="get" action="@TeamRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
-                <input type="hidden" name="section" value="audit" />
-                <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
-                <label class="field-label" for="team-audit-action">Action</label>
-                <select id="team-audit-action" class="select input-sm ts-inline-select" name="@TeamRoutes.ActionQuery">
-                    <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
-                    @foreach (var action in TeamRoutes.AuditActionOptions)
+        <section class="ts-card ts-card-flush" id="team-audit">
+            <header class="ts-card-header">
+                <div class="ts-stack-xs">
+                    <h2 class="card-title">Audit log</h2>
+                    <p class="card-sub">@($"Security-relevant changes to this project, newest first, {TeamRoutes.AuditPageSize} per page.")</p>
+                </div>
+                <form class="ts-row" method="get" action="@TeamRoutes.FilterAction" role="search" data-on:submit__prevent="@FilterSubmit">
+                    <input type="hidden" name="@DashboardTabScopes.ProjectQuery" value="@Model.ProjectId" />
+                    <label class="sr-only" for="team-audit-action">Filter by action</label>
+                    <select id="team-audit-action" class="ts-select select input-sm ts-inline-select" name="@TeamRoutes.ActionQuery">
+                        <option value="" selected="@(Model.ActionFilter.Length == 0)">All actions</option>
+                        @foreach (var (groupName, actions) in TeamRoutes.AuditActionGroups)
+                        {
+                            <optgroup label="@groupName">
+                                @foreach (var action in actions)
+                                {
+                                    <option value="@action" selected="@(action == Model.ActionFilter)">@action</option>
+                                }
+                            </optgroup>
+                        }
+                    </select>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Filter</button>
+                    @if (Model.ActionFilter.Length > 0)
                     {
-                        <option value="@action" selected="@(action == Model.ActionFilter)">@action</option>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ClearAuditPageUrl" data-on:click="@DashboardNav.InTab(Model.ClearAuditFragmentUrl)">Clear</a>
                     }
-                </select>
-                <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-                @if (Model.ActionFilter.Length > 0)
-                {
-                    <a class="btn btn-ghost btn-sm" href="@Model.ClearAuditPageUrl" data-on:click="@DashboardNav.InTab(Model.ClearAuditFragmentUrl)">Clear</a>
-                }
-            </form>
-            <ErrorBanner Error="@(Model.AuditLinkExpired ? null : Model.AuditError)" />
-            <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Caption="Audit log" EmptyTitle="@(Model.AuditLinkExpired ? "This page link is no longer valid" : "No audit entries")" EmptyMessage="@(Model.AuditLinkExpired ? "The entries this page started from are gone. Open the newest page instead." : "Changes to members, keys, OAuth clients, databases, collections, buckets, backups and webhooks appear here.")">
+                </form>
+            </header>
+            @if (!Model.AuditLinkExpired && Model.AuditError is not null)
+            {
+                <div class="ts-card-body">
+                    <ErrorBanner Error="@Model.AuditError" />
+                </div>
+            }
+            <DataTable TItem="AuditLogEntry" Items="@Model.Audit" Id="team-audit-table" Flush="true" Caption="Audit log" EmptyTitle="@(Model.AuditLinkExpired ? "This page link is no longer valid" : "No audit entries")" EmptyMessage="@(Model.AuditLinkExpired ? "The entries this page started from are gone. Open the newest page instead." : "Changes to members, keys, OAuth clients, databases, collections, buckets, backups, and webhooks appear here.")" EmptyIcon="Activity">
                 <EmptyActions>
                     @if (Model.AuditLinkExpired)
                     {
-                        <a class="btn btn-secondary btn-sm" href="@Model.AuditPageUrl(null)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(null))">Newest entries</a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.AuditPageUrl(null)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(null))">Newest entries</a>
                     }
                 </EmptyActions>
                 <Header>
@@ -215,24 +324,20 @@
                 </Header>
                 <Row Context="entry">
                     <tr data-audit-id="@entry.Id" data-action="@entry.Action">
-                        <td class="muted ts-nowrap">@DashboardFormat.Date(entry.CreatedAt)</td>
+                        <td class="muted ts-nowrap tabular-nums">@DashboardFormat.Date(entry.CreatedAt)</td>
                         <td><Badge Tone="@AuditTone(entry.Action)" Mono="true" Text="@entry.Action" /></td>
                         <td>
                             <div class="ts-media">
                                 <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(entry.ActorId)" aria-hidden="true">@RegionCatalog.InitialOf(entry.ActorLabel)</span>
-                                <div class="stack-sm">
+                                <div class="ts-stack-xs">
                                     <span>@entry.ActorLabel</span>
                                     <span class="muted mono">@entry.ActorType</span>
-                                    @if (entry.ActorId.Length > 0 && entry.ActorId != entry.ActorLabel)
-                                    {
-                                        <CopyPill Value="@entry.ActorId" Label="actor id" />
-                                    }
                                 </div>
                             </div>
                         </td>
                         <td>
-                            <div class="stack-sm">
-                                <CopyPill Value="@entry.TargetId" Label="target id" />
+                            <div class="ts-stack-xs">
+                                <CopyPill Value="@entry.TargetId" Label="target ID" />
                                 <span class="muted mono">@entry.TargetType</span>
                             </div>
                         </td>
@@ -241,28 +346,23 @@
             </DataTable>
             @if (!Model.AuditLinkExpired && (!Model.IsFirstAuditPage || Model.AuditNextCursor is { Length: > 0 }))
             {
-                <div class="row-between" id="team-audit-pager">
-                    <span class="muted" role="status">@(Model.IsFirstAuditPage ? "Newest entries" : "Older entries")</span>
-                    <div class="row">
-                        @if (!Model.IsFirstAuditPage)
-                        {
-                            <a class="btn btn-ghost btn-sm" href="@Model.AuditPageUrl(null)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(null))">Newest</a>
-                        }
-                        @if (Model.AuditNextCursor is { Length: > 0 } next)
-                        {
-                            <a class="btn btn-ghost btn-sm" href="@Model.AuditPageUrl(next)" data-on:click="@DashboardNav.InTab(Model.AuditFragmentUrl(next))">Older entries</a>
-                        }
-                    </div>
-                </div>
+                <footer class="ts-card-footer">
+                    <PaginationBar Id="team-audit-pager"
+                                   AriaLabel="Audit log pagination"
+                                   Summary="@(Model.IsFirstAuditPage ? "Showing newest entries" : "Showing older entries")"
+                                   PrevHref="@(!Model.IsFirstAuditPage ? Model.AuditPageUrl(null) : null)"
+                                   PrevLabel="Newest"
+                                   PrevOnClick="@(!Model.IsFirstAuditPage ? DashboardNav.InTab(Model.AuditFragmentUrl(null)) : null)"
+                                   NextHref="@(Model.AuditNextCursor is { Length: > 0 } nextHref ? Model.AuditPageUrl(nextHref) : null)"
+                                   NextLabel="Older entries"
+                                   NextOnClick="@(Model.AuditNextCursor is { Length: > 0 } nextClick ? DashboardNav.InTab(Model.AuditFragmentUrl(nextClick)) : null)" />
+                </footer>
             }
         </section>
     }
 </div>
 
 @code {
-    [Parameter, EditorRequired]
-    public string Section { get; set; } = "team";
-
     private const string MembersFilter = "_membersFilter";
 
     private static readonly string MembersFilterShow = DashboardFilter.Show(MembersFilter);
@@ -272,20 +372,30 @@
     [Parameter, EditorRequired]
     public TeamTabModel Model { get; set; } = default!;
 
-    private string TeamSummary
+    [Parameter]
+    public string? Section { get; set; }
+
+    private string HeaderTitle => Model.ProjectName.Length > 0 ? $"{Model.ProjectName} team" : "Team & access";
+
+    private string HeaderDescription
     {
         get
         {
             var members = $"{DashboardFormat.Count(Model.Members.Count)} {(Model.Members.Count == 1 ? "member" : "members")}";
-            if (!Model.CanManage || Model.IsPersonal)
+            if (!Model.CanManage)
             {
-                return members;
+                return $"{members} in this project.";
             }
 
             var invites = $"{DashboardFormat.Count(Model.Invites.Count)} {(Model.Invites.Count == 1 ? "pending invite" : "pending invites")}";
-            return $"{members} · {invites}";
+            return $"{members} and {invites} in this project.";
         }
     }
+
+    private string RoleSignal(string userId) => DashboardBusy.Signal(TeamRoutes.Key, Model.ProjectId, "roleVal", userId);
+
+    private static string RoleSignalsJson(string signalName, string currentRole) =>
+        DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [signalName] = currentRole });
 
     private static string RoleLabel(string role) => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(role);
 
@@ -295,7 +405,7 @@
             || action.Contains("revoke", StringComparison.OrdinalIgnoreCase)
             || action.Contains("remove", StringComparison.OrdinalIgnoreCase))
         {
-            return DashboardTones.Muted;
+            return DashboardTones.Danger;
         }
 
         if (action.Contains("create", StringComparison.OrdinalIgnoreCase)

@@ -1,0 +1,65 @@
+<nav class="ts-pagination" id="@Id" aria-label="@AriaLabel">
+    @if (Summary is { Length: > 0 })
+    {
+        <span class="ts-pagination-summary">@Summary</span>
+    }
+    <div class="ts-pagination-actions">
+        @if (PrevHref is { Length: > 0 } prevHref)
+        {
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@prevHref" data-on:click="@PrevOnClick">
+                @UiIcons.Svg("ArrowLeft", 14)
+                <span>@PrevLabel</span>
+            </a>
+        }
+        else
+        {
+            <span class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-disabled" aria-disabled="true">
+                @UiIcons.Svg("ArrowLeft", 14)
+                <span>@PrevLabel</span>
+            </span>
+        }
+        @if (NextHref is { Length: > 0 } nextHref)
+        {
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@nextHref" data-on:click="@NextOnClick">
+                <span>@NextLabel</span>
+                @UiIcons.Svg("ArrowRight", 14)
+            </a>
+        }
+        else
+        {
+            <span class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm is-disabled" aria-disabled="true">
+                <span>@NextLabel</span>
+                @UiIcons.Svg("ArrowRight", 14)
+            </span>
+        }
+    </div>
+</nav>
+
+@code {
+    [Parameter]
+    public string? Summary { get; set; }
+
+    [Parameter]
+    public string? PrevHref { get; set; }
+
+    [Parameter]
+    public string? NextHref { get; set; }
+
+    [Parameter]
+    public string PrevLabel { get; set; } = "Previous";
+
+    [Parameter]
+    public string NextLabel { get; set; } = "Next";
+
+    [Parameter]
+    public string? PrevOnClick { get; set; }
+
+    [Parameter]
+    public string? NextOnClick { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Pagination";
+}

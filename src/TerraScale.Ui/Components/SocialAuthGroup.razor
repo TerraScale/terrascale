@@ -1,0 +1,32 @@
+<div class="@RootClass" role="group" aria-label="@AriaLabel">
+    @ChildContent
+</div>
+
+@code {
+    [Parameter]
+    public int Columns { get; set; }
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Alternative sign-in methods";
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string RootClass
+    {
+        get
+        {
+            var cols = Columns switch
+            {
+                1 => " ts-social-group-single",
+                2 => " ts-social-group-pair",
+                _ => string.Empty,
+            };
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"ts-social-group{cols}{extra}";
+        }
+    }
+}

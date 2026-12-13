@@ -51,7 +51,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                     created.Secret,
                     [
                         new SecretDetail("Webhook ID", created.Id),
-                        new SecretDetail("Endpoint", WebhooksRoutes.HostLabel(created.Url)),
+                        new SecretDetail("Endpoint", created.Url),
                         new SecretDetail("Events", string.Join(", ", created.Events)),
                     ])
                 {
@@ -120,7 +120,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             WebhookInfo updated => new ConsoleApplied(
                 null,
                 DashboardTones.Ok,
-                updated.Enabled ? $"{WebhooksRoutes.HostLabel(updated.Url)} receives events again." : $"{WebhooksRoutes.HostLabel(updated.Url)} is paused.",
+                updated.Enabled ? $"{WebhooksRoutes.HostLabel(updated.Url)} receives events again." : $"{WebhooksRoutes.HostLabel(updated.Url)} is disabled.",
                 updated.Enabled ? "Webhook enabled" : "Webhook disabled"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
@@ -144,7 +144,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
                 null,
                 WebhooksRoutes.StatusTone(delivery.Status),
                 WebhooksRoutes.DescribeDelivery(delivery),
-                $"Test ping {delivery.Status}"),
+                $"Test ping: {WebhooksRoutes.StatusLabel(delivery.Status)}"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
     }

@@ -1,26 +1,115 @@
 @inject DashboardAssets StaticAssets
-<link rel="canonical" href="@CanonicalUrl" />
-<link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
 <meta name="description" content="@Description" />
-<meta name="theme-color" content="#0a0a0a" />
+<meta name="theme-color" content="#090a0c" />
+<link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
+<link rel="canonical" href="@CanonicalUrl" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="TerraScale" />
 <meta property="og:title" content="@Title" />
 <meta property="og:description" content="@Description" />
 <meta property="og:url" content="@CanonicalUrl" />
+<meta property="og:image" content="@StaticAssets["assets/logo-terrascale-principal.svg"]" />
 <meta name="twitter:card" content="summary" />
 <meta name="twitter:title" content="@Title" />
 <meta name="twitter:description" content="@Description" />
 <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
 <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+<link rel="stylesheet" href="@StaticAssets["tokens.css"]" />
 <link rel="stylesheet" href="@StaticAssets["api-docs.css"]" />
+<script>
+(function () {
+  const system = window.matchMedia('(prefers-color-scheme: dark)');
+  const key = 'ts_auth_theme';
+  function savedTheme() {
+    let saved;
+    try { saved = localStorage.getItem(key); } catch {}
+    return saved === 'light' || saved === 'system' ? saved : 'dark';
+  }
+  let choice = savedTheme();
+  function resolveTheme() {
+    return choice === 'system' ? (system.matches ? 'dark' : 'light') : choice;
+  }
+  function apply() {
+    const resolved = resolveTheme();
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.radius = 'sharp';
+    document.documentElement.classList.toggle('dark-mode', resolved === 'dark');
+    document.documentElement.classList.toggle('light-mode', resolved === 'light');
+    if (document.body) {
+      document.body.classList.toggle('dark-mode', resolved === 'dark');
+      document.body.classList.toggle('light-mode', resolved === 'light');
+    }
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', resolved === 'light' ? '#f5f5f4' : '#090a0c');
+    document.querySelectorAll('[data-theme-toggle]').forEach(btn => {
+      const target = btn.getAttribute('data-theme-value');
+      if (target) {
+        const active = choice === target;
+        btn.setAttribute('aria-pressed', String(active));
+        btn.classList.toggle('is-active', active);
+      } else {
+        btn.setAttribute('aria-pressed', String(resolved === 'light'));
+        btn.setAttribute('aria-label', resolved === 'light' ? 'Switch to dark theme' : 'Switch to light theme');
+      }
+    });
+  }
+  apply();
+  document.addEventListener('DOMContentLoaded', apply);
+  system.addEventListener('change', apply);
+  window.addEventListener('storage', event => {
+    if (event.key === key || event.key === null) {
+      choice = savedTheme();
+      apply();
+    }
+  });
+  document.addEventListener('click', event => {
+    const toggle = event.target.closest('[data-theme-toggle]');
+    if (toggle) {
+      const value = toggle.getAttribute('data-theme-value');
+      choice = value === 'dark' || value === 'light' || value === 'system'
+        ? value
+        : (resolveTheme() === 'dark' ? 'light' : 'dark');
+      try { localStorage.setItem(key, choice); } catch {}
+      apply();
+      return;
+    }
+    const menuBtn = event.target.closest('[data-api-menu-toggle]');
+    if (menuBtn) {
+      const sheet = document.getElementById('ts-api-mobile-menu');
+      if (!sheet) return;
+      const expanded = menuBtn.getAttribute('aria-expanded') === 'true';
+      menuBtn.setAttribute('aria-expanded', String(!expanded));
+      sheet.hidden = expanded;
+      return;
+    }
+    if (event.target.closest('#ts-api-mobile-menu a')) {
+      const sheet = document.getElementById('ts-api-mobile-menu');
+      const btn = document.querySelector('[data-api-menu-toggle]');
+      if (sheet) sheet.hidden = true;
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const sheet = document.getElementById('ts-api-mobile-menu');
+    const btn = document.querySelector('[data-api-menu-toggle]');
+    if (sheet && !sheet.hidden) {
+      sheet.hidden = true;
+      if (btn) {
+        btn.setAttribute('aria-expanded', 'false');
+        btn.focus();
+      }
+    }
+  });
+})();
+</script>
 
 @code {
     [Parameter]
     public string Title { get; set; } = "TerraScale API Reference";
 
     [Parameter]
-    public string Description { get; set; } = "Interactive REST API reference for TerraScale: multi-region document databases with relationships, live queries, files, webhooks, auth, and billing.";
+    public string Description { get; set; } = "Interactive REST API reference for TerraScale: multi-region document databases on SQLite, live queries, files, webhooks, auth, and billing.";
 
     [Parameter]
     public string CanonicalUrl { get; set; } = "https://terrascale.tech/api/docs/";

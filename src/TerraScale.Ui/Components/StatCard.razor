@@ -1,36 +1,77 @@
-<div class="stat-card stat-@Tone" id="@Id">
-    <div class="stat-top">
-        <span class="stat-label">
-            @if (Hue is >= 1 and <= 5)
+@if (Href is { Length: > 0 } href)
+{
+    <a class="@CardClass" href="@href" id="@Id" data-on:click="@OnClickExpression">
+        <div class="stat-top ts-stat-top">
+            <span class="stat-label ts-stat-label">@Label</span>
+            @if (Icon is { Length: > 0 })
             {
-                <span class="stat-hue stat-hue-@Hue" aria-hidden="true"></span>
+                <span class="stat-icon ts-stat-icon" aria-hidden="true">@UiIcons.Svg(Icon, 16)</span>
             }
-            @Label
-        </span>
-        @if (Icon is { Length: > 0 })
+        </div>
+        <div class="ts-stat-main">
+            @if (ValueExpression is { Length: > 0 } expression)
+            {
+                <strong class="stat-value ts-stat-value" title="@Title" data-text="@expression">@Value</strong>
+            }
+            else
+            {
+                <strong class="stat-value ts-stat-value" title="@Title">@Value</strong>
+            }
+            @if (Delta is { Length: > 0 })
+            {
+                <span class="@($"ts-status-pill is-{SafeTone(DeltaTone)} ts-stat-delta")">@Delta</span>
+            }
+        </div>
+        @if (Subtitle is { Length: > 0 })
         {
-            <span class="stat-icon" aria-hidden="true">@UiIcons.Svg(Icon, 15)</span>
+            <span class="stat-sub ts-stat-sub" title="@Subtitle">@Subtitle</span>
+        }
+        @if (Ratio is { } ratio)
+        {
+            <div class="progress ts-stat-progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100"
+                 aria-valuenow="@RoundedPercent(ratio)" aria-valuetext="@($"{Label}: {Percent(ratio)}%")">
+                <div class="@($"progress-bar {ProgressTone(ratio)}")" style="@($"width: {Percent(ratio)}%")"></div>
+            </div>
+        }
+    </a>
+}
+else
+{
+    <div class="@CardClass" id="@Id">
+        <div class="stat-top ts-stat-top">
+            <span class="stat-label ts-stat-label">@Label</span>
+            @if (Icon is { Length: > 0 })
+            {
+                <span class="stat-icon ts-stat-icon" aria-hidden="true">@UiIcons.Svg(Icon, 16)</span>
+            }
+        </div>
+        <div class="ts-stat-main">
+            @if (ValueExpression is { Length: > 0 } expression)
+            {
+                <strong class="stat-value ts-stat-value" title="@Title" data-text="@expression">@Value</strong>
+            }
+            else
+            {
+                <strong class="stat-value ts-stat-value" title="@Title">@Value</strong>
+            }
+            @if (Delta is { Length: > 0 })
+            {
+                <span class="@($"ts-status-pill is-{SafeTone(DeltaTone)} ts-stat-delta")">@Delta</span>
+            }
+        </div>
+        @if (Subtitle is { Length: > 0 })
+        {
+            <span class="stat-sub ts-stat-sub" title="@Subtitle">@Subtitle</span>
+        }
+        @if (Ratio is { } ratio)
+        {
+            <div class="progress ts-stat-progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100"
+                 aria-valuenow="@RoundedPercent(ratio)" aria-valuetext="@($"{Label}: {Percent(ratio)}%")">
+                <div class="@($"progress-bar {ProgressTone(ratio)}")" style="@($"width: {Percent(ratio)}%")"></div>
+            </div>
         }
     </div>
-    @if (ValueExpression is { Length: > 0 } expression)
-    {
-        <strong class="stat-value" title="@Title" data-text="@expression">@Value</strong>
-    }
-    else
-    {
-        <strong class="stat-value" title="@Title">@Value</strong>
-    }
-    @if (Subtitle is { Length: > 0 })
-    {
-        <span class="stat-sub" title="@Subtitle">@Subtitle</span>
-    }
-    @if (Ratio is { } ratio)
-    {
-        <div class="progress" role="progressbar" aria-label="@Label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@Math.Round(Math.Clamp(ratio * 100d, 0d, 100d))">
-            <div class="progress-bar @ProgressTone(ratio)" style="@($"width: {Percent(ratio)}%")"></div>
-        </div>
-    }
-</div>
+}
 
 @code {
     [Parameter, EditorRequired]
@@ -63,9 +104,44 @@
     [Parameter]
     public double? Ratio { get; set; }
 
+    [Parameter]
+    public string? Delta { get; set; }
+
+    [Parameter]
+    public string DeltaTone { get; set; } = DashboardTones.Muted;
+
+    [Parameter]
+    public string? Href { get; set; }
+
+    [Parameter]
+    public string? OnClickExpression { get; set; }
+
+    private string CardClass
+    {
+        get
+        {
+            var tone = SafeTone(Tone);
+            var link = Href is { Length: > 0 } ? " ts-card-link" : string.Empty;
+            return $"ts-stat-card stat-card stat-{tone}{link}";
+        }
+    }
+
+    private static string SafeTone(string? tone) => tone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "info" => DashboardTones.Info,
+        "accent" => DashboardTones.Accent,
+        _ => DashboardTones.Muted,
+    };
+
     private static string Percent(double ratio) =>
         Math.Clamp(ratio * 100d, 0d, 100d).ToString("0.#", CultureInfo.InvariantCulture);
 
+    private static string RoundedPercent(double ratio) =>
+        Math.Round(Math.Clamp(ratio * 100d, 0d, 100d)).ToString("0", CultureInfo.InvariantCulture);
+
     private static string ProgressTone(double ratio) =>
-        ratio >= 0.9d ? DashboardTones.Danger : ratio >= 0.7d ? DashboardTones.Warn : DashboardTones.Ok;
+        ratio >= 1d ? DashboardTones.Danger : ratio >= 0.8d ? DashboardTones.Warn : DashboardTones.Ok;
 }

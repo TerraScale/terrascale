@@ -16,7 +16,7 @@ internal static class ProjectsRenderer
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
-        var model = await viewModel.LoadAsync(scope, trigger, actionError, cancellationToken);
+        var model = await viewModel.LoadAsync(scope.Client, scope.ProjectId, trigger, actionError, cancellationToken);
         await scope.PatchTabAsync<ProjectsTab>(
             writer,
             DashboardResponses.Parameters((nameof(ProjectsTab.Model), model)),
@@ -29,7 +29,7 @@ internal static class ProjectsRenderer
     public static ValueTask PatchSeedReportAsync(DatastarWriter writer, StarterSeedReport report, string projectId, CancellationToken cancellationToken) =>
         writer.PatchComponentAsync<SeedReportModal>(
             DashboardResponses.Parameters((nameof(SeedReportModal.Report), report), (nameof(SeedReportModal.ProjectId), projectId)),
-            DashboardTabs.ModalSelector + ":empty",
+            DashboardTabs.ModalSelector,
             DatastarPatchMode.Inner,
             cancellationToken);
 }

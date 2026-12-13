@@ -14,12 +14,11 @@ public static class RegionCatalog
 {
     private static readonly string[] HashTones =
     [
-        "violet",
         "blue",
-        "cyan",
+        "sky",
         "teal",
         "emerald",
-        "indigo",
+        "slate",
     ];
 
     private static readonly FrozenDictionary<string, RegionMeta> Known = new Dictionary<string, RegionMeta>(StringComparer.OrdinalIgnoreCase)
@@ -30,9 +29,9 @@ public static class RegionCatalog
         ["sfo"] = new("sfo", "San Francisco", "United States", "assets/flags/us.svg", 16.0, 24.2),
         ["iad"] = new("iad", "Virginia", "United States", "assets/flags/us.svg", 27.8, 24.0),
         ["ewr"] = new("ewr", "New York", "United States", "assets/flags/us.svg", 29.5, 22.8),
-        ["lhr"] = new("lhr", "London", "United Kingdom", "assets/flags/gb.svg", 55.2, 18.2),
-        ["sin"] = new("sin", "Singapore", "Singapore", "assets/flags/sg.svg", 93.0, 35.5),
-        ["nrt"] = new("nrt", "Tokyo", "Japan", "assets/flags/jp.svg", 104.2, 24.5),
+        ["lhr"] = new("lhr", "London", "United Kingdom", null, 55.2, 18.2),
+        ["sin"] = new("sin", "Singapore", "Singapore", null, 93.0, 35.5),
+        ["nrt"] = new("nrt", "Tokyo", "Japan", null, 104.2, 24.5),
     }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<RegionMeta> DefaultRegions { get; } =
@@ -87,7 +86,7 @@ public static class RegionCatalog
             return "?";
         }
 
-        var parts = trimmed.Split([' ', '_', '-'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parts.Length >= 2)
         {
             return string.Create(2, (parts[0][0], parts[1][0]), static (span, pair) =>

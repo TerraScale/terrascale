@@ -4,84 +4,143 @@
 }
 else
 {
-    <section class="stack" id="database-backups" data-database="@Detail.Name">
-        <div class="row-between">
-            <div>
-                <h3 class="card-title">Backups</h3>
+    <div class="ts-stack" id="database-backups" data-database="@Detail.Name">
+        <section class="ts-card card ts-card-flush">
+            <div class="ts-card-header ts-row-between">
+                <div>
+                    <h3 class="card-title">Backups</h3>
+                    <p class="card-sub">Capture restorable point-in-time snapshots or download compressed archives. Restoring replaces all current data.</p>
+                </div>
+                <SlideOverForm Id="databases-create-backup-slideover"
+                               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.BackupFormId, Model.ProjectId, Detail.Name)"
+                               Title="Create backup"
+                               Description="@($"Capture a point-in-time snapshot of '{Detail.Name}'. Hosted snapshots are stored in São Paulo (gru).")"
+                               TriggerLabel="Create backup"
+                               TriggerIcon="Archive"
+                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+                               Action="@Model.ActionUrl("backups/create")"
+                               SubmitLabel="Create backup"
+                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
+                    <input type="hidden" name="db" value="@Detail.Name" />
+                    <FormField Label="Backup label" For="backup-create-label" Hint="Optional human-readable label up to 120 characters (for example, before-migration).">
+                        <input class="ts-input input" id="backup-create-label" name="label" placeholder="before-migration" maxlength="120" autocomplete="off" />
+                    </FormField>
+                </SlideOverForm>
             </div>
-            @if (!IsPlatform)
-            {
-                <ActionDialog Id="database-backup-create" Label="Create backup" Title="@($"Create backup · {Detail.Name}")" Primary="true">
-                    <form action="@Model.ActionUrl("backups/create")" method="post" class="stack" id="@DatabasesRoutes.BackupFormId" data-indicator="@Model.Busy("backup", Detail.Name)" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("backups/create"))">
-                        <input type="hidden" name="db" value="@Detail.Name" />
-                        <label class="field"><span class="field-label">Backup label (optional)</span><input class="input" name="label" placeholder="before-migration" maxlength="120" /></label>
-                        <SubmitButton Busy="@Model.Busy("backup", Detail.Name)" Class="btn btn-primary btn-sm">Create backup</SubmitButton>
-                    </form>
-                </ActionDialog>
-            }
-        </div>
-        <ErrorBanner Error="@Detail.BackupsError" />
-        <style>
-            #backups-table .table { font-size: 13px; }
-            #backups-table th, #backups-table td { padding-inline: 8px; }
-            #backups-table .ts-row-actions { flex-wrap: wrap; gap: 4px; }
-            #backups-table .btn-sm { padding-inline: 8px; }
-        </style>
-        <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
-            <Header>
-                <th scope="col">Backup</th>
-                <th scope="col" style="white-space: normal">Size</th>
-                <th scope="col">Checksum</th>
-                <th scope="col">Status</th>
-                <th scope="col" style="text-align: right">Actions</th>
-            </Header>
-            <Row Context="backup">
-                <tr data-backup-id="@backup.Id">
-                    <td style="overflow-wrap: anywhere">
-                        <div class="stack-xs">
-                            @if (backup.Label is { Length: > 0 } label)
+
+            <div class="ts-card-body ts-stack-sm">
+                <div class="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "ts-callout ts-callout-ok" : "ts-callout ts-callout-info")"
+                     role="status" id="backup-schedule" data-schedule-enabled="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "true" : "false")">
+                    <div class="ts-row">
+                        <StatusPill Label="@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")"
+                                    Tone="@(DatabasesModel.BackupScheduleEnabled(Detail) ? DashboardTones.Ok : DashboardTones.Muted)" />
+                        <span>@Model.BackupScheduleText(Detail)</span>
+                    </div>
+                </div>
+                <ErrorBanner Error="@Detail.BackupsError" />
+            </div>
+
+            <DataTable TItem="BackupInfo" Items="@Detail.Backups" Id="backups-table" Flush="true" Compact="true" Caption="Backups" EmptyTitle="No backups yet" EmptyMessage="Create a backup to capture a restorable snapshot of this database.">
+                <EmptyActions>
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-backup-slideover">
+                        @UiIcons.Svg("Archive", 14)
+                        <span>Create backup</span>
+                    </button>
+                </EmptyActions>
+                <Header>
+                    <th scope="col">Snapshot</th>
+                    <th scope="col">Size</th>
+                    <th scope="col">Checksum</th>
+                    <th scope="col">Status</th>
+                    <th scope="col"><span class="sr-only">Actions</span></th>
+                </Header>
+                <Row Context="backup">
+                    <tr data-backup-id="@backup.Id">
+                        <td>
+                            <div class="ts-stack-xs">
+                                @if (backup.Label is { Length: > 0 } label)
+                                {
+                                    <strong>@label</strong>
+                                }
+                                <CopyPill Value="@backup.Id" Display="@StorageText.ShortId(backup.Id)" Label="backup id" />
+                                <time class="muted" datetime="@backup.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(backup.CreatedAt)</time>
+                            </div>
+                        </td>
+                        <td>
+                            <div class="ts-stack-xs">
+                                <strong class="mono">@DashboardFormat.Bytes(backup.CompressedBytes)</strong>
+                                <span class="muted ts-nowrap">@DashboardFormat.Bytes(backup.RawBytes) raw · @StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)</span>
+                            </div>
+                        </td>
+                        <td>
+                            @if (backup.CompressedSha256 is { Length: > 0 } checksum)
                             {
-                                <strong>@label</strong>
+                                <CopyPill Value="@checksum" Display="@(checksum[..Math.Min(8, checksum.Length)])" Label="compressed SHA-256 checksum" />
                             }
-                            <span class="mono" style="font-size: 12px" title="@backup.Id">@backup.Id</span>
-                            <time class="muted" datetime="@backup.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(backup.CreatedAt)</time>
-                        </div>
-                    </td>
-                    <td>
-                        <div class="stack-xs">
-                            <span class="muted" title="@($"{DashboardFormat.Bytes(backup.RawBytes)} raw · {StorageText.Ratio(backup.RawBytes, backup.CompressedBytes)} compression")">@DashboardFormat.Bytes(backup.CompressedBytes)</span>
-                        </div>
-                    </td>
-                    <td>
-                        @if (backup.CompressedSha256 is { Length: > 0 } checksum)
-                        {
-                            <CopyPill Value="@checksum" Display="@(checksum[..Math.Min(8, checksum.Length)])" Label="compressed SHA-256 checksum" />
-                        }
-                        else
-                        {
-                            <span class="muted">—</span>
-                        }
-                    </td>
-                    <td><Badge Tone="@(backup.Status == BackupStatuses.Completed ? DashboardTones.Ok : DashboardTones.Danger)" Dot="true" Text="@backup.Status" /></td>
-                    <td>
-                        <div class="ts-row-actions">
-                            <a class="btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
-                            <form action="@Model.ActionUrl("backups/restore")" method="post" data-indicator="@Model.Busy("restore", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/restore"), $"Restoring backup {backup.Id} created {backup.CreatedAt.UtcDateTime:yyyy-MM-dd HH:mm:ss.FFFFFFF} UTC will overwrite all current data in '{Detail.Name}'. All changes made after this snapshot will be lost.", "Restore from backup?", "Restore backup")">
-                                <input type="hidden" name="db" value="@Detail.Name" />
-                                <input type="hidden" name="backupId" value="@backup.Id" />
-                                <SubmitButton Busy="@Model.Busy("restore", Detail.Name, backup.Id)" Class="btn btn-secondary btn-sm">Restore</SubmitButton>
-                            </form>
-                            <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"Backup {backup.Id} of '{Detail.Name}' will be permanently deleted and can no longer be restored.", "Delete this backup?", "Delete backup")">
-                                <input type="hidden" name="db" value="@Detail.Name" />
-                                <input type="hidden" name="backupId" value="@backup.Id" />
-                                <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete</SubmitButton>
-                            </form>
-                        </div>
-                    </td>
-                </tr>
-            </Row>
-        </DataTable>
-    </section>
+                            else
+                            {
+                                <span class="muted">—</span>
+                            }
+                        </td>
+                        <td>
+                            <StatusPill Label="@BackupStatusLabel(backup.Status)" Tone="@BackupStatusTone(backup.Status)" />
+                        </td>
+                        <td class="ts-nowrap">
+                            <div class="ts-row-actions">
+                                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
+                                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-on:click="@OpenRestoreModal(backup.Id)">Restore backup</button>
+                                <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"Backup {StorageText.ShortId(backup.Id)} of '{Detail.Name}' will be permanently deleted and can no longer be restored.", "Delete this backup?", "Delete backup")">
+                                    <input type="hidden" name="db" value="@Detail.Name" />
+                                    <input type="hidden" name="backupId" value="@backup.Id" />
+                                    <SubmitButton Busy="@Model.Busy("backup-delete", Detail.Name, backup.Id)" Class="btn btn-danger btn-sm">Delete backup</SubmitButton>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                </Row>
+            </DataTable>
+        </section>
+
+        @if (Detail.Backups.Count > 0)
+        {
+            <div data-on:click="@CloseModalHandler">
+                @foreach (var backup in Detail.Backups)
+                {
+                    <ConfirmModal Id="@RestoreModalId(backup.Id)"
+                                  Title="@($"Restore '{Detail.Name}' from backup?")"
+                                  Message="@($"Restoring this snapshot overwrites all current collections and documents in '{Detail.Name}'. Any changes made after {DashboardFormat.Date(backup.CreatedAt)} will be lost.")"
+                                  ConfirmLabel="Restore backup"
+                                  CancelLabel="Cancel"
+                                  Danger="true"
+                                  ConfirmText="@Detail.Name"
+                                  ConfirmPlaceholder="@Detail.Name"
+                                  Action="@Model.ActionUrl("backups/restore")"
+                                  SubmitExpression="@RestoreSubmitExpression">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <input type="hidden" name="backupId" value="@backup.Id" />
+                        <KeyValueMetaRow AriaLabel="Backup snapshot summary">
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Snapshot</dt>
+                                <dd class="mono">@(backup.Label is { Length: > 0 } label ? label : StorageText.ShortId(backup.Id))</dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Created</dt>
+                                <dd class="mono">@DashboardFormat.Date(backup.CreatedAt)</dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Size</dt>
+                                <dd class="mono">@DashboardFormat.Bytes(backup.CompressedBytes) (@DashboardFormat.Bytes(backup.RawBytes) raw)</dd>
+                            </div>
+                            <div class="ts-kv-item">
+                                <dt class="stat-label">Target database</dt>
+                                <dd class="mono">@Detail.Name</dd>
+                            </div>
+                        </KeyValueMetaRow>
+                    </ConfirmModal>
+                }
+            </div>
+        }
+    </div>
 }
 
 @code {
@@ -91,5 +150,43 @@ else
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
 
-    private bool IsPlatform => Model.IsPlatform(Detail.Name);
+    private static string BackupStatusTone(string status) =>
+        string.Equals(status, BackupStatuses.Completed, StringComparison.OrdinalIgnoreCase) ? DashboardTones.Ok
+        : string.Equals(status, BackupStatuses.Failed, StringComparison.OrdinalIgnoreCase) ? DashboardTones.Danger
+        : DashboardTones.Warn;
+
+    private static string BackupStatusLabel(string status)
+    {
+        if (string.Equals(status, BackupStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+        {
+            return "Completed";
+        }
+
+        if (string.Equals(status, BackupStatuses.Failed, StringComparison.OrdinalIgnoreCase))
+        {
+            return "Failed";
+        }
+
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            return "Pending";
+        }
+
+        return string.Create(status.Length, status, static (span, text) =>
+        {
+            text.AsSpan().CopyTo(span);
+            span[0] = char.ToUpperInvariant(span[0]);
+        });
+    }
+
+    private string RestoreModalId(string backupId) => $"ts-restore-backup-{Detail.Name}-{backupId}";
+
+    private string OpenRestoreModal(string backupId) =>
+        $"const d = document.getElementById({DashboardJson.JsString(RestoreModalId(backupId))}); if (d) {{ const i = d.querySelector('[data-confirm-input]'); if (i) {{ i.value = ''; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }} d.showModal(); }}";
+
+    private string RestoreSubmitExpression =>
+        $"{ConsoleActions.Submit(Model.ActionUrl("backups/restore"))}; el.closest('dialog')?.close()";
+
+    private const string CloseModalHandler =
+        "const d = evt.target.closest('dialog'); if (d && (evt.target.closest('[data-modal-close]') || evt.target === d)) d.close()";
 }

@@ -1,0 +1,88 @@
+@if (Href is { Length: > 0 })
+{
+    <a class="@PillClass" href="@Href" title="@Title">
+        @if (ShowDot)
+        {
+            <span class="@DotClass" aria-hidden="true"></span>
+        }
+        <span class="ts-status-pill-label">
+            @if (ChildContent is not null)
+            {
+                @ChildContent
+            }
+            else
+            {
+                @Label
+            }
+        </span>
+        @if (Detail is { Length: > 0 })
+        {
+            <span class="ts-status-pill-detail">@Detail</span>
+        }
+    </a>
+}
+else
+{
+    <span class="@PillClass" title="@Title">
+        @if (ShowDot)
+        {
+            <span class="@DotClass" aria-hidden="true"></span>
+        }
+        <span class="ts-status-pill-label">
+            @if (ChildContent is not null)
+            {
+                @ChildContent
+            }
+            else
+            {
+                @Label
+            }
+        </span>
+        @if (Detail is { Length: > 0 })
+        {
+            <span class="ts-status-pill-detail">@Detail</span>
+        }
+    </span>
+}
+
+@code {
+    [Parameter]
+    public string Label { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Tone { get; set; } = DashboardTones.Ok;
+
+    [Parameter]
+    public bool ShowDot { get; set; } = true;
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    [Parameter]
+    public string? Href { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string NormalizedTone => Tone.ToLowerInvariant() switch
+    {
+        "ok" or "operational" or "healthy" or "success" => "ok",
+        "warn" or "warning" or "degraded" => "warn",
+        "danger" or "error" or "outage" or "down" => "danger",
+        "info" or "accent" => "info",
+        _ => "muted",
+    };
+
+    private string PillClass =>
+        Class is { Length: > 0 }
+            ? $"ts-status-pill is-{NormalizedTone} {Class}"
+            : $"ts-status-pill is-{NormalizedTone}";
+
+    private string DotClass => $"ts-status-dot is-{NormalizedTone}";
+}

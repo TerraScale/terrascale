@@ -1,0 +1,79 @@
+<section class="@CssClass" id="@Id">
+    @if (Title is { Length: > 0 })
+    {
+        <h3 class="ts-breakdown-title">@Title</h3>
+    }
+    @if (Items.Count == 0)
+    {
+        <p class="ts-breakdown-empty muted">@EmptyMessage</p>
+    }
+    else
+    {
+        <ol class="ts-breakdown-list">
+            @foreach (var item in Items)
+            {
+                var share = ClampShare(item.SharePercent);
+                var shareText = share.ToString("0.#", CultureInfo.InvariantCulture);
+                var tone = SafeTone(item.Tone);
+                <li class="ts-breakdown-row">
+                    <div class="ts-breakdown-row-head">
+                        <div class="ts-breakdown-row-label">
+                            <span class="@($"ts-status-dot is-{tone}")" aria-hidden="true"></span>
+                            <span class="ts-breakdown-name">@item.Label</span>
+                            @if (item.Detail is { Length: > 0 })
+                            {
+                                <span class="ts-breakdown-detail">@item.Detail</span>
+                            }
+                        </div>
+                        <div class="ts-breakdown-row-metrics mono">
+                            <strong class="ts-breakdown-val">@item.Value</strong>
+                            <span class="ts-breakdown-pct">@($"{shareText}%")</span>
+                        </div>
+                    </div>
+                    <div class="ts-breakdown-bar" role="progressbar" aria-label="@item.Label" aria-valuemin="0" aria-valuemax="100"
+                         aria-valuenow="@shareText"
+                         aria-valuetext="@($"{item.Label}: {item.Value} ({shareText}%)")">
+                        <div class="@($"ts-breakdown-bar-fill is-{tone}")" style="@($"width: {shareText}%")"></div>
+                    </div>
+                </li>
+            }
+        </ol>
+    }
+</section>
+
+@code {
+    [Parameter]
+    public string? Title { get; set; }
+
+    [Parameter]
+    public string EmptyMessage { get; set; } = "No breakdown data available.";
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<BreakdownBarItem> Items { get; set; } = [];
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-breakdown {Class}" : "ts-breakdown";
+
+    private static double ClampShare(double share) =>
+        double.IsFinite(share) ? Math.Clamp(share, 0d, 100d) : 0d;
+
+    private static string SafeTone(string? tone) => tone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "emerald" => "emerald",
+        "teal" => "teal",
+        "sky" => "sky",
+        "info" => DashboardTones.Info,
+        "slate" => "slate",
+        "blue" or "cobalt" or "accent" => DashboardTones.Accent,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "muted" => DashboardTones.Muted,
+        _ => DashboardTones.Accent,
+    };
+}

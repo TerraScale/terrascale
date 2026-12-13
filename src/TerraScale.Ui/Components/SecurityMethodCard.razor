@@ -1,0 +1,69 @@
+<section class="ts-card ts-security-card" id="@Id">
+    <header class="ts-security-card-head">
+        <div class="ts-security-card-leading">
+            @if (Icon is { Length: > 0 })
+            {
+                <span class="ts-security-card-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
+            }
+            <div class="ts-security-card-copy">
+                <div class="ts-security-card-title-row">
+                    <h3 class="ts-security-card-title">@Title</h3>
+                    @if (StatusLabel is { Length: > 0 })
+                    {
+                        <span class="@($"ts-status-pill is-{SafeTone}")">
+                            <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
+                            @StatusLabel
+                        </span>
+                    }
+                </div>
+                @if (Description is { Length: > 0 })
+                {
+                    <p class="ts-security-card-desc">@Description</p>
+                }
+            </div>
+        </div>
+        @if (ActionsContent is not null)
+        {
+            <div class="ts-security-card-actions">@ActionsContent</div>
+        }
+    </header>
+    @if (ChildContent is not null)
+    {
+        <div class="ts-security-card-body">@ChildContent</div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public string? StatusLabel { get; set; }
+
+    [Parameter]
+    public string StatusTone { get; set; } = DashboardTones.Muted;
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public RenderFragment? ActionsContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string SafeTone => StatusTone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "info" or "accent" => DashboardTones.Info,
+        _ => DashboardTones.Muted,
+    };
+}

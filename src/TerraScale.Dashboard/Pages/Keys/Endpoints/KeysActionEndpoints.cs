@@ -11,8 +11,12 @@ public abstract class KeysActionEndpoint(DashboardTabScopes scopes, KeysViewMode
 
     protected KeysViewModel ViewModel => viewModel;
 
-    protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        KeysRenderer.RenderAsync(viewModel, writer, scope, view, null, cancellationToken);
+    protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(writer);
+        await KeysRenderer.RenderAsync(viewModel, writer, scope, view, null, cancellationToken);
+        await writer.ExecuteScriptAsync(KeysRoutes.CloseSlideOversScript, autoRemove: true, cancellationToken);
+    }
 }
 
 public sealed class CreateApiKeyActionEndpoint(DashboardTabScopes scopes, KeysViewModel viewModel) : KeysActionEndpoint(scopes, viewModel)

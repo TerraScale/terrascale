@@ -1,60 +1,82 @@
-<section class="stack" id="account-passkeys">
-    <SectionHeader Title="Passkeys" Subtitle="Use your device or a security key. If your key already has a passkey for this account, choose a different device or key.">
-        <Actions>
-            <ActionDialog Id="passkey-create" Title="Add passkey" Label="Add passkey">
-                <form class="row" data-passkey-register id="account-passkey-add-form">
-                    <label class="field" style="flex: 1 1 220px;">
-                        <span class="field-label">Passkey label</span>
-                        <input class="input" name="name" maxlength="80" placeholder="MacBook Pro, YubiKey, Phone" />
-                    </label>
-                    <div style="align-self: flex-end;">
-                        <button type="submit" class="btn btn-primary btn-sm">Add passkey</button>
-                    </div>
-                </form>
-                <p id="account-passkey-status" class="auth-passkey-status" role="alert" hidden></p>
-            </ActionDialog>
-        </Actions>
-    </SectionHeader>
-    @if (Model.Passkeys is not { } items)
-    {
-        <span class="muted">Passkey list is unavailable right now. Reload the page to try again.</span>
-    }
-    else if (items.Count == 0)
-    {
-        <EmptyState Title="No passkeys registered" Message="Add a passkey above for phishing-resistant passwordless sign-in." />
-    }
-    else
-    {
-        <ul class="ts-account-list" id="account-passkeys-table">
-            @foreach (var key in items)
+<SecurityMethodCard Id="account-passkeys"
+                    Title="Hardware &amp; device passkeys"
+                    Description="Use Touch ID, Face ID, Windows Hello, or a hardware security key. If a key already holds a passkey for this account, choose another device."
+                    StatusLabel="@StatusLabel"
+                    StatusTone="@StatusTone"
+                    Icon="KeyRound">
+    <ChildContent>
+        <div class="stack">
+            <form class="ts-row" action="#" data-passkey-register id="account-passkey-add-form">
+                <FormField Label="Passkey label" For="account-passkey-label">
+                    <input class="ts-input input" id="account-passkey-label" name="name" maxlength="80" placeholder="MacBook Pro, YubiKey, Phone" />
+                </FormField>
+                <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>Add passkey</span>
+                </button>
+            </form>
+            <p id="account-passkey-status" class="ts-field-error" role="alert" hidden></p>
+            @if (Model.Passkeys is not { } items)
             {
-                <li class="ts-account-list-item" data-passkey-id="@key.Id">
-                    <div class="stack-sm" style="width: 100%;">
-                        <div class="row-between">
-                            <strong class="ts-break">@key.Name</strong>
-                            <ActionDialog Id="@($"passkey-edit-{key.Id}")" Title="@($"Rename {key.Name}")" Label="Rename">
-                                <form action="@Model.RenameUrl" method="post" class="stack" data-indicator="@Model.RenameBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RenameUrl)">
-                                    <input type="hidden" name="passkeyId" value="@key.Id" />
-                                    <input class="input input-sm" name="name" value="@key.Name" maxlength="80" required aria-label="Passkey name" />
-                                    <SubmitButton Busy="@Model.RenameBusy(key.Id)" Class="btn btn-secondary btn-sm">Save</SubmitButton>
-                                </form>
-                            </ActionDialog>
-                        </div>
-                        <div class="row-between">
-                            <span class="muted">Added @DashboardFormat.Date(key.CreatedAt) · Last used @(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</span>
-                            <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey will no longer sign in to your account.", "Remove passkey?", "Remove")">
-                                <input type="hidden" name="passkeyId" value="@key.Id" />
-                                <SubmitButton Busy="@Model.DeleteBusy(key.Id)" Class="btn btn-danger btn-sm">Remove</SubmitButton>
-                            </form>
-                        </div>
-                    </div>
-                </li>
+                <span class="muted">Passkey list is unavailable right now. Reload the page to try again.</span>
             }
-        </ul>
-    }
-</section>
+            else if (items.Count == 0)
+            {
+                <EmptyState Title="No passkeys registered" Message="Register a device or hardware security key for phishing-resistant passwordless sign-in." Icon="KeyRound" Flush="true" Compact="true" />
+            }
+            else
+            {
+                <ul class="ts-account-list" id="account-passkeys-table">
+                    @foreach (var key in items)
+                    {
+                        <li class="ts-health-row" data-passkey-id="@key.Id">
+                            <div class="stack-xs">
+                                <div class="ts-row">
+                                    @UiIcons.Svg("KeyRound", 15)
+                                    <strong>@key.Name</strong>
+                                </div>
+                                <span class="muted">Added @DashboardFormat.Date(key.CreatedAt) · Last used @(key.LastUsedAt is { } used ? DashboardFormat.Date(used) : "Never")</span>
+                            </div>
+                            <div class="ts-row">
+                                <details class="stack-xs">
+                                    <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                                        @UiIcons.Svg("Pencil", 14)
+                                        <span>Rename</span>
+                                    </summary>
+                                    <form action="@Model.RenameUrl" method="post" class="ts-role-form" data-indicator="@Model.RenameBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.Submit(Model.RenameUrl)">
+                                        <input type="hidden" name="passkeyId" value="@key.Id" />
+                                        <input class="ts-input input input-sm" name="name" value="@key.Name" maxlength="80" required aria-label="Passkey name" />
+                                        <SubmitButton Busy="@Model.RenameBusy(key.Id)" Variant="secondary" Size="sm">Save</SubmitButton>
+                                    </form>
+                                </details>
+                                <form action="@Model.DeleteUrl" method="post" data-indicator="@Model.DeleteBusy(key.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteUrl, "This passkey will no longer sign in to your account.", "Remove passkey?", "Remove")">
+                                    <input type="hidden" name="passkeyId" value="@key.Id" />
+                                    <SubmitButton Busy="@Model.DeleteBusy(key.Id)" Variant="danger" Size="sm">Remove</SubmitButton>
+                                </form>
+                            </div>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </ChildContent>
+</SecurityMethodCard>
 
 @code {
     [Parameter, EditorRequired]
     public PasskeysPanelModel Model { get; set; } = default!;
+
+    private string StatusLabel => Model.Passkeys switch
+    {
+        { Count: 1 } => "1 passkey",
+        { Count: > 1 } items => $"{DashboardFormat.Count(items.Count)} passkeys",
+        not null => "None registered",
+        null => "Unavailable",
+    };
+
+    private string StatusTone => Model.Passkeys switch
+    {
+        { Count: > 0 } => DashboardTones.Ok,
+        _ => DashboardTones.Muted,
+    };
 }

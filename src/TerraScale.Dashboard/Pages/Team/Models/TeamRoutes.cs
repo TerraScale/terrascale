@@ -32,52 +32,19 @@ public static class TeamRoutes
 
     public static readonly IReadOnlyList<string> AdminAssignableRoles = [ProjectRoles.Member, ProjectRoles.Viewer];
 
-    public static readonly IReadOnlyList<string> AuditActionOptions =
+    public static readonly IReadOnlyList<(string Group, IReadOnlyList<string> Actions)> AuditActionGroups =
     [
-        "member.invited",
-        "member.joined",
-        "member.role_updated",
-        "member.removed",
-        "invite.revoked",
-        "api_key.created",
-        "api_key.rotated",
-        "api_key.revoked",
-        "project.updated",
-        "feature.set",
-        "feature.deleted",
-        "database.created",
-        "database.deleted",
-        "database.evicted",
-        "database.hydrated",
-        "backup.created",
-        "backup.downloaded",
-        "backup.restored",
-        "backup.deleted",
-        "webhook.created",
-        "webhook.deleted",
-        "webhook.secret_rotated",
-        "webhook.updated",
-        "webhook.disabled_on_member_removal",
-        "webhook.disabled_on_verification",
-        "oauth_client.created",
-        "oauth_client.updated",
-        "oauth_client.secret_rotated",
-        "oauth_client.deleted",
-        "bucket.created",
-        "bucket.deleted",
-        "collection.created",
-        "collection.deleted",
-        "field.added",
-        "field.dropped",
-        "relation.added",
-        "relation.dropped",
-        "index.created",
-        "index.dropped",
-        "app.deployed",
-        "app.invoked",
-        "app.rolled_back",
-        "app.deleted",
+        ("Members & invites", ["member.invited", "member.joined", "member.role_updated", "member.removed", "invite.revoked"]),
+        ("Keys & OAuth", ["api_key.created", "api_key.rotated", "api_key.revoked", "oauth_client.created", "oauth_client.updated", "oauth_client.secret_rotated", "oauth_client.deleted"]),
+        ("Project & features", ["project.updated", "feature.set", "feature.deleted"]),
+        ("Databases & schema", ["database.created", "database.deleted", "database.evicted", "database.hydrated", "collection.created", "collection.deleted", "field.added", "field.dropped", "relation.added", "relation.dropped", "index.created", "index.dropped"]),
+        ("Storage & backups", ["bucket.created", "bucket.deleted", "backup.created", "backup.downloaded", "backup.restored", "backup.deleted"]),
+        ("Webhooks", ["webhook.created", "webhook.deleted", "webhook.secret_rotated", "webhook.updated", "webhook.disabled_on_member_removal", "webhook.disabled_on_verification"]),
+        ("Apps", ["app.deployed", "app.invoked", "app.rolled_back", "app.deleted"]),
     ];
+
+    public static readonly IReadOnlyList<string> AuditActionOptions =
+        [.. AuditActionGroups.SelectMany(static group => group.Actions)];
 
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "project_invites", "audit_logs", "projects" };
 

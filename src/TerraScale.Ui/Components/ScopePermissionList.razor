@@ -1,0 +1,93 @@
+<div class="@RootClass">
+    @if (Heading is { Length: > 0 })
+    {
+        <p class="ts-scope-list-heading">@Heading</p>
+    }
+    <ul class="ts-scope-items" role="list">
+        @foreach (var entry in ResolvedEntries)
+        {
+            <li class="ts-scope-item">
+                <span class="ts-scope-icon" aria-hidden="true">@UiIcons.Svg(entry.Icon, 16)</span>
+                <div class="ts-scope-copy">
+                    <span class="ts-scope-title">@entry.Description</span>
+                    @if (ShowScopeCode)
+                    {
+                        <code class="ts-scope-code mono">@entry.Scope</code>
+                    }
+                </div>
+            </li>
+        }
+    </ul>
+</div>
+
+@code {
+    [Parameter]
+    public IReadOnlyList<string>? Scopes { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<KeyValuePair<string, string>>? Items { get; set; }
+
+    [Parameter]
+    public string? Heading { get; set; }
+
+    [Parameter]
+    public bool ShowScopeCode { get; set; } = true;
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string RootClass =>
+        Class is { Length: > 0 } ? $"ts-scope-list {Class}" : "ts-scope-list";
+
+    private IReadOnlyList<(string Scope, string Description, string Icon)> ResolvedEntries
+    {
+        get
+        {
+            if (Items is { Count: > 0 } items)
+            {
+                var list = new List<(string, string, string)>(items.Count);
+                foreach (var pair in items)
+                {
+                    list.Add((pair.Key, pair.Value, IconFor(pair.Key)));
+                }
+
+                return list;
+            }
+
+            if (Scopes is { Count: > 0 } scopes)
+            {
+                var list = new List<(string, string, string)>(scopes.Count);
+                foreach (var scope in scopes)
+                {
+                    list.Add((scope, Describe(scope), IconFor(scope)));
+                }
+
+                return list;
+            }
+
+            return [];
+        }
+    }
+
+    private static string Describe(string scope) => scope.ToLowerInvariant() switch
+    {
+        "openid" => "Confirm your TerraScale identity",
+        "profile" => "Read your name and profile",
+        "email" => "Read your email address and verification status",
+        "offline_access" => "Stay signed in when you are not actively using the app",
+        "read" => "Read documents, collections, and metadata",
+        "write" => "Create, update, and delete documents and files",
+        "admin" => "Manage project settings, schemas, keys, and webhooks",
+        _ => "Access granted for this permission",
+    };
+
+    private static string IconFor(string scope) => scope.ToLowerInvariant() switch
+    {
+        "openid" => "Shield",
+        "profile" => "UserRound",
+        "email" => "Mail",
+        "offline_access" => "RefreshCw",
+        "read" or "write" or "admin" => "CheckCircle",
+        _ => "Check",
+    };
+}

@@ -3,156 +3,150 @@
     <section class="docs-hero" aria-labelledby="docs-hero-title">
         <div class="docs-hero-copy">
             <h1 id="docs-hero-title">Build with TerraScale</h1>
-            <p class="docs-hero-lead">Mix Schema, Schemaless and Hybrid collections in a managed document database. Link documents with relationships and query them through an SDK or over HTTP.</p>
-            <div class="docs-hero-actions">
-                <DocsLink Href="/docs/quickstart" Class="btn btn-primary docs-hero-primary">
-                    <span>Create your first database</span>
+            <p class="docs-hero-lead">Create a SQLite database, save your first document, then query it from your app or the command line.</p>
+            <button class="docs-home-search" type="button" aria-label="Search documentation" data-on:click="@DocsNav.OpenSearch">
+                @UiIcons.Svg("Search", 16)
+                <span class="docs-home-search-text">Search guides and SDKs</span>
+                <kbd data-docs-kbd>Ctrl K</kbd>
+            </button>
+            <div class="docs-actions">
+                <DocsLink Href="/docs/quickstart" Class="ts-btn ts-btn-primary">
+                    <span>Run your first query</span>
                     @UiIcons.Svg("ArrowRight", 15)
                 </DocsLink>
-                <DocsLink Href="/docs/http-api" Class="btn btn-secondary">Try it with curl</DocsLink>
-            </div>
-            <dl class="docs-hero-facts">
-                <div><dt>Free plan</dt><dd>3 projects, 1 GiB, 100,000 requests a month</dd></div>
-                <div>
-                    <dt>Regions</dt>
-                    <dd class="docs-locations">
-                        @foreach (var meta in RegionCatalog.DefaultRegions)
-                        {
-                            <span><RegionFlag Meta="@meta" /> @meta.Name</span>
-                        }
-                    </dd>
-                </div>
-                <div><dt>SDKs</dt><dd>.NET, TypeScript, Go, Rust</dd></div>
-            </dl>
-        </div>
-        <div class="docs-hero-code">
-            <DocsCodeGroup Id="overview-first-database" Tabs="@OverviewSnippets.FirstDatabase" />
-        </div>
-    </section>
-
-    <section class="docs-home-section" aria-labelledby="first-database">
-        <div class="docs-home-head">
-            <h2 id="first-database">Your first database in four steps</h2>
-            <p>About five minutes from sign-up to a query result. The <DocsLink Href="/docs/quickstart">quickstart</DocsLink> has every command.</p>
-        </div>
-        <ol class="docs-path">
-            @foreach (var step in Steps)
-            {
-                <li class="docs-path-step">
-                    <span class="docs-path-num" aria-hidden="true">@step.Number</span>
-                    <DocsLink Href="@step.Href" Class="docs-path-title">@step.Title</DocsLink>
-                    <p>@step.Details</p>
-                </li>
-            }
-        </ol>
-    </section>
-
-    <section class="docs-home-section" aria-labelledby="data-hierarchy">
-        <div class="docs-home-head">
-            <h2 id="data-hierarchy">How your data is organized</h2>
-            <p>Four levels, each with one job. Names are snake_case, and every level has its own routes in the API.</p>
-        </div>
-        <ol class="docs-tree">
-            @foreach (var level in Levels)
-            {
-                <li class="docs-tree-level">
-                    <code class="docs-tree-name">@level.Name</code>
-                    <p>@level.Details</p>
-                </li>
-            }
-        </ol>
-        <p class="docs-home-more"><DocsLink Href="/docs/data-model">Read the data model</DocsLink></p>
-    </section>
-
-    <section class="docs-home-section" aria-labelledby="choose-a-language">
-        <div class="docs-home-head">
-            <h2 id="choose-a-language">Choose a language</h2>
-            <p>Every SDK is typed, returns failures as values instead of throwing, and forwards read-your-writes bookmarks for you.</p>
-        </div>
-        <ul class="docs-lang-list">
-            @foreach (var sdk in Languages)
-            {
-                <li>
-                    <DocsLink Href="@sdk.Href" Class="docs-lang">
-                        <img src="@StaticAssets[sdk.Icon]" alt="" width="24" height="24" />
-                        <span class="docs-lang-name">@sdk.Name</span>
-                        <code class="docs-lang-pkg">@sdk.Package</code>
-                        <span class="docs-lang-note">@sdk.Details</span>
-                        <span class="docs-lang-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 15)</span>
-                    </DocsLink>
-                </li>
-            }
-            <li>
-                <a class="docs-lang" href="@DashboardUrls.ApiDocs">
-                    <span class="docs-lang-glyph" aria-hidden="true">@UiIcons.Svg("Terminal", 18)</span>
-                    <span class="docs-lang-name">HTTP</span>
-                    <code class="docs-lang-pkg">/openapi.json</code>
-                    <span class="docs-lang-note">Interactive reference and OpenAPI 3.1 for any other language</span>
-                    <span class="docs-lang-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 15)</span>
+                <a class="ts-btn ts-btn-secondary" href="@DashboardUrls.ApiDocs">
+                    <span>Explore the API</span>
+                    @UiIcons.Svg("ArrowUpRight", 15)
                 </a>
-            </li>
-        </ul>
+            </div>
+        </div>
+        <div class="docs-hero-preview">
+            <p class="docs-block-lead">Choose an SDK to set up a new project in an empty directory.</p>
+            <DocsCodeGroup Id="docs-home-preview" AriaLabel="Install an SDK in a new project" Tabs="@QuickstartSdkSnippets.Install" />
+            <nav class="docs-task-links" aria-label="Quickstart paths">
+                <DocsLink Href="/docs/quickstart#1-create-a-project-and-an-api-key">Get an API key</DocsLink>
+                <DocsLink Href="/docs/quickstart#3-create-insert-and-query">Run the example</DocsLink>
+                <DocsLink Href="/docs/quickstart#use-the-http-api">Use curl</DocsLink>
+            </nav>
+        </div>
     </section>
 
-    <section class="docs-home-section" aria-labelledby="included">
-        <div class="docs-home-head">
-            <h2 id="included">Included with every project</h2>
-            <p>The parts you would otherwise run next to a database live on the same service, under the same key.</p>
+    <section class="docs-block" aria-labelledby="docs-start">
+        <div class="docs-block-head">
+            <h2 id="docs-start">Start building</h2>
+            <p class="docs-block-lead">Choose a task or <a href="#docs-sdks">find your SDK</a>.</p>
         </div>
-        <dl class="docs-included">
-            @foreach (var item in Included)
+        <div class="docs-cards">
+            @foreach (var card in Cards)
             {
-                <div class="docs-included-row">
-                    <dt><DocsLink Href="@item.Href">@item.Title</DocsLink></dt>
-                    <dd>@item.Details</dd>
-                </div>
+                <DocsLink Href="@card.Href" Class="docs-card" data-tone="@card.Tone">
+                    <span class="docs-tile" aria-hidden="true">@UiIcons.Svg(card.Icon, 20)</span>
+                    <div class="docs-card-copy">
+                        <h3 class="docs-card-title">
+                            <span>@card.Title</span>
+                            <span class="docs-card-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 15)</span>
+                        </h3>
+                        <p>@card.Details</p>
+                    </div>
+                </DocsLink>
             }
-        </dl>
+        </div>
+    </section>
+
+    <section class="docs-block" aria-labelledby="docs-sdks">
+        <div class="docs-block-head">
+            <h2 id="docs-sdks">First-party SDKs</h2>
+            <p class="docs-block-lead">Install the client, connect to your project and copy examples for your language.</p>
+        </div>
+        <div class="docs-sdk-strip">
+            @foreach (var sdk in Sdks)
+            {
+                <DocsLink Href="@sdk.Href" Class="docs-sdk-card">
+                    <div class="docs-sdk-card-top">
+                        <img src="@StaticAssets[sdk.IconPath]" alt="" width="24" height="24" />
+                        <span class="docs-sdk-runtime mono">@sdk.Runtime</span>
+                    </div>
+                    <div class="docs-sdk-card-body">
+                        <strong class="docs-sdk-card-title">
+                            <span>@sdk.Name</span>
+                            <span class="docs-card-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span>
+                        </strong>
+                        <p>@sdk.Summary</p>
+                    </div>
+                </DocsLink>
+            }
+        </div>
+    </section>
+
+    <section class="docs-block" aria-labelledby="docs-architecture">
+        <div class="docs-block-head">
+            <h2 id="docs-architecture">Architecture and operations</h2>
+            <p class="docs-block-lead">Deep dives into multi-region replication, causal consistency, backups and event delivery.</p>
+        </div>
+        <div class="docs-jump-grid">
+            @foreach (var jump in ArchitectureJumps)
+            {
+                if (jump.IsInternal)
+                {
+                    <DocsLink Href="@jump.Href" Class="docs-jump-card">
+                        <span class="docs-jump-icon" aria-hidden="true">@UiIcons.Svg(jump.Icon, 18)</span>
+                        <div class="docs-jump-copy">
+                            <h3 class="docs-card-title">
+                                <span>@jump.Title</span>
+                                <span class="docs-card-arrow" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span>
+                            </h3>
+                            <p>@jump.Details</p>
+                        </div>
+                    </DocsLink>
+                }
+                else
+                {
+                    <a href="@jump.Href" class="docs-jump-card">
+                        <span class="docs-jump-icon" aria-hidden="true">@UiIcons.Svg(jump.Icon, 18)</span>
+                        <div class="docs-jump-copy">
+                            <h3 class="docs-card-title">
+                                <span>@jump.Title</span>
+                                <span class="docs-card-arrow" aria-hidden="true">@UiIcons.Svg("ArrowUpRight", 14)</span>
+                            </h3>
+                            <p>@jump.Details</p>
+                        </div>
+                    </a>
+                }
+            }
+        </div>
     </section>
 </div>
 
 @code {
-    private sealed record PathStep(int Number, string Title, string Details, string Href);
+    private sealed record FeatureCard(string Icon, string Tone, string Title, string Details, string Href);
 
-    private sealed record DataLevel(string Name, string Details);
+    private sealed record SdkCard(string Name, string Runtime, string Summary, string IconPath, string Href);
 
-    private sealed record Language(string Name, string Package, string Details, string Icon, string Href);
+    private sealed record JumpCard(string Icon, string Title, string Details, string Href, bool IsInternal);
 
-    private sealed record IncludedItem(string Title, string Details, string Href);
-
-    private static readonly PathStep[] Steps =
+    private static readonly FeatureCard[] Cards =
     [
-        new(1, "Get an API key", "Create a project in the console and a key with the read, write and admin scopes.", "/docs/quickstart#1-create-a-project-and-an-api-key"),
-        new(2, "Install an SDK", "Add the .NET, TypeScript, Go or Rust client to a new project.", "/docs/quickstart#2-install-an-sdk"),
-        new(3, "Write the program", "Create a database and a collection, insert a document and query it.", "/docs/quickstart#3-create-insert-and-query"),
-        new(4, "Run it", "See your posts come back, then add relations, search and live queries.", "/docs/quickstart#4-run-it"),
+        new("Database", "blue", "Model your data", "Choose a collection mode, define fields and link related documents.", "/docs/data-model"),
+        new("Filter", "sky", "Query documents", "Filter, sort and search records or update several collections together.", "/docs/querying"),
+        new("Zap", "emerald", "Show live results", "Keep a screen up to date or follow every write to a collection.", "/docs/realtime"),
+        new("Code", "teal", "Deploy a C# app", "Run a starter app locally and publish a live page and JSON API.", "/docs/apps"),
+        new("FolderOpen", "sky", "Store files", "Create a bucket, upload a file and verify its contents.", "/docs/files"),
+        new("KeyRound", "blue", "Manage access and billing", "Issue API keys, invite teammates and compare plan limits.", "/docs/auth-and-billing"),
     ];
 
-    private static readonly DataLevel[] Levels =
+    private static readonly SdkCard[] Sdks =
     [
-        new("project", "Owns API keys, team members, webhooks, buckets and the billing plan."),
-        new("database", "A group of collections replicated to the regions you choose and backed up together."),
-        new("collection", "A set of documents with its own mode, field definitions, relationships and indexes."),
-        new("document", "A JSON object with an id, createdAt and updatedAt, read and written over HTTPS."),
+        new(".NET SDK", ".NET 11", "Native AOT-safe C# client with exhaustive union outcomes.", "assets/language-icons/dotnet.svg", "/docs/sdk-dotnet"),
+        new("TypeScript SDK", "Node.js 20+", "Typed collections, live cache, React and Next.js hooks.", "assets/language-icons/typescript.svg", "/docs/sdk-typescript"),
+        new("Go SDK", "Go 1.24+", "Standard-library generics, streaming iterators and live streams.", "assets/language-icons/go.svg", "/docs/sdk-go"),
+        new("Rust SDK", "Rust 1.88+", "Panic-free async client with rustls and typed SdkResult.", "assets/language-icons/rust.svg", "/docs/sdk-rust"),
     ];
 
-    private static readonly Language[] Languages =
+    private static readonly JumpCard[] ArchitectureJumps =
     [
-        new(".NET", "TerraScale.Sdk", "Native AOT safe, exhaustive union outcomes", "assets/language-icons/dotnet.svg", "/docs/sdk-dotnet"),
-        new("TypeScript", "@terrascale/sdk", "Zero dependencies, React and Next.js hooks", "assets/language-icons/typescript.svg", "/docs/sdk-typescript"),
-        new("Go", "terrascale/sdk/go", "Standard library only, generics and iterators", "assets/language-icons/go.svg", "/docs/sdk-go"),
-        new("Rust", "terrascale-sdk", "Async on Tokio, panic-free results", "assets/language-icons/rust.svg", "/docs/sdk-rust"),
-    ];
-
-    private static readonly IncludedItem[] Included =
-    [
-        new("Document relationships", "Link posts to authors with a Ref field. Include an author with each post or fetch all posts by an author.", "/docs/data-model#relations"),
-        new("Queries and search", "Filter documents by field, aggregate values, search text by relevance and update multiple collections in one transaction.", "/docs/querying"),
-        new("Live queries", "Subscribe to a query and receive the result once, then only the diff whenever it changes.", "/docs/realtime"),
-        new("Regions and replication", "Pick regions per database. Writes replicate between regions and bookmarks keep reads consistent.", "/docs/architecture#multi-region-replication"),
-        new("Backups and tiering", "Scheduled snapshots, on-demand backups and restore, and cold storage for idle databases.", "/docs/operations"),
-        new("Auth and API keys", "Sessions, scoped project keys, team members, an audit log and an OAuth and OIDC issuer.", "/docs/auth-and-billing"),
-        new("Files", "Project buckets for binary objects, verified with SHA-256 and replicated with your data.", "/docs/files"),
-        new("Webhooks", "Signed events sent to your endpoint when documents, files, backups or billing change.", "/docs/webhooks"),
+        new("Globe", "Multi-region architecture", "Selectable database regions, causal read-your-writes bookmarks and the edge Read CDN.", "/docs/architecture", true),
+        new("HardDrive", "Operations and backups", "Hot and cold storage tiering, point-in-time snapshots, restores and project analytics.", "/docs/operations", true),
+        new("Webhook", "Signed webhooks", "HMAC-SHA256 verified JSON deliveries, retry backoff and 24-hour secret rotation.", "/docs/webhooks", true),
+        new("Terminal", "Interactive API reference", "Explore every endpoint in Scalar, execute live requests or download OpenAPI 3.1.", DashboardUrls.ApiDocs, false),
     ];
 }

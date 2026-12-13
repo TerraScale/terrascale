@@ -1,0 +1,50 @@
+<dialog class="ts-slideover" id="explorer-inspector" aria-labelledby="explorer-inspector-title">
+    <div class="ts-slideover-panel">
+        <header class="ts-slideover-header">
+            <div class="ts-slideover-heading">
+                <h2 class="ts-slideover-title" id="explorer-inspector-title">Inspect document</h2>
+                <p class="ts-slideover-desc mono" id="explorer-inspector-id"></p>
+            </div>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-slideover-close aria-label="Close inspector">
+                @UiIcons.Svg("X", 16)
+            </button>
+        </header>
+        <div class="ts-slideover-body stack">
+            <KeyValueMetaRow AriaLabel="Document metadata">
+                <div class="ts-kv-item">
+                    <dt class="ts-label">Created</dt>
+                    <dd class="mono" id="explorer-inspector-created">—</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="ts-label">Updated</dt>
+                    <dd class="mono" id="explorer-inspector-updated">—</dd>
+                </div>
+            </KeyValueMetaRow>
+            <CodeSnippet Id="explorer-inspector-snippet" Title="Document JSON" Language="json" Code="{}" />
+        </div>
+        <footer class="ts-slideover-footer">
+            <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>Close</button>
+            <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary copy-btn" id="explorer-inspector-copy-id" data-copy-value="">
+                @UiIcons.Svg("Copy", 14)
+                <span data-copy-label>Copy ID</span>
+            </button>
+            <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-on:click="@OpenLiveEditor">
+                @UiIcons.Svg("Pencil", 14)
+                <span>Edit document</span>
+            </button>
+        </footer>
+    </div>
+</dialog>
+
+@code {
+    private const string OpenLiveEditor =
+        "const dlg = document.getElementById('explorer-inspector'); const id = dlg?.dataset.inspectDocId; "
+        + "if (dlg && typeof dlg.close === 'function' && dlg.open) dlg.close(); "
+        + "if (!id) return; $_explorerView = 'cards'; "
+        + "requestAnimationFrame(() => { const list = document.getElementById('explorer-documents'); if (!list) return; "
+        + "const open = () => { const card = document.getElementById('doc-' + id); if (card?.parentElement !== list) return false; "
+        + "const editor = card.querySelector('details'); editor.open = true; editor.querySelector('summary')?.focus({preventScroll: true}); "
+        + "editor.scrollIntoView({block: 'center'}); return true; }; "
+        + "if (!open()) { const observer = new MutationObserver(() => { if (!list.getClientRects().length || open()) observer.disconnect(); }); "
+        + "observer.observe(list, {childList: true}); setTimeout(() => observer.disconnect(), 3000); } })";
+}

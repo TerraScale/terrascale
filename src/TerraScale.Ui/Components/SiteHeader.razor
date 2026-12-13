@@ -1,0 +1,154 @@
+<a class="skip-link" href="@SkipTarget">@SkipLabel</a>
+<header class="@HeaderClass" data-signals="@InitialSignals" data-on:keydown__window="evt.key === 'Escape' && ($_siteMenu = false)">
+    <div class="@WrapClass ts-site-header-inner">
+        <BrandMark Href="@BrandHref" BadgeText="@BrandBadge" BadgeHref="@BrandBadgeHref" Size="md" />
+        @if (NavContent is not null)
+        {
+            <nav class="ts-site-nav" aria-label="@NavAriaLabel">
+                @NavContent
+            </nav>
+        }
+        else if (ShowDefaultNav)
+        {
+            <nav class="ts-site-nav" aria-label="@NavAriaLabel">
+                <a class="@LinkClass("features")" href="/#features" aria-current="@AriaCurrent("features")">Features</a>
+                <a class="@LinkClass("regions")" href="/#regions" aria-current="@AriaCurrent("regions")">Regions</a>
+                <a class="@LinkClass("pricing")" href="/#pricing" aria-current="@AriaCurrent("pricing")">Pricing</a>
+                <a class="@LinkClass("docs")" href="@DashboardUrls.Docs" aria-current="@AriaCurrent("docs")">Docs</a>
+                <a class="@LinkClass("api")" href="@DashboardUrls.ApiDocs" aria-current="@AriaCurrent("api")">API reference</a>
+            </nav>
+        }
+        <div class="ts-site-header-actions">
+            @if (ChildContent is not null)
+            {
+                @ChildContent
+            }
+            @if (ShowThemeToggle)
+            {
+                <ThemeToggle Variant="icon" Compact="true" />
+            }
+            @if (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 })
+            {
+                <a class="ts-site-nav-link ts-site-signin" href="@SecondaryHref">@SecondaryLabel</a>
+            }
+            @if (CtaHref is { Length: > 0 } && CtaLabel is { Length: > 0 })
+            {
+                <a class="ts-btn ts-btn-primary btn btn-primary" href="@CtaHref">@CtaLabel</a>
+            }
+            <button type="button"
+                    class="ts-btn ts-btn-secondary ts-btn-icon ts-site-menu-toggle"
+                    aria-controls="@MobileMenuId"
+                    aria-label="Toggle navigation menu"
+                    aria-expanded="false"
+                    data-attr:aria-expanded="$_siteMenu ? 'true' : 'false'"
+                    data-on:click="$_siteMenu = !$_siteMenu">
+                <span data-show="!$_siteMenu">@UiIcons.Svg("Menu", 18)</span>
+                <span data-show="$_siteMenu" style="display: none">@UiIcons.Svg("Close", 18)</span>
+            </button>
+        </div>
+    </div>
+    <div id="@MobileMenuId" class="ts-site-mobile-nav" data-show="$_siteMenu" style="display: none">
+        <nav class="ts-site-mobile-links" aria-label="Mobile navigation">
+            @if (NavContent is not null)
+            {
+                @NavContent
+            }
+            else if (ShowDefaultNav)
+            {
+                <a class="@MobileLinkClass("features")" href="/#features" aria-current="@AriaCurrent("features")" data-on:click="$_siteMenu = false">Features</a>
+                <a class="@MobileLinkClass("regions")" href="/#regions" aria-current="@AriaCurrent("regions")" data-on:click="$_siteMenu = false">Regions</a>
+                <a class="@MobileLinkClass("pricing")" href="/#pricing" aria-current="@AriaCurrent("pricing")" data-on:click="$_siteMenu = false">Pricing</a>
+                <a class="@MobileLinkClass("docs")" href="@DashboardUrls.Docs" aria-current="@AriaCurrent("docs")" data-on:click="$_siteMenu = false">Docs</a>
+                <a class="@MobileLinkClass("api")" href="@DashboardUrls.ApiDocs" aria-current="@AriaCurrent("api")" data-on:click="$_siteMenu = false">API reference</a>
+            }
+        </nav>
+        <div class="ts-site-mobile-actions">
+            @if (ShowThemeToggle)
+            {
+                <ThemeToggle Variant="segmented" Compact="false" />
+            }
+            @if (SecondaryHref is { Length: > 0 } && SecondaryLabel is { Length: > 0 })
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block" href="@SecondaryHref" data-on:click="$_siteMenu = false">@SecondaryLabel</a>
+            }
+            @if (CtaHref is { Length: > 0 } && CtaLabel is { Length: > 0 })
+            {
+                <a class="ts-btn ts-btn-primary ts-btn-block btn btn-primary btn-block" href="@CtaHref" data-on:click="$_siteMenu = false">@CtaLabel</a>
+            }
+        </div>
+    </div>
+</header>
+
+@code {
+    private static readonly string InitialSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { ["_siteMenu"] = false });
+
+    [Parameter]
+    public string? ActiveNav { get; set; }
+
+    [Parameter]
+    public string? CtaHref { get; set; } = DashboardUrls.Register;
+
+    [Parameter]
+    public string? CtaLabel { get; set; } = "Create free account";
+
+    [Parameter]
+    public string? SecondaryHref { get; set; } = DashboardUrls.Login;
+
+    [Parameter]
+    public string? SecondaryLabel { get; set; } = "Sign in";
+
+    [Parameter]
+    public string BrandHref { get; set; } = "/";
+
+    [Parameter]
+    public string? BrandBadge { get; set; }
+
+    [Parameter]
+    public string? BrandBadgeHref { get; set; }
+
+    [Parameter]
+    public string SkipTarget { get; set; } = "#main";
+
+    [Parameter]
+    public string SkipLabel { get; set; } = "Skip to content";
+
+    [Parameter]
+    public string NavAriaLabel { get; set; } = "Primary navigation";
+
+    [Parameter]
+    public string MobileMenuId { get; set; } = "ts-site-mobile-nav";
+
+    [Parameter]
+    public bool ShowThemeToggle { get; set; } = true;
+
+    [Parameter]
+    public bool ShowDefaultNav { get; set; } = true;
+
+    [Parameter]
+    public bool Wide { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? NavContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string HeaderClass =>
+        Class is { Length: > 0 } ? $"ts-site-header {Class}" : "ts-site-header";
+
+    private string WrapClass => Wide ? "ts-wrap-wide" : "ts-wrap";
+
+    private bool IsActive(string key) =>
+        ActiveNav is { Length: > 0 } && string.Equals(ActiveNav, key, StringComparison.OrdinalIgnoreCase);
+
+    private string LinkClass(string key) =>
+        IsActive(key) ? "ts-site-nav-link is-active" : "ts-site-nav-link";
+
+    private string MobileLinkClass(string key) =>
+        IsActive(key) ? "ts-site-mobile-link is-active" : "ts-site-mobile-link";
+
+    private string? AriaCurrent(string key) => IsActive(key) ? "page" : null;
+}

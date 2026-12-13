@@ -1,7 +1,9 @@
 <div id="@FeedId" class="live-region-body">
-    <p class="muted" role="status">
-        The feed fell behind and reopened at @DashboardFormat.Time(At). Earlier entries were cleared because changes committed while it was behind cannot be replayed; new changes appear above.
-    </p>
+    <div class="ts-card-body">
+        <p class="ts-callout ts-callout-info" role="status">
+            The feed fell behind and reopened at @DashboardFormat.Time(At). Earlier entries were cleared because changes committed while it was behind cannot be replayed; new changes appear above.
+        </p>
+    </div>
 </div>
 
 @code {

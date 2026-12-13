@@ -88,9 +88,12 @@ public static class ExplorerImport
         {
             parsed = JsonDocument.Parse(text, ParseOptions);
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
-            return new DocumentInputInvalid("The JSON array is not valid JSON.");
+            return new DocumentInputInvalid(
+                ex.LineNumber is { } line && ex.BytePositionInLine is { } column
+                    ? string.Create(CultureInfo.InvariantCulture, $"The JSON array is not valid JSON (line {line + 1}, column {column + 1}).")
+                    : "The JSON array is not valid JSON.");
         }
 
         using (parsed)
@@ -141,9 +144,12 @@ public static class ExplorerImport
             {
                 parsed = JsonDocument.Parse(line, ParseOptions);
             }
-            catch (JsonException)
+            catch (JsonException ex)
             {
-                return LineProblem(text, $"Line {Position(lineNumber - 1)} is not valid JSON.");
+                var detail = ex.BytePositionInLine is { } column
+                    ? string.Create(CultureInfo.InvariantCulture, $"Line {Position(lineNumber - 1)}, column {column + 1} is not valid JSON.")
+                    : $"Line {Position(lineNumber - 1)} is not valid JSON.";
+                return LineProblem(text, detail);
             }
 
             using (parsed)

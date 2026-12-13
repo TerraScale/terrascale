@@ -1,29 +1,166 @@
 <h1>Architecture</h1>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#selectable-database-regions">Choose regions</a>
+    <a href="#read-your-writes-bookmarks">Read after a write</a>
+    <a href="#read-cdn">Cache reads</a>
+</nav>
 <p>Use <code>https://terrascale.tech</code> as the base URL for the SDKs and REST API. Organize related databases, files and apps in a project, then grant each application only the permissions it needs.</p>
+
+<div class="ts-metric-bar" aria-label="Architecture summary">
+    <div class="ts-metric-item">
+        <span class="muted">Base origin</span>
+        <strong>terrascale.tech</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Live regions</span>
+        <strong>gru · fra · sjc</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Consistency token</span>
+        <strong>X-TerraScale-Bookmark</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Edge read cache</span>
+        <strong>Cloudflare Read CDN</strong>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="2" Id="components" Text="Projects and databases" />
 <p>A project groups access, usage and billing. A database groups collections you want to query or update together. Use separate projects for environments that need different credentials, such as staging and production.</p>
+
 <DocsHeadingAnchor Level="3" Id="storage-engine" Text="Collections and transactions" />
-<p>Choose a schema for predictable fields, schemaless documents for flexible data, or a hybrid collection for both. Relationships and transactions work within a database. A transaction applies all its changes together or leaves the database unchanged.</p>
-<p>See <DocsLink Href="/docs/data-model">Data Model</DocsLink> and <DocsLink Href="/docs/querying">Querying</DocsLink> for examples.</p>
+<p>Choose a schema for predictable fields, schemaless documents for flexible data, or a hybrid collection for both. Relationships and transactions work within a database: a transaction applies all of its changes together or leaves the database unchanged. See <DocsLink Href="/docs/data-model">Data Model</DocsLink> and <DocsLink Href="/docs/querying">Querying</DocsLink> for examples.</p>
+
 <DocsHeadingAnchor Level="2" Id="multi-region-replication" Text="Multi-region replication" />
-<p>Changes made in one selected region become available in the others. If two regions update the same document concurrently, one change can overwrite the other without an error. Use a single write region for workflows that require strict ordering.</p>
+<p>Changes written in one selected region replicate asynchronously to the database's other selected regions. Keep one base URL (<code>https://terrascale.tech</code>); wrong-region requests proxy transparently and SDKs pin directly to healthy regional endpoints.</p>
+
+<div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
+    <svg viewBox="0 0 720 154" width="100%" role="img" aria-label="Multi-region replication and read-your-writes bookmark flow across gru, fra, and sjc regions">
+        <rect x="8" y="28" width="152" height="96" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-line-strong)" stroke-width="1.25" />
+        <text x="22" y="52" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-mono)">Client / SDK</text>
+        <text x="22" y="74" fill="var(--ts-ink)" font-size="13.5" font-weight="500" font-family="var(--ts-font-sans)">1. Write document</text>
+        <text x="22" y="96" fill="var(--ts-accent)" font-size="13" font-family="var(--ts-font-mono)">2. Send bookmark</text>
+        <text x="22" y="112" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">on next read</text>
+
+        <line x1="160" y1="62" x2="220" y2="62" stroke="var(--ts-accent)" stroke-width="1.5" />
+        <polygon points="220,57 228,62 220,67" fill="var(--ts-accent)" />
+        <line x1="228" y1="92" x2="168" y2="92" stroke="var(--ts-ok)" stroke-width="1.5" stroke-dasharray="4 3" />
+        <polygon points="168,87 160,92 168,97" fill="var(--ts-ok)" />
+        <text x="164" y="110" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Bookmark</text>
+
+        <rect x="228" y="28" width="192" height="96" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-accent)" stroke-width="1.25" />
+        <text x="242" y="52" fill="var(--ts-accent)" font-size="13" font-family="var(--ts-font-mono)">Write region · GRU</text>
+        <text x="242" y="74" fill="var(--ts-ink)" font-size="13.5" font-weight="500" font-family="var(--ts-font-sans)">SQLite commit</text>
+        <text x="242" y="96" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Returns bookmark</text>
+        <text x="242" y="113" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-mono)">X-TerraScale-Bookmark</text>
+
+        <path d="M 420 56 L 494 38" fill="none" stroke="var(--ts-info)" stroke-width="1.5" />
+        <polygon points="492,33 500,36 494,43" fill="var(--ts-info)" />
+        <path d="M 420 96 L 494 114" fill="none" stroke="var(--ts-info)" stroke-width="1.5" />
+        <polygon points="494,109 500,116 492,119" fill="var(--ts-info)" />
+        <text x="424" y="80" fill="var(--ts-info)" font-size="13" font-family="var(--ts-font-mono)">Replicate</text>
+
+        <rect x="500" y="12" width="212" height="54" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-info)" stroke-width="1.25" />
+        <text x="514" y="34" fill="var(--ts-info)" font-size="13" font-family="var(--ts-font-mono)">Replica · FRA</text>
+        <text x="514" y="54" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Waits for bookmark</text>
+
+        <rect x="500" y="88" width="212" height="54" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-info)" stroke-width="1.25" />
+        <text x="514" y="110" fill="var(--ts-info)" font-size="13" font-family="var(--ts-font-mono)">Replica · SJC</text>
+        <text x="514" y="130" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Waits for bookmark</text>
+    </svg>
+</div>
+
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Concurrent multi-region writes can overwrite without error</strong>
+        <p>If two regions update the same document concurrently, one change can overwrite the other without an error. Use a single write region — or <DocsLink Href="/docs/data-model#optimistic-concurrency">optimistic concurrency</DocsLink> with <code>If-Match</code> — for workflows that require strict ordering.</p>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="3" Id="selectable-database-regions" Text="Selectable database regions" />
-<p>Choose regions when you create a database. When you omit <code>regions</code>, Free and Hobby use the region handling creation. Pro and Enterprise default to all available regions. Free and Hobby allow one region per database. For example, set <code>regions</code> to <code>["fra"]</code> for a database served in Frankfurt. Keep the same base URL when accessing it from another location.</p>
-<p>This selection applies to live database copies. Check <DocsLink Href="/docs/operations#hosted-storage">where backups, cold data and files are stored</DocsLink> before choosing a region.</p>
+<p>Choose regions when you create a database. For example, pass <code>"regions": ["fra"]</code> for a database served in Frankfurt while keeping the same base URL when calling from anywhere.</p>
+<div class="ts-callout ts-callout-info">
+    <div class="ts-stack-xs">
+        <strong>Plan defaults and cold-storage residency</strong>
+        <p>When you omit <code>regions</code>, Free and Hobby use the single region handling creation (1 region max per database), while Pro and Enterprise default to all available regions. Region selection controls live database replicas only — check <DocsLink Href="/docs/operations#hosted-storage">where backups, cold data and files are stored</DocsLink> before choosing a region.</p>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="3" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<p>After a write, reuse the SDK client for subsequent reads. With HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque. If a read times out waiting for a change, retry the read with the same bookmark.</p>
+<p>After a write, reuse the SDK client for subsequent reads so bookmarks propagate automatically. With raw HTTP, keep the <code>X-TerraScale-Bookmark</code> response header and send its value unchanged on the next request. Treat the bookmark as opaque; if a read times out waiting for a change, retry the read with the same bookmark.</p>
+
 <DocsHeadingAnchor Level="2" Id="read-cdn" Text="Cached reads" />
-<p><strong>Repeat reads are free when Cloudflare serves a cache hit.</strong> Check for <code>CF-Cache-Status: HIT</code>. Eligible GETs include document lookups, lists, counts and searches. A fresh client may first exchange its API key for a read token. That response is never cached. The SDK sends the token to the project URL on the next eligible read, which can fill the cache.</p>
-<p>Each origin request counts, including misses after a write, expiration or a change of location or query. Reads with consistency bookmarks bypass the cache. If your application needs to see a recent change immediately, use the bookmark from that write. Keep authenticated responses and read tokens private to the requesting user.</p>
+<div class="ts-callout ts-callout-ok">
+    <div class="ts-stack-xs">
+        <strong>Repeat reads are free on a Cloudflare cache hit</strong>
+        <p>Check for <code>CF-Cache-Status: HIT</code>. Eligible <code>GET</code> routes include document lookups, lists, counts and searches. Reads that carry an <code>X-TerraScale-Bookmark</code> header always bypass the cache so your app sees recent writes immediately.</p>
+    </div>
+</div>
+
+<div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
+    <svg viewBox="0 0 720 144" width="100%" role="img" aria-label="Read CDN decision flow showing cache hits on Cloudflare edge versus origin bypass for bookmarked reads">
+        <rect x="8" y="40" width="164" height="64" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-line-strong)" stroke-width="1.25" />
+        <text x="22" y="64" fill="var(--ts-ink)" font-size="13.5" font-weight="500" font-family="var(--ts-font-sans)">Eligible GET read</text>
+        <text x="22" y="84" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-mono)">Read token</text>
+
+        <path d="M 172 58 L 246 36" fill="none" stroke="var(--ts-ok)" stroke-width="1.5" />
+        <polygon points="244,31 253,34 246,41" fill="var(--ts-ok)" />
+        <text x="160" y="24" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-sans)">No bookmark</text>
+
+        <path d="M 172 86 L 246 108" fill="none" stroke="var(--ts-cat-sky)" stroke-width="1.5" />
+        <polygon points="246,103 253,110 244,113" fill="var(--ts-cat-sky)" />
+        <text x="176" y="120" fill="var(--ts-cat-sky)" font-size="13" font-family="var(--ts-font-sans)">Bookmark</text>
+
+        <rect x="254" y="10" width="224" height="54" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-ok)" stroke-width="1.25" />
+        <text x="268" y="32" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Edge cache hit</text>
+        <text x="268" y="52" fill="var(--ts-ink)" font-size="13" font-family="var(--ts-font-sans)">Free repeat read</text>
+
+        <rect x="254" y="82" width="224" height="54" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-cat-sky)" stroke-width="1.25" />
+        <text x="268" y="104" fill="var(--ts-cat-sky)" font-size="13" font-family="var(--ts-font-mono)">Bypass cache</text>
+        <text x="268" y="124" fill="var(--ts-ink)" font-size="13" font-family="var(--ts-font-sans)">Read your latest write</text>
+
+        <line x1="478" y1="37" x2="528" y2="62" stroke="var(--ts-muted)" stroke-width="1.25" stroke-dasharray="4 3" />
+        <line x1="478" y1="109" x2="528" y2="82" stroke="var(--ts-cat-sky)" stroke-width="1.5" />
+        <polygon points="526,77 535,78 529,85" fill="var(--ts-cat-sky)" />
+        <text x="489" y="34" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-mono)">Miss</text>
+
+        <rect x="536" y="40" width="176" height="64" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-accent)" stroke-width="1.25" />
+        <text x="550" y="64" fill="var(--ts-accent)" font-size="13" font-family="var(--ts-font-mono)">Regional origin</text>
+        <text x="550" y="84" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">1 origin request</text>
+    </svg>
+</div>
+
+<p>A fresh SDK client may first exchange its API key for a read token; that exchange is never cached. The SDK sends the read token to the project URL on the next eligible read, which can fill the cache. Every origin request counts toward monthly quota, including misses after a write, expiration or a change of location or query. Keep authenticated responses and read tokens private to the requesting user.</p>
+
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<p>Cold databases load automatically on demand. The first read may take longer. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink> to prepare a database before traffic arrives.</p>
+<p>Cold databases load automatically on demand, though the first read may take longer. Use <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink> to warm a cold database before traffic arrives.</p>
+
 <DocsHeadingAnchor Level="2" Id="discovery" Text="Service endpoints" />
-<p>Use the <a href="/api/docs">API reference</a> for routes, request bodies and responses. <code>GET /discovery</code> lists supported features and public endpoints. <code>GET /regions</code> lists region choices and availability.</p>
+<ApiParameterTable Caption="Service discovery and status endpoints" Headers="@ServiceEndpointHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/discovery</code></td><td>Supported features, protocol versions and public endpoints</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/regions</code></td><td>Selectable region choices and current availability</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/ready</code></td><td>Readiness probe apps can verify before sending traffic</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><a href="/api/docs"><code>/api/docs</code></a></td><td>Interactive OpenAPI 3.1 reference for routes, bodies and responses</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><a href="/app/health"><code>/app/health</code></a></td><td>Live service status and availability dashboard</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="health" Text="Service status" />
 <p>Visit <a href="/app/health">Service status</a> to check availability. Applications can check <code>GET /ready</code> for a successful response before sending requests.</p>
+
 <DocsHeadingAnchor Level="2" Id="request-tracing-and-errors" Text="Handling errors" />
-<p>Check the HTTP status and error code. Honor <code>Retry-After</code> when the service asks you to wait. If a write ends without a confirmed result, check whether it succeeded before repeating it.</p>
+<p>Check the HTTP status and error code on every failure, and honor <code>Retry-After</code> whenever the service asks you to wait. If a write ends without a confirmed result, check whether it succeeded before repeating it.</p>
+
 <DocsHeadingAnchor Level="2" Id="security" Text="Connecting your app" />
-<p>Keep project API keys in server-side code. Use a signed-in user’s session for interactive access. Learn how to scope and rotate credentials in <DocsLink Href="/docs/auth-and-billing">Auth and Billing</DocsLink>.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Keep project API keys server-side</strong>
+        <p>Never embed a project API key in browser code. Use a signed-in user's session for interactive browser access, and keep privileged operations on your application server. Learn how to scope and rotate credentials in <DocsLink Href="/docs/auth-and-billing">Auth &amp; Billing</DocsLink>.</p>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="3" Id="cors" Text="Cross-origin requests" />
-<p>Browser requests from another origin require an allowed origin. Use a user token for a cross-origin session. Keep privileged operations on your application server.</p>
+<p>Browser requests from another origin require an allowed origin. Use a user token for a cross-origin session and keep privileged operations on your application server.</p>
+
+@code {
+    private static readonly string[] ServiceEndpointHeaders = ["Method", "Endpoint", "Purpose"];
+}

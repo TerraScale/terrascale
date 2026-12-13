@@ -1,0 +1,136 @@
+<section class="@RootClass">
+    <div class="ts-sdk-header-top">
+        <div class="ts-sdk-header-identity">
+            @if (IconSrc is { Length: > 0 })
+            {
+                <img class="ts-sdk-header-icon" src="@IconSrc" alt="" width="28" height="28" />
+            }
+            else
+            {
+                <span class="ts-sdk-header-icon-wrap" aria-hidden="true">@UiIcons.Svg("Code", 20)</span>
+            }
+            <div class="ts-sdk-header-titles">
+                <div class="ts-sdk-header-meta">
+                    <Badge Tone="@DashboardTones.Accent" Text="@Language" />
+                    @if (PackageName is { Length: > 0 })
+                    {
+                        <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@PackageName" />
+                    }
+                    @if (Version is { Length: > 0 })
+                    {
+                        <Badge Tone="@DashboardTones.Ok" Mono="true" Text="@Version" />
+                    }
+                    @if (RuntimeRequirement is { Length: > 0 })
+                    {
+                        <Badge Tone="@DashboardTones.Info" Text="@RuntimeRequirement" />
+                    }
+                </div>
+                @if (Description is { Length: > 0 })
+                {
+                    <p class="ts-sdk-header-desc">@Description</p>
+                }
+            </div>
+        </div>
+        @if (HasLinks)
+        {
+            <div class="ts-sdk-header-links">
+                @if (DocsUrl is { Length: > 0 })
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DocsUrl">
+                        @UiIcons.Svg("BookOpen", 14)
+                        <span>API docs</span>
+                    </a>
+                }
+                @if (SourceUrl is { Length: > 0 })
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@SourceUrl" target="_blank" rel="noopener noreferrer">
+                        <span>Source</span>
+                        @UiIcons.Svg("ExternalLink", 14)
+                    </a>
+                }
+            </div>
+        }
+    </div>
+    @if (HasInstall)
+    {
+        <InstallCommandBar Command="@(InstallCommand ?? string.Empty)" Label="@InstallLabel" SecondaryCommands="@SecondaryCommands" Id="@InstallBarId" />
+    }
+    @if (ChildContent is not null)
+    {
+        <div class="ts-sdk-header-extra">
+            @ChildContent
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Language { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? PackageName { get; set; }
+
+    [Parameter]
+    public string? Version { get; set; }
+
+    [Parameter]
+    public string? InstallCommand { get; set; }
+
+    [Parameter]
+    public string? InstallLabel { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<DocsCodeTab>? SecondaryCommands { get; set; }
+
+    [Parameter]
+    public string? DocsUrl { get; set; }
+
+    [Parameter]
+    public string? SourceUrl { get; set; }
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public string? RuntimeRequirement { get; set; }
+
+    [Parameter]
+    public string? IconSrc { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool HasLinks => DocsUrl is { Length: > 0 } || SourceUrl is { Length: > 0 };
+
+    private bool HasInstall => InstallCommand is { Length: > 0 } || SecondaryCommands is { Count: > 0 };
+
+    private string InstallBarId => $"sdk-install-{Sanitize(Language)}";
+
+    private string RootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-sdk-header ts-card {Class}"
+            : "ts-sdk-header ts-card";
+
+    private static string Sanitize(string value)
+    {
+        Span<char> buffer = stackalloc char[Math.Min(value.Length, 32)];
+        var count = 0;
+        foreach (var ch in value)
+        {
+            if (count >= buffer.Length)
+            {
+                break;
+            }
+
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                buffer[count++] = char.ToLowerInvariant(ch);
+            }
+        }
+
+        return count > 0 ? new string(buffer[..count]) : "sdk";
+    }
+}

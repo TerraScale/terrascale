@@ -4,6 +4,7 @@ namespace TerraScale.Dashboard.Pages.Team.Models;
 
 public sealed record TeamTabModel(
     string ProjectId,
+    string ProjectName,
     string CurrentUserId,
     string CallerRole,
     bool IsPersonal,
@@ -25,6 +26,10 @@ public sealed record TeamTabModel(
 
     public IReadOnlyList<string> AssignableRoles => IsOwner ? TeamRoutes.OwnerAssignableRoles : TeamRoutes.AdminAssignableRoles;
 
+    public static string ProjectsUrl => DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null);
+
+    public string BillingUrl => DashboardTabs.PageUrl("billing", ProjectId);
+
     public string InviteUrl => ActionUrl("members/invite");
 
     public string UpdateRoleUrl => ActionUrl("members/role");
@@ -37,9 +42,9 @@ public sealed record TeamTabModel(
 
     public bool AuditLinkExpired => !IsFirstAuditPage && Audit.Count == 0 && AuditError is null or { StatusCode: StatusCodes.Status400BadRequest };
 
-    public string ClearAuditPageUrl => DashboardUrls.Append(DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId), "section", "audit");
+    public string ClearAuditPageUrl => DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId) + "#team-audit";
 
-    public string ClearAuditFragmentUrl => DashboardUrls.Append(DashboardTabs.FragmentUrl(TeamRoutes.Key, ProjectId), "section", "audit");
+    public string ClearAuditFragmentUrl => DashboardTabs.FragmentUrl(TeamRoutes.Key, ProjectId);
 
     public string AuditPageUrl(string? cursor) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(TeamRoutes.Key, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor)) + "#team-audit";
@@ -48,13 +53,31 @@ public sealed record TeamTabModel(
         WorkspaceExpressions.WithQuery(ClearAuditFragmentUrl, (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, cursor));
 
     private string ActionUrl(string action) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(TeamRoutes.Key, action, ProjectId), ("section", action is "members/invite" or "invites/revoke" ? "invites" : null));
+        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(TeamRoutes.Key, action, ProjectId), (TeamRoutes.ActionQuery, ActionFilter), (TeamRoutes.AuditCursorQuery, AuditCursor));
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([TeamRoutes.Key, ProjectId, action, .. keys]);
 
     public bool IsSelf(ProjectMemberInfo member) =>
         string.Equals(member?.UserId, CurrentUserId, StringComparison.Ordinal);
+
+    public string ResolveMemberLabel(string? userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return "—";
+        }
+
+        foreach (var member in Members)
+        {
+            if (string.Equals(member.UserId, userId, StringComparison.Ordinal))
+            {
+                return string.IsNullOrWhiteSpace(member.Name) ? member.Email : member.Name;
+            }
+        }
+
+        return userId;
+    }
 
     public bool CanEdit(ProjectMemberInfo member)
     {

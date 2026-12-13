@@ -1,0 +1,88 @@
+@inject DashboardAssets StaticAssets
+
+<label class="@CardClass" for="@InputId">
+    <input type="@(SingleSelect ? "radio" : "checkbox")" id="@InputId" name="@Name" value="@Code"
+           checked="@Checked" disabled="@Disabled" class="ts-region-card-input" />
+    <span class="ts-region-card-leading" aria-hidden="true">
+        @if (ResolvedFlagPath is { Length: > 0 } flagPath)
+        {
+            <img class="ts-region-flag" src="@StaticAssets[flagPath]" alt="" width="20" height="15" />
+        }
+        else
+        {
+            <span class="ts-region-globe">@UiIcons.Svg("Globe", 16)</span>
+        }
+    </span>
+    <span class="ts-region-card-copy">
+        <span class="ts-region-card-head">
+            <span class="ts-region-name">@DisplayName</span>
+            <code class="ts-region-code">@Code</code>
+        </span>
+        @if (Subtitle is { Length: > 0 })
+        {
+            <span class="ts-region-detail">@Subtitle</span>
+        }
+    </span>
+    @if (Badge is { Length: > 0 })
+    {
+        <span class="ts-status-pill is-info ts-region-badge">@Badge</span>
+    }
+</label>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string DisplayName { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? CountryCode { get; set; }
+
+    [Parameter]
+    public bool Checked { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public string? Badge { get; set; }
+
+    [Parameter]
+    public string? Subtitle { get; set; }
+
+    [Parameter]
+    public bool SingleSelect { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string InputId => Id is { Length: > 0 } ? Id : $"ts-region-{Name}-{Code}";
+
+    private string CardClass
+    {
+        get
+        {
+            var selected = Checked ? " is-selected" : string.Empty;
+            var disabled = Disabled ? " is-disabled" : string.Empty;
+            return $"ts-region-card{selected}{disabled}";
+        }
+    }
+
+    private string? ResolvedFlagPath
+    {
+        get
+        {
+            var country = CountryCode?.Trim().ToLowerInvariant();
+            if (country is "br" or "de" or "us")
+            {
+                return $"assets/flags/{country}.svg";
+            }
+
+            return RegionCatalog.Resolve(Code).FlagPath;
+        }
+    }
+}

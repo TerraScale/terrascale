@@ -89,4 +89,20 @@ internal static class AuthAndBillingSnippets
           ]
         }
         """;
+
+    public const string RemovalResponseJson = """
+        {
+          "removed": true,
+          "userId": "01JFUSER...",
+          "createdCredentials": { "apiKeys": 2, "webhooks": 1, "oAuthClients": 0 },
+          "revokedCredentials": { "apiKeys": 1, "webhooks": 1, "oAuthClients": 0 },
+          "revoked": [
+            { "kind": "api_key", "id": "01JFKEY1...", "name": "ci-deploy" },
+            { "kind": "webhook", "id": "01JFHOOK...", "name": "indexer" }
+          ],
+          "kept": [
+            { "kind": "api_key", "id": "01JFKEY2...", "name": "prod-reader" }
+          ]
+        }
+        """;
 }

@@ -10,7 +10,7 @@ internal static class HealthRenderer
 {
     public static async ValueTask RenderAsync(TimeProvider clock, DatastarWriter writer, DashboardTabScope scope, CancellationToken cancellationToken)
     {
-        var model = await ServiceStatus.CheckAsync(scope.Client, clock, cancellationToken);
+        var model = await HealthSnapshot.CaptureAsync(scope.Client, clock, cancellationToken);
         await DashboardResponses.PatchTabAsync<HealthTab>(writer, DashboardResponses.Parameters((nameof(HealthTab.Model), model)), cancellationToken);
     }
 }

@@ -1,0 +1,19 @@
+<dl class="@CssClass" id="@Id" aria-label="@AriaLabel">
+    @ChildContent
+</dl>
+
+@code {
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-kv-row {Class}" : "ts-kv-row";
+}

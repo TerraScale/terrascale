@@ -58,7 +58,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         {
             CreatedApiKeyResponse created => new ConsoleRevealed(
                 ApiKeyReveal($"API key '{created.Key.Name}' created", created),
-                KeysRoutes.ApiKeyFormId,
+                null,
                 DashboardTones.Ok,
                 $"API key '{created.Key.Name}' is ready.",
                 "Key created"),
@@ -234,7 +234,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         if (created.ClientSecret is not { Length: > 0 } secret)
         {
             return new ConsoleApplied(
-                KeysRoutes.OAuthFormId,
+                null,
                 DashboardTones.Ok,
                 $"Public client {created.Client.ClientId} is ready. Use PKCE with /oauth/authorize.",
                 "OAuth application created");
@@ -242,35 +242,33 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
 
         return new ConsoleRevealed(
             OAuthReveal($"OAuth application '{created.Client.Name}' created", created.Client, secret),
-            KeysRoutes.OAuthFormId,
+            null,
             DashboardTones.Ok,
             $"Confidential client {created.Client.ClientId} is ready.",
             "OAuth application created");
     }
 
-    private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created) =>
-        new(
+    private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created)
+    {
+        var expiry = created.Key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never";
+        return new SecretReveal(
             title,
-            "Use this key as a Bearer token from your servers. Keep it out of browsers and source control.",
+            $"Scopes: {KeysRoutes.ScopesText(created.Key)} · Expires: {expiry}. Use this key as a Bearer token from your servers and keep it out of browsers and source control.",
             "API key",
             created.Secret,
             [
                 new SecretDetail("Key ID", created.Key.Id),
                 new SecretDetail("Prefix", created.Key.Prefix),
-                new SecretDetail("Scopes", KeysRoutes.ScopesText(created.Key)),
-                new SecretDetail("Expires", created.Key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never"),
-            ])
-        {
-            QuickConnectProjectId = created.Key.ProjectId,
-        };
+            ]);
+    }
 
     private static SecretReveal OAuthReveal(string title, OAuthClientInfo client, string secret) =>
         new(
             title,
-            "Store the client secret on your server and send it to /oauth/token with the client ID.",
+            $"Configured with {client.RedirectUris.Count} redirect {(client.RedirectUris.Count == 1 ? "URI" : "URIs")}. Store the client secret on your server and send it to /oauth/token with the client ID.",
             "Client secret",
             secret,
-            [new SecretDetail("Client ID", client.ClientId), new SecretDetail("Redirect URIs", string.Join(", ", client.RedirectUris))]);
+            [new SecretDetail("Client ID", client.ClientId)]);
 
     private static (IReadOnlyList<ApiKeyInfo> Items, DashboardError? Error) KeysOf(PagedListingOutcome<ApiKeyInfo> outcome) => outcome switch
     {

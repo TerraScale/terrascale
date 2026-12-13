@@ -1,0 +1,34 @@
+<section class="@RowClass" id="@Id">
+    <div class="ts-settings-row-info">
+        <h3 class="ts-settings-row-title">@Title</h3>
+        @if (Description is { Length: > 0 })
+        {
+            <p class="ts-settings-row-desc">@Description</p>
+        }
+    </div>
+    <div class="ts-settings-row-control">
+        @ChildContent
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Tone { get; set; }
+
+    private string RowClass =>
+        string.Equals(Tone, DashboardTones.Danger, StringComparison.OrdinalIgnoreCase)
+            ? "ts-settings-row is-danger"
+            : "ts-settings-row";
+}

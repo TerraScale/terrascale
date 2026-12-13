@@ -24,16 +24,18 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
             action.Length > 0 ? action : null,
             cancellationToken);
         await Task.WhenAll(membersTask, auditTask, projectTask);
-        var personal = await projectTask switch
+        var (projectName, personal) = await projectTask switch
         {
-            ProjectInfo project => project.IsPersonal,
-            ApiFailure => false,
+            ProjectInfo project => (project.Name, project.IsPersonal),
+            ApiFailure => (string.Empty, false),
+            null => (string.Empty, false),
         };
         var (members, invites, membersError) = MembersOf(await membersTask);
         var (audit, nextCursor, auditError) = AuditOf(await auditTask);
         var callerRole = members.FirstOrDefault(member => string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))?.Role ?? string.Empty;
         return new TeamTabModel(
             projectId,
+            projectName,
             currentUserId,
             callerRole,
             personal,

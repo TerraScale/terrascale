@@ -1,228 +1,482 @@
+@inject DashboardAssets StaticAssets
 <h1>.NET SDK</h1>
-<p><code>TerraScale.Sdk</code> is the typed .NET client for TerraScale. It targets .NET 11 with C# 15, and it is Native AOT compatible and trimmable: the SDK uses no reflection unless you opt in, and a bundled Roslyn source generator writes the JSON codecs for your document types at compile time.</p>
-<p>Every call returns a C# <code>readonly union</code> outcome, such as <code>CreateCollectionOutcome(CollectionDefinition, ApiFailure)</code>. Expected failures are union cases, not exceptions, and you consume them with exhaustive <code>switch</code> expressions. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically, so you read your own writes even across regions.</p>
+<SdkHeaderCard Language=".NET"
+               PackageName="TerraScale.Sdk"
+               Version="0.1.0"
+               RuntimeRequirement=".NET 11 · C# 15 · Native AOT"
+               IconSrc="@StaticAssets["assets/language-icons/dotnet.svg"]"
+               Description="Use .NET 11 and Git to build the local package. The client returns typed results for successful calls and API errors."
+               InstallLabel="From your .NET project directory"
+               InstallCommand="@SdkDotnetSnippets.S01"
+               DocsUrl="@DashboardUrls.ApiDocs"
+               SourceUrl="https://github.com/TerraScale/terrascale/tree/main/sdk/dotnet">
+    <nav class="docs-actions" aria-label="Switch SDK">
+        <Badge Tone="@DashboardTones.Accent" Text=".NET" />
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-secondary-link">TypeScript SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-go" Class="docs-secondary-link">Go SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-rust" Class="docs-secondary-link">Rust SDK</DocsLink>
+        <DocsLink Href="/docs/quickstart" Class="docs-secondary-link">Quickstart</DocsLink>
+    </nav>
+</SdkHeaderCard>
+<SdkStartLinks />
+<p><code>TerraScale.Sdk</code> targets .NET 11 with C# 15 and runs without reflection by default. A bundled Roslyn source generator emits <code>Utf8JsonReader</code> and <code>Utf8JsonWriter</code> codecs for your document types at compile time.</p>
+<p>Every call returns a C# <code>readonly union</code> outcome such as <code>CreateCollectionOutcome(CollectionDefinition, ApiFailure)</code>. Expected failures are union cases, not exceptions, and writes forward <code>X-TerraScale-Bookmark</code> automatically so reads see your writes across regions.</p>
+
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
-<CodeSnippet Language="Shell" Code="@SdkDotnetSnippets.S01" Id="sdk-dotnet-code-01" />
-<p>The package is not published to NuGet yet, so pack it from a checkout of this repository as shown. The package id is <code>TerraScale.Sdk</code>, version <code>0.1.0</code>, MIT licensed, with symbols packed as a <code>.snupkg</code>. The package carries the <code>TerraScale.Sdk.Generators</code> source generator under <code>analyzers/dotnet/cs</code>, so there is nothing else to install. To use the SDK from a checkout instead, reference the project and its generator directly:</p>
-<CodeSnippet Language="XML" Code="@SdkDotnetSnippets.S02" Id="sdk-dotnet-code-02" />
+<DocsCodeGroup Id="sdk-dotnet-cg-install" AriaLabel="Install .NET SDK" Tabs="@InstallTabs" />
+<p>The package is not published to NuGet yet, so pack it from a repository checkout or reference the project directly. The package bundles <code>TerraScale.Sdk.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
+<ApiParameterTable Caption=".NET SDK package summary" Headers="@PropertyHeaders">
+    <tr><td>Package</td><td><code>TerraScale.Sdk</code> (MIT, version <span class="tabular-nums">0.1.0</span>)</td></tr>
+    <tr><td>Runtime</td><td>.NET 11 / C# 15</td></tr>
+    <tr><td>Code generation</td><td>Bundled <code>TerraScale.Sdk.Generators</code> Roslyn source generator</td></tr>
+    <tr><td>Native AOT</td><td><code>PublishAot=true</code> and <code>PublishTrimmed=true</code> with zero reflection by default</td></tr>
+    <tr><td>Concurrency</td><td><code>TerraScaleClient</code> shares one pooled <code>SocketsHttpHandler</code> safely across threads</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S03" Id="sdk-dotnet-code-03" />
+<MethodSignatureCard Name="new TerraScaleClient(baseUrl, token)"
+                     Signature="new TerraScaleClient(Uri baseUrl, string? token) / new TerraScaleClient(TerraScaleClientOptions options)"
+                     Returns="TerraScaleClient"
+                     Scope="API key or session"
+                     Description="Creates a pooled client exposing Apps, Auth, Projects, Databases, Billing, Analytics, OAuthClients, Discovery, plus Database(), Files() and Webhooks() factories." />
+<CodeSnippet Language="C#" Title="Connect with an API key" Code="@SdkDotnetSnippets.S03" Id="sdk-dotnet-code-03" />
 <p>The token is a project API key (<code>ts_key_...</code>) or a session token (<code>ts_sess_...</code>), sent as <code>Authorization: Bearer</code>. For a local binary use <code>http://127.0.0.1:8080</code>.</p>
-<p>Use <code>TerraScaleClientOptions</code> for full control:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S04" Id="sdk-dotnet-code-04" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Option</th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>BaseUrl</code></td><td>required</td><td>Absolute base URL, such as <code>https://terrascale.tech</code></td></tr><tr><td><code>FilesBaseUrl</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>BaseUrl</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps for multi-GB uploads/downloads)</td></tr><tr><td><code>RegionUrls</code></td><td><code>null</code></td><td>Optional map of region ID to origin URI overriding automatic <code>https://{region}.terrascale.tech</code> derivation for <code>X-TerraScale-Regions</code> pinning</td></tr><tr><td><code>Token</code></td><td><code>null</code></td><td>API key or session token</td></tr><tr><td><code>HttpClient</code></td><td></td><td>Bring your own <code>HttpClient</code> (not disposed by the SDK)</td></tr><tr><td><code>HttpMessageHandler</code></td><td></td><td>Custom handler, disposed when <code>DisposeHandler</code> is <code>true</code></td></tr><tr><td><code>DefaultHeaders</code></td><td></td><td>Extra headers on every request</td></tr><tr><td><code>Bookmark</code></td><td><code>null</code></td><td>Initial causal bookmark</td></tr><tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr><tr><td><code>Timeout</code></td><td>100 s</td><td>Request timeout</td></tr><tr><td><code>TimeProvider</code></td><td><code>TimeProvider.System</code></td><td>Clock used by the SDK</td></tr><tr><td><code>TypeInfoResolver</code></td><td><code>null</code></td><td>Your own <code>System.Text.Json</code> resolver, consulted first for document types. See <a href="#bring-your-own-jsonserializercontext">Bring your own JsonSerializerContext</a></td></tr></tbody></table></div>
-<p>JSON requests buffer the whole response inside <code>Timeout</code>, so a server that stalls mid-body fails with <code>RequestTimedOut</code> instead of hanging. When the SDK creates its own handler, pooled connections are recycled every 2 minutes (<code>TerraScaleClient.PooledConnectionLifetime</code>) so DNS changes and region failovers are picked up.</p>
-<p>The client exposes <code>Apps</code>, <code>Auth</code>, <code>Projects</code>, <code>Databases</code>, <code>Billing</code>, <code>Analytics</code>, <code>OAuthClients</code> and <code>Discovery</code>, plus the factories <code>Database(database)</code> / <code>Database(projectId, database)</code>, <code>Files()</code> / <code>Files(projectId)</code> and <code>Webhooks()</code> / <code>Webhooks(projectId)</code>. With a project API key, the short overloads infer the project automatically; pass <code>regions</code> to <code>Databases.CreateAsync(name, ["gru"])</code> or <code>Projects.CreateDatabaseAsync(projectId, name, ["gru"])</code> to scope a database to specific regions:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.ShortRoutes" Id="sdk-dotnet-code-short-routes" />
+<CodeSnippet Language="C#" Title="Configure client options" Code="@SdkDotnetSnippets.S04" Id="sdk-dotnet-code-04" />
+<ApiParameterTable Caption="TerraScaleClientOptions properties" Headers="@OptionHeaders">
+    <tr><td><code>BaseUrl</code></td><td>required</td><td>Absolute base URL, such as <code>https://terrascale.tech</code></td></tr>
+    <tr><td><code>FilesBaseUrl</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>BaseUrl</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps for multi-GB transfers)</td></tr>
+    <tr><td><code>RegionUrls</code></td><td><code>null</code></td><td>Optional map of region ID to origin URI overriding <code>https://{region}.terrascale.tech</code> for <code>X-TerraScale-Regions</code> pinning</td></tr>
+    <tr><td><code>Token</code></td><td><code>null</code></td><td>API key or session token</td></tr>
+    <tr><td><code>HttpClient</code></td><td></td><td>Bring your own <code>HttpClient</code> (not disposed by the SDK)</td></tr>
+    <tr><td><code>HttpMessageHandler</code></td><td></td><td>Custom handler, disposed when <code>DisposeHandler</code> is <code>true</code></td></tr>
+    <tr><td><code>DefaultHeaders</code></td><td></td><td>Extra headers sent on every request</td></tr>
+    <tr><td><code>Bookmark</code></td><td><code>null</code></td><td>Initial causal bookmark</td></tr>
+    <tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr>
+    <tr><td><code>Timeout</code></td><td class="tabular-nums">100 s</td><td>Request timeout covering the full JSON response body</td></tr>
+    <tr><td><code>TimeProvider</code></td><td><code>TimeProvider.System</code></td><td>Clock used by the SDK</td></tr>
+    <tr><td><code>TypeInfoResolver</code></td><td><code>null</code></td><td>Custom <code>System.Text.Json</code> resolver consulted before generated codecs. See <a href="#bring-your-own-jsonserializercontext">Bring your own JsonSerializerContext</a></td></tr>
+</ApiParameterTable>
+<p>JSON requests buffer the whole response inside <code>Timeout</code>, so a server that stalls mid-body fails with <code>RequestTimedOut</code> instead of hanging. Pooled connections are recycled every <span class="tabular-nums">2</span> minutes (<code>TerraScaleClient.PooledConnectionLifetime</code>) so DNS changes and region failovers are picked up.</p>
+<p>With a project API key, the short overloads infer the project automatically: <code>Database(database)</code>, <code>Files()</code> and <code>Webhooks()</code>. Pass <code>regions</code> to <code>Databases.CreateAsync(name, ["gru"])</code> or <code>Projects.CreateDatabaseAsync(projectId, name, ["gru"])</code> to scope a database to specific regions:</p>
+<CodeSnippet Language="C#" Title="Short routes with an API key" Code="@SdkDotnetSnippets.ShortRoutes" Id="sdk-dotnet-code-short-routes" />
+
 <DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Effect</th></tr></thead><tbody><tr><td><code>WithToken(token)</code></td><td>New client with its own token that shares the connection pool. Dispose it when done; the pool stays open</td></tr><tr><td><code>WithHeaders(headers)</code></td><td>New client with extra default headers, same pool</td></tr><tr><td><code>SetToken(token)</code>, <code>UpdateToken(token)</code></td><td>Change this client's token in place</td></tr><tr><td><code>Token</code></td><td>The current token</td></tr></tbody></table></div>
-<p><code>RegisterAsync</code> and <code>LoginAsync</code> do not change the client's token unless you pass <code>persistToken: true</code>. A <code>TerraScaleClient</code> shared across users, such as a singleton in a web app, therefore never picks up one user's session by accident. Use <code>WithToken</code> per user instead.</p>
+<ApiParameterTable Caption="Token and header derivation members" Headers="@MemberEffectHeaders">
+    <tr><td><code>WithToken(token)</code></td><td>New client with its own token sharing the connection pool. Dispose it when done; the pool stays open</td></tr>
+    <tr><td><code>WithHeaders(headers)</code></td><td>New client with extra default headers sharing the same pool</td></tr>
+    <tr><td><code>SetToken(token)</code>, <code>UpdateToken(token)</code></td><td>Change this client's token in place</td></tr>
+    <tr><td><code>Token</code></td><td>The current bearer token</td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Shared web server clients:</strong> <code>RegisterAsync</code> and <code>LoginAsync</code> do not mutate the client token unless you pass <code>persistToken: true</code>. Keep the default on singleton clients and call <code>WithToken(token)</code> per user.</div>
+</div>
+
 <DocsHeadingAnchor Level="2" Id="outcomes-are-exhaustive-unions" Text="Outcomes are exhaustive unions" />
-<p>Most request outcomes have one success case and an <code>ApiFailure</code> case.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S05" Id="sdk-dotnet-code-05" />
-<p>There is no <code>_ =&gt;</code> arm. Remove the <code>ApiFailure</code> arm and the build fails with <code>CS8509</code>, so every caller is forced to handle failures. Two-case request outcomes also provide <code>IsSuccess</code>, <code>Failure</code>, <code>TryGet(out value, out failure)</code> and <code>Match(onSuccess, onFailure)</code> extension helpers:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.OutcomeHelpers" Id="sdk-dotnet-code-outcome-helpers" />
-<p><code>ApiFailure</code> is itself a union of 13 cases you can switch on exhaustively:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S06" Id="sdk-dotnet-code-06" />
-<p>Extension properties give a flat view of any failure: <code>StatusCode</code>, <code>Code</code>, <code>Message</code>, <code>RequestId</code> (from <code>X-Request-ID</code>), <code>RetryAfterSeconds</code>, <code>Region</code>, <code>Failover</code> and <code>IsRetryable</code>. <code>Region</code> is the region that answered (<code>X-TerraScale-Region</code>) and <code>Failover</code> lists the regions that failed or were skipped (<code>X-TerraScale-Failover</code>); both are <code>null</code> when the response did not come through the edge. <code>RetryAfterSeconds</code> is the response's <code>Retry-After</code> on <code>RateLimited</code>, <code>ServiceUnavailable</code> and <code>ServerFailure</code>, such as the edge's 502, 504 and 508. Check <code>IsRetryable</code> before retrying. A rate limit is retryable. HTTP 500 and <code>412 precondition_failed</code> are not. If <code>OutcomeUnknown</code> is true, check whether the write took effect before submitting another one.</p>
-<p><code>ApiErrorCodes</code> provides named constants for matching common errors.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S07" Id="sdk-dotnet-code-07" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Code</th><th>Status</th><th>Case</th></tr></thead><tbody><tr><td><code>InsufficientScope</code></td><td>403</td><td><code>Forbidden</code>. The API key lacks the scope, see <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink></td></tr><tr><td><code>OwnerSessionRequired</code></td><td>403</td><td><code>Forbidden</code>. Use a session with the required project role</td></tr><tr><td><code>CsrfBlocked</code></td><td>403</td><td><code>Forbidden</code>. A cookie-authenticated write came from another origin</td></tr><tr><td><code>PlanLimitExceeded</code></td><td>402</td><td><code>PlanLimitExceeded</code>. A <DocsLink Href="/docs/auth-and-billing#quotas">quota</DocsLink> is full</td></tr><tr><td><code>PreconditionFailed</code></td><td>412</td><td><code>Conflict</code>. <code>If-Match</code>, <code>expectedUpdatedAt</code> or create-only upload failed</td></tr><tr><td><code>PayloadTooLarge</code></td><td>413</td><td><code>PayloadTooLarge</code>. Request body over its cap</td></tr><tr><td><code>DatabaseBusy</code></td><td>409</td><td><code>Conflict</code>. A database, project or account delete hit a database with active readers. Retry shortly</td></tr><tr><td><code>AuthBusy</code>, <code>ColdStorageUnavailable</code></td><td>503</td><td><code>ServiceUnavailable</code>. Auth is saturated, or cold storage is unreachable during a hydrate. Retry after <code>RetryAfterSeconds</code></td></tr><tr><td><code>InternalError</code></td><td>500</td><td><code>ServerFailure</code></td></tr><tr><td><code>UnknownRegion</code></td><td>400</td><td><code>ValidationFailed</code>. The edge does not know the region you pinned. Not retryable</td></tr><tr><td><code>RegionUnavailable</code></td><td>503</td><td><code>ServiceUnavailable</code>. The edge could not reach a healthy region</td></tr><tr><td><code>UpstreamUnavailable</code></td><td>502</td><td><code>ServerFailure</code>. The region failed and the edge did not retry. Retried automatically only for idempotent calls; on a write <code>OutcomeUnknown</code> is <code>true</code></td></tr><tr><td><code>UpstreamTimeout</code></td><td>504</td><td><code>ServerFailure</code> with <code>Retry-After: 2</code>. Retried automatically only for idempotent calls; on a write <code>OutcomeUnknown</code> is <code>true</code> and it is never retried, so read the data back first</td></tr></tbody></table></div>
-<p>Use the constants on <code>ApiErrorCodes</code> to compare wire codes such as <code>database_busy</code>. The table lists common codes by area.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Area</th><th>Constants</th></tr></thead><tbody><tr><td>General</td><td><code>ValidationError</code>, <code>Unauthorized</code>, <code>Forbidden</code>, <code>NotFound</code>, <code>Conflict</code>, <code>RateLimited</code>, <code>PayloadTooLarge</code>, <code>PreconditionFailed</code>, <code>InvalidCursor</code>, <code>InvalidLimit</code>, <code>InvalidRange</code>, <code>InternalError</code>, <code>ServerError</code>, <code>ServiceUnavailable</code>, <code>ServerShuttingDown</code>, <code>FeatureUnavailable</code>, <code>UnsupportedMediaType</code></td></tr><tr><td>Auth and accounts</td><td><code>InvalidCredentials</code>, <code>EmailUnverified</code>, <code>OwnerSessionRequired</code>, <code>InsufficientScope</code>, <code>InsufficientRole</code>, <code>CsrfBlocked</code>, <code>AuthBusy</code>, <code>SessionNotFound</code>, <code>UserNotFound</code>, <code>CredentialsRevoked</code>, <code>InvalidReturnUrl</code>, <code>ProviderNotSupported</code>, <code>ProviderNotConfigured</code></td></tr><tr><td>Projects and keys</td><td><code>ProjectNotFound</code>, <code>ProjectDeleted</code>, <code>KeyNotFound</code>, <code>ApiKeyRevoked</code>, <code>MemberNotFound</code>, <code>OwnerImmutable</code>, <code>InviteNotFound</code>, <code>InviteEmailMismatch</code></td></tr><tr><td>OAuth</td><td><code>OAuthClientNotFound</code>, <code>PublicClient</code>, <code>InvalidRequest</code>, <code>InvalidClient</code>, <code>InvalidGrant</code>, <code>InvalidScope</code>, <code>InvalidToken</code>, <code>UnsupportedGrantType</code>, <code>UnsupportedTokenType</code>, <code>TemporarilyUnavailable</code></td></tr><tr><td>Billing</td><td><code>PlanLimitExceeded</code>, <code>PlanNotFound</code>, <code>PlanNotPurchasable</code>, <code>SubscriptionExists</code>, <code>BillingNotConfigured</code>, <code>NoBillingCustomer</code></td></tr><tr><td>Databases and documents</td><td><code>DatabaseNotFound</code>, <code>InvalidDatabase</code>, <code>DatabaseBusy</code>, <code>DatabaseDeleted</code>, <code>CollectionNotFound</code>, <code>CollectionExists</code>, <code>DocumentNotFound</code>, <code>IndexNotFound</code>, <code>UniqueViolation</code>, <code>ForeignKeyViolation</code>, <code>StorageError</code></td></tr><tr><td>Backups and tiering</td><td><code>BackupNotFound</code>, <code>BackupConflict</code>, <code>BackupCorrupt</code>, <code>BackupTooLarge</code>, <code>EvictionConflict</code>, <code>DatabaseEmpty</code>, <code>TieringDisabled</code>, <code>StorageUnavailable</code>, <code>ColdStorageUnavailable</code>, <code>SnapshotCorrupt</code>, <code>SnapshotStale</code></td></tr><tr><td>Files</td><td><code>BucketNotFound</code>, <code>ObjectNotFound</code>, <code>ObjectTooLarge</code>, <code>InvalidKey</code>, <code>ObjectStorageError</code>, <code>ObjectStorageUnavailable</code></td></tr><tr><td>Webhooks</td><td><code>WebhookNotFound</code>, <code>WebhookLimitExceeded</code>, <code>WebhookPingRateLimited</code>, <code>DeliveryInProgress</code></td></tr><tr><td>Realtime</td><td><code>RealtimeCapacityExceeded</code>, <code>InvalidEvents</code>, <code>InvalidDocumentId</code>, <code>InvalidEventStream</code>, <code>EventTooLarge</code></td></tr><tr><td>Edge</td><td><code>UnknownRegion</code>, <code>RegionUnavailable</code>, <code>UpstreamUnavailable</code>, <code>UpstreamTimeout</code></td></tr><tr><td>Produced by the SDK</td><td><code>InvalidJson</code> and <code>EmptyResponse</code> (unreadable success body), <code>InvalidDocument</code> (typed document does not deserialize)</td></tr></tbody></table></div>
-<p><code>TransportFailure</code> and <code>RequestTimedOut</code> have no server code; their default codes are <code>transport_failure</code> and <code>timeout</code>. A status without a body code falls back to the status's code (<code>412</code> gives <code>precondition_failed</code>, <code>503</code> gives <code>service_unavailable</code>, an unmapped <code>4xx</code> gives <code>http_{status}</code>).</p>
-<p>Paths are validated before a request is sent. An empty, <code>.</code> or <code>..</code> segment, or one containing <code>\</code> or a NUL character, returns <code>ValidationFailed</code> with <code>ApiErrorCodes.ValidationError</code> and no request is made. A document id of <code>..</code> can therefore never turn <code>DeleteAsync</code> into a collection delete.</p>
+<MethodSignatureCard Name="readonly union Outcome"
+                     Signature="TResult | ApiFailure (13 failure cases)"
+                     Returns="Exhaustive switch target (CS8509 enforced)"
+                     Description="Every SDK method returns a typed readonly union with zero exceptions for expected API or transport failures." />
+<p>Most request outcomes have one success case and an <code>ApiFailure</code> case:</p>
+<CodeSnippet Language="C#" Title="Switch exhaustively on an outcome" Code="@SdkDotnetSnippets.S05" Id="sdk-dotnet-code-05" />
+<p>There is no <code>_ =&gt;</code> arm. Removing the <code>ApiFailure</code> arm fails compilation with <code>CS8509</code>. Two-case outcomes also provide <code>IsSuccess</code>, <code>Failure</code>, <code>TryGet(out value, out failure)</code> and <code>Match(onSuccess, onFailure)</code>:</p>
+<CodeSnippet Language="C#" Title="Outcome extension helpers" Code="@SdkDotnetSnippets.OutcomeHelpers" Id="sdk-dotnet-code-outcome-helpers" />
+<p><code>ApiFailure</code> is itself a union of <span class="tabular-nums">13</span> cases you can switch on exhaustively:</p>
+<CodeSnippet Language="C#" Title="Describe all 13 ApiFailure cases" Code="@SdkDotnetSnippets.S06" Id="sdk-dotnet-code-06" />
+<p>Extension properties give a flat view of any failure: <code>StatusCode</code>, <code>Code</code>, <code>Message</code>, <code>RequestId</code> (<code>X-Request-ID</code>), <code>RetryAfterSeconds</code>, <code>Region</code> (<code>X-TerraScale-Region</code>), <code>Failover</code> (<code>X-TerraScale-Failover</code>) and <code>IsRetryable</code>. <code>Region</code> and <code>Failover</code> are <code>null</code> when the response did not traverse the edge.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Retry safety and <code>OutcomeUnknown</code>:</strong> Check <code>IsRetryable</code> before retrying and honour <code>RetryAfterSeconds</code> on <code>RateLimited</code>, <code>ServiceUnavailable</code> and <code>ServerFailure</code>. HTTP <span class="tabular-nums">500</span> and <span class="tabular-nums">412</span> <code>precondition_failed</code> are not retryable. When <code>OutcomeUnknown</code> is <code>true</code> on a write, read the data back before submitting another write.</div>
+</div>
+<CodeSnippet Language="C#" Title="Match named ApiErrorCodes constants" Code="@SdkDotnetSnippets.S07" Id="sdk-dotnet-code-07" />
+<ApiParameterTable Caption="Common ApiErrorCodes mappings" Headers="@ErrorCodeHeaders">
+    <tr><td><code>InsufficientScope</code></td><td class="tabular-nums">403</td><td><code>Forbidden</code>. The API key lacks the required scope (<DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>)</td></tr>
+    <tr><td><code>OwnerSessionRequired</code></td><td class="tabular-nums">403</td><td><code>Forbidden</code>. Use a session with the required project role</td></tr>
+    <tr><td><code>CsrfBlocked</code></td><td class="tabular-nums">403</td><td><code>Forbidden</code>. Cookie-authenticated write from another origin</td></tr>
+    <tr><td><code>PlanLimitExceeded</code></td><td class="tabular-nums">402</td><td><code>PlanLimitExceeded</code>. A <DocsLink Href="/docs/auth-and-billing#quotas">quota</DocsLink> is full</td></tr>
+    <tr><td><code>PreconditionFailed</code></td><td class="tabular-nums">412</td><td><code>Conflict</code>. <code>If-Match</code>, <code>expectedUpdatedAt</code> or create-only upload failed</td></tr>
+    <tr><td><code>PayloadTooLarge</code></td><td class="tabular-nums">413</td><td><code>PayloadTooLarge</code>. Request body exceeded its cap</td></tr>
+    <tr><td><code>DatabaseBusy</code></td><td class="tabular-nums">409</td><td><code>Conflict</code>. Delete hit a database with active readers; retry shortly</td></tr>
+    <tr><td><code>AuthBusy</code>, <code>ColdStorageUnavailable</code></td><td class="tabular-nums">503</td><td><code>ServiceUnavailable</code>. Retry after <code>RetryAfterSeconds</code></td></tr>
+    <tr><td><code>InternalError</code></td><td class="tabular-nums">500</td><td><code>ServerFailure</code></td></tr>
+    <tr><td><code>UnknownRegion</code></td><td class="tabular-nums">400</td><td><code>ValidationFailed</code>. Edge does not know the pinned region (not retryable)</td></tr>
+    <tr><td><code>RegionUnavailable</code></td><td class="tabular-nums">503</td><td><code>ServiceUnavailable</code>. Edge could not reach a healthy region</td></tr>
+    <tr><td><code>UpstreamUnavailable</code></td><td class="tabular-nums">502</td><td><code>ServerFailure</code>. Retried only for idempotent calls; on writes <code>OutcomeUnknown</code> is <code>true</code></td></tr>
+    <tr><td><code>UpstreamTimeout</code></td><td class="tabular-nums">504</td><td><code>ServerFailure</code> with <code>Retry-After: 2</code>. Never auto-retried on writes (<code>OutcomeUnknown</code> is <code>true</code>)</td></tr>
+</ApiParameterTable>
+<p><code>ApiErrorCodes</code> exposes wire code constants across every product area:</p>
+<ApiParameterTable Caption="ApiErrorCodes constants by area" Headers="@AreaConstantsHeaders">
+    <tr><td>General</td><td><code>ValidationError</code>, <code>Unauthorized</code>, <code>Forbidden</code>, <code>NotFound</code>, <code>Conflict</code>, <code>RateLimited</code>, <code>PayloadTooLarge</code>, <code>PreconditionFailed</code>, <code>InvalidCursor</code>, <code>InvalidLimit</code>, <code>InvalidRange</code>, <code>InternalError</code>, <code>ServerError</code>, <code>ServiceUnavailable</code>, <code>ServerShuttingDown</code>, <code>FeatureUnavailable</code>, <code>UnsupportedMediaType</code></td></tr>
+    <tr><td>Auth and accounts</td><td><code>InvalidCredentials</code>, <code>EmailUnverified</code>, <code>OwnerSessionRequired</code>, <code>InsufficientScope</code>, <code>InsufficientRole</code>, <code>CsrfBlocked</code>, <code>AuthBusy</code>, <code>SessionNotFound</code>, <code>UserNotFound</code>, <code>CredentialsRevoked</code>, <code>InvalidReturnUrl</code>, <code>ProviderNotSupported</code>, <code>ProviderNotConfigured</code></td></tr>
+    <tr><td>Projects and keys</td><td><code>ProjectNotFound</code>, <code>ProjectDeleted</code>, <code>KeyNotFound</code>, <code>ApiKeyRevoked</code>, <code>MemberNotFound</code>, <code>OwnerImmutable</code>, <code>InviteNotFound</code>, <code>InviteEmailMismatch</code></td></tr>
+    <tr><td>OAuth</td><td><code>OAuthClientNotFound</code>, <code>PublicClient</code>, <code>InvalidRequest</code>, <code>InvalidClient</code>, <code>InvalidGrant</code>, <code>InvalidScope</code>, <code>InvalidToken</code>, <code>UnsupportedGrantType</code>, <code>UnsupportedTokenType</code>, <code>TemporarilyUnavailable</code></td></tr>
+    <tr><td>Billing</td><td><code>PlanLimitExceeded</code>, <code>PlanNotFound</code>, <code>PlanNotPurchasable</code>, <code>SubscriptionExists</code>, <code>BillingNotConfigured</code>, <code>NoBillingCustomer</code></td></tr>
+    <tr><td>Databases and documents</td><td><code>DatabaseNotFound</code>, <code>InvalidDatabase</code>, <code>DatabaseBusy</code>, <code>DatabaseDeleted</code>, <code>CollectionNotFound</code>, <code>CollectionExists</code>, <code>DocumentNotFound</code>, <code>IndexNotFound</code>, <code>UniqueViolation</code>, <code>ForeignKeyViolation</code>, <code>StorageError</code></td></tr>
+    <tr><td>Backups and tiering</td><td><code>BackupNotFound</code>, <code>BackupConflict</code>, <code>BackupCorrupt</code>, <code>BackupTooLarge</code>, <code>EvictionConflict</code>, <code>DatabaseEmpty</code>, <code>TieringDisabled</code>, <code>StorageUnavailable</code>, <code>ColdStorageUnavailable</code>, <code>SnapshotCorrupt</code>, <code>SnapshotStale</code></td></tr>
+    <tr><td>Files</td><td><code>BucketNotFound</code>, <code>ObjectNotFound</code>, <code>ObjectTooLarge</code>, <code>InvalidKey</code>, <code>ObjectStorageError</code>, <code>ObjectStorageUnavailable</code></td></tr>
+    <tr><td>Webhooks</td><td><code>WebhookNotFound</code>, <code>WebhookLimitExceeded</code>, <code>WebhookPingRateLimited</code>, <code>DeliveryInProgress</code></td></tr>
+    <tr><td>Realtime</td><td><code>RealtimeCapacityExceeded</code>, <code>InvalidEvents</code>, <code>InvalidDocumentId</code>, <code>InvalidEventStream</code>, <code>EventTooLarge</code></td></tr>
+    <tr><td>Edge</td><td><code>UnknownRegion</code>, <code>RegionUnavailable</code>, <code>UpstreamUnavailable</code>, <code>UpstreamTimeout</code></td></tr>
+    <tr><td>SDK client</td><td><code>InvalidJson</code>, <code>EmptyResponse</code>, <code>InvalidDocument</code></td></tr>
+</ApiParameterTable>
+<p><code>TransportFailure</code> and <code>RequestTimedOut</code> default to <code>transport_failure</code> and <code>timeout</code>. A status without a body code falls back to the status code (<code>412</code> gives <code>precondition_failed</code>, <code>503</code> gives <code>service_unavailable</code>, unmapped <code>4xx</code> gives <code>http_{status}</code>). Paths are validated locally before dispatch: empty, <code>.</code>, <code>..</code>, <code>\</code> or NUL segments return <code>ValidationFailed</code> immediately.</p>
+
 <DocsHeadingAnchor Level="2" Id="accounts-projects-and-keys" Text="Accounts, projects and keys" />
-<p>Account, project, team, key and OAuth client management needs a session token. API keys get <code>403 owner_session_required</code> on project, team, key and OAuth client routes and <code>403 forbidden</code> on account and billing routes and <code>POST /projects</code>; <code>GET /projects/{projectId}</code> accepts a key for its own project. The full list is in <DocsLink Href="/docs/auth-and-billing#credentials">Credentials</DocsLink>.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S08" Id="sdk-dotnet-code-08" />
-<p>Save <code>CreatedApiKeyResponse.Secret</code> in a secret store when creating or rotating a key. These examples print only the key ID.</p>
-<p><code>session</code> is a second client that carries the session token and shares <code>client</code>'s connection pool, so <code>client</code> keeps its own token (here the <code>TS_KEY</code> API key). Use <code>persistToken: true</code> only on a dedicated single-user client. On a shared client, keep the default and call <code>WithToken</code> after login.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S09" Id="sdk-dotnet-code-09" />
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Session vs. API key routes:</strong> Account, project, team, key and OAuth client management require a user session token. API keys receive <span class="tabular-nums">403</span> <code>owner_session_required</code> or <code>forbidden</code> on management routes; <code>GET /projects/{projectId}</code> accepts a key for its own project. See <DocsLink Href="/docs/auth-and-billing#credentials">Credentials</DocsLink>.</div>
+</div>
+<CodeSnippet Language="C#" Title="Register, create project and mint an API key" Code="@SdkDotnetSnippets.S08" Id="sdk-dotnet-code-08" />
+<p>Save <code>CreatedApiKeyResponse.Secret</code> in a secret store when creating or rotating a key. <code>session</code> shares <code>client</code>'s connection pool while keeping <code>client</code>'s original token untouched.</p>
+<CodeSnippet Language="C#" Title="Login and current user" Code="@SdkDotnetSnippets.S09" Id="sdk-dotnet-code-09" />
 <p><code>LogoutAsync</code> and <code>GetCurrentUserAsync</code> complete the basic auth surface.</p>
+
 <DocsHeadingAnchor Level="3" Id="account-lifecycle" Text="Account lifecycle" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S10" Id="sdk-dotnet-code-10" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>UpdateMeAsync(name)</code></td><td><code>PATCH /auth/me</code></td></tr><tr><td><code>DeleteMeAsync(new AccountStepUp(password, code))</code></td><td><code>DELETE /auth/me</code> with the step-up body</td></tr><tr><td><code>ExportAccountDataAsync(new AccountStepUp(password, code))</code></td><td><code>POST /auth/me/export</code> with the step-up body; the overload without it calls <code>GET /auth/me/export</code></td></tr><tr><td><code>GetStepUpRequirementsAsync()</code></td><td><code>GET /auth/me/step-up</code>, returns <code>AccountStepUpRequirements(PasswordRequired, CodeRequired, SignInRequired, RecentSignInUntil)</code></td></tr><tr><td><code>GetSummaryAsync()</code></td><td><code>GET /auth/me/summary</code>, returns <code>AccountSummary</code> with plan, subscription status, two-factor state, linked providers and project counts</td></tr><tr><td><code>ListSocialIdentitiesAsync()</code>, <code>UnlinkSocialIdentityAsync(provider)</code></td><td><code>GET /auth/social</code>, <code>DELETE /auth/social/{provider}</code></td></tr><tr><td><code>ChangePasswordAsync(currentPassword, newPassword)</code></td><td><code>POST /auth/password</code></td></tr><tr><td><code>VerifyEmailAsync(token)</code>, <code>ResendVerificationAsync()</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr><tr><td><code>ForgotPasswordAsync(email)</code>, <code>ResetPasswordAsync(token, newPassword)</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr><tr><td><code>GetMfaStatusAsync()</code>, <code>SetupMfaAsync()</code>, <code>ConfirmMfaAsync(code)</code>, <code>DisableMfaAsync(password, code)</code>, <code>CompleteMfaChallengeAsync(challengeToken, code)</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable|challenge</code></td></tr><tr><td><code>ListSessionsAsync()</code></td><td><code>GET /auth/sessions</code>, returns <code>AccountSession(Id, CreatedAt, ExpiresAt, Current)</code></td></tr><tr><td><code>RevokeSessionAsync(sessionId)</code></td><td><code>DELETE /auth/sessions/{sessionId}</code></td></tr><tr><td><code>LogoutAllAsync()</code></td><td><code>POST /auth/logout-all</code></td></tr><tr><td><code>SocialStartUrl(provider, next)</code></td><td>Builds the <code>/auth/social/{provider}/start</code> URL as a <code>SocialStartUrlOutcome(Uri, ApiFailure)</code>, without a request</td></tr></tbody></table></div>
-<p><code>LogoutAllAsync</code> revokes every session including the current one, so the client's session token stops working afterwards. <code>DeleteMeAsync</code> deletes the account and every project it owns. Neither changes the client's <code>Token</code>. See <DocsLink Href="/docs/auth-and-billing#account-lifecycle">Account lifecycle</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Step-up verification, MFA and sessions" Code="@SdkDotnetSnippets.S10" Id="sdk-dotnet-code-10" />
+<ApiParameterTable Caption="Account lifecycle methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>UpdateMeAsync(name)</code></td><td><code>PATCH /auth/me</code></td></tr>
+    <tr><td><code>DeleteMeAsync(new AccountStepUp(password, code))</code></td><td><code>DELETE /auth/me</code> with step-up body</td></tr>
+    <tr><td><code>ExportAccountDataAsync(new AccountStepUp(password, code))</code></td><td><code>POST /auth/me/export</code> with step-up body (bodyless overload calls <code>GET /auth/me/export</code>)</td></tr>
+    <tr><td><code>GetStepUpRequirementsAsync()</code></td><td><code>GET /auth/me/step-up</code> returning <code>AccountStepUpRequirements</code></td></tr>
+    <tr><td><code>GetSummaryAsync()</code></td><td><code>GET /auth/me/summary</code> returning <code>AccountSummary</code></td></tr>
+    <tr><td><code>ListSocialIdentitiesAsync()</code>, <code>UnlinkSocialIdentityAsync(provider)</code></td><td><code>GET /auth/social</code>, <code>DELETE /auth/social/{provider}</code></td></tr>
+    <tr><td><code>ChangePasswordAsync(currentPassword, newPassword)</code></td><td><code>POST /auth/password</code></td></tr>
+    <tr><td><code>VerifyEmailAsync(token)</code>, <code>ResendVerificationAsync()</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr>
+    <tr><td><code>ForgotPasswordAsync(email)</code>, <code>ResetPasswordAsync(token, newPassword)</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr>
+    <tr><td><code>GetMfaStatusAsync()</code>, <code>SetupMfaAsync()</code>, <code>ConfirmMfaAsync(code)</code>, <code>DisableMfaAsync(password, code)</code>, <code>CompleteMfaChallengeAsync(challengeToken, code)</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable|challenge</code></td></tr>
+    <tr><td><code>ListSessionsAsync()</code>, <code>RevokeSessionAsync(sessionId)</code></td><td><code>GET /auth/sessions</code>, <code>DELETE /auth/sessions/{sessionId}</code></td></tr>
+    <tr><td><code>LogoutAllAsync()</code></td><td><code>POST /auth/logout-all</code></td></tr>
+    <tr><td><code>SocialStartUrl(provider, next)</code></td><td>Builds <code>/auth/social/{provider}/start</code> as <code>SocialStartUrlOutcome(Uri, ApiFailure)</code> locally</td></tr>
+</ApiParameterTable>
+<p><code>LogoutAllAsync</code> revokes every session including the current one, and <code>DeleteMeAsync</code> deletes the account and every project it owns. Neither mutates the client's <code>Token</code>. See <DocsLink Href="/docs/auth-and-billing#account-lifecycle">Account lifecycle</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="projects-and-scoped-keys" Text="Projects and scoped keys" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S11" Id="sdk-dotnet-code-11" />
-<p>Pass <code>null</code> scopes, or use the two-argument overload, for a full-access key. <code>CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name) { Scopes = ..., ExpiresAt = ... })</code> is the request-object form. <code>RotateApiKeyAsync</code> keeps the key's id, name, scopes and expiry and returns a new secret. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Create and rotate scoped API keys" Code="@SdkDotnetSnippets.S11" Id="sdk-dotnet-code-11" />
+<p>Pass <code>null</code> scopes or use the two-argument overload for a full-access key. <code>CreateApiKeyAsync(projectId, new CreateApiKeyRequest(name) { Scopes = ..., ExpiresAt = ... })</code> accepts options in a request object. <code>RotateApiKeyAsync</code> preserves the key ID, name, scopes and expiry while issuing a new secret. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="pagination" Text="Pagination" />
-<p>The list methods keep their no-argument overloads, which return the first page as a list. Pass <code>PageOptions(Limit, Cursor)</code> to get a <code>ListPageOutcome&lt;T&gt;</code> with an <code>ItemPage&lt;T&gt;(Items, NextCursor)</code> and <code>HasMore</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S12" Id="sdk-dotnet-code-12" />
-<p>The outcome is switched in a helper rather than inside the loop body. The current C# 15 preview compiler reports a spurious <code>CS8655</code> nullable warning for a switch over an awaited union inside a loop, which <code>TreatWarningsAsErrors</code> turns into an error.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Pages</th><th>Method</th></tr></thead><tbody><tr><td>Projects</td><td><code>Projects.ListAsync(page)</code></td></tr><tr><td>API keys</td><td><code>Projects.ListApiKeysAsync(projectId, page)</code></td></tr><tr><td>Databases</td><td><code>Projects.ListDatabasesAsync(projectId, page)</code></td></tr><tr><td>OAuth clients</td><td><code>OAuthClients.ListOAuthClientsAsync(projectId, page)</code></td></tr><tr><td>Buckets</td><td><code>files.ListBucketsAsync(page)</code></td></tr><tr><td>Objects</td><td><code>files.ListObjectsAsync(bucket, page, prefix)</code></td></tr><tr><td>Webhook deliveries</td><td><code>webhooks.ListDeliveriesPageAsync(webhookId, limit, before)</code></td></tr></tbody></table></div>
+<p>Pass <code>PageOptions(Limit, Cursor)</code> to list methods for a <code>ListPageOutcome&lt;T&gt;</code> containing <code>ItemPage&lt;T&gt;(Items, NextCursor)</code> and <code>HasMore</code>:</p>
+<CodeSnippet Language="C#" Title="Cursor pagination loop" Code="@SdkDotnetSnippets.S12" Id="sdk-dotnet-code-12" />
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>C# 15 preview compiler note (<code>CS8655</code>):</strong> Keep the union switch in a helper method rather than directly inside a loop body. Switching on an awaited union inside a loop triggers a spurious <code>CS8655</code> warning under <code>TreatWarningsAsErrors</code>.</div>
+</div>
+<ApiParameterTable Caption="Paginated list methods" Headers="@PagesMethodHeaders">
+    <tr><td>Projects</td><td><code>Projects.ListAsync(page)</code></td></tr>
+    <tr><td>API keys</td><td><code>Projects.ListApiKeysAsync(projectId, page)</code></td></tr>
+    <tr><td>Databases</td><td><code>Projects.ListDatabasesAsync(projectId, page)</code></td></tr>
+    <tr><td>OAuth clients</td><td><code>OAuthClients.ListOAuthClientsAsync(projectId, page)</code></td></tr>
+    <tr><td>Buckets</td><td><code>files.ListBucketsAsync(page)</code></td></tr>
+    <tr><td>Objects</td><td><code>files.ListObjectsAsync(bucket, page, prefix)</code></td></tr>
+    <tr><td>Webhook deliveries</td><td><code>webhooks.ListDeliveriesPageAsync(webhookId, limit, before)</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="team-members-and-audit-log" Text="Team members and audit log" />
-<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite a <code>Member</code> or <code>Viewer</code>. Only owners can invite or promote an <code>Admin</code>. When <code>CreatedProjectInviteResponse.EmailQueued</code> is false, share <code>invite.AcceptUrl</code> privately with the invitee. A queued email does not guarantee delivery.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.TeamInvite" Id="sdk-dotnet-code-team-invite" />
-<p>These examples reuse <code>Report</code> from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a>. The invitee accepts with their own session. In this example the owner uses the invitee's user ID to grant the <code>Member</code> role.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.Team" Id="sdk-dotnet-code-team" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>Projects.ListMembersAsync(projectId)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr><tr><td><code>Projects.InviteMemberAsync(projectId, email, role)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr><tr><td><code>Projects.AcceptInviteAsync(token)</code></td><td><code>POST /projects/invites/accept</code></td></tr><tr><td><code>Projects.UpdateMemberRoleAsync(projectId, userId, role)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr><tr><td><code>Projects.RemoveMemberAsync(projectId, userId, revokeCreated)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr><tr><td><code>Projects.PreviewRemoveMemberAsync(projectId, userId)</code></td><td><code>GET /projects/{projectId}/members/{userId}/removal-preview</code></td></tr><tr><td><code>Projects.RevokeInviteAsync(projectId, inviteId)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr><tr><td><code>Projects.ListAuditLogsAsync(projectId, page, action)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr></tbody></table></div>
-<p><code>Projects.RemoveMemberAsync</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default; <code>revokeCreated</code> no longer changes anything, and the SDK does not send <code>keep</code> yet. <code>RemovedMemberResponse.Revoked</code> and <code>Kept</code> list each credential as <code>MemberCredentialEntry(Kind, Id, Name)</code>. <code>Projects.PreviewRemoveMemberAsync</code> is a read that returns the same lists without removing anyone, with <code>Removed</code> set to <code>false</code>, so it is safe to retry. The audit log needs the admin role or an <code>admin</code> scope key. A role below the route's requirement returns <code>ApiErrorCodes.InsufficientRole</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink> for the role rules and <DocsLink Href="/docs/auth-and-billing#audit-log">Audit log</DocsLink> for the recorded actions.</p>
-<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema collections" />
-<p><code>CollectionSchemaBuilder</code> builds a <code>CreateCollectionRequest</code> with typed fields, constraints, indexes and relations.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S13" Id="sdk-dotnet-code-13" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th><code>FieldType</code></th><th>Constraints</th></tr></thead><tbody><tr><td><code>Text</code></td><td><code>Text</code></td><td><code>minLength</code>, <code>maxLength</code>, <code>allowedValues</code></td></tr><tr><td><code>Whole</code></td><td><code>Whole</code></td><td><code>min</code>, <code>max</code></td></tr><tr><td><code>Real</code></td><td><code>Real</code></td><td><code>min</code>, <code>max</code></td></tr><tr><td><code>Bool</code></td><td><code>Bool</code></td><td></td></tr><tr><td><code>DateTime</code></td><td><code>DateTime</code></td><td></td></tr><tr><td><code>Json</code></td><td><code>Json</code></td><td></td></tr><tr><td><code>Ref</code></td><td><code>Ref</code></td><td><code>onDelete</code>: <code>Restrict</code>, <code>Cascade</code> or <code>SetNull</code></td></tr></tbody></table></div>
-<p>Modes are <code>Schemaless()</code>, <code>StrictSchema()</code> (or <code>Schema()</code>) and <code>Hybrid()</code>. Also available: <code>UniqueIndex</code>, <code>Relation</code> and <code>Field(name, type, f =&gt; ...)</code> with the fluent <code>FieldBuilder</code> (<code>Required</code>, <code>Unique</code>, <code>Searchable</code>, <code>DefaultValue</code>, <code>Min</code>, <code>Max</code>, <code>Range</code>, <code>MinLength</code>, <code>MaxLength</code>, <code>Length</code>, <code>AllowedValues</code>, <code>RefCollection</code>, <code>OnDelete</code>).</p>
-<p>Field names follow <code>^[a-z][a-z0-9_]{0,62}$</code>, so use snake_case such as <code>author_id</code>. <code>id</code>, <code>createdAt</code> and <code>updatedAt</code> are system fields on every document.</p>
-<p>Add a field to a live collection:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S14" Id="sdk-dotnet-code-14" />
+<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite a <code>Member</code> or <code>Viewer</code>; only owners can invite or promote an <code>Admin</code>. When <code>CreatedProjectInviteResponse.EmailQueued</code> is <code>false</code>, share <code>invite.AcceptUrl</code> privately.</p>
+<CodeSnippet Language="C#" Title="Invite a project member" Code="@SdkDotnetSnippets.TeamInvite" Id="sdk-dotnet-code-team-invite" />
+<p>These examples reuse <code>Report</code> from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a>. The invitee accepts with their own session, then the owner updates their role:</p>
+<CodeSnippet Language="C#" Title="Accept invite, update role and inspect audit logs" Code="@SdkDotnetSnippets.Team" Id="sdk-dotnet-code-team" />
+<ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>Projects.ListMembersAsync(projectId)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
+    <tr><td><code>Projects.InviteMemberAsync(projectId, email, role)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>Projects.AcceptInviteAsync(token)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
+    <tr><td><code>Projects.UpdateMemberRoleAsync(projectId, userId, role)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>Projects.RemoveMemberAsync(projectId, userId, revokeCreated)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>Projects.PreviewRemoveMemberAsync(projectId, userId)</code></td><td><code>GET /projects/{projectId}/members/{userId}/removal-preview</code></td></tr>
+    <tr><td><code>Projects.RevokeInviteAsync(projectId, inviteId)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
+    <tr><td><code>Projects.ListAuditLogsAsync(projectId, page, action)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
+</ApiParameterTable>
+<p><code>Projects.RemoveMemberAsync</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default (<code>revokeCreated</code> no longer changes behavior, and the SDK does not send <code>keep</code> yet). <code>RemovedMemberResponse.Revoked</code> and <code>Kept</code> report each <code>MemberCredentialEntry(Kind, Id, Name)</code>; <code>Projects.PreviewRemoveMemberAsync</code> previews the same lists without removing anyone. Audit logs require the admin role or an <code>admin</code> scope key, returning <code>ApiErrorCodes.InsufficientRole</code> otherwise. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink> and <DocsLink Href="/docs/auth-and-billing#audit-log">Audit log</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
+<p><code>CollectionSchemaBuilder</code> builds a <code>CreateCollectionRequest</code> with typed fields, constraints, indexes and relations:</p>
+<CodeSnippet Language="C#" Title="Define a schema-full collection" Code="@SdkDotnetSnippets.S13" Id="sdk-dotnet-code-13" />
+<ApiParameterTable Caption="CollectionSchemaBuilder field methods" Headers="@FieldBuilderHeaders">
+    <tr><td><code>Text</code></td><td><code>Text</code></td><td><code>minLength</code>, <code>maxLength</code>, <code>allowedValues</code></td></tr>
+    <tr><td><code>Whole</code></td><td><code>Whole</code></td><td><code>min</code>, <code>max</code></td></tr>
+    <tr><td><code>Real</code></td><td><code>Real</code></td><td><code>min</code>, <code>max</code></td></tr>
+    <tr><td><code>Bool</code></td><td><code>Bool</code></td><td></td></tr>
+    <tr><td><code>DateTime</code></td><td><code>DateTime</code></td><td></td></tr>
+    <tr><td><code>Json</code></td><td><code>Json</code></td><td></td></tr>
+    <tr><td><code>Ref</code></td><td><code>Ref</code></td><td><code>onDelete</code>: <code>Restrict</code>, <code>Cascade</code> or <code>SetNull</code></td></tr>
+</ApiParameterTable>
+<p>Modes are <code>Schemaless()</code>, <code>StrictSchema()</code> (or <code>Schema()</code>) and <code>Hybrid()</code>. Also available: <code>UniqueIndex</code>, <code>Relation</code> and <code>Field(name, type, f =&gt; ...)</code> with the fluent <code>FieldBuilder</code> (<code>Required</code>, <code>Unique</code>, <code>Searchable</code>, <code>DefaultValue</code>, <code>Min</code>, <code>Max</code>, <code>Range</code>, <code>MinLength</code>, <code>MaxLength</code>, <code>Length</code>, <code>AllowedValues</code>, <code>RefCollection</code>, <code>OnDelete</code>). Field names follow <code>^[a-z][a-z0-9_]{0,62}$</code>; <code>id</code>, <code>createdAt</code> and <code>updatedAt</code> are system fields.</p>
+<CodeSnippet Language="C#" Title="Add a field to a live collection" Code="@SdkDotnetSnippets.S14" Id="sdk-dotnet-code-14" />
+
 <DocsHeadingAnchor Level="3" Id="schema-evolution" Text="Schema evolution" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S15" Id="sdk-dotnet-code-15" />
-<p><code>DropFieldAsync</code> and <code>DropRelationAsync</code> return the updated <code>CollectionDefinition</code>. <code>CollectionClient</code> and <code>CollectionClient&lt;T&gt;</code> have <code>DropFieldAsync(field)</code>, <code>DropRelationAsync(relation)</code> and <code>ListIndexesAsync()</code> without the collection argument. <code>ListIndexesAsync</code> includes the implicit <code>{field}_unique</code> index behind every unique field. <code>client.Projects.GetDatabaseAsync(projectId, database)</code> returns the same <code>DatabaseDetails</code> as <code>db.GetDetailsAsync()</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Drop fields, relations and list indexes" Code="@SdkDotnetSnippets.S15" Id="sdk-dotnet-code-15" />
+<p><code>DropFieldAsync</code> and <code>DropRelationAsync</code> return the updated <code>CollectionDefinition</code>. <code>CollectionClient</code> and <code>CollectionClient&lt;T&gt;</code> provide <code>DropFieldAsync(field)</code>, <code>DropRelationAsync(relation)</code> and <code>ListIndexesAsync()</code> without repeating the collection name. <code>ListIndexesAsync</code> includes the implicit <code>{field}_unique</code> index behind every unique field. <code>client.Projects.GetDatabaseAsync(projectId, database)</code> returns the same <code>DatabaseDetails</code> as <code>db.GetDetailsAsync()</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="typed-documents" Text="Typed documents" />
-<p>Mark a document type with <code>[TerraScaleCollection("name")]</code>. The bundled source generator writes a JSON codec for it at compile time and records the collection name, so you never repeat the name at call sites. Properties serialize in camelCase, so map snake_case fields with <code>JsonPropertyName</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S16" Id="sdk-dotnet-code-16" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S17" Id="sdk-dotnet-code-17" />
-<p><code>TypedDocument&lt;T&gt;</code> has <code>Id</code>, <code>CreatedAt</code>, <code>UpdatedAt</code>, the typed <code>Data</code>, and <code>RawData</code> with every stored key, including included relations and hybrid extras.</p>
-<p><code>db.Collection&lt;Post&gt;("drafts")</code> still works and overrides the attribute's name, which is how you point one model at several collections. Typed documents and query pages are read in a single pass over the UTF-8 response body.</p>
+<p>Mark a document type with <code>[TerraScaleCollection("name")]</code>. The bundled source generator writes a JSON codec at compile time and binds the collection name. Properties serialize in camelCase, so map snake_case columns with <code>JsonPropertyName</code>:</p>
+<CodeSnippet Language="C#" Title="Declare a typed document model" Code="@SdkDotnetSnippets.S16" Id="sdk-dotnet-code-16" />
+<CodeSnippet Language="C#" Title="CRUD on a typed collection" Code="@SdkDotnetSnippets.S17" Id="sdk-dotnet-code-17" />
+<p><code>TypedDocument&lt;T&gt;</code> exposes <code>Id</code>, <code>CreatedAt</code>, <code>UpdatedAt</code>, typed <code>Data</code>, and <code>RawData</code> with every stored key including included relations and hybrid extras. <code>db.Collection&lt;Post&gt;("drafts")</code> overrides the attribute name to target another collection. Typed documents and query pages decode in a single pass over the UTF-8 response body.</p>
+
+<DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
+<p><code>UpdateOptions</code> makes an update conditional on the <code>updatedAt</code> you last read, removes fields, or both. <code>UpsertAsync(id, document, expectedUpdatedAt)</code> and <code>DeleteAsync(id, expectedUpdatedAt)</code> apply optimistic concurrency to replacements and deletes:</p>
+<CodeSnippet Language="C#" Title="Optimistic concurrency and field removal" Code="@SdkDotnetSnippets.S25" Id="sdk-dotnet-code-25" />
+<p>A mismatch returns <span class="tabular-nums">412</span> <code>precondition_failed</code> as <code>Conflict</code> with <code>ApiErrorCodes.PreconditionFailed</code>. See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="3" Id="bulk-updates-and-deletes" Text="Bulk updates and deletes" />
+<CodeSnippet Language="C#" Title="Atomic bulk update and delete" Code="@SdkDotnetSnippets.S26" Id="sdk-dotnet-code-26" />
+<p>Both require a <code>where</code> filter and the <code>write</code> scope on API keys. They run atomically and reject filters matching more than <span class="tabular-nums">1,000</span> documents with <span class="tabular-nums">400</span> <code>validation_error</code>. <code>db.BulkUpdateAsync</code> and <code>db.BulkDeleteAsync</code> accept raw requests; see <a href="#export-and-import">Export and import</a> for atomic <code>BulkInsertAsync</code> and <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="schemaless-documents" Text="Schemaless documents" />
+<p><code>db.Collection(name)</code> returns an untyped <code>CollectionClient</code> working with <code>JsonObject</code>, <code>JsonElement</code> or dictionaries:</p>
+<CodeSnippet Language="C#" Title="Untyped document operations" Code="@SdkDotnetSnippets.S27" Id="sdk-dotnet-code-27" />
+
 <DocsHeadingAnchor Level="2" Id="native-aot-and-trimming" Text="Native AOT and trimming" />
-<p>The SDK publishes with <code>PublishAot=true</code> and <code>PublishTrimmed=true</code> without trim or AOT warnings:</p>
-<CodeSnippet Language="XML" Code="@SdkDotnetSnippets.S18" Id="sdk-dotnet-code-18" />
-<CodeSnippet Language="Shell" Code="@SdkDotnetSnippets.S19" Id="sdk-dotnet-code-19" />
-<p>Nothing in the SDK uses reflection by default. The SDK's own request and response types use a source-generated <code>System.Text.Json</code> context, and your document types use codecs that <code>TerraScale.Sdk.Generators</code> emits into your assembly with <code>Utf8JsonReader</code> and <code>Utf8JsonWriter</code>. The generated codecs register themselves when your assembly loads, so there is no startup call to make.</p>
-<p>For every typed API, including <code>Collection&lt;T&gt;</code>, <code>Live.Query&lt;T&gt;</code>, <code>TransactionBuilder.Create&lt;T&gt;</code> and typed subscriptions, the SDK resolves the <code>JsonTypeInfo&lt;T&gt;</code> in this order:</p>
+<div class="ts-callout ts-callout-ok" role="note">
+    <div><strong>Zero reflection by default:</strong> <code>TerraScale.Sdk</code> publishes cleanly with <code>PublishAot=true</code> and <code>PublishTrimmed=true</code> with zero trim or AOT warnings. Generated codecs register automatically when your assembly loads.</div>
+</div>
+<CodeSnippet Language="XML" Title="Enable Native AOT in .csproj" Code="@SdkDotnetSnippets.S18" Id="sdk-dotnet-code-18" />
+<CodeSnippet Language="Shell" Title="Publish Native AOT binary" Code="@SdkDotnetSnippets.S19" Id="sdk-dotnet-code-19" />
+<p>For every typed API — including <code>Collection&lt;T&gt;</code>, <code>Live.Query&lt;T&gt;</code>, <code>TransactionBuilder.Create&lt;T&gt;</code> and typed subscriptions — the SDK resolves <code>JsonTypeInfo&lt;T&gt;</code> in this order:</p>
 <ol>
-    <li>A <code>JsonTypeInfo&lt;T&gt;</code> you pass explicitly, such as <code>db.Collection("posts", AppJsonContext.Default.Post)</code>.</li>
+    <li>An explicit <code>JsonTypeInfo&lt;T&gt;</code> argument such as <code>db.Collection("posts", AppJsonContext.Default.Post)</code>.</li>
     <li><code>TerraScaleClientOptions.TypeInfoResolver</code>.</li>
     <li>The codec generated for <code>[TerraScaleCollection]</code> or <code>[TerraScaleDocument]</code>.</li>
-    <li>The SDK's built-in types: <code>JsonObject</code>, <code>JsonElement</code> and primitives.</li>
+    <li>Built-in SDK types: <code>JsonObject</code>, <code>JsonElement</code> and primitives.</li>
 </ol>
-<p>A type that matches none of them fails immediately with a <code>NotSupportedException</code> that names the type and lists these options. It never falls back to reflection silently.</p>
-<p><code>IReadOnlyDictionary&lt;string, object?&gt;</code> values are written without reflection. They may hold <code>null</code>, strings, numbers, <code>bool</code>, <code>DateTimeOffset</code>, <code>Guid</code>, <code>JsonElement</code>, <code>JsonNode</code>, and nested dictionaries and lists of those. A boxed object of any other type fails fast; use <code>Collection&lt;T&gt;</code> or a <code>JsonObject</code> for it.</p>
+<p>Any unmatched type fails immediately with a descriptive <code>NotSupportedException</code> instead of falling back to reflection. <code>IReadOnlyDictionary&lt;string, object?&gt;</code> values are written without reflection for <code>null</code>, strings, numbers, <code>bool</code>, <code>DateTimeOffset</code>, <code>Guid</code>, <code>JsonElement</code>, <code>JsonNode</code> and nested collections of those.</p>
+
 <DocsHeadingAnchor Level="3" Id="shared-libraries-and-generic-repositories" Text="Shared libraries and generic repositories" />
-<p>The generator sees only the project it runs in, and it cannot know what <code>T</code> an open generic method will be called with. Mark such types with <code>[TerraScaleDocument]</code> so a codec is generated without tying the type to a collection:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S20" Id="sdk-dotnet-code-20" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S21" Id="sdk-dotnet-code-21" />
-<p>Put <code>[TerraScaleDocument]</code> or <code>[TerraScaleCollection]</code> on models in a shared class library that references <code>TerraScale.Sdk</code>; the codecs are generated into that library and registered when it loads, so every app that references it gets them.</p>
-<p>The generator reports these diagnostics:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Id</th><th>Meaning</th></tr></thead><tbody><tr><td><code>TSDK001</code></td><td>An open generic document type cannot be discovered automatically. Add <code>[TerraScaleDocument]</code> to the concrete type</td></tr><tr><td><code>TSDK002</code></td><td>The document type is not accessible to the generated codec. Make it <code>public</code> or <code>internal</code></td></tr><tr><td><code>TSDK003</code></td><td>The document type's shape is not supported by the generated codec. Use a <code>JsonSerializerContext</code> for it</td></tr><tr><td><code>TSDK004</code></td><td>Two properties map to the same JSON property name</td></tr></tbody></table></div>
+<p>Mark types used across assemblies or open generic repositories with <code>[TerraScaleDocument]</code> so codecs generate without binding a collection name:</p>
+<CodeSnippet Language="C#" Title="Annotate shared document types" Code="@SdkDotnetSnippets.S20" Id="sdk-dotnet-code-20" />
+<CodeSnippet Language="C#" Title="Use inside an open generic repository" Code="@SdkDotnetSnippets.S21" Id="sdk-dotnet-code-21" />
+<ApiParameterTable Caption="TerraScale.Sdk.Generators diagnostics" Headers="@DiagnosticHeaders">
+    <tr><td><code>TSDK001</code></td><td>Open generic document type cannot be discovered automatically; add <code>[TerraScaleDocument]</code> to the concrete type</td></tr>
+    <tr><td><code>TSDK002</code></td><td>Document type is inaccessible to the generated codec; make it <code>public</code> or <code>internal</code></td></tr>
+    <tr><td><code>TSDK003</code></td><td>Document shape is unsupported by the generated codec; provide a <code>JsonSerializerContext</code></td></tr>
+    <tr><td><code>TSDK004</code></td><td>Two properties map to the same JSON property name</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="bring-your-own-jsonserializercontext" Text="Bring your own JsonSerializerContext" />
-<p>Set <code>TypeInfoResolver</code> to your own <code>System.Text.Json</code> source-generated context when a type needs features the generated codecs do not cover, such as <code>[JsonPolymorphic]</code> hierarchies or custom <code>JsonConverter</code>s. It stays AOT safe:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S22" Id="sdk-dotnet-code-22" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S23" Id="sdk-dotnet-code-23" />
-<p>Combine several contexts with <code>JsonTypeInfoResolver.Combine(AppJsonContext.Default, BillingJsonContext.Default)</code>. The resolver is consulted before the generated codecs, so it also overrides them for a type both know. The generator cannot see <code>TypeInfoResolver</code>, so call-site discovery still inspects <code>Collection&lt;Shape&gt;("shapes")</code> and reports <code>TSDK003</code> for a shape it cannot model; pass the <code>JsonTypeInfo&lt;T&gt;</code> explicitly as above and the diagnostic goes away.</p>
+<p>Set <code>TypeInfoResolver</code> to your own source-generated <code>System.Text.Json</code> context for <code>[JsonPolymorphic]</code> hierarchies or custom converters while staying AOT safe:</p>
+<CodeSnippet Language="C#" Title="Define a custom JsonSerializerContext" Code="@SdkDotnetSnippets.S22" Id="sdk-dotnet-code-22" />
+<CodeSnippet Language="C#" Title="Wire TypeInfoResolver and explicit JsonTypeInfo" Code="@SdkDotnetSnippets.S23" Id="sdk-dotnet-code-23" />
+<p>Combine contexts with <code>JsonTypeInfoResolver.Combine(...)</code>. Pass <code>JsonTypeInfo&lt;T&gt;</code> explicitly at call sites when overriding a shape that would otherwise trigger <code>TSDK003</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="reflection-on-the-jit" Text="Reflection on the JIT" />
-<p>Apps that run on the JIT and serialize shapes only known at runtime can opt into reflection explicitly:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S24" Id="sdk-dotnet-code-24" />
-<p><code>SdkJson.CreateReflectionResolver()</code> returns a reflection-based resolver, and <code>SdkJson.CreateReflectionOptions()</code> returns it inside <code>JsonSerializerOptions</code> with the SDK's camelCase and null-handling settings. Both are marked <code>[RequiresUnreferencedCode]</code> and <code>[RequiresDynamicCode]</code>, so calling them in a trimmed or AOT app reports <code>IL2026</code> and <code>IL3050</code> at your call site. If you never call them, the trimmer removes the reflection code entirely.</p>
-<DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<p><code>UpdateOptions</code> makes an update conditional on the <code>updatedAt</code> you last read, removes fields, or both. <code>UpsertAsync(id, document, expectedUpdatedAt)</code> does the same for full replacements, and <code>DeleteAsync(id, expectedUpdatedAt)</code> for deletes.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S25" Id="sdk-dotnet-code-25" />
-<p>A mismatch returns <code>412 precondition_failed</code>, which arrives as <code>Conflict</code> with <code>Code</code> <code>ApiErrorCodes.PreconditionFailed</code>. See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>.</p>
-<DocsHeadingAnchor Level="3" Id="bulk-updates-and-deletes" Text="Bulk updates and deletes" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S26" Id="sdk-dotnet-code-26" />
-<p>Both need a <code>where</code> filter and, with an API key, the <code>write</code> scope, like single-document updates and deletes. They run atomically, and a filter matching more than 1000 documents fails with <code>400 validation_error</code>. <code>db.BulkUpdateAsync(collection, BulkUpdateRequest)</code> and <code>db.BulkDeleteAsync(collection, BulkDeleteRequest)</code> take the raw request. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="schemaless-documents" Text="Schemaless documents" />
-<p><code>db.Collection(name)</code> returns an untyped <code>CollectionClient</code> that works with <code>JsonObject</code>, <code>JsonElement</code> or dictionaries:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S27" Id="sdk-dotnet-code-27" />
+<p>JIT applications that serialize runtime-only shapes can opt into reflection explicitly:</p>
+<CodeSnippet Language="C#" Title="Opt into reflection on the JIT" Code="@SdkDotnetSnippets.S24" Id="sdk-dotnet-code-24" />
+<p><code>SdkJson.CreateReflectionResolver()</code> and <code>SdkJson.CreateReflectionOptions()</code> carry <code>[RequiresUnreferencedCode]</code> and <code>[RequiresDynamicCode]</code> so trimmed or AOT builds report <code>IL2026</code> and <code>IL3050</code> at the call site; unused reflection code is trimmed away completely.</p>
+
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
-<p><code>ListAsync(ListDocumentsOptions)</code> calls <code>GET .../documents</code>, <code>CountAsync(Filter?)</code> returns a <code>CountDocumentsOutcome(long, ApiFailure)</code>, <code>GetAsync(id, GetDocumentOptions)</code> projects fields and includes, <code>FirstAsync()</code> returns <code>FirstTypedDocumentOutcome&lt;T&gt;(TypedDocument&lt;T&gt;, NoDocumentFound, ApiFailure)</code>, and <code>Search(query)</code> returns a fluent <code>DocumentSearch&lt;T&gt;</code> builder:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.ListCountGet" Id="sdk-dotnet-code-list-count-get" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S28" Id="sdk-dotnet-code-28" />
+<p><code>ListAsync(ListDocumentsOptions)</code> calls <code>GET .../documents</code>, <code>CountAsync(Filter?)</code> returns <code>CountDocumentsOutcome(long, ApiFailure)</code>, <code>GetAsync(id, GetDocumentOptions)</code> projects fields and includes, <code>FirstAsync()</code> returns <code>FirstTypedDocumentOutcome&lt;T&gt;</code>, and <code>Search(query)</code> returns a fluent <code>DocumentSearch&lt;T&gt;</code> builder:</p>
+<CodeSnippet Language="C#" Title="List, count, get, first and search" Code="@SdkDotnetSnippets.ListCountGet" Id="sdk-dotnet-code-list-count-get" />
+
+<DocsHeadingAnchor Level="3" Id="query-builder" Text="Query builder" />
+<CodeSnippet Language="C#" Title="Fluent query builder" Code="@SdkDotnetSnippets.S28" Id="sdk-dotnet-code-28" />
 <p><code>Filter</code> covers <code>Eq</code>, <code>Neq</code>, <code>Gt</code>, <code>Gte</code>, <code>Lt</code>, <code>Lte</code>, <code>In</code>, <code>NotIn</code>, <code>Contains</code>, <code>IContains</code>, <code>StartsWith</code>, <code>EndsWith</code>, <code>ArrayContains</code>, <code>Exists</code>, <code>IsNull</code>, <code>IsNotNull</code>, <code>And</code>, <code>Or</code>, <code>Not</code> and <code>Relation</code>. <code>Contains</code>, <code>StartsWith</code> and <code>EndsWith</code> are case-sensitive; <code>IContains</code> ignores case. Values convert implicitly from <code>string</code>, numbers, <code>bool</code>, <code>DateTimeOffset</code>, <code>Guid</code> and <code>JsonElement</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S29" Id="sdk-dotnet-code-29" />
-<p>The builder also offers <code>And</code>, <code>Or</code>, <code>WhereRelation</code>, <code>SortBy</code>, <code>Select</code>, <code>Offset</code> and <code>ToRequest()</code>. <code>QueryAsync(QueryRequest)</code> sends a raw request as documented in <DocsLink Href="/docs/querying">Querying</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Compound filters" Code="@SdkDotnetSnippets.S29" Id="sdk-dotnet-code-29" />
+<p>The builder also offers <code>And</code>, <code>Or</code>, <code>WhereRelation</code>, <code>SortBy</code>, <code>Select</code>, <code>Offset</code> and <code>ToRequest()</code>. <code>QueryAsync(QueryRequest)</code> sends raw queries as documented in <DocsLink Href="/docs/querying">Querying</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="filter-shortcuts" Text="Filter shortcuts" />
-<p>Each comparison has a builder shortcut, so a flat filter needs no <code>Filter.And</code>. Successive <code>Where</code> calls combine with AND:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S30" Id="sdk-dotnet-code-30" />
-<p><code>WhereEq(field, value)</code> is the same as <code>Where(Filter.Eq(field, value))</code>, and likewise <code>WhereNeq</code>, <code>WhereGt</code>, <code>WhereGte</code>, <code>WhereLt</code>, <code>WhereLte</code> and <code>WhereIn</code>. Filter values are stored without boxing or JSON allocation, whatever their type.</p>
+<p>Each comparison has a zero-allocation builder shortcut; successive calls combine with AND:</p>
+<CodeSnippet Language="C#" Title="Builder Where* shortcuts" Code="@SdkDotnetSnippets.S30" Id="sdk-dotnet-code-30" />
+<p><code>WhereEq</code>, <code>WhereNeq</code>, <code>WhereGt</code>, <code>WhereGte</code>, <code>WhereLt</code>, <code>WhereLte</code> and <code>WhereIn</code> store filter values without boxing or intermediate JSON allocations.</p>
+
 <DocsHeadingAnchor Level="3" Id="cursor-pagination" Text="Cursor pagination" />
 <p><code>After(cursor)</code> continues from the previous page's <code>NextCursor</code>, and <code>IncludeTotal(false)</code> skips the count query:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S31" Id="sdk-dotnet-code-31" />
-<p>Keep the filter and sort identical between pages. See <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
-<p><code>StreamPagesAsync()</code> runs the same loop for you. It yields one <code>QueryTypedDocumentsOutcome&lt;T&gt;</code> per page, follows <code>NextCursor</code> until it is <code>null</code>, and stops after the first <code>ApiFailure</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S32" Id="sdk-dotnet-code-32" />
-<p>Pass a <code>CancellationToken</code> to <code>StreamPagesAsync(cancellationToken)</code> or use <code>WithCancellation</code> to stop early; breaking out of the loop stops further requests.</p>
+<CodeSnippet Language="C#" Title="Manual cursor pagination" Code="@SdkDotnetSnippets.S31" Id="sdk-dotnet-code-31" />
+<p>Keep filter and sort identical between pages (<DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>). <code>StreamPagesAsync()</code> automates the loop, yielding one <code>QueryTypedDocumentsOutcome&lt;T&gt;</code> per page until <code>NextCursor</code> is <code>null</code> or an <code>ApiFailure</code> occurs:</p>
+<CodeSnippet Language="C#" Title="Stream pages with IAsyncEnumerable" Code="@SdkDotnetSnippets.S32" Id="sdk-dotnet-code-32" />
+<p>Pass a <code>CancellationToken</code> or break out of the loop to stop fetching immediately.</p>
+
 <DocsHeadingAnchor Level="2" Id="relationships" Text="Relationships" />
-<p><code>Ref</code> fields reference existing documents and expose relations automatically (<code>author_id</code> becomes <code>author</code>). Add named relations to existing collections with <code>AddRelationAsync</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S33" Id="sdk-dotnet-code-33" />
-<p>The parameters are <code>collection</code>, <code>name</code>, <code>targetCollection</code>, <code>localField</code>, <code>targetField</code> (default <code>"id"</code>) and <code>many</code> (default <code>false</code>). <code>CollectionClient</code> and <code>CollectionClient&lt;T&gt;</code> have the same positional overload without the collection argument, plus one that takes a <code>RelationDefinition</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S34" Id="sdk-dotnet-code-34" />
-<p><code>CollectionClient&lt;T&gt;.CreateCollectionAsync(CollectionMode.Schemaless)</code> creates the collection with just a mode, like the untyped client.</p>
-<p>Include a reverse (<code>hasMany</code>) relation by naming the child collection:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S35" Id="sdk-dotnet-code-35" />
-<p>Single documents accept includes too: <code>await posts.GetAsync(postId, ["author"])</code>.</p>
+<p><code>Ref</code> fields compile to SQLite foreign keys and expose relations automatically (<code>author_id</code> becomes <code>author</code>). Add named relations to existing collections with <code>AddRelationAsync</code>:</p>
+<CodeSnippet Language="C#" Title="Add a named relation" Code="@SdkDotnetSnippets.S33" Id="sdk-dotnet-code-33" />
+<p>Parameters are <code>collection</code>, <code>name</code>, <code>targetCollection</code>, <code>localField</code>, <code>targetField</code> (default <code>"id"</code>) and <code>many</code> (default <code>false</code>). <code>CollectionClient</code> and <code>CollectionClient&lt;T&gt;</code> provide the same overload without the collection argument plus one taking <code>RelationDefinition</code>:</p>
+<CodeSnippet Language="C#" Title="Add a relation on a collection handle" Code="@SdkDotnetSnippets.S34" Id="sdk-dotnet-code-34" />
+<p>Include reverse (<code>hasMany</code>) relations by naming the child collection, or include relations on single reads via <code>await posts.GetAsync(postId, ["author"])</code>:</p>
+<CodeSnippet Language="C#" Title="Include nested relations" Code="@SdkDotnetSnippets.S35" Id="sdk-dotnet-code-35" />
+
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S36" Id="sdk-dotnet-code-36" />
-<p><code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code> take <code>(field, alias)</code>. <code>SearchAsync</code> runs BM25-ranked full-text search and returns a <code>TypedQueryPage&lt;T&gt;</code>.</p>
+<CodeSnippet Language="C#" Title="Run aggregations and BM25 full-text search" Code="@SdkDotnetSnippets.S36" Id="sdk-dotnet-code-36" />
+<p><code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code> take <code>(field, alias)</code>. <code>SearchAsync</code> executes BM25-ranked FTS5 search returning <code>TypedQueryPage&lt;T&gt;</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
-<p><code>ExportStreamAsync(CollectionExportOptions?)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns <code>ExportCollectionOutcome</code>: a <code>DownloadedExport</code> or an <code>ApiFailure</code>. The download is a live response stream, like <code>DownloadedObject</code>, so dispose it when you are done. <code>ReadDocumentsAsync()</code> yields <code>StoredDocument</code> values one at a time from NDJSON lines or a JSON array through the source-generated wire context, with no reflection, so it is safe under Native AOT and trimming. <code>ReadAllTextAsync()</code> and <code>Content</code> give you the raw bytes to save to disk.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.Export" Id="sdk-dotnet-code-export" />
-<p><code>BulkInsertAsync</code> takes 1 to 250 (<code>CollectionClient.MaxBulkInsertDocuments</code>) <code>JsonObject</code> or <code>JsonElement</code> documents and inserts them in one transaction through <code>POST .../bulk/insert</code>, returning <code>BulkInsertOutcome</code>. The SDK never splits a call and sends nothing for a call outside that range: an empty list returns the server's own answer, <code>ValidationFailed</code> with <code>validation_error</code> and <code>documents must contain between 1 and 250 documents.</code>, and a list over 250 returns <code>ValidationFailed</code> naming the limit. Insert larger sets in chunks and handle each chunk's outcome.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.Import" Id="sdk-dotnet-code-import" />
+<p><code>ExportStreamAsync(CollectionExportOptions?)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns <code>ExportCollectionOutcome</code> (<code>DownloadedExport</code> or <code>ApiFailure</code>). Dispose the stream when done. <code>ReadDocumentsAsync()</code> streams <code>StoredDocument</code> items from NDJSON or JSON arrays using the source-generated wire context (AOT safe), while <code>ReadAllTextAsync()</code> and <code>Content</code> expose raw bytes.</p>
+<CodeSnippet Language="C#" Title="Stream collection export" Code="@SdkDotnetSnippets.Export" Id="sdk-dotnet-code-export" />
+<p><code>BulkInsertAsync</code> inserts <span class="tabular-nums">1</span> to <span class="tabular-nums">250</span> (<code>CollectionClient.MaxBulkInsertDocuments</code>) <code>JsonObject</code> or <code>JsonElement</code> documents atomically via <code>POST .../bulk/insert</code>. Calls outside that range return <code>ValidationFailed</code> locally without sending a request; chunk larger datasets explicitly.</p>
+<CodeSnippet Language="C#" Title="Chunked atomic bulk import" Code="@SdkDotnetSnippets.Import" Id="sdk-dotnet-code-import" />
+
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S37" Id="sdk-dotnet-code-37" />
-<p>All operations commit in one transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>, such as <code>.Create("posts", new Post("Welcome", adaId), id: "welcome")</code>; without one the server generates the id.</p>
-<p>For a type marked <code>[TerraScaleCollection]</code>, <code>Create</code> takes the collection name from the attribute:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S38" Id="sdk-dotnet-code-38" />
+<MethodSignatureCard Name="db.BeginTransaction()"
+                     Signature="TransactionBuilder BeginTransaction()"
+                     Returns="TransactionOutcome"
+                     Method="POST"
+                     Route="/databases/{database}/transactions"
+                     Scope="API key: write or session"
+                     Description="Commits creates, updates, upserts and deletes inside a single atomic SQLite transaction." />
+<CodeSnippet Language="C#" Title="Atomic multi-document transaction" Code="@SdkDotnetSnippets.S37" Id="sdk-dotnet-code-37" />
+<p>All operations commit in one SQLite transaction or none do. Every <code>Create</code> overload takes an optional <code>id</code>. For types marked <code>[TerraScaleCollection]</code>, <code>Create</code> infers the collection name automatically:</p>
+<CodeSnippet Language="C#" Title="Attribute-bound typed transaction create" Code="@SdkDotnetSnippets.S38" Id="sdk-dotnet-code-38" />
+
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
-<p><code>db.Live()</code> opens one multiplexed <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink> stream (<code>POST /databases/{database}/live</code>) and keeps up to 16 queries, documents, searches and aggregates current in memory. <code>LiveQuery&lt;T&gt;</code> exposes the thread-safe <code>Current</code> snapshot (<code>Items</code>, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code>, <code>Error</code>), a <code>Changed</code> event, an exhaustive <code>ChangesAsync()</code> stream of <code>LiveChange&lt;T&gt;</code> (<code>LiveReset&lt;T&gt;</code>, <code>LiveDelta&lt;T&gt;</code>, <code>LiveFailed</code>), and optimistic writes (<code>InsertAsync</code>, <code>UpdateAsync</code>, <code>DeleteAsync</code>) that roll back automatically on <code>MutationRejected</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.LiveQueries" Id="sdk-dotnet-code-live-queries" />
-<p>Each query tracks its own position: the frame's per-query cut when the server sends one, otherwise the frame watermark. A malformed cut, <code>c</code> member or stream id is ignored and never fails the frame; that query uses the frame watermark, the minimum over the session's queries. A query in error or without a result keeps the position of its last applied delta. <code>Current.Watermark</code> is that position as of the query's last published update. An optimistic write's overlay leaves its query in the same update that applies a delta whose position covers the write's bookmark; a query in error keeps the overlay until it applies such a delta. <code>MutationSettled</code> returns once every query on the session that has a result at that moment covers the bookmark and no query is still waiting for its first result; a query in error, including one failed with the session, never holds it open. Optimistic writes carry <code>X-TerraScale-Live-Stream</code> with the stream id of the session's current connection, so the server sends this stream a watermark at once and the write settles in tens of milliseconds; no other request carries it.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th><code>LiveSessionOptions</code></th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>MaxEventBytes</code></td><td>8 MiB (<code>DefaultMaxEventBytes</code>)</td><td>Largest live event the session accepts, sent to the server as <code>maxEventBytes</code>. At least 65,536 (<code>MinimumMaxEventBytes</code>); a smaller value sends no request and puts every query in <code>Error</code> with <code>validation_error</code></td></tr><tr><td><code>Debounce</code></td><td>16 ms</td><td>Wait after registering or removing queries before reopening the stream</td></tr><tr><td><code>ReconnectDelay</code> / <code>MaxReconnectDelay</code></td><td>500 ms / 30 s</td><td>Full-jitter reconnect backoff</td></tr><tr><td><code>MutationTimeout</code></td><td>15 s</td><td>How long an optimistic write waits to settle before it rolls back with <code>MutationTimedOut</code></td></tr></tbody></table></div>
-<p>A query whose result does not fit in one event of <code>MaxEventBytes</code> gets a per-query <code>event_too_large</code> error from the server. Any per-query error keeps the session live and every other query current: that query keeps its last rows, shows <code>Status = Error</code> with the <code>Error</code> code, message and <code>Retryable</code> flag, and recovers with a full reset when its result fits again. The session does not reconnect for it. Only a connection that still ends on an oversized event puts the whole session in <code>Reconnecting</code> with <code>event_too_large</code>, cleared by the next applied frame.</p>
-<p>Other live shapes on the same <code>LiveClient</code> session: <code>live.Document&lt;T&gt;(name, collection, id)</code> (or <code>live.Document&lt;Post&gt;(id)</code> / <code>live.Query&lt;Post&gt;(q =&gt; ...)</code> with <code>[TerraScaleCollection]</code>), <code>live.Search&lt;T&gt;(name, collection, searchRequest)</code> and <code>live.Aggregate(name, collection, a =&gt; ...)</code>. Pass a custom name overload when registering multiple queries on the same collection, and dispose both <code>LiveQuery&lt;T&gt;</code> (<code>using</code>) and <code>LiveClient</code> (<code>await using</code>).</p>
+<MethodSignatureCard Name="db.Live(options)"
+                     Signature="LiveClient Live(LiveSessionOptions? options = null)"
+                     Returns="LiveClient (IAsyncDisposable)"
+                     Method="POST"
+                     Route="/databases/{database}/live"
+                     Scope="API key: read or session"
+                     Description="Multiplexes up to 16 live queries, documents, searches and aggregates over one SSE stream with optimistic writes." />
+<p><code>db.Live()</code> opens one <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink> stream. <code>LiveQuery&lt;T&gt;</code> exposes the thread-safe <code>Current</code> snapshot (<code>Items</code>, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code>, <code>Error</code>), a <code>Changed</code> event, an exhaustive <code>ChangesAsync()</code> stream of <code>LiveChange&lt;T&gt;</code> (<code>LiveReset&lt;T&gt;</code>, <code>LiveDelta&lt;T&gt;</code>, <code>LiveFailed</code>), and optimistic writes (<code>InsertAsync</code>, <code>UpdateAsync</code>, <code>DeleteAsync</code>) that roll back automatically on <code>MutationRejected</code>:</p>
+<CodeSnippet Language="C#" Title="Live queries and optimistic writes" Code="@SdkDotnetSnippets.LiveQueries" Id="sdk-dotnet-code-live-queries" />
+<p>Each query tracks its own stream position (per-query cut or frame watermark) and drops optimistic overlays in the exact update that covers the write's bookmark. Optimistic writes attach <code>X-TerraScale-Live-Stream</code> so the server confirms them within tens of milliseconds; <code>MutationSettled</code> resolves once every healthy query covers the bookmark.</p>
+<ApiParameterTable Caption="LiveSessionOptions properties" Headers="@LiveOptionHeaders">
+    <tr><td><code>MaxEventBytes</code></td><td class="tabular-nums">8 MiB (<code>DefaultMaxEventBytes</code>)</td><td>Largest live event accepted (<code>maxEventBytes</code>). Minimum <span class="tabular-nums">65,536</span> (<code>MinimumMaxEventBytes</code>); smaller values fail locally with <code>validation_error</code></td></tr>
+    <tr><td><code>Debounce</code></td><td class="tabular-nums">16 ms</td><td>Wait after adding or removing queries before reopening the stream</td></tr>
+    <tr><td><code>ReconnectDelay</code> / <code>MaxReconnectDelay</code></td><td class="tabular-nums">500 ms / 30 s</td><td>Full-jitter reconnect backoff bounds</td></tr>
+    <tr><td><code>MutationTimeout</code></td><td class="tabular-nums">15 s</td><td>How long an optimistic write waits to settle before rolling back with <code>MutationTimedOut</code></td></tr>
+</ApiParameterTable>
+<p>A query exceeding <code>MaxEventBytes</code> receives a per-query <code>event_too_large</code> error while keeping its last rows and leaving the session and all other queries live; it recovers with a full reset once its result fits again. Other live shapes on the same session: <code>live.Document&lt;T&gt;</code>, <code>live.Search&lt;T&gt;</code> and <code>live.Aggregate</code>. Dispose both <code>LiveQuery&lt;T&gt;</code> (<code>using</code>) and <code>LiveClient</code> (<code>await using</code>).</p>
+
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
-<p><code>SubscribeAsync</code> opens a Server-Sent Events stream and returns a <code>CollectionSubscription&lt;T&gt;</code>. <code>ReadAllAsync</code> yields typed change events and reconnects with <code>Last-Event-ID</code>.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S39" Id="sdk-dotnet-code-39" />
-<div class="table-wrap"><table class="table"><thead><tr><th><code>SubscribeOptions</code></th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>LastEventId</code></td><td></td><td>Resume after this event id. Not on the project stream</td></tr><tr><td><code>AfterSeq</code></td><td></td><td>Replay changes after this sequence. Not on the project stream</td></tr><tr><td><code>Events</code></td><td>all</td><td>Only these event types, such as <code>[ChangeEventTypes.Insert]</code></td></tr><tr><td><code>DocumentId</code></td><td></td><td>Only changes to this document</td></tr><tr><td><code>Reconnect</code></td><td><code>true</code></td><td>Reconnect after a dropped stream, and retry transient failures on the first connect</td></tr><tr><td><code>ReconnectDelay</code></td><td>1 s</td><td>Base backoff delay, doubled per attempt up to 30 s</td></tr><tr><td><code>MaxReconnectAttempts</code></td><td>unlimited</td><td>Consecutive failed attempts before giving up</td></tr><tr><td><code>IdleTimeout</code></td><td>60 s</td><td>Reconnect when nothing, not even a heartbeat, arrives for this long</td></tr><tr><td><code>MaxEventBytes</code></td><td>8 MiB</td><td>Largest event accepted, sent as the <code>maxEventBytes</code> query value. At least 65,536 (<code>SubscribeOptions.MinimumMaxEventBytes</code>); a smaller value returns <code>ValidationFailed</code> with <code>validation_error</code> and opens nothing</td></tr></tbody></table></div>
-<p>A change whose event would exceed <code>MaxEventBytes</code> still arrives, without its document: <code>Document</code> is <code>null</code> and <code>DocumentOmitted</code> is <code>event_too_large</code>, while the id, type, collection, document id, <code>Seq</code> and <code>Hlc</code> are present. The stream keeps running; read the document yourself if you need it.</p>
-<p><code>change.Raw</code> is the untyped <code>CollectionChangeEvent</code> with <code>EventId</code>, <code>Database</code>, <code>Collection</code> and <code>Timestamp</code>. Event ids in both the <code>{seq}:{hlc}</code> and the <code>v0</code> <code>&lt;event-id&gt;</code> formats resume correctly. SSE frames without a <code>data:</code> line are skipped.</p>
-<p>If a payload does not deserialize into <code>T</code>, the event is still yielded with <code>Document</code> set to <code>null</code> and <code>change.DeserializationError</code> holding the reason; <code>subscription.DeserializationError</code> keeps the latest one. <code>End</code> is a <code>SubscriptionEnd</code> union: <code>SubscriptionClosed</code> with a reason such as <code>overflow</code>, <code>cancelled</code>, or the server's reason from a <code>revoked</code> or <code>closed</code> event (<code>credentials_revoked</code>, <code>api_key_revoked</code>, <code>project_deleted</code>, <code>database_deleted</code>), or the <code>ApiFailure</code> that stopped the stream, including the <code>TransportFailure</code> from the last dropped connection when <code>Reconnect</code> is off or attempts run out. A server <code>shutdown</code> event triggers a reconnect.</p>
+<p><code>SubscribeAsync</code> opens a Server-Sent Events stream returning <code>CollectionSubscription&lt;T&gt;</code>. <code>ReadAllAsync</code> yields typed change events and resumes automatically with <code>Last-Event-ID</code>:</p>
+<CodeSnippet Language="C#" Title="Subscribe to collection change events" Code="@SdkDotnetSnippets.S39" Id="sdk-dotnet-code-39" />
+<ApiParameterTable Caption="SubscribeOptions properties" Headers="@SubscribeOptionHeaders">
+    <tr><td><code>LastEventId</code></td><td></td><td>Resume after this event ID (not supported on project streams)</td></tr>
+    <tr><td><code>AfterSeq</code></td><td></td><td>Replay changes after this sequence (not supported on project streams)</td></tr>
+    <tr><td><code>Events</code></td><td>all</td><td>Filter event types such as <code>[ChangeEventTypes.Insert]</code></td></tr>
+    <tr><td><code>DocumentId</code></td><td></td><td>Filter changes to a single document</td></tr>
+    <tr><td><code>Reconnect</code></td><td><code>true</code></td><td>Reconnect after dropped streams and retry transient connect failures</td></tr>
+    <tr><td><code>ReconnectDelay</code></td><td class="tabular-nums">1 s</td><td>Base backoff delay, doubled per attempt up to <span class="tabular-nums">30</span> s</td></tr>
+    <tr><td><code>MaxReconnectAttempts</code></td><td>unlimited</td><td>Consecutive failed attempts before giving up</td></tr>
+    <tr><td><code>IdleTimeout</code></td><td class="tabular-nums">60 s</td><td>Reconnect when no bytes or heartbeats arrive for this duration</td></tr>
+    <tr><td><code>MaxEventBytes</code></td><td class="tabular-nums">8 MiB</td><td>Largest event accepted (min <span class="tabular-nums">65,536</span> via <code>SubscribeOptions.MinimumMaxEventBytes</code>)</td></tr>
+</ApiParameterTable>
+<p>Oversized changes still arrive with <code>Document = null</code> and <code>DocumentOmitted = "event_too_large"</code> while keeping the stream open. Payload deserialization failures populate <code>change.DeserializationError</code> without halting the stream. <code>End</code> is a <code>SubscriptionEnd</code> union (<code>SubscriptionClosed</code> or <code>ApiFailure</code>), and server <code>shutdown</code> events trigger automatic reconnects.</p>
+
 <DocsHeadingAnchor Level="3" Id="database-and-project-streams" Text="Database and project streams" />
-<p><code>db.SubscribeAsync(options)</code> streams every collection in a database, and <code>client.Projects.SubscribeAsync(projectId, options)</code> every database in a project. Both return a <code>SubscribeChangesOutcome</code> holding an untyped <code>ChangeSubscription</code>:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S40" Id="sdk-dotnet-code-40" />
+<p><code>db.SubscribeAsync(options)</code> streams every collection in a database, and <code>client.Projects.SubscribeAsync(projectId, options)</code> streams every database in a project:</p>
+<CodeSnippet Language="C#" Title="Subscribe at database and project scope" Code="@SdkDotnetSnippets.S40" Id="sdk-dotnet-code-40" />
 <p>The project stream is live only, so <code>AfterSeq</code> and <code>LastEventId</code> do not apply. See <DocsLink Href="/docs/realtime">Realtime</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="files" Text="Files" />
-<p>Use the <code>Report</code> helper from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a>. Keep the upload response for the conditional delete below.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S41" Id="sdk-dotnet-code-41" />
+<p>Reuse the <code>Report</code> helper from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a> and keep the upload response for the conditional delete below:</p>
+<CodeSnippet Language="C#" Title="Upload, download and list bucket objects" Code="@SdkDotnetSnippets.S41" Id="sdk-dotnet-code-41" />
 <p><code>UploadAsync</code> also accepts <code>ReadOnlyMemory&lt;byte&gt;</code>. See <DocsLink Href="/docs/files">Files</DocsLink> for key rules and limits.</p>
+
 <DocsHeadingAnchor Level="3" Id="caching-ranges-and-head" Text="Caching, ranges and HEAD" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S42" Id="sdk-dotnet-code-42" />
-<p>The delete sends the upload’s quoted SHA-256 as <code>If-Match</code>. If the content has changed in the serving region, the server keeps the current object and returns <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Option</th><th>Effect</th></tr></thead><tbody><tr><td><code>UploadOptions.CreateOnly</code></td><td>Sends <code>If-None-Match: *</code>. An existing key fails with <code>412 precondition_failed</code></td></tr><tr><td><code>DownloadOptions.IfNoneMatch</code></td><td>Returns a <code>DownloadedObject</code> with <code>NotModified = true</code> and no content on <code>304</code></td></tr><tr><td><code>DownloadOptions.Range</code></td><td>Byte range, built with <code>DownloadOptions.ByteRange(from, to)</code>. Returns <code>IsPartial</code> and <code>ContentRange</code> on <code>206</code></td></tr><tr><td><code>DownloadOptions.Inline</code></td><td>Adds <code>?disposition=inline</code>. Only honoured for safe media types</td></tr></tbody></table></div>
-<p><code>DownloadedObject</code> exposes <code>ETag</code>, <code>LastModified</code>, <code>ContentLength</code>, <code>ContentType</code>, <code>Sha256</code> and <code>FileName</code> from the response headers. <code>HeadObjectAsync(bucket, key, ifNoneMatch)</code> returns an <code>ObjectHead</code> without downloading the body. See <DocsLink Href="/docs/files#download">Download</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Conditional uploads, byte ranges and HEAD" Code="@SdkDotnetSnippets.S42" Id="sdk-dotnet-code-42" />
+<p>The delete sends the upload's quoted SHA-256 as <code>If-Match</code>. If the object changed, the server keeps the current object and returns <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink>.</p>
+<ApiParameterTable Caption="UploadOptions and DownloadOptions" Headers="@OptionEffectHeaders">
+    <tr><td><code>UploadOptions.CreateOnly</code></td><td>Sends <code>If-None-Match: *</code>; existing keys fail with <span class="tabular-nums">412</span> <code>precondition_failed</code></td></tr>
+    <tr><td><code>DownloadOptions.IfNoneMatch</code></td><td>Returns <code>DownloadedObject</code> with <code>NotModified = true</code> on HTTP <span class="tabular-nums">304</span></td></tr>
+    <tr><td><code>DownloadOptions.Range</code></td><td>Byte range via <code>DownloadOptions.ByteRange(from, to)</code> returning <code>IsPartial</code> and <code>ContentRange</code> on <span class="tabular-nums">206</span></td></tr>
+    <tr><td><code>DownloadOptions.Inline</code></td><td>Adds <code>?disposition=inline</code> for safe media types</td></tr>
+</ApiParameterTable>
+<p><code>DownloadedObject</code> exposes <code>ETag</code>, <code>LastModified</code>, <code>ContentLength</code>, <code>ContentType</code>, <code>Sha256</code> and <code>FileName</code>. <code>HeadObjectAsync(bucket, key, ifNoneMatch)</code> returns <code>ObjectHead</code> without downloading the body. See <DocsLink Href="/docs/files#download">Download</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="backups-and-restore" Text="Backups and restore" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S43" Id="sdk-dotnet-code-43" />
+<CodeSnippet Language="C#" Title="Create, download and restore backups" Code="@SdkDotnetSnippets.S43" Id="sdk-dotnet-code-43" />
 <p>See <DocsLink Href="/docs/operations#backups-and-restore">Operations</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S44" Id="sdk-dotnet-code-44" />
-<p><code>Tier</code> is <code>StorageTiers.Hot</code> or <code>StorageTiers.Cold</code>. Cold databases hydrate transparently on the next request. <code>db.HydrateAsync()</code> warms one up ahead of traffic and returns a <code>HydrateDatabaseResponse</code> with <code>Hydrated = false</code> when it was already hot. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Evict to cold storage and hydrate" Code="@SdkDotnetSnippets.S44" Id="sdk-dotnet-code-44" />
+<p><code>Tier</code> is <code>StorageTiers.Hot</code> or <code>StorageTiers.Cold</code>. Cold databases hydrate transparently on the next request; <code>db.HydrateAsync()</code> warms one ahead of traffic and returns <code>Hydrated = false</code> when already hot. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="apps" Text="Deploy apps and invoke functions" />
-<p>Build the <DocsLink Href="/docs/apps#page-and-api">practice club</DocsLink> component locally. Use a project admin credential on a trusted machine. The SDK compresses the component for upload. A successful invocation returns the guest status and body, including any application error. Check <code>result.Status</code> before treating the operation as successful.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
-<p>Use <code>client.Apps.ListAsync(projectId)</code> and <code>GetAsync(projectId, appName)</code> with read access. Deploy, invoke, rollback and delete require admin access. To restore an earlier release, pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to <code>RollbackAsync(projectId, appName, request)</code>. The expected version protects a newer deployment. <code>DeleteAsync(projectId, appName)</code> removes the app and its local data. A bound project database has its own lifecycle.</p>
+<p>Build the <DocsLink Href="/docs/apps#page-and-api">practice club</DocsLink> component locally with a project admin credential on a trusted machine. The SDK compresses the component for upload. Check <code>result.Status</code> before treating a guest invocation as successful:</p>
+<CodeSnippet Language="C#" Title="Deploy, invoke and roll back a Wasm app" Code="@SdkDotnetSnippets.Apps" Id="sdk-dotnet-apps" />
+<p><code>ListAsync</code> and <code>GetAsync</code> require read access; deploy, invoke, rollback and delete require admin access. Pass <code>new RollbackAppRequest(previousVersion, activeVersion)</code> to guard against concurrent deployments. <code>DeleteAsync</code> removes the app and its local data without deleting bound project databases.</p>
+
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S45" Id="sdk-dotnet-code-45" />
-<p><code>GetAccountUsageAsync</code> (<code>GET /billing/usage</code>, session token only) sums every project the user owns and reports the effective plan's limits. A request over a quota fails with <code>PlanLimitExceeded</code> (<code>402 plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
-<p>On Pro, use <code>SetRequestBudgetAsync</code> only with explicit owner approval. Pass the current period and rate from the usage quote and a one-month cap in cents. Zero stops further spending.</p>
-<p>Set <code>manageExistingSubscription</code> to <code>true</code> to manage an existing Stripe subscription or <code>false</code> for a new checkout. Redirect the signed-in user to the returned URL. Use your own TerraScale origin when self-hosting. The examples reuse <code>Report</code> from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a>.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.BillingRedirect" Id="sdk-dotnet-code-billing-redirect" />
-<p>When checkout is blocked, <code>CreateCheckoutAsync</code> returns <code>Forbidden</code> with <code>ApiErrorCodes.EmailUnverified</code> (<code>403 email_unverified</code>) until the account's email is verified, or <code>Conflict</code> with <code>ApiErrorCodes.SubscriptionExists</code> (<code>409 subscription_exists</code>) when the account already has a subscription; manage that one through <code>CreatePortalSessionAsync</code>.</p>
-<p>Plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Inspect account usage and plan limits" Code="@SdkDotnetSnippets.S45" Id="sdk-dotnet-code-45" />
+<p><code>GetAccountUsageAsync</code> (<code>GET /billing/usage</code>, session token only) sums every owned project against effective plan limits; over-quota requests fail with <code>PlanLimitExceeded</code> (<span class="tabular-nums">402</span> <code>plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+<p>On Pro, use <code>SetRequestBudgetAsync</code> only with explicit owner approval. Pass the current period and rate from the usage quote and a one-month cap in cents; zero stops further spending.</p>
+<p>Set <code>manageExistingSubscription</code> to <code>true</code> for an existing Stripe subscription or <code>false</code> for a new checkout and redirect the user to the returned URL:</p>
+<CodeSnippet Language="C#" Title="Create Stripe checkout or billing portal URL" Code="@SdkDotnetSnippets.BillingRedirect" Id="sdk-dotnet-code-billing-redirect" />
+<p>Blocked checkouts return <code>Forbidden</code> with <code>ApiErrorCodes.EmailUnverified</code> until verified, or <code>Conflict</code> with <code>ApiErrorCodes.SubscriptionExists</code> when a subscription already exists. Plans are <code>free</code> (<span class="tabular-nums">$0</span>), <code>hobby</code> (<span class="tabular-nums">$3</span>/mo), <code>pro</code> (<span class="tabular-nums">$29</span>/mo) and <code>enterprise</code> (<span class="tabular-nums">$999</span>/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S46" Id="sdk-dotnet-code-46" />
-<p><code>AnalyticsRange</code> has <code>LastHour</code> (<code>1h</code>), <code>LastDay</code> (<code>24h</code>), <code>LastWeek</code> (<code>7d</code>) and <code>LastMonth</code> (<code>30d</code>).</p>
+<CodeSnippet Language="C#" Title="Fetch project analytics and metrics summary" Code="@SdkDotnetSnippets.S46" Id="sdk-dotnet-code-46" />
+<p><code>AnalyticsRange</code> provides <code>LastHour</code> (<code>1h</code>), <code>LastDay</code> (<code>24h</code>), <code>LastWeek</code> (<code>7d</code>) and <code>LastMonth</code> (<code>30d</code>).</p>
+
 <DocsHeadingAnchor Level="2" Id="webhooks" Text="Webhooks" />
-<p>Use the <code>Report</code> helper from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a>. Keep the signing secrets in a secret store and update the receiver after rotation.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S47" Id="sdk-dotnet-code-47" />
-<p><code>CreatedWebhookResponse.Secret</code> and <code>RotatedWebhookSecret.Secret</code> (<code>whsec_...</code>) are returned once. During the 24 hour grace period after a rotation, deliveries carry a signature for both secrets. <code>TestAsync</code> delivers a ping synchronously and returns the finished <code>WebhookDeliveryInfo</code>. See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+<p>Store signing secrets in a secret manager and update receivers during rotation:</p>
+<CodeSnippet Language="C#" Title="Create, test and rotate webhooks" Code="@SdkDotnetSnippets.S47" Id="sdk-dotnet-code-47" />
+<p><code>CreatedWebhookResponse.Secret</code> and <code>RotatedWebhookSecret.Secret</code> (<code>whsec_...</code>) are returned once. During the <span class="tabular-nums">24</span>-hour rotation window, deliveries carry signatures for both secrets. <code>TestAsync</code> delivers a synchronous ping returning <code>WebhookDeliveryInfo</code>. See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="verify-signatures" Text="Verify signatures" />
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S48" Id="sdk-dotnet-code-48" />
-<p><code>WebhookSignature.Verify(secret, signatureHeader, payload, tolerance, now)</code> computes HMAC-SHA256 over <code>{t}.{payload}</code>, accepts any matching <code>v1=</code> value, and rejects timestamps outside <code>tolerance</code> (<code>WebhookSignature.DefaultTolerance</code>, 5 minutes). It returns a <code>WebhookSignatureOutcome</code> union: <code>WebhookSignatureVerified(Timestamp, MatchedSignatureIndex)</code> or <code>WebhookSignatureRejected(Reason, Message)</code>, where <code>Reason</code> is one of the <code>WebhookSignatureRejections</code> constants (<code>missing_header</code>, <code>malformed_header</code>, <code>timestamp_out_of_tolerance</code>, <code>signature_mismatch</code>, <code>missing_secret</code>). An overload takes a <code>TimeProvider</code> for tests, and <code>WebhookSignature.IsValid(...)</code> returns a plain <code>bool</code>. Verify the raw body bytes, before any JSON parsing.</p>
+<MethodSignatureCard Name="WebhookSignature.Verify"
+                     Signature="WebhookSignatureOutcome Verify(string secret, string? signatureHeader, ReadOnlySpan<byte> payload, TimeSpan? tolerance = null, DateTimeOffset? now = null)"
+                     Returns="WebhookSignatureVerified | WebhookSignatureRejected"
+                     Description="Constant-time HMAC-SHA256 verification over raw request bytes with a 5-minute default replay window." />
+<CodeSnippet Language="C#" Title="Verify webhook signatures in ASP.NET Core" Code="@SdkDotnetSnippets.S48" Id="sdk-dotnet-code-48" />
+<p><code>WebhookSignature.Verify</code> checks every <code>v1=</code> signature over <code>{t}.{payload}</code> against raw body bytes before JSON parsing, returning <code>WebhookSignatureVerified(Timestamp, MatchedSignatureIndex)</code> or <code>WebhookSignatureRejected(Reason, Message)</code> with <code>WebhookSignatureRejections</code> constants. An overload accepts <code>TimeProvider</code>, and <code>WebhookSignature.IsValid(...)</code> returns <code>bool</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="oauth-clients-and-discovery" Text="OAuth clients and discovery" />
-<p>Register the client once. Follow the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and request <code>offline_access</code> for refresh tokens. After checking the callback state, exchange the returned <code>code</code> using the original PKCE <code>verifier</code>. The final revocation call ends the grant.</p>
-<p>Use the session client and <code>Report</code> helper from <a href="#accounts-projects-and-keys">Accounts, projects and keys</a>.</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S49" Id="sdk-dotnet-code-49" />
-<p><code>Discovery</code> also offers <code>GetHealthAsync</code>, <code>GetReadinessAsync</code>, <code>ListRegionsAsync</code>, <code>GetOpenIdConfigurationAsync</code> and <code>GetJwksAsync</code>. <code>DiscoveryResponse.Capabilities</code> reports which features are available. Older servers omit it, so it is <code>null</code> there.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>OAuthClients.UpdateAsync(projectId, clientId, new UpdateOAuthClientRequest(Name, RedirectUris))</code></td><td><code>PATCH /projects/{projectId}/oauth/clients/{clientId}</code></td></tr><tr><td><code>OAuthClients.RotateSecretAsync(projectId, clientId)</code></td><td><code>POST .../oauth/clients/{clientId}/rotate-secret</code>. Confidential clients only</td></tr><tr><td><code>OAuthClients.ExchangeCodeAsync(clientId, code, redirectUri, codeVerifier, clientSecret)</code></td><td><code>POST /oauth/token</code> with <code>grant_type=authorization_code</code></td></tr><tr><td><code>OAuthClients.RefreshTokenAsync(clientId, refreshToken, clientSecret, scope)</code></td><td><code>POST /oauth/token</code> with <code>grant_type=refresh_token</code></td></tr><tr><td><code>OAuthClients.RevokeTokenAsync(clientId, token, clientSecret, tokenTypeHint)</code></td><td><code>POST /oauth/revoke</code></td></tr><tr><td><code>OAuthClients.GetUserInfoAsync(accessToken)</code></td><td><code>GET /oauth/userinfo</code>. Uses the client's token when <code>accessToken</code> is <code>null</code></td></tr></tbody></table></div>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S50" Id="sdk-dotnet-code-50" />
+<p>Register the client once, run the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and <code>offline_access</code>, exchange the code using the PKCE verifier, and revoke the grant when finished:</p>
+<CodeSnippet Language="C#" Title="Register OAuth client and inspect discovery" Code="@SdkDotnetSnippets.S49" Id="sdk-dotnet-code-49" />
+<p><code>Discovery</code> also exposes <code>GetHealthAsync</code>, <code>GetReadinessAsync</code>, <code>ListRegionsAsync</code>, <code>GetOpenIdConfigurationAsync</code> and <code>GetJwksAsync</code>. <code>DiscoveryResponse.Capabilities</code> is <code>null</code> on older servers.</p>
+<ApiParameterTable Caption="OAuthClients methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>OAuthClients.UpdateAsync(projectId, clientId, req)</code></td><td><code>PATCH /projects/{projectId}/oauth/clients/{clientId}</code></td></tr>
+    <tr><td><code>OAuthClients.RotateSecretAsync(projectId, clientId)</code></td><td><code>POST .../oauth/clients/{clientId}/rotate-secret</code> (confidential clients only)</td></tr>
+    <tr><td><code>OAuthClients.ExchangeCodeAsync(clientId, code, redirectUri, codeVerifier, clientSecret)</code></td><td><code>POST /oauth/token</code> (<code>grant_type=authorization_code</code>)</td></tr>
+    <tr><td><code>OAuthClients.RefreshTokenAsync(clientId, refreshToken, clientSecret, scope)</code></td><td><code>POST /oauth/token</code> (<code>grant_type=refresh_token</code>)</td></tr>
+    <tr><td><code>OAuthClients.RevokeTokenAsync(clientId, token, clientSecret, tokenTypeHint)</code></td><td><code>POST /oauth/revoke</code></td></tr>
+    <tr><td><code>OAuthClients.GetUserInfoAsync(accessToken)</code></td><td><code>GET /oauth/userinfo</code> (uses client token when <code>accessToken</code> is <code>null</code>)</td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="C#" Title="Exchange, refresh and revoke OAuth tokens" Code="@SdkDotnetSnippets.S50" Id="sdk-dotnet-code-50" />
 <p>See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth / OIDC</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<p>Every database write returns <code>X-TerraScale-Bookmark</code>. The client tracks the newest one (<code>client.LastBookmark</code>) and sends it on later requests, so subsequent reads wait for that write.</p>
-<p>Carry a bookmark to a client pinned to another region:</p>
-<CodeSnippet Language="C#" Code="@SdkDotnetSnippets.S51" Id="sdk-dotnet-code-51" />
-<p>A write that goes through the TerraScale edge also returns <code>X-TerraScale-Affinity: {region}.{expiryUnixSeconds}</code>. The client keeps the newest value from responses to <code>POST</code>, <code>PUT</code>, <code>PATCH</code> and <code>DELETE</code> next to the bookmark and sends it unchanged on every request, reads, writes, live sessions and change streams included, until its expiry passes on the client clock, so your next requests reach the region that has your write. A value that does not end in <code>.{integer}</code> is ignored, and a response without the header changes nothing. An <code>X-TerraScale-Affinity</code> header you set yourself, in the client's default headers or on a request, wins over the stored value. <code>WithToken</code> and <code>WithHeaders</code> start from the parent's bookmark and affinity and track their own afterwards. <code>EdgeHeaders</code> holds the <code>Affinity</code>, <code>Region</code>, <code>Regions</code>, <code>Failover</code> and <code>ReadToken</code> header names.</p>
-<p>When a region-scoped database answers through a wrong-region proxy with <code>X-TerraScale-Regions</code>, the SDK caches that hint for 5 minutes and pins subsequent requests for that database directly to <code>https://{region}.terrascale.tech</code> (or <code>RegionUrls[region]</code>), falling back to <code>BaseUrl</code> automatically on transport, timeout or <code>5xx</code> errors. On eligible canonical <code>GET</code> reads without a bookmark, the SDK also caches and sends the server's <code>v0.</code> edge read token (<code>X-TerraScale-Read-Token</code>) to leverage the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>, while any request carrying <code>X-TerraScale-Bookmark</code> bypasses the edge cache.</p>
-<p><code>client.SetBookmark(null)</code> clears it. <code>CausalBookmark.TryParse</code> parses the header value, and <code>CausalBookmark.HeaderName</code> is <code>X-TerraScale-Bookmark</code>.</p>
+<p>Every database write returns <code>X-TerraScale-Bookmark</code>. The client tracks the newest bookmark in <code>client.LastBookmark</code> and forwards it automatically so subsequent reads wait for that write:</p>
+<CodeSnippet Language="C#" Title="Carry a bookmark across regions" Code="@SdkDotnetSnippets.S51" Id="sdk-dotnet-code-51" />
+<p>Edge writes also return <code>X-TerraScale-Affinity: {region}.{expiryUnixSeconds}</code>. The client tracks the latest expiry next to the bookmark and sends it unchanged across reads, writes, live sessions and change streams until expiry so subsequent requests hit the region holding your write. Explicit <code>X-TerraScale-Affinity</code> headers win over stored values, and <code>EdgeHeaders</code> exposes <code>Affinity</code>, <code>Region</code>, <code>Regions</code>, <code>Failover</code> and <code>ReadToken</code>.</p>
+<p>When a region-scoped database responds via proxy with <code>X-TerraScale-Regions</code>, the SDK caches the hint for <span class="tabular-nums">5</span> minutes and pins requests to <code>https://{region}.terrascale.tech</code> (or <code>RegionUrls[region]</code>), falling back to <code>BaseUrl</code> on transport, timeout or <code>5xx</code> failures. Eligible canonical <code>GET</code> reads without a bookmark automatically cache and send <code>X-TerraScale-Read-Token</code> for the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>. Clear bookmarks with <code>client.SetBookmark(null)</code> or parse them with <code>CausalBookmark.TryParse</code>.</p>
+
+<section class="docs-block" aria-label="Other SDKs and API reference">
+    <div class="docs-sdk-strip">
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>TypeScript SDK</strong>
+                <span>Typed client, signals &amp; React hooks</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-go" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>Go SDK</strong>
+                <span>Zero-dep generics &amp; iter.Seq2</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-rust" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/rust.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>Rust SDK</strong>
+                <span>Panic-free async Tokio client</span>
+            </div>
+        </DocsLink>
+        <a href="@DashboardUrls.ApiDocs" class="docs-sdk-card">
+            <span aria-hidden="true">@UiIcons.Svg("BookOpen", 20)</span>
+            <div>
+                <strong>HTTP API reference</strong>
+                <span>Interactive OpenAPI endpoints</span>
+            </div>
+        </a>
+    </div>
+</section>
+
+@code {
+    private static readonly DocsCodeTab[] InstallTabs =
+    [
+        new("Pack & install", "Shell", SdkDotnetSnippets.S01),
+        new("ProjectReference", "XML", SdkDotnetSnippets.S02),
+    ];
+
+    private static readonly string[] PropertyHeaders = ["Property", "Value"];
+    private static readonly string[] OptionHeaders = ["Option", "Default", "Purpose"];
+    private static readonly string[] MemberEffectHeaders = ["Member", "Effect"];
+    private static readonly string[] ErrorCodeHeaders = ["Code", "Status", "Case"];
+    private static readonly string[] AreaConstantsHeaders = ["Area", "Constants"];
+    private static readonly string[] MethodRouteHeaders = ["Method", "Route"];
+    private static readonly string[] PagesMethodHeaders = ["Pages", "Method"];
+    private static readonly string[] FieldBuilderHeaders = ["Method", "FieldType", "Constraints"];
+    private static readonly string[] DiagnosticHeaders = ["Id", "Meaning"];
+    private static readonly string[] LiveOptionHeaders = ["LiveSessionOptions", "Default", "Purpose"];
+    private static readonly string[] SubscribeOptionHeaders = ["SubscribeOptions", "Default", "Purpose"];
+    private static readonly string[] OptionEffectHeaders = ["Option", "Effect"];
+}

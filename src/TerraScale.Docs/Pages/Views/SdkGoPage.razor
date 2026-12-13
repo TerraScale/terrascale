@@ -1,165 +1,389 @@
+@inject DashboardAssets StaticAssets
 <h1>Go SDK</h1>
-<p><code>github.com/TerraScale/terrascale/sdk/go</code> is the typed Go client for TerraScale. It uses only the standard library, has zero runtime dependencies, and builds with <code>CGO_ENABLED=0</code> into a static binary for any <code>GOOS</code> and <code>GOARCH</code>.</p>
-<p>Every call takes a <code>context.Context</code> and returns <code>(value, error)</code>. Every failure is a <code>*terrascale.SdkError</code>, so one <code>errors.As</code> gives you the category, status, code and request id. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically, so you read your own writes even across regions.</p>
+<SdkHeaderCard Language="Go"
+               PackageName="github.com/TerraScale/terrascale/sdk/go"
+               Version="@("@main")"
+               RuntimeRequirement="Go 1.24+ · Zero deps · CGO_ENABLED=0"
+               IconSrc="@StaticAssets["assets/language-icons/go.svg"]"
+               Description="Install from GitHub in a Go 1.24+ module. Use standard Go contexts to manage requests and streaming queries."
+               InstallLabel="Install Go SDK"
+               SecondaryCommands="@QuickInstallTabs"
+               DocsUrl="@DashboardUrls.ApiDocs"
+               SourceUrl="https://github.com/TerraScale/terrascale/tree/main/sdk/go">
+    <nav class="docs-actions" aria-label="Switch SDK">
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-secondary-link">.NET SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-secondary-link">TypeScript SDK</DocsLink>
+        <Badge Tone="@DashboardTones.Accent" Text="Go" />
+        <DocsLink Href="/docs/sdk-rust" Class="docs-secondary-link">Rust SDK</DocsLink>
+        <DocsLink Href="/docs/quickstart" Class="docs-secondary-link">Quickstart</DocsLink>
+    </nav>
+</SdkHeaderCard>
+<SdkStartLinks />
+<p><code>github.com/TerraScale/terrascale/sdk/go</code> uses only the Go standard library, has zero runtime dependencies, and builds with <code>CGO_ENABLED=0</code> into a static binary for any <code>GOOS</code> and <code>GOARCH</code>.</p>
+<p>Every call takes a <code>context.Context</code> and returns <code>(value, error)</code> with structured <code>*terrascale.SdkError</code> failures. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically so reads see your writes across regions.</p>
+
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
-<DocsCodeGroup Id="sdk-go-cg-install" Tabs="@SdkGoSnippets.InstallGroup" />
-<p>The module needs Go 1.24 or newer. It imports as package <code>terrascale</code>, and the examples below alias it explicitly. Streaming helpers return <code>iter.Seq2</code>, so you consume them with <code>for ... range</code>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Property</th><th>Value</th></tr></thead><tbody><tr><td>Module</td><td><code>github.com/TerraScale/terrascale/sdk/go</code></td></tr><tr><td>Package</td><td><code>terrascale</code></td></tr><tr><td>Runtime dependencies</td><td>None. Only the Go standard library</td></tr><tr><td>cgo</td><td>Not used. <code>CGO_ENABLED=0</code> builds work everywhere</td></tr><tr><td>Concurrency</td><td>A <code>*Client</code>, its databases and collections are safe to share between goroutines</td></tr></tbody></table></div>
+<DocsCodeGroup Id="sdk-go-cg-install" AriaLabel="Install Go SDK" Tabs="@SdkGoSnippets.InstallGroup" />
+<p>The module requires Go <span class="tabular-nums">1.24</span> or newer and imports as package <code>terrascale</code>. Streaming helpers return <code>iter.Seq2</code> for native <code>for ... range</code> iteration.</p>
+<ApiParameterTable Caption="Go SDK module summary" Headers="@PropertyHeaders">
+    <tr><td>Module</td><td><code>github.com/TerraScale/terrascale/sdk/go</code></td></tr>
+    <tr><td>Package</td><td><code>terrascale</code></td></tr>
+    <tr><td>Runtime dependencies</td><td>None (Go standard library only)</td></tr>
+    <tr><td>cgo</td><td>Not used; <code>CGO_ENABLED=0</code> static builds work everywhere</td></tr>
+    <tr><td>Concurrency</td><td><code>*Client</code>, databases and collections are safe to share across goroutines</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Connect" Id="sdk-go-code-connect" />
-<p>With an API key, <code>client.DB(name)</code> calls the short <code>/databases/{name}/...</code> routes and the project is inferred from the key (<code>db.ProjectInferred()</code> is <code>true</code>). With a user session token, name the project with <code>client.DBForProject(projectID, name)</code>, which calls <code>/projects/{projectID}/databases/{name}/...</code>. Both return the same <code>*Database</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ConnectProject" Id="sdk-go-code-connect-project" />
-<p><code>NewClient</code> returns <code>(*Client, error)</code>. An empty URL, or one that is not <code>http</code> or <code>https</code>, fails with a validation error before any request is sent.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ClientOptions" Id="sdk-go-code-client-options" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Field</th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>URL</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr><tr><td><code>FilesURL</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>URL</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps for multi-GB uploads/downloads)</td></tr><tr><td><code>RegionURLs</code></td><td></td><td>Optional map of region ID to origin URL overriding automatic <code>https://{region}.terrascale.tech</code> derivation for <code>X-TerraScale-Regions</code> pinning</td></tr><tr><td><code>APIKey</code></td><td><code>""</code></td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr><tr><td><code>Token</code></td><td><code>""</code></td><td>Session token (<code>ts_sess_...</code>). Takes precedence over <code>APIKey</code></td></tr><tr><td><code>HTTPClient</code></td><td>Shared client built on <code>NewHTTPTransport()</code></td><td>Custom <code>*http.Client</code>, for proxies, mTLS or tracing</td></tr><tr><td><code>Headers</code></td><td></td><td>Extra headers on every request</td></tr><tr><td><code>Timeout</code></td><td><code>DefaultTimeout</code> (30s)</td><td>Per-request timeout. <code>0</code> uses the default and a negative value disables it</td></tr><tr><td><code>Bookmark</code></td><td><code>""</code></td><td>Initial causal bookmark (see <a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr><tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td><code>*bool</code>. Send the latest bookmark on every request</td></tr></tbody></table></div>
-<p>A timed-out request fails with <code>Kind == terrascale.KindTimeout</code>. For JSON calls the timeout covers the whole request, including reading the response body. For file downloads, backup downloads and event streams it covers only the wait for response headers, so a long download or an open subscription is not cut off. Cancelling the <code>ctx</code> you pass ends the call with <code>KindAborted</code>.</p>
-<p><code>terrascale.WithRequestOptions(ctx, terrascale.RequestOptions{Headers, Timeout})</code> attaches per-call settings to a context. A non-zero <code>Timeout</code> replaces the client timeout for calls made with that context, and its headers are added to the client headers.</p>
-<p>The client exposes <code>Auth()</code>, <code>Projects()</code>, <code>Billing()</code>, <code>Analytics()</code>, <code>OAuthClients()</code>, <code>Discovery()</code> and <code>Databases()</code>, plus the factories <code>DB(name)</code>, <code>DBForProject(projectID, name)</code>, <code>Files(projectID)</code> and <code>Webhooks(projectID)</code>. Pass <code>""</code> to <code>Files</code> and <code>Webhooks</code> to use the project inferred from the API key. <code>client.Databases()</code> manages the key's own project through the short <code>/databases</code> routes; pass <code>terrascale.CreateDatabaseOptions{Regions: []string{"gru"}}</code> to <code>Databases().Create</code> or <code>Projects().CreateDatabase</code> to scope a database to specific regions:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Databases" Id="sdk-go-code-databases" />
-<DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens and per-user clients" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Tokens" Id="sdk-go-code-tokens" />
-<p><code>client.WithToken(token)</code> returns a new <code>*Client</code> that shares the configuration and connection pool, keeps the API key, carries its own token and starts from a copy of the current bookmark. Use it per request in a server that acts for many users. <code>client.WithHeaders(headers)</code> does the same with extra headers. <code>client.SetToken(token)</code> changes the token in place, and <code>client.Token()</code> reads it.</p>
+<MethodSignatureCard Name="terrascale.NewClient(opts)"
+                     Signature="func NewClient(opts ClientOptions) (*Client, error)"
+                     Returns="(*Client, error)"
+                     Scope="API key or session"
+                     Description="Validates URL and options locally, then exposes Auth(), Projects(), Databases(), Billing(), Analytics(), OAuthClients(), Discovery(), DB(), Files() and Webhooks()." />
+<CodeSnippet Language="Go" Title="Connect with an API key" Code="@SdkGoSnippets.Connect" Id="sdk-go-code-connect" />
+<p>With an API key, <code>client.DB(name)</code> calls the short <code>/databases/{name}/...</code> routes and infers the project (<code>db.ProjectInferred() == true</code>). With a user session token, pass the project explicitly via <code>client.DBForProject(projectID, name)</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Connect with a user session and project ID" Code="@SdkGoSnippets.ConnectProject" Id="sdk-go-code-connect-project" />
+<p><code>NewClient</code> validates the base URL before sending any request.</p>
+<CodeSnippet Language="Go" Title="Configure ClientOptions and per-request context options" Code="@SdkGoSnippets.ClientOptions" Id="sdk-go-code-client-options" />
+<ApiParameterTable Caption="ClientOptions fields" Headers="@FieldHeaders">
+    <tr><td><code>URL</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr>
+    <tr><td><code>FilesURL</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>URL</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps)</td></tr>
+    <tr><td><code>RegionURLs</code></td><td></td><td>Optional map of region ID to origin URL overriding <code>https://{region}.terrascale.tech</code> for <code>X-TerraScale-Regions</code> pinning</td></tr>
+    <tr><td><code>APIKey</code></td><td><code>""</code></td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr>
+    <tr><td><code>Token</code></td><td><code>""</code></td><td>Session token (<code>ts_sess_...</code>); takes precedence over <code>APIKey</code></td></tr>
+    <tr><td><code>HTTPClient</code></td><td>Shared <code>NewHTTPTransport()</code></td><td>Custom <code>*http.Client</code> for proxies, mTLS or tracing</td></tr>
+    <tr><td><code>Headers</code></td><td></td><td>Extra headers sent on every request</td></tr>
+    <tr><td><code>Timeout</code></td><td><code>DefaultTimeout</code> (<span class="tabular-nums">30</span>s)</td><td>Per-request timeout (<code>0</code> uses default; negative disables)</td></tr>
+    <tr><td><code>Bookmark</code></td><td><code>""</code></td><td>Initial causal bookmark (<a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr>
+    <tr><td><code>ForwardBookmarks</code></td><td><code>true</code></td><td><code>*bool</code>; sends the latest bookmark on every request</td></tr>
+</ApiParameterTable>
+<p>A timed-out request fails with <code>Kind == terrascale.KindTimeout</code>. JSON calls bound the full body read; downloads and event streams bound only the header wait. Cancelling <code>ctx</code> fails with <code>KindAborted</code>. Use <code>terrascale.WithRequestOptions(ctx, RequestOptions{Headers, Timeout})</code> for per-call overrides.</p>
+<p>Pass <code>""</code> to <code>Files</code> and <code>Webhooks</code> to use the project inferred from the API key. Pass <code>terrascale.CreateDatabaseOptions{Regions: []string{"gru"}}</code> to <code>Databases().Create</code> or <code>Projects().CreateDatabase</code> to scope a database to specific regions:</p>
+<CodeSnippet Language="Go" Title="Manage databases on short routes" Code="@SdkGoSnippets.Databases" Id="sdk-go-code-databases" />
+
+<DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens" />
+<CodeSnippet Language="Go" Title="Derive per-user clients with WithToken" Code="@SdkGoSnippets.Tokens" Id="sdk-go-code-tokens" />
+<p><code>client.WithToken(token)</code> returns a new <code>*Client</code> sharing the connection pool and config with its own token and copied bookmark. <code>client.WithHeaders(headers)</code> adds per-client headers, <code>client.SetToken(token)</code> updates in place, and <code>client.Token()</code> reads the current token.</p>
+
 <DocsHeadingAnchor Level="2" Id="errors-are-values" Text="Errors are values" />
-<p>Every method returns <code>error</code>, and every non-nil error is a <code>*terrascale.SdkError</code>:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ErrorShape" Id="sdk-go-code-error-shape" />
-<p>Unwrap it with <code>errors.As</code> (or <code>terrascale.AsSdkError(err)</code>), then switch on <code>Category</code>:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Describe" Id="sdk-go-code-describe" />
-<p><code>Kind</code> is one of <code>KindHTTP</code>, <code>KindNetwork</code>, <code>KindTimeout</code>, <code>KindAborted</code>, <code>KindParse</code> and <code>KindInvalid</code>. <code>Category</code> is one of the sixteen <code>Category*</code> constants: <code>Validation</code>, <code>Unauthorized</code>, <code>Forbidden</code>, <code>PlanLimitExceeded</code>, <code>NotFound</code>, <code>Conflict</code>, <code>PayloadTooLarge</code>, <code>RateLimited</code>, <code>ServiceUnavailable</code>, <code>Server</code>, <code>Unexpected</code>, <code>Network</code>, <code>Timeout</code>, <code>Aborted</code>, <code>Parse</code> and <code>Invalid</code>. <code>Code</code> is the API code, such as <code>unique_violation</code>, with constants like <code>CodeUniqueViolation</code>, <code>CodePreconditionFailed</code> and <code>CodeTieringDisabled</code>. <code>RequestID</code> comes from <code>X-Request-ID</code>, and <code>RetryAfterSeconds</code> is set when <code>HasRetryAfter</code> is <code>true</code>. A failure answered by the TerraScale edge also sets <code>Region</code> (from <code>X-TerraScale-Region</code>, the region that answered) and <code>Failover</code> (from <code>X-TerraScale-Failover</code>, the regions that failed or were skipped). The edge codes are <code>CodeUnknownRegion</code> (400, never retried), <code>CodeRegionUnavailable</code> (503), <code>CodeUpstreamUnavailable</code> (502) and <code>CodeUpstreamTimeout</code> (504 with <code>Retry-After: 2</code>); they follow the normal retry rules, so a <code>504</code> on an insert, patch or other non-idempotent write sets <code>OutcomeUnknown</code> and is never retried automatically.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ErrorHelpers" Id="sdk-go-code-error-helpers" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Helper</th><th>Returns</th></tr></thead><tbody><tr><td><code>AsSdkError(err)</code></td><td><code>(*SdkError, bool)</code></td></tr><tr><td><code>ErrorCode(err)</code></td><td>The API code, or <code>""</code> when <code>err</code> is nil or not an <code>*SdkError</code></td></tr><tr><td><code>IsNotFound(err)</code>, <code>IsConflict(err)</code></td><td><code>true</code> for those categories. <code>409</code> and <code>412 precondition_failed</code> are both conflicts</td></tr><tr><td><code>IsRetryable(err)</code>, <code>sdkErr.Retryable()</code></td><td><code>true</code> for retryable failures such as rate limits. Check <code>OutcomeUnknown</code> before repeating a write</td></tr><tr><td><code>Categorize(code, status)</code>, <code>CategorizeStatus(status)</code></td><td>The category the SDK would assign</td></tr></tbody></table></div>
-<p><code>403</code> failures such as <code>insufficient_scope</code> and <code>owner_session_required</code> have category <code>Forbidden</code>. Paths are checked before any request is sent: an empty, <code>.</code> or <code>..</code> segment, or one containing <code>\</code> or a control character, fails with <code>KindInvalid</code> and code <code>validation_error</code>, so a key such as <code>users/../avatar.png</code> is never sent.</p>
+<MethodSignatureCard Name="*terrascale.SdkError"
+                     Signature="sdkErr, ok := terrascale.AsSdkError(err)"
+                     Returns="(*SdkError, bool)"
+                     Description="Every non-nil error returned by the SDK unwraps to *terrascale.SdkError with Kind, Category, Status, Code, RequestID, Region, Failover and OutcomeUnknown." />
+<CodeSnippet Language="Go" Title="SdkError struct shape" Code="@SdkGoSnippets.ErrorShape" Id="sdk-go-code-error-shape" />
+<p>Unwrap errors with <code>errors.As</code> or <code>terrascale.AsSdkError(err)</code> and switch on <code>Category</code>:</p>
+<CodeSnippet Language="Go" Title="Switch on SdkError.Category" Code="@SdkGoSnippets.Describe" Id="sdk-go-code-describe" />
+<p><code>Kind</code> is one of <code>KindHTTP</code>, <code>KindNetwork</code>, <code>KindTimeout</code>, <code>KindAborted</code>, <code>KindParse</code> and <code>KindInvalid</code>. <code>Category</code> covers <span class="tabular-nums">16</span> constants (<code>Validation</code> through <code>Invalid</code>), and <code>Code</code> matches named constants such as <code>CodeUniqueViolation</code>, <code>CodePreconditionFailed</code>, <code>CodeTieringDisabled</code>, <code>CodeUnknownRegion</code>, <code>CodeRegionUnavailable</code>, <code>CodeUpstreamUnavailable</code> and <code>CodeUpstreamTimeout</code>. Edge failures also populate <code>Region</code> and <code>Failover</code>.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Retry safety and <code>OutcomeUnknown</code>:</strong> A <span class="tabular-nums">504</span> or dropped connection on a non-idempotent write sets <code>OutcomeUnknown = true</code> and is never retried automatically. Read the document back before repeating a write when <code>OutcomeUnknown</code> is true.</div>
+</div>
+<CodeSnippet Language="Go" Title="Check error helpers" Code="@SdkGoSnippets.ErrorHelpers" Id="sdk-go-code-error-helpers" />
+<ApiParameterTable Caption="Error inspection helpers" Headers="@HelperReturnsHeaders">
+    <tr><td><code>AsSdkError(err)</code></td><td><code>(*SdkError, bool)</code></td></tr>
+    <tr><td><code>ErrorCode(err)</code></td><td>The API code, or <code>""</code> when <code>err</code> is nil or not an <code>*SdkError</code></td></tr>
+    <tr><td><code>IsNotFound(err)</code>, <code>IsConflict(err)</code></td><td><code>true</code> for those categories (<span class="tabular-nums">409</span> and <span class="tabular-nums">412</span> <code>precondition_failed</code> are both conflicts)</td></tr>
+    <tr><td><code>IsRetryable(err)</code>, <code>sdkErr.Retryable()</code></td><td><code>true</code> for retryable failures such as rate limits; check <code>OutcomeUnknown</code> before repeating a write</td></tr>
+    <tr><td><code>Categorize(code, status)</code>, <code>CategorizeStatus(status)</code></td><td>The category assigned by the SDK</td></tr>
+</ApiParameterTable>
+<p><span class="tabular-nums">403</span> failures such as <code>insufficient_scope</code> and <code>owner_session_required</code> map to <code>CategoryForbidden</code>. Path segments are validated locally before dispatch so empty, <code>.</code>, <code>..</code>, <code>\</code> or control characters fail immediately with <code>KindInvalid</code> and <code>validation_error</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="retries" Text="Retries" />
-<p><code>IsRetryable</code> is <code>false</code> for the codes that will not change on retry: <code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code> and <code>tiering_disabled</code>. A small generic helper honours <code>Retry-After</code> and the context:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Retry" Id="sdk-go-code-retry" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.RetryUse" Id="sdk-go-code-retry-use" />
+<p><code>IsRetryable</code> is always <code>false</code> for terminal codes: <code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code> and <code>tiering_disabled</code>. A small generic helper honours <code>Retry-After</code> and context cancellation:</p>
+<CodeSnippet Language="Go" Title="Generic retry helper" Code="@SdkGoSnippets.Retry" Id="sdk-go-code-retry" />
+<CodeSnippet Language="Go" Title="Wrap an idempotent call with retry" Code="@SdkGoSnippets.RetryUse" Id="sdk-go-code-retry-use" />
+
 <DocsHeadingAnchor Level="2" Id="accounts-projects-and-keys" Text="Accounts, projects and keys" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Accounts" Id="sdk-go-code-accounts" />
-<p><code>Register</code>, <code>Login</code> and <code>CompleteMfaChallenge</code> store the session token only when you pass <code>&amp;terrascale.SessionOptions{PersistToken: terrascale.Bool(true)}</code>. A server handling many users can pass <code>nil</code> and call <code>client.WithToken(token)</code> per user. <code>Logout</code>, <code>LogoutAll</code> and <code>DeleteMe</code> clear the token unless you set <code>PersistToken</code> to <code>terrascale.Bool(false)</code>. Use a session to create, rename or delete projects and to manage API keys and OAuth clients. A project key can read its own project. Trying to manage its keys or OAuth clients returns <code>403 owner_session_required</code>.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Login" Id="sdk-go-code-login" />
-<p><code>Login</code> returns a <code>*LoginResponse</code>. When the account has MFA, <code>IsMfaChallenge()</code> is <code>true</code> and <code>Challenge.ChallengeToken</code> goes to <code>CompleteMfaChallenge</code>; otherwise <code>Auth</code> holds the session.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Session tokens on shared servers:</strong> <code>Register</code>, <code>Login</code> and <code>CompleteMfaChallenge</code> store the session token only when <code>&amp;terrascale.SessionOptions{PersistToken: terrascale.Bool(true)}</code> is passed. On multi-user servers, pass <code>nil</code> and derive per-user clients via <code>client.WithToken(token)</code>. Managing projects, keys or OAuth clients with an API key returns <span class="tabular-nums">403</span> <code>owner_session_required</code>.</div>
+</div>
+<CodeSnippet Language="Go" Title="Register, create project and mint API key" Code="@SdkGoSnippets.Accounts" Id="sdk-go-code-accounts" />
+<CodeSnippet Language="Go" Title="Login and MFA challenge" Code="@SdkGoSnippets.Login" Id="sdk-go-code-login" />
+<p><code>Login</code> returns <code>*LoginResponse</code>. When MFA is enabled, <code>IsMfaChallenge()</code> is <code>true</code> and <code>Challenge.ChallengeToken</code> goes to <code>CompleteMfaChallenge</code>; otherwise <code>Auth</code> holds the session.</p>
+
 <DocsHeadingAnchor Level="3" Id="account-lifecycle" Text="Account lifecycle" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.AccountLifecycle" Id="sdk-go-code-account-lifecycle" />
-<p>Before exporting or deleting an account, call <code>GetStepUpRequirements(ctx)</code>. If the session needs a fresh sign-in, sign in again. For password or two-factor verification, supply the requested credentials to <code>ExportAccountDataWithStepUp(ctx, stepUp)</code> or <code>DeleteMeWithStepUp(ctx, stepUp, opts)</code>. The bodyless methods below work only when no additional verification is required.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>Me(ctx)</code>, <code>UpdateMe(ctx, req)</code>, <code>DeleteMe(ctx, opts)</code></td><td><code>GET</code>, <code>PATCH</code>, <code>DELETE /auth/me</code></td></tr><tr><td><code>ExportAccountData(ctx)</code></td><td><code>GET /auth/me/export</code></td></tr><tr><td><code>ChangePassword(ctx, req)</code></td><td><code>POST /auth/password</code></td></tr><tr><td><code>VerifyEmail</code>, <code>ResendVerification</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr><tr><td><code>ForgotPassword</code>, <code>ResetPassword</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr><tr><td><code>GetMfaStatus</code>, <code>SetupMfa</code>, <code>ConfirmMfa(ctx, code)</code>, <code>DisableMfa</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable</code></td></tr><tr><td><code>ListSessions</code>, <code>RevokeSession(ctx, id)</code></td><td><code>GET /auth/sessions</code>, <code>DELETE /auth/sessions/{sessionId}</code></td></tr><tr><td><code>LogoutAll(ctx, opts)</code></td><td><code>POST /auth/logout-all</code></td></tr><tr><td><code>SocialStartURL(provider, next)</code></td><td>Builds <code>/auth/social/{provider}/start?next=...</code> without a request. Providers are <code>SocialGoogle</code> and <code>SocialGitHub</code></td></tr></tbody></table></div>
+<CodeSnippet Language="Go" Title="Step-up verification, MFA and sessions" Code="@SdkGoSnippets.AccountLifecycle" Id="sdk-go-code-account-lifecycle" />
+<p>Call <code>GetStepUpRequirements(ctx)</code> before exporting or deleting an account and pass credentials to <code>ExportAccountDataWithStepUp</code> or <code>DeleteMeWithStepUp</code> when required:</p>
+<ApiParameterTable Caption="Account lifecycle methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>Me(ctx)</code>, <code>UpdateMe(ctx, req)</code>, <code>DeleteMe(ctx, opts)</code></td><td><code>GET</code>, <code>PATCH</code>, <code>DELETE /auth/me</code></td></tr>
+    <tr><td><code>ExportAccountData(ctx)</code></td><td><code>GET /auth/me/export</code></td></tr>
+    <tr><td><code>ChangePassword(ctx, req)</code></td><td><code>POST /auth/password</code></td></tr>
+    <tr><td><code>VerifyEmail</code>, <code>ResendVerification</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr>
+    <tr><td><code>ForgotPassword</code>, <code>ResetPassword</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr>
+    <tr><td><code>GetMfaStatus</code>, <code>SetupMfa</code>, <code>ConfirmMfa(ctx, code)</code>, <code>DisableMfa</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable</code></td></tr>
+    <tr><td><code>ListSessions</code>, <code>RevokeSession(ctx, id)</code></td><td><code>GET /auth/sessions</code>, <code>DELETE /auth/sessions/{sessionId}</code></td></tr>
+    <tr><td><code>LogoutAll(ctx, opts)</code></td><td><code>POST /auth/logout-all</code></td></tr>
+    <tr><td><code>SocialStartURL(provider, next)</code></td><td>Builds <code>/auth/social/{provider}/start?next=...</code> locally (<code>SocialGoogle</code>, <code>SocialGitHub</code>)</td></tr>
+</ApiParameterTable>
 <p>See <DocsLink Href="/docs/auth-and-billing#account-lifecycle">Account lifecycle</DocsLink> for the server rules.</p>
+
 <DocsHeadingAnchor Level="3" Id="projects-and-scoped-keys" Text="Projects and scoped keys" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ProjectsKeys" Id="sdk-go-code-projects-keys" />
-<p>Leave <code>Scopes</code> empty for a full-access key, or list any of <code>ApiKeyScopeRead</code>, <code>ApiKeyScopeWrite</code> and <code>ApiKeyScopeAdmin</code>. <code>ExpiresAt</code> takes a <code>time.Time</code>. <code>RotateKey</code> replaces the secret in place: the key keeps its id, name, scopes and expiry, and the old secret stops working. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Create and rotate scoped API keys" Code="@SdkGoSnippets.ProjectsKeys" Id="sdk-go-code-projects-keys" />
+<p>Leave <code>Scopes</code> empty for full access or pass <code>ApiKeyScopeRead</code>, <code>ApiKeyScopeWrite</code> and <code>ApiKeyScopeAdmin</code>. <code>RotateKey</code> keeps the key ID, name, scopes and expiry while issuing a new secret. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="pagination" Text="Pagination" />
-<p>Every list method has a <code>...Page</code> twin that takes <code>*PageOptions{Limit, Cursor}</code> and returns <code>*Page[T]{Items, NextCursor}</code>. <code>terrascale.StreamCursorPages(ctx, cursor, fetch)</code> walks any of them as an <code>iter.Seq2</code>:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Pagination" Id="sdk-go-code-pagination" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Pages</th><th>Method</th></tr></thead><tbody><tr><td>Projects</td><td><code>client.Projects().ListPage(ctx, opts)</code></td></tr><tr><td>API keys</td><td><code>client.Projects().ListKeysPage(ctx, projectID, opts)</code></td></tr><tr><td>Databases</td><td><code>client.Databases().ListPage(ctx, opts)</code></td></tr><tr><td>OAuth clients</td><td><code>client.OAuthClients().ListPage(ctx, projectID, opts)</code></td></tr><tr><td>Buckets</td><td><code>files.ListBucketsPage(ctx, opts)</code></td></tr><tr><td>Objects</td><td><code>files.ListObjectsPage(ctx, bucket, opts)</code> or <code>bucket.ListPage(ctx, opts)</code></td></tr><tr><td>Webhook deliveries</td><td><code>hooks.ListDeliveriesPage(ctx, webhookID, &amp;ListDeliveriesOptions{Limit, Before})</code></td></tr></tbody></table></div>
+<p>Every list method has a <code>...Page</code> twin accepting <code>*PageOptions{Limit, Cursor}</code> and returning <code>*Page[T]{Items, NextCursor}</code>. <code>terrascale.StreamCursorPages(ctx, cursor, fetch)</code> walks any of them as an <code>iter.Seq2</code>:</p>
+<CodeSnippet Language="Go" Title="Walk paginated list endpoints" Code="@SdkGoSnippets.Pagination" Id="sdk-go-code-pagination" />
+<ApiParameterTable Caption="Paginated list methods" Headers="@PagesMethodHeaders">
+    <tr><td>Projects</td><td><code>client.Projects().ListPage(ctx, opts)</code></td></tr>
+    <tr><td>API keys</td><td><code>client.Projects().ListKeysPage(ctx, projectID, opts)</code></td></tr>
+    <tr><td>Databases</td><td><code>client.Databases().ListPage(ctx, opts)</code></td></tr>
+    <tr><td>OAuth clients</td><td><code>client.OAuthClients().ListPage(ctx, projectID, opts)</code></td></tr>
+    <tr><td>Buckets</td><td><code>files.ListBucketsPage(ctx, opts)</code></td></tr>
+    <tr><td>Objects</td><td><code>files.ListObjectsPage(ctx, bucket, opts)</code> or <code>bucket.ListPage(ctx, opts)</code></td></tr>
+    <tr><td>Webhook deliveries</td><td><code>hooks.ListDeliveriesPage(ctx, webhookID, &amp;ListDeliveriesOptions{Limit, Before})</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="team-members-and-audit-log" Text="Team members and audit log" />
-<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite a <code>ProjectRoleMember</code> or <code>ProjectRoleViewer</code>. Only the owner can grant <code>ProjectRoleAdmin</code>. Share the invitation link privately. The invitee accepts with their own session, then the inviter updates that user's role.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Team" Id="sdk-go-code-team" />
-<p>The project client also has <code>RemoveMember(ctx, projectID, userID, opts)</code> and <code>RevokeInvite(ctx, projectID, inviteID)</code>. Removing a member revokes their API keys and pending invites and deletes their webhooks and OAuth clients by default, with <code>nil</code> options or any options. The SDK does not send <code>keep</code> yet, and <code>RemoveMemberOptions{RevokeCreated: true}</code> no longer changes anything: it sends <code>?revokeCreated=true</code>, which the server accepts and ignores. It returns <code>*RemovedProjectMemberResponse{Removed, UserID, CreatedCredentials, RevokedCredentials}</code>: <code>CreatedCredentials</code> counts the API keys, webhooks and OAuth clients the member created, and <code>RevokedCredentials</code> counts what was revoked or deleted. The server's <code>revoked</code> and <code>kept</code> lists are not decoded yet. A role below the route's requirement fails with code <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema collections" />
-<p>Describe collections once with <code>DefineCollection</code> and the field builders. Each builder returns a <code>FieldSpec</code> with chainable modifiers.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Schema" Id="sdk-go-code-schema" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.SchemaCreate" Id="sdk-go-code-schema-create" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Builder</th><th>Wire type</th><th>Constraint modifiers</th></tr></thead><tbody><tr><td><code>Text()</code></td><td><code>Text</code></td><td><code>MinLength</code>, <code>MaxLength</code>, <code>AllowedValues</code></td></tr><tr><td><code>Whole()</code></td><td><code>Whole</code></td><td><code>Min</code>, <code>Max</code></td></tr><tr><td><code>Real()</code></td><td><code>Real</code></td><td><code>Min</code>, <code>Max</code></td></tr><tr><td><code>BoolField()</code></td><td><code>Bool</code></td><td></td></tr><tr><td><code>DateTime()</code></td><td><code>DateTime</code></td><td></td></tr><tr><td><code>JSONField()</code></td><td><code>Json</code></td><td></td></tr><tr><td><code>Ref(collection)</code></td><td><code>Ref</code></td><td><code>OnDelete</code>: <code>OnDeleteRestrict</code>, <code>OnDeleteCascade</code> or <code>OnDeleteSetNull</code></td></tr></tbody></table></div>
-<p>Every builder also takes <code>Required()</code>, <code>Optional()</code>, <code>Unique()</code>, <code>Searchable()</code> and <code>Default(value)</code>. Modes are <code>ModeSchemaless</code>, <code>ModeSchema</code> and <code>ModeHybrid</code>. <code>CollectionFromDef[T](db, def)</code> binds a typed collection to the definition, so <code>Create(ctx)</code> sends it without repeating the schema.</p>
+<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite <code>ProjectRoleMember</code> or <code>ProjectRoleViewer</code>; only the owner can grant <code>ProjectRoleAdmin</code>.</p>
+<CodeSnippet Language="Go" Title="Invite members, update roles and read audit logs" Code="@SdkGoSnippets.Team" Id="sdk-go-code-team" />
+<ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>Projects().ListMembers(ctx, projectID)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
+    <tr><td><code>Projects().InviteMember(ctx, projectID, req)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>Projects().AcceptInvite(ctx, token)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
+    <tr><td><code>Projects().UpdateMemberRole(ctx, projectID, userID, role)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>Projects().RemoveMember(ctx, projectID, userID, opts)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>Projects().RevokeInvite(ctx, projectID, inviteID)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
+    <tr><td><code>Projects().ListAuditLogs(ctx, projectID, opts)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
+</ApiParameterTable>
+<p><code>RemoveMember</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default, returning <code>*RemovedProjectMemberResponse{Removed, UserID, CreatedCredentials, RevokedCredentials}</code>. A role below the route's requirement fails with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
+<p>Describe collections once with <code>DefineCollection</code> and chainable <code>FieldSpec</code> builders:</p>
+<CodeSnippet Language="Go" Title="Define collection schema" Code="@SdkGoSnippets.Schema" Id="sdk-go-code-schema" />
+<CodeSnippet Language="Go" Title="Create schema-full collections" Code="@SdkGoSnippets.SchemaCreate" Id="sdk-go-code-schema-create" />
+<ApiParameterTable Caption="FieldSpec builders" Headers="@BuilderHeaders">
+    <tr><td><code>Text()</code></td><td><code>Text</code></td><td><code>MinLength</code>, <code>MaxLength</code>, <code>AllowedValues</code></td></tr>
+    <tr><td><code>Whole()</code></td><td><code>Whole</code></td><td><code>Min</code>, <code>Max</code></td></tr>
+    <tr><td><code>Real()</code></td><td><code>Real</code></td><td><code>Min</code>, <code>Max</code></td></tr>
+    <tr><td><code>BoolField()</code></td><td><code>Bool</code></td><td></td></tr>
+    <tr><td><code>DateTime()</code></td><td><code>DateTime</code></td><td></td></tr>
+    <tr><td><code>JSONField()</code></td><td><code>Json</code></td><td></td></tr>
+    <tr><td><code>Ref(collection)</code></td><td><code>Ref</code></td><td><code>OnDelete</code>: <code>OnDeleteRestrict</code>, <code>OnDeleteCascade</code> or <code>OnDeleteSetNull</code></td></tr>
+</ApiParameterTable>
+<p>Every builder supports <code>Required()</code>, <code>Optional()</code>, <code>Unique()</code>, <code>Searchable()</code> and <code>Default(value)</code>. Modes are <code>ModeSchemaless</code>, <code>ModeSchema</code> and <code>ModeHybrid</code>. <code>CollectionFromDef[T](db, def)</code> binds a typed collection directly to the definition.</p>
+
 <DocsHeadingAnchor Level="3" Id="schema-evolution" Text="Schema evolution" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.SchemaEvolution" Id="sdk-go-code-schema-evolution" />
-<p><code>AddField</code>, <code>DropField</code>, <code>AddRelation</code> and <code>DropRelation</code> return the updated <code>*CollectionDefinition</code>. <code>ListIndexes</code> includes the implicit <code>{field}_unique</code> index behind every unique field, flagged <code>Implicit</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink> for which fields can be dropped.</p>
+<CodeSnippet Language="Go" Title="Add/drop fields, relations and list indexes" Code="@SdkGoSnippets.SchemaEvolution" Id="sdk-go-code-schema-evolution" />
+<p><code>AddField</code>, <code>DropField</code>, <code>AddRelation</code> and <code>DropRelation</code> return the updated <code>*CollectionDefinition</code>. <code>ListIndexes</code> includes implicit <code>{field}_unique</code> indexes flagged <code>Implicit</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
-<p>Bind a struct with <code>terrascale.CollectionOf[T](db, name)</code>. Documents are encoded with <code>encoding/json</code>, so the <code>json</code> tags are the field names.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.PostType" Id="sdk-go-code-post-type" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.TypedCrud" Id="sdk-go-code-typed-crud" />
-<p>Reads and writes return <code>*StoredDocument[T]{ID, CreatedAt, UpdatedAt, Data}</code>. <code>Update</code> takes a <code>terrascale.Patch</code>, which is a <code>map[string]any</code>, so it changes only the listed fields. <code>Upsert</code> creates or replaces the document with that id.</p>
+<p>Bind a struct with <code>terrascale.CollectionOf[T](db, name)</code>. Struct <code>json</code> tags determine field names:</p>
+<CodeSnippet Language="Go" Title="Define a Go document struct" Code="@SdkGoSnippets.PostType" Id="sdk-go-code-post-type" />
+<CodeSnippet Language="Go" Title="Typed document CRUD" Code="@SdkGoSnippets.TypedCrud" Id="sdk-go-code-typed-crud" />
+<p>Reads and writes return <code>*StoredDocument[T]{ID, CreatedAt, UpdatedAt, Data}</code>. <code>Update</code> accepts a <code>terrascale.Patch</code> (<code>map[string]any</code>), changing only listed fields; <code>Upsert</code> creates or replaces the document.</p>
+
 <DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ConditionalWrites" Id="sdk-go-code-conditional-writes" />
-<p><code>UpdateOptions.ExpectedUpdatedAt</code> and <code>WriteOptions.ExpectedUpdatedAt</code> make the write conditional on the document's <code>updatedAt</code>; a stale value fails with <code>412 precondition_failed</code> and category <code>Conflict</code>. <code>terrascale.ExpectedAt(t)</code> formats a <code>time.Time</code> for it. <code>UpdateOptions.Unset</code> removes fields, and <code>terrascale.MergeUnsetPatch</code> builds the same <code>$unset</code> patch without mutating the map you pass in.</p>
+<CodeSnippet Language="Go" Title="Optimistic concurrency and field removal" Code="@SdkGoSnippets.ConditionalWrites" Id="sdk-go-code-conditional-writes" />
+<p><code>UpdateOptions.ExpectedUpdatedAt</code> and <code>WriteOptions.ExpectedUpdatedAt</code> guard writes with <code>updatedAt</code> (formatted via <code>terrascale.ExpectedAt(t)</code>); mismatches fail with <span class="tabular-nums">412</span> <code>precondition_failed</code> (<code>CategoryConflict</code>). <code>UpdateOptions.Unset</code> and <code>terrascale.MergeUnsetPatch</code> remove fields without mutating your input map.</p>
+
 <DocsHeadingAnchor Level="3" Id="bulk-inserts-updates-and-deletes" Text="Bulk inserts, updates and deletes" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Bulk" Id="sdk-go-code-bulk" />
-<p>All three run atomically and require the <code>write</code> scope on API keys. <code>BulkInsert</code> accepts 1 to 250 documents (<code>MaxBulkDocuments</code>) in one transaction; an empty or larger slice fails with <code>validation_error</code> before any request. <code>BulkUpdate</code> and <code>BulkDelete</code> take a <code>FilterNode</code>, report <code>Matched</code>, <code>Affected</code> and the touched <code>IDs</code>, and fail with <code>400 validation_error</code> if more than 1000 documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
-<p><code>collection.Export(ctx, &amp;terrascale.ExportOptions{...})</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns a <code>*DownloadedExport</code> whose <code>Body</code> streams the download, like <code>DownloadedObject</code>, so always <code>Close</code> it. <code>Format</code> is <code>ExportNdjson</code> (the default, one <code>StoredDocument</code> JSON object per line as <code>application/x-ndjson</code>) or <code>ExportJSON</code> (one JSON array); <code>Where</code>, <code>Sort</code>, <code>Select</code> and <code>Limit</code> (1 to <code>CollectionExportMaxLimit</code>, 50,000; default 10,000) match <code>List</code>, and an unknown format or an out-of-range limit fails with <code>validation_error</code> before any request. The timeout covers only the wait for response headers, and <code>FileName</code> comes from <code>Content-Disposition</code>. Pair it with <code>BulkInsert</code> (1 to 250 documents, atomic) to copy data between collections or environments.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Export" Id="sdk-go-code-export" />
+<CodeSnippet Language="Go" Title="Atomic bulk insert, update and delete" Code="@SdkGoSnippets.Bulk" Id="sdk-go-code-bulk" />
+<p>All three run atomically and require the <code>write</code> scope. <code>BulkInsert</code> accepts <span class="tabular-nums">1</span> to <span class="tabular-nums">250</span> documents (<code>MaxBulkDocuments</code>) and validates locally before dispatch. <code>BulkUpdate</code> and <code>BulkDelete</code> accept a <code>FilterNode</code>, report <code>Matched</code>, <code>Affected</code> and <code>IDs</code>, and fail with <span class="tabular-nums">400</span> <code>validation_error</code> if more than <span class="tabular-nums">1,000</span> documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="schemaless-documents" Text="Schemaless documents" />
-<p><code>db.Collection(name)</code> returns a <code>*Collection[terrascale.Document]</code>, where <code>Document</code> is a <code>map[string]any</code>. Nested fields are addressed with dots.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Schemaless" Id="sdk-go-code-schemaless" />
+<p><code>db.Collection(name)</code> returns <code>*Collection[terrascale.Document]</code> (<code>map[string]any</code>) with dot-notation nested field paths:</p>
+<CodeSnippet Language="Go" Title="Schemaless document operations" Code="@SdkGoSnippets.Schemaless" Id="sdk-go-code-schemaless" />
+
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.ListCountGet" Id="sdk-go-code-list-count-get" />
-<p>Optional numbers and flags are pointers, so <code>nil</code> means &quot;use the server default&quot;. <code>terrascale.Int</code>, <code>terrascale.Bool</code> and <code>terrascale.Ptr</code> build them inline. <code>ParseSort(&quot;-views&quot;)</code> means descending.</p>
+<CodeSnippet Language="Go" Title="List, count and get with options" Code="@SdkGoSnippets.ListCountGet" Id="sdk-go-code-list-count-get" />
+<p>Optional numbers and booleans are pointers (<code>nil</code> uses server defaults); helpers <code>terrascale.Int</code>, <code>terrascale.Bool</code> and <code>terrascale.Ptr</code> build them inline. <code>ParseSort("-views")</code> sorts descending.</p>
+
 <DocsHeadingAnchor Level="3" Id="filter-builders" Text="Filter builders" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Filters" Id="sdk-go-code-filters" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Builders</th><th>Meaning</th></tr></thead><tbody><tr><td><code>Eq</code>, <code>Neq</code>, <code>Gt</code>, <code>Gte</code>, <code>Lt</code>, <code>Lte</code></td><td>Comparisons</td></tr><tr><td><code>In(field, []any)</code>, <code>NotIn</code>, <code>InOf[T]</code>, <code>NotInOf[T]</code></td><td>Membership. The <code>Of</code> forms take a typed slice</td></tr><tr><td><code>Contains</code>, <code>IContains</code>, <code>StartsWith</code>, <code>EndsWith</code></td><td>Text matching. <code>IContains</code> ignores case</td></tr><tr><td><code>ArrayContains</code>, <code>Exists(field, bool)</code>, <code>IsNull</code>, <code>IsNotNull</code></td><td>Arrays and presence</td></tr><tr><td><code>And(...)</code>, <code>Or(...)</code>, <code>Not(node)</code></td><td>Combinators</td></tr><tr><td><code>Relation(name, *FilterNode)</code></td><td>Matches documents with a related document; <code>nil</code> means any</td></tr></tbody></table></div>
-<p><code>FilterFromMap</code> converts the JSON shorthand (<code>$gte</code>, <code>$or</code>, <code>$arrayContains</code> and so on) into a <code>FilterNode</code> and returns an error for an unknown operator.</p>
+<CodeSnippet Language="Go" Title="Compose FilterNode expressions" Code="@SdkGoSnippets.Filters" Id="sdk-go-code-filters" />
+<ApiParameterTable Caption="Filter builders" Headers="@FilterHeaders">
+    <tr><td><code>Eq</code>, <code>Neq</code>, <code>Gt</code>, <code>Gte</code>, <code>Lt</code>, <code>Lte</code></td><td>Comparisons</td></tr>
+    <tr><td><code>In(field, []any)</code>, <code>NotIn</code>, <code>InOf[T]</code>, <code>NotInOf[T]</code></td><td>Membership (<code>Of</code> forms accept typed slices)</td></tr>
+    <tr><td><code>Contains</code>, <code>IContains</code>, <code>StartsWith</code>, <code>EndsWith</code></td><td>Text matching (<code>IContains</code> ignores case)</td></tr>
+    <tr><td><code>ArrayContains</code>, <code>Exists(field, bool)</code>, <code>IsNull</code>, <code>IsNotNull</code></td><td>Arrays and presence</td></tr>
+    <tr><td><code>And(...)</code>, <code>Or(...)</code>, <code>Not(node)</code></td><td>Combinators</td></tr>
+    <tr><td><code>Relation(name, *FilterNode)</code></td><td>Matches documents with a related document (<code>nil</code> means any)</td></tr>
+</ApiParameterTable>
+<p><code>FilterFromMap</code> converts JSON shorthand (<code>$gte</code>, <code>$or</code>, <code>$arrayContains</code>) into a <code>FilterNode</code> and rejects unknown operators.</p>
+
 <DocsHeadingAnchor Level="3" Id="query-builder" Text="Query builder" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.QueryBuilder" Id="sdk-go-code-query-builder" />
-<p><code>collection.Query()</code> returns an immutable <code>*QueryBuilder[T]</code>: every method returns a new builder, so a base query can be shared and branched safely. The shortcuts <code>WhereEq</code>, <code>WhereNeq</code>, <code>WhereGt</code>, <code>WhereGte</code>, <code>WhereLt</code>, <code>WhereLte</code>, <code>WhereIn</code>, <code>WhereNotIn</code>, <code>WhereContains</code>, <code>WhereIContains</code>, <code>WhereStartsWith</code>, <code>WhereEndsWith</code>, <code>WhereArrayContains</code>, <code>WhereExists</code>, <code>WhereIsNull</code> and <code>WhereIsNotNull</code> are and-ed together. <code>Where</code>, <code>And</code>, <code>Or</code>, <code>Not</code> and <code>WhereRelation</code> take full filter nodes. <code>Run</code> returns a page, and <code>First</code> returns the first match or <code>nil, nil</code> when nothing matches.</p>
+<CodeSnippet Language="Go" Title="Immutable QueryBuilder" Code="@SdkGoSnippets.QueryBuilder" Id="sdk-go-code-query-builder" />
+<p><code>collection.Query()</code> returns an immutable <code>*QueryBuilder[T]</code> so base queries can be safely shared and branched. <code>Run</code> returns a page, and <code>First</code> returns the first match or <code>nil, nil</code>.</p>
+
+<DocsHeadingAnchor Level="3" Id="filter-shortcuts" Text="Filter shortcuts" />
+<p>The builder exposes <span class="tabular-nums">16</span> AND-ed filter shortcuts: <code>WhereEq</code>, <code>WhereNeq</code>, <code>WhereGt</code>, <code>WhereGte</code>, <code>WhereLt</code>, <code>WhereLte</code>, <code>WhereIn</code>, <code>WhereNotIn</code>, <code>WhereContains</code>, <code>WhereIContains</code>, <code>WhereStartsWith</code>, <code>WhereEndsWith</code>, <code>WhereArrayContains</code>, <code>WhereExists</code>, <code>WhereIsNull</code> and <code>WhereIsNotNull</code>. Use <code>Where</code>, <code>And</code>, <code>Or</code>, <code>Not</code> and <code>WhereRelation</code> for arbitrary filter trees.</p>
+
 <DocsHeadingAnchor Level="3" Id="cursor-pagination" Text="Cursor pagination" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.CursorPagination" Id="sdk-go-code-cursor-pagination" />
-<p>Keep the same filter and sort while you follow <code>NextCursor</code>; an empty cursor means the last page. <code>IncludeTotal(false)</code> skips the count query. See <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Manual cursor pagination" Code="@SdkGoSnippets.CursorPagination" Id="sdk-go-code-cursor-pagination" />
+<p>Keep filter and sort identical across pages; an empty <code>NextCursor</code> marks the last page. <code>IncludeTotal(false)</code> skips the count query. See <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="streaming-pages" Text="Streaming pages" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Streaming" Id="sdk-go-code-streaming" />
-<p><code>StreamItems</code> and <code>StreamPages</code> follow the cursor for you and return <code>iter.Seq2</code>. Breaking out of the loop stops fetching, an error ends the sequence after it is yielded, and a repeated cursor stops the walk instead of looping forever.</p>
+<CodeSnippet Language="Go" Title="Stream pages and items with iter.Seq2" Code="@SdkGoSnippets.Streaming" Id="sdk-go-code-streaming" />
+<p><code>StreamItems</code> and <code>StreamPages</code> follow cursors automatically as <code>iter.Seq2</code>, stopping immediately on <code>break</code>, error or a repeated cursor.</p>
+
 <DocsHeadingAnchor Level="2" Id="relationships" Text="Relationships" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Relationships" Id="sdk-go-code-relationships" />
-<p><code>Include(relation, *IncludeOptions{As, Where, Sort, Limit, Include})</code> embeds related documents, and <code>IncludeOf</code> builds nested includes. <code>WhereRelation</code> filters by related documents, and <code>Not(Relation(name, nil))</code> finds documents with none.</p>
+<CodeSnippet Language="Go" Title="Include and filter by relations" Code="@SdkGoSnippets.Relationships" Id="sdk-go-code-relationships" />
+<p><code>Include(relation, *IncludeOptions{As, Where, Sort, Limit, Include})</code> embeds related documents, <code>IncludeOf</code> builds nested includes, <code>WhereRelation</code> filters by related documents, and <code>Not(Relation(name, nil))</code> finds documents without matches.</p>
+
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Aggregates" Id="sdk-go-code-aggregates" />
-<p><code>Metric(as, fn, field)</code> takes <code>AggCount</code>, <code>AggSum</code>, <code>AggAvg</code>, <code>AggMin</code> or <code>AggMax</code>; <code>AggCount</code> takes an empty field. <code>Search</code> runs BM25-ranked full-text search through <code>POST .../search</code>; <code>SearchOptions</code> sets <code>Where</code>, <code>Include</code>, <code>Select</code>, <code>IncludeTotal</code>, <code>Limit</code> (1 to 200, default 20) and <code>Offset</code>.</p>
+<CodeSnippet Language="Go" Title="Aggregations and BM25 full-text search" Code="@SdkGoSnippets.Aggregates" Id="sdk-go-code-aggregates" />
+<p><code>Metric(as, fn, field)</code> supports <code>AggCount</code>, <code>AggSum</code>, <code>AggAvg</code>, <code>AggMin</code> and <code>AggMax</code>. <code>Search</code> executes BM25-ranked FTS5 search through <code>POST .../search</code> with limit <span class="tabular-nums">1</span>–<span class="tabular-nums">200</span> (default <span class="tabular-nums">20</span>).</p>
+
+<DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
+<p><code>collection.Export(ctx, &amp;terrascale.ExportOptions{...})</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns a streaming <code>*DownloadedExport</code> (always <code>Close</code> <code>Body</code>). Supports <code>ExportNdjson</code> (default) or <code>ExportJSON</code> with <code>Where</code>, <code>Sort</code>, <code>Select</code> and <code>Limit</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">50,000</span>, default <span class="tabular-nums">10,000</span>). Pair with <code>BulkInsert</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> docs, atomic) to copy collections between environments:</p>
+<CodeSnippet Language="Go" Title="Stream export and re-import" Code="@SdkGoSnippets.Export" Id="sdk-go-code-export" />
+
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Transactions" Id="sdk-go-code-transactions" />
-<p><code>db.Transaction(ctx, fn)</code> builds the operations in <code>fn</code> and commits them as one request; returning an error from <code>fn</code> cancels it. <code>Commit</code> refuses to send a builder that holds an invalid operation, such as a document that does not encode to a JSON object, and <code>tx.ValidationError()</code> reports that error early. <code>db.BeginTransaction()</code> gives the same <code>*TransactionBuilder</code> to commit yourself. All operations commit in one transaction or none do, and a failure returns the failing operation's error, such as <code>foreign_key_violation</code>.</p>
+<MethodSignatureCard Name="db.Transaction(ctx, fn)"
+                     Signature="func (d *Database) Transaction(ctx context.Context, fn func(*TransactionBuilder) error) (*TransactionResult, error)"
+                     Returns="(*TransactionResult, error)"
+                     Method="POST"
+                     Route="/databases/{database}/transactions"
+                     Scope="API key: write or session"
+                     Description="Runs creates, updates, upserts and deletes inside a single atomic SQLite transaction with local validation before dispatch." />
+<CodeSnippet Language="Go" Title="Atomic multi-document transaction" Code="@SdkGoSnippets.Transactions" Id="sdk-go-code-transactions" />
+<p>Returning an error from <code>fn</code> cancels the transaction before dispatch; <code>tx.ValidationError()</code> checks encoding early, and <code>db.BeginTransaction()</code> lets you commit manually.</p>
+
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
-<p>A Live query keeps a result set current over one server-sent event stream. The SDK applies each change to a local snapshot, verifies digests, reconnects with backoff and resyncs after a gap. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.LiveBasic" Id="sdk-go-code-live-basic" />
-<p><code>collection.Live(ctx, query, opts)</code> opens a private session for one query, and closing the handle closes that session. Live queries reject <code>Offset</code> and <code>Cursor</code>; use <code>Limit</code> and <code>Sort</code> to shape the window.</p>
+<MethodSignatureCard Name="db.Live(opts)"
+                     Signature="func (d *Database) Live(opts *LiveSessionOptions) *LiveSession"
+                     Returns="*LiveSession"
+                     Method="POST"
+                     Route="/databases/{database}/live"
+                     Scope="API key: read or session"
+                     Description="Multiplexes up to 16 reactive queries, docs, searches and aggregates over one SSE stream with digest verification and optimistic mutations." />
+<p>A Live query maintains a local immutable snapshot over one SSE stream, verifies digests, reconnects with backoff and resyncs after gaps. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Open a single live query" Code="@SdkGoSnippets.LiveBasic" Id="sdk-go-code-live-basic" />
+<p><code>collection.Live(ctx, query, opts)</code> opens a private session owned by the handle. Live queries reject <code>Offset</code> and <code>Cursor</code>; shape the window with <code>Limit</code> and <code>Sort</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="handles-and-snapshots" Text="Handles and snapshots" />
-<p>To share one connection across several queries, open a session with <code>db.Live(opts)</code>:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.LiveSession" Id="sdk-go-code-live-session" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Purpose</th></tr></thead><tbody><tr><td><code>session.Query</code>, <code>Doc</code>, <code>Aggregate</code>, <code>Search</code></td><td>Open a <code>*LiveQuery</code> handle on the shared stream</td></tr><tr><td><code>handle.Get()</code></td><td>The current <code>*LiveSnapshot{Items, Total, AggregateRows, Status, Err, At, Pending}</code>. Snapshots are immutable</td></tr><tr><td><code>handle.Changes()</code></td><td>A coalescing <code>&lt;-chan struct{}</code> and a stop function. The channel closes when the handle closes</td></tr><tr><td><code>handle.Subscribe(fn)</code></td><td>Calls <code>fn</code> after each debounced change and returns an unsubscribe function</td></tr><tr><td><code>terrascale.LiveItems[T](handle)</code></td><td>Decodes the rows into <code>[]StoredDocument[T]</code></td></tr><tr><td><code>handle.Row(id)</code>, <code>Items()</code>, <code>Status()</code>, <code>Err()</code>, <code>Close()</code></td><td>Direct reads and cleanup</td></tr><tr><td><code>session.Reconnect()</code>, <code>Resync()</code>, <code>Close()</code>, <code>Done()</code>, <code>Status()</code>, <code>Watermark()</code>, <code>Size()</code></td><td>Session control</td></tr></tbody></table></div>
-<p>Status moves through <code>LiveStatusConnecting</code>, <code>LiveStatusLive</code>, <code>LiveStatusReconnecting</code>, <code>LiveStatusError</code> and <code>LiveStatusClosed</code>. <code>LiveSessionOptions</code> sets <code>Context</code>, <code>Headers</code>, <code>Debounce</code> (16ms), <code>ReconnectDelay</code> (1s), <code>MaxReconnectDelay</code> (30s), <code>MaxReconnectAttempts</code>, <code>IdleTimeout</code>, <code>VerifyDigests</code>, <code>SettleTimeout</code> (30s), <code>MaxQueries</code>, <code>MaxEventBytes</code> and <code>OnListenerPanic</code>. A query builder becomes a live query with <code>LiveFromQuery</code>:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.LiveFromQuery" Id="sdk-go-code-live-from-query" />
-<p><code>MaxEventBytes</code> (default <code>DefaultMaxEventBytes</code>, 8 MiB) is the largest event the session accepts, and the session announces it to the server as <code>maxEventBytes</code>. A value below <code>MinEventBytes</code> (65,536) fails every query of the session with <code>validation_error</code> before any request. When one query's result no longer fits, the server reports it on that query alone: its handle shows <code>LiveStatusError</code> with code <code>event_too_large</code>, the server's message, and <code>Err().Retryable()</code> as the server sent it, and it keeps its last rows. The session stays live, every other query keeps updating, and nothing reconnects. The handle recovers with a full reset as soon as its result fits again. <code>snapshot.At</code> is that query's own position in the stream.</p>
+<p>Share one connection across multiple queries via <code>db.Live(opts)</code>:</p>
+<CodeSnippet Language="Go" Title="Share one LiveSession across handles" Code="@SdkGoSnippets.LiveSession" Id="sdk-go-code-live-session" />
+<ApiParameterTable Caption="LiveSession and LiveQuery members" Headers="@MemberPurposeHeaders">
+    <tr><td><code>session.Query</code>, <code>Doc</code>, <code>Aggregate</code>, <code>Search</code></td><td>Open a <code>*LiveQuery</code> handle on the shared stream</td></tr>
+    <tr><td><code>handle.Get()</code></td><td>Immutable <code>*LiveSnapshot{Items, Total, AggregateRows, Status, Err, At, Pending}</code></td></tr>
+    <tr><td><code>handle.Changes()</code></td><td>Coalescing <code>&lt;-chan struct{}</code> plus stop function</td></tr>
+    <tr><td><code>handle.Subscribe(fn)</code></td><td>Calls <code>fn</code> after each debounced change and returns unsubscribe</td></tr>
+    <tr><td><code>terrascale.LiveItems[T](handle)</code></td><td>Decodes rows into <code>[]StoredDocument[T]</code></td></tr>
+    <tr><td><code>handle.Row(id)</code>, <code>Items()</code>, <code>Status()</code>, <code>Err()</code>, <code>Close()</code></td><td>Direct reads and handle cleanup</td></tr>
+    <tr><td><code>session.Reconnect()</code>, <code>Resync()</code>, <code>Close()</code>, <code>Done()</code>, <code>Status()</code>, <code>Watermark()</code>, <code>Size()</code></td><td>Session lifecycle and state inspection</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="LiveSessionOptions fields" Headers="@LiveOptionHeaders">
+    <tr><td><code>Debounce</code></td><td class="tabular-nums">16 ms</td><td>Wait after adding/closing queries before reopening</td></tr>
+    <tr><td><code>ReconnectDelay</code> / <code>MaxReconnectDelay</code></td><td class="tabular-nums">1 s / 30 s</td><td>Exponential backoff bounds (capped by <code>MaxReconnectAttempts</code>)</td></tr>
+    <tr><td><code>IdleTimeout</code></td><td class="tabular-nums">60 s</td><td>Reconnect when no events or heartbeats arrive</td></tr>
+    <tr><td><code>VerifyDigests</code></td><td><code>true</code></td><td>Verify per-query digests and resync on mismatch</td></tr>
+    <tr><td><code>SettleTimeout</code></td><td class="tabular-nums">30 s</td><td>Timeout for optimistic write confirmation</td></tr>
+    <tr><td><code>MaxEventBytes</code></td><td class="tabular-nums">8 MiB (<code>DefaultMaxEventBytes</code>)</td><td>Largest event accepted (minimum <span class="tabular-nums">65,536</span> via <code>MinEventBytes</code>)</td></tr>
+    <tr><td><code>Context</code>, <code>Headers</code>, <code>MaxQueries</code>, <code>OnListenerPanic</code></td><td></td><td>Base context, extra headers, query cap and panic hook</td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="Go" Title="Convert a QueryBuilder into a live query" Code="@SdkGoSnippets.LiveFromQuery" Id="sdk-go-code-live-from-query" />
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Per-query error isolation:</strong> If one query exceeds <code>MaxEventBytes</code>, only that handle enters <code>LiveStatusError</code> (<code>event_too_large</code>) while keeping its last rows. The session and all other queries stay live without reconnecting, and the handle recovers automatically with a full reset once its result fits again.</div>
+</div>
+
 <DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Optimistic mutations" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Optimistic" Id="sdk-go-code-optimistic" />
-<p><code>session.Mutate()</code> applies each write to the local snapshots at once, marked <code>Pending</code>, then sends it. A <code>*LiveMutation</code> moves from <code>pending</code> to <code>written</code> when the server accepts it and to <code>settled</code> when the stream confirms it. <code>WaitWritten</code> and <code>WaitSettled</code> return <code>(*LiveWriteResult, error)</code>; on failure the change is rolled back and the status is <code>failed</code>. <code>LiveInsertOptions.Into</code> places a new row in specific handles at <code>InsertAtStart</code> or <code>InsertAtEnd</code>.</p>
-<p>Each handle drops a write's optimistic change in the same step that applies the frame whose position for that handle covers the write's bookmark, so one handle can show server truth while another still shows the pending change. A handle in error keeps the change until it next applies a result that covers the write. A mutation is <code>settled</code> once every query of the session that is not in error covers the write; a query in error never holds it open. Writes made through <code>Mutate()</code> carry <code>X-TerraScale-Live-Stream</code> with the current connection's stream id, so the server confirms them on this stream within tens of milliseconds instead of on the next periodic watermark.</p>
+<CodeSnippet Language="Go" Title="Apply optimistic mutations and wait for settlement" Code="@SdkGoSnippets.Optimistic" Id="sdk-go-code-optimistic" />
+<p><code>session.Mutate()</code> overlays changes immediately marked <code>Pending</code>, moves through <code>written</code> and <code>settled</code> (<code>WaitWritten</code> / <code>WaitSettled</code>), and rolls back on failure. Writes attach <code>X-TerraScale-Live-Stream</code> for fast confirmation in tens of milliseconds; <code>LiveInsertOptions.Into</code> places inserted rows at <code>InsertAtStart</code> or <code>InsertAtEnd</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="live-query-cache" Text="Live query cache" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.LiveCache" Id="sdk-go-code-live-cache" />
-<p><code>NewLiveQueryCache</code> deduplicates identical queries across callers and pools them into sessions of up to <code>MaxQueriesPerSession</code> (default 16). <code>AcquireQuery</code>, <code>AcquireDoc</code>, <code>AcquireAggregate</code> and <code>AcquireSearch</code> return a <code>*CachedLiveSubscription</code>. Call <code>Retain()</code> right away and the returned release function when you are done: an unretained subscription closes after <code>Grace</code> (default 300ms), which lets a component that remounts reuse the same stream.</p>
+<CodeSnippet Language="Go" Title="Pool and deduplicate live queries" Code="@SdkGoSnippets.LiveCache" Id="sdk-go-code-live-cache" />
+<p><code>NewLiveQueryCache</code> deduplicates identical queries into pooled sessions of up to <code>MaxQueriesPerSession</code> (default <span class="tabular-nums">16</span>). Call <code>Retain()</code> on the returned <code>*CachedLiveSubscription</code> and invoke the release function when finished; unretained handles close after <code>Grace</code> (default <span class="tabular-nums">300</span>ms).</p>
+
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
-<p>For raw change events instead of a maintained result set, subscribe to a collection, a database or a whole project:</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Subscribe" Id="sdk-go-code-subscribe" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.SubscribeLevels" Id="sdk-go-code-subscribe-levels" />
-<p><code>sub.Events()</code> is an <code>iter.Seq2[ChangeEvent[T], error]</code> you range over once. The subscription reconnects with <code>Last-Event-ID</code> and backoff capped at 30s, up to <code>MaxReconnectAttempts</code> (unlimited by default). When the server cannot resume, it yields one <code>EventOverflow</code> event with <code>OverflowReason</code> and reopens from the current position; set <code>Resync</code> to <code>false</code> to end there instead. It ends when the stream is revoked or closed, on an error a retry cannot fix, or on <code>Close()</code>; check <code>sub.Err()</code> afterwards. <code>IdleTimeout</code> defaults to 60s. <code>SubscribeOptions.MaxEventBytes</code> (default 8 MiB, at least <code>MinEventBytes</code>, otherwise <code>Subscribe</code> returns <code>validation_error</code>) is sent to the server as <code>maxEventBytes</code>. A change whose event would be larger arrives without its document: <code>Document</code> is <code>nil</code> and <code>DocumentOmitted</code> is <code>"event_too_large"</code>, so read the document by id if you need it. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>
+<p>For raw change events instead of maintained result sets, subscribe at collection, database or project scope:</p>
+<CodeSnippet Language="Go" Title="Subscribe to a collection change stream" Code="@SdkGoSnippets.Subscribe" Id="sdk-go-code-subscribe" />
+<CodeSnippet Language="Go" Title="Subscribe at database and project scope" Code="@SdkGoSnippets.SubscribeLevels" Id="sdk-go-code-subscribe-levels" />
+<p><code>sub.Events()</code> returns <code>iter.Seq2[ChangeEvent[T], error]</code>, resuming with <code>Last-Event-ID</code> and backoff capped at <span class="tabular-nums">30</span>s (<code>IdleTimeout</code> defaults to <span class="tabular-nums">60</span>s). On overflow it yields <code>EventOverflow</code> with <code>OverflowReason</code> and resyncs unless <code>Resync</code> is <code>false</code>. Events exceeding <code>SubscribeOptions.MaxEventBytes</code> (default <span class="tabular-nums">8</span> MiB, min <code>MinEventBytes</code>) arrive with <code>Document == nil</code> and <code>DocumentOmitted == "event_too_large"</code>. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="files" Text="Files" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Files" Id="sdk-go-code-files" />
-<p>The delete sends the upload’s quoted SHA-256 as <code>If-Match</code>. If the content has changed in the serving region, the server keeps the current object and returns <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink>. Import <code>net/http</code> for <code>http.Header</code>.</p>
-<p><code>files.Bucket(name)</code> returns a <code>*BucketHandle</code> with <code>Put(io.Reader)</code>, <code>PutBytes</code>, <code>PutString</code>, <code>Get</code>, <code>Head</code>, <code>Delete</code>, <code>List</code>, <code>ListPage</code> and <code>Drop</code>. The same calls exist on <code>*FilesClient</code> with the bucket as the first argument. <code>Get</code> returns a <code>*DownloadedObject</code> whose <code>Body</code> streams the content; always <code>Close</code> it.</p>
+<CodeSnippet Language="Go" Title="Upload, download and conditionally delete objects" Code="@SdkGoSnippets.Files" Id="sdk-go-code-files" />
+<p>The delete sends the upload's quoted SHA-256 as <code>If-Match</code>, returning <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink> if the object changed. <code>files.Bucket(name)</code> returns <code>*BucketHandle</code> with <code>Put</code>, <code>PutBytes</code>, <code>PutString</code>, <code>Get</code>, <code>Head</code>, <code>Delete</code>, <code>List</code>, <code>ListPage</code> and <code>Drop</code>; always <code>Close</code> <code>DownloadedObject.Body</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="caching-ranges-and-head" Text="Caching, ranges and HEAD" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.FilesCaching" Id="sdk-go-code-files-caching" />
-<p><code>PutObjectOptions{IfNoneMatch: &quot;*&quot;}</code> creates the object only if the key is free. <code>GetObjectOptions.IfNoneMatch</code> returns <code>NotModified</code> with no body when the ETag still matches. <code>Range</code> takes <code>RangeFrom</code>, <code>RangeBetween</code> or <code>RangeSuffix</code>, and <code>Disposition</code> asks for <code>inline</code> or <code>attachment</code>. See <DocsLink Href="/docs/files#download">Download</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Conditional uploads, byte ranges and HEAD" Code="@SdkGoSnippets.FilesCaching" Id="sdk-go-code-files-caching" />
+<p><code>PutObjectOptions{IfNoneMatch: "*"}</code> enforces create-only uploads, <code>GetObjectOptions.IfNoneMatch</code> returns <code>NotModified</code> on <span class="tabular-nums">304</span>, <code>Range</code> takes <code>RangeFrom</code>, <code>RangeBetween</code> or <code>RangeSuffix</code>, and <code>Disposition</code> selects <code>inline</code> or <code>attachment</code>. See <DocsLink Href="/docs/files#download">Download</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="backups-and-restore" Text="Backups and restore" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Backups" Id="sdk-go-code-backups" />
-<p><code>DownloadBackup</code> streams the compressed file; close it when done. <code>RestoreBackup</code> replaces the live database. See <DocsLink Href="/docs/operations#backups-and-restore">Backups and restore</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Create, download and restore backups" Code="@SdkGoSnippets.Backups" Id="sdk-go-code-backups" />
+<p><code>DownloadBackup</code> streams the Zstd-compressed snapshot (close when done) and <code>RestoreBackup</code> replaces the live database. See <DocsLink Href="/docs/operations#backups-and-restore">Backups and restore</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Tiering" Id="sdk-go-code-tiering" />
-<p><code>Evict</code> moves an idle database to object storage (<code>StorageTierCold</code>) and <code>Hydrate</code> brings it back (<code>StorageTierHot</code>). The next request hydrates a cold database automatically. When cold storage is unavailable, the service returns <code>tiering_disabled</code>, which is never retryable.</p>
+<CodeSnippet Language="Go" Title="Evict to cold storage and hydrate" Code="@SdkGoSnippets.Tiering" Id="sdk-go-code-tiering" />
+<p><code>Evict</code> moves idle databases to <code>StorageTierCold</code> and <code>Hydrate</code> brings them back to <code>StorageTierHot</code>. Cold databases also hydrate automatically on the next request. Unavailable cold storage returns non-retryable <code>tiering_disabled</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
-<p>Use a user session for account billing. Set <code>manageExistingSubscription</code> to <code>false</code> for a new checkout or <code>true</code> to manage an existing subscription in the portal. Redirect the user to the returned URL. When self-hosting, replace <code>https://terrascale.tech</code> in the return URLs with your TerraScale origin.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Billing" Id="sdk-go-code-billing" />
-<p>The plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. <code>Checkout</code> and <code>Portal</code> return hosted URLs to redirect the user to. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+<p>Use a user session for account billing. Set <code>manageExistingSubscription</code> to <code>false</code> for checkout or <code>true</code> for portal management and redirect to the returned URL:</p>
+<CodeSnippet Language="Go" Title="Check usage and create checkout or portal URL" Code="@SdkGoSnippets.Billing" Id="sdk-go-code-billing" />
+<p>Plans are <code>free</code> (<span class="tabular-nums">$0</span>), <code>hobby</code> (<span class="tabular-nums">$3</span>/mo), <code>pro</code> (<span class="tabular-nums">$29</span>/mo) and <code>enterprise</code> (<span class="tabular-nums">$999</span>/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Analytics" Id="sdk-go-code-analytics" />
-<p>Ranges are <code>AnalyticsRange1h</code>, <code>AnalyticsRange24h</code>, <code>AnalyticsRange7d</code> and <code>AnalyticsRange30d</code>. Pass <code>""</code> as the project to use the API key's project.</p>
+<CodeSnippet Language="Go" Title="Fetch project analytics and metrics" Code="@SdkGoSnippets.Analytics" Id="sdk-go-code-analytics" />
+<p>Ranges are <code>AnalyticsRange1h</code>, <code>AnalyticsRange24h</code>, <code>AnalyticsRange7d</code> and <code>AnalyticsRange30d</code>. Pass <code>""</code> as the project to infer it from the API key.</p>
+
 <DocsHeadingAnchor Level="2" Id="webhooks" Text="Webhooks" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Webhooks" Id="sdk-go-code-webhooks" />
-<p>The secret is returned only by <code>Create</code> and <code>RotateSecret</code>. After a rotation the old secret keeps signing for 24 hours (<code>PreviousSecretExpiresAt</code>), so receivers can switch without dropping deliveries. See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Create, test and rotate webhooks" Code="@SdkGoSnippets.Webhooks" Id="sdk-go-code-webhooks" />
+<p>The signing secret is returned once by <code>Create</code> and <code>RotateSecret</code>. After rotation, the previous secret continues signing for <span class="tabular-nums">24</span> hours (<code>PreviousSecretExpiresAt</code>). See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="verify-signatures" Text="Verify signatures" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.VerifyWebhook" Id="sdk-go-code-verify-webhook" />
-<p><code>VerifyWebhookSignature(secret, header, payload, opts)</code> checks the <code>HeaderSignature</code> header against the raw body in constant time and rejects timestamps more than <code>DefaultWebhookToleranceSeconds</code> (300) away from now. Verify the bytes exactly as received, before any JSON decoding. <code>VerifyWebhookOptions</code> sets <code>ToleranceSeconds</code>, <code>DisableTolerance</code> and <code>Now</code> for tests. Other headers are <code>HeaderEvent</code>, <code>HeaderDelivery</code>, <code>HeaderBookmark</code> and <code>HeaderSHA256</code>.</p>
+<MethodSignatureCard Name="terrascale.VerifyWebhookSignature"
+                     Signature="func VerifyWebhookSignature(secret, header string, payload []byte, opts *VerifyWebhookOptions) (*VerifiedWebhookSignature, error)"
+                     Returns="(*VerifiedWebhookSignature, error)"
+                     Description="Constant-time HMAC-SHA256 verification against raw body bytes with a 300-second default timestamp window." />
+<CodeSnippet Language="Go" Title="Verify webhook signatures in net/http" Code="@SdkGoSnippets.VerifyWebhook" Id="sdk-go-code-verify-webhook" />
+<p>Verify the exact bytes received before JSON decoding against <code>HeaderSignature</code>. <code>VerifyWebhookOptions</code> configures <code>ToleranceSeconds</code> (default <code>DefaultWebhookToleranceSeconds</code> = <span class="tabular-nums">300</span>), <code>DisableTolerance</code> and <code>Now</code>. Related headers: <code>HeaderEvent</code>, <code>HeaderDelivery</code>, <code>HeaderBookmark</code> and <code>HeaderSHA256</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="oauth-clients-and-discovery" Text="OAuth clients and discovery" />
-<p>Register the client once. Follow the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and request <code>offline_access</code> for refresh tokens. After checking the callback state, exchange the returned <code>code</code> using the original PKCE <code>verifier</code>. Save the replacement refresh token after each refresh.</p>
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.OAuth" Id="sdk-go-code-oauth" />
-<p><code>client.Discovery()</code> also has <code>Health</code>, <code>Ready</code>, <code>Regions</code>, <code>OpenIDConfiguration</code> and <code>JWKS</code>. <code>OAuthClients()</code> has <code>Create</code>, <code>List</code>, <code>ListPage</code>, <code>Update</code>, <code>RotateSecret</code>, <code>Delete</code>, <code>ExchangeCode</code>, <code>RefreshToken</code>, <code>RevokeToken</code> and <code>GetUserInfo</code>. See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth and OIDC</DocsLink>.</p>
+<p>Register the client once, run the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and <code>offline_access</code>, exchange the code using the PKCE verifier, and store replacement refresh tokens:</p>
+<CodeSnippet Language="Go" Title="OAuth clients, token exchange and discovery" Code="@SdkGoSnippets.OAuth" Id="sdk-go-code-oauth" />
+<p><code>client.Discovery()</code> provides <code>Health</code>, <code>Ready</code>, <code>Regions</code>, <code>OpenIDConfiguration</code> and <code>JWKS</code>. <code>OAuthClients()</code> provides <code>Create</code>, <code>List</code>, <code>ListPage</code>, <code>Update</code>, <code>RotateSecret</code>, <code>Delete</code>, <code>ExchangeCode</code>, <code>RefreshToken</code>, <code>RevokeToken</code> and <code>GetUserInfo</code>. See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth and OIDC</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<CodeSnippet Language="Go" Code="@SdkGoSnippets.Bookmarks" Id="sdk-go-code-bookmarks" />
-<p>Every write response carries <code>X-TerraScale-Bookmark</code>. The client keeps the newest one in a lock-free <code>CausalBookmark</code> and, with <code>ForwardBookmarks</code> on, sends it with every request, so a read in another region waits for your write. The response reports <code>X-TerraScale-Bookmark-Status: reached</code> or <code>timeout</code>. Pass a bookmark to another client or process with <code>ClientOptions.Bookmark</code> or <code>SetBookmark</code>. Treat the bookmark as an opaque value.</p>
-<p>A write answered through the TerraScale edge also carries <code>X-TerraScale-Affinity: {region}.{expiry}</code>. The client keeps the newest value next to the bookmark, lock-free, and sends it unchanged as <code>HeaderAffinity</code> on every request, live sessions and change streams included, until its expiry (Unix seconds, by the local clock) passes, so your next reads and writes go to the region that has your write. A value that does not end in <code>.{integer}</code> is ignored, and a response without the header changes nothing. <code>WithToken</code> and <code>WithHeaders</code> start from a copy of the current value, like the bookmark.</p>
-<p>When a region-scoped database answers through a wrong-region proxy with <code>X-TerraScale-Regions</code>, the client caches that hint for 5 minutes and pins subsequent calls for that database directly to <code>https://{region}.terrascale.tech</code> (or <code>RegionURLs[region]</code>), falling back to <code>URL</code> automatically on network, timeout or <code>5xx</code> errors. On eligible canonical <code>GET</code> reads without a bookmark, the client also caches and sends the server's <code>v0.</code> edge read token (<code>X-TerraScale-Read-Token</code>) to leverage the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>, while reads carrying <code>X-TerraScale-Bookmark</code> bypass the edge cache.</p>
+<CodeSnippet Language="Go" Title="Forward causal bookmarks across clients" Code="@SdkGoSnippets.Bookmarks" Id="sdk-go-code-bookmarks" />
+<p>Every write returns <code>X-TerraScale-Bookmark</code>, stored in a lock-free <code>CausalBookmark</code> and forwarded automatically when <code>ForwardBookmarks</code> is enabled. Responses report <code>X-TerraScale-Bookmark-Status: reached</code> or <code>timeout</code>. Pass bookmarks across processes with <code>ClientOptions.Bookmark</code> or <code>SetBookmark</code>.</p>
+<p>Edge writes also return <code>X-TerraScale-Affinity: {region}.{expiry}</code>, forwarded as <code>HeaderAffinity</code> across reads, writes, live sessions and change streams until expiry. When a region-scoped database responds with <code>X-TerraScale-Regions</code>, the client caches that hint for <span class="tabular-nums">5</span> minutes and pins requests to <code>https://{region}.terrascale.tech</code> (or <code>RegionURLs[region]</code>), falling back to <code>URL</code> on network, timeout or <code>5xx</code> errors. Eligible canonical <code>GET</code> reads without a bookmark cache and send <code>X-TerraScale-Read-Token</code> for the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>.</p>
+
+<section class="docs-block" aria-label="Other SDKs and API reference">
+    <div class="docs-sdk-strip">
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>.NET SDK</strong>
+                <span>AOT-safe C# client &amp; union outcomes</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>TypeScript SDK</strong>
+                <span>Typed client, signals &amp; React hooks</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-rust" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/rust.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>Rust SDK</strong>
+                <span>Panic-free async Tokio client</span>
+            </div>
+        </DocsLink>
+        <a href="@DashboardUrls.ApiDocs" class="docs-sdk-card">
+            <span aria-hidden="true">@UiIcons.Svg("BookOpen", 20)</span>
+            <div>
+                <strong>HTTP API reference</strong>
+                <span>Interactive OpenAPI endpoints</span>
+            </div>
+        </a>
+    </div>
+</section>
+
+@code {
+    private static readonly DocsCodeTab[] QuickInstallTabs =
+    [
+        new("go get", "Shell", "go get github.com/TerraScale/terrascale/sdk/go@main"),
+        new("replace", "Shell", "go mod edit -replace github.com/TerraScale/terrascale/sdk/go=../terrascale/sdk/go"),
+    ];
+
+    private static readonly string[] PropertyHeaders = ["Property", "Value"];
+    private static readonly string[] FieldHeaders = ["Field", "Default", "Purpose"];
+    private static readonly string[] HelperReturnsHeaders = ["Helper", "Returns"];
+    private static readonly string[] MethodRouteHeaders = ["Method", "Route"];
+    private static readonly string[] PagesMethodHeaders = ["Pages", "Method"];
+    private static readonly string[] BuilderHeaders = ["Builder", "Wire type", "Constraint modifiers"];
+    private static readonly string[] FilterHeaders = ["Builders", "Meaning"];
+    private static readonly string[] MemberPurposeHeaders = ["Member", "Purpose"];
+    private static readonly string[] LiveOptionHeaders = ["LiveSessionOptions", "Default", "Purpose"];
+}

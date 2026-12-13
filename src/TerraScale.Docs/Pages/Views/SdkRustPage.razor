@@ -1,162 +1,381 @@
+@inject DashboardAssets StaticAssets
 <h1>Rust SDK</h1>
+<SdkHeaderCard Language="Rust"
+               PackageName="terrascale-sdk"
+               Version="0.1.0"
+               RuntimeRequirement="Rust 1.88+ · Tokio · Panic-free"
+               IconSrc="@StaticAssets["assets/language-icons/rust.svg"]"
+               Description="Add the SDK to a Rust 1.88+ project with Cargo. Run async queries with Tokio and decode documents with Serde."
+               InstallLabel="Install Rust SDK"
+               SecondaryCommands="@QuickInstallTabs"
+               DocsUrl="@DashboardUrls.ApiDocs"
+               SourceUrl="https://github.com/TerraScale/terrascale/tree/main/sdk/rust">
+    <nav class="docs-actions" aria-label="Switch SDK">
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-secondary-link">.NET SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-secondary-link">TypeScript SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-go" Class="docs-secondary-link">Go SDK</DocsLink>
+        <Badge Tone="@DashboardTones.Accent" Text="Rust" />
+        <DocsLink Href="/docs/quickstart" Class="docs-secondary-link">Quickstart</DocsLink>
+    </nav>
+</SdkHeaderCard>
+<SdkStartLinks />
 <p><code>terrascale-sdk</code> is the typed, async Rust client for TerraScale. It runs on Tokio, uses <code>reqwest</code> with rustls, and decodes documents straight into your <code>serde</code> types.</p>
-<p>The crate is panic-free: it forbids <code>unsafe</code> and denies <code>unwrap</code>, <code>expect</code> and <code>panic!</code>, so every fallible call returns <code>SdkResult&lt;T&gt;</code>, which is <code>Result&lt;T, SdkError&gt;</code>. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically, so you read your own writes even across regions.</p>
+<p>The crate forbids <code>unsafe</code> and denies <code>unwrap</code>, <code>expect</code> and <code>panic!</code>, so every fallible call returns <code>SdkResult&lt;T&gt;</code> (<code>Result&lt;T, SdkError&gt;</code>). Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically across regions.</p>
+
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
-<DocsCodeGroup Id="sdk-rust-cg-install" Tabs="@SdkRustSnippets.InstallGroup" />
-<p>The crate is not published to crates.io, so add it from Git or from a checkout. It needs Rust 1.88 or newer and edition 2021. The examples use <code>tokio</code> for the runtime, <code>serde</code> for document types, <code>serde_json</code> for patches and <code>futures-util</code> for <code>StreamExt::next</code>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Property</th><th>Value</th></tr></thead><tbody><tr><td>Crate</td><td><code>terrascale-sdk</code>, imported as <code>terrascale_sdk</code></td></tr><tr><td>Runtime</td><td>Tokio. Live sessions and caches spawn tasks, so create them inside a runtime</td></tr><tr><td>TLS</td><td>rustls through <code>reqwest</code>. No OpenSSL</td></tr><tr><td>Safety</td><td><code>unsafe_code = "forbid"</code>; <code>unwrap_used</code>, <code>expect_used</code> and <code>panic</code> are denied</td></tr><tr><td>Sharing</td><td><code>TerraScaleClient</code>, <code>Database</code> and <code>Collection&lt;T&gt;</code> are cheap to clone and share one connection pool</td></tr></tbody></table></div>
-<p>Most items are re-exported from the crate root, so <code>use terrascale_sdk::*;</code> covers the examples. Live, files, webhooks and a few option types live in the <code>live</code>, <code>files</code>, <code>webhooks</code>, <code>webhook_sig</code>, <code>platform</code>, <code>projects</code> and <code>unset</code> modules.</p>
+<DocsCodeGroup Id="sdk-rust-cg-install" AriaLabel="Install Rust SDK" Tabs="@SdkRustSnippets.InstallGroup" />
+<p>The crate is not published to crates.io yet, so add it from Git or a checkout. It requires Rust <span class="tabular-nums">1.88</span> or newer (edition <span class="tabular-nums">2021</span>). Most items are re-exported from the crate root (<code>use terrascale_sdk::*;</code>); specialized option types live in <code>live</code>, <code>files</code>, <code>webhooks</code>, <code>webhook_sig</code>, <code>platform</code>, <code>projects</code> and <code>unset</code>.</p>
+<ApiParameterTable Caption="Rust SDK crate summary" Headers="@PropertyHeaders">
+    <tr><td>Crate</td><td><code>terrascale-sdk</code>, imported as <code>terrascale_sdk</code></td></tr>
+    <tr><td>Runtime</td><td>Tokio (live sessions and caches spawn tasks inside a runtime)</td></tr>
+    <tr><td>TLS</td><td>rustls via <code>reqwest</code> (no OpenSSL)</td></tr>
+    <tr><td>Safety</td><td><code>unsafe_code = "forbid"</code>; <code>unwrap_used</code>, <code>expect_used</code> and <code>panic</code> denied</td></tr>
+    <tr><td>Sharing</td><td><code>TerraScaleClient</code>, <code>Database</code> and <code>Collection&lt;T&gt;</code> are cheap to clone and share one connection pool</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Connect" Id="sdk-rust-code-connect" />
-<p>With an API key, <code>client.db(name)</code> calls the short <code>/databases/{name}/...</code> routes and the project is inferred from the key (<code>db.project_inferred()</code> is <code>true</code>). With a user session token, name the project with <code>client.db_for_project(project_id, name)</code>, which calls <code>/projects/{project_id}/databases/{name}/...</code>. Both return the same <code>Database</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ConnectProject" Id="sdk-rust-code-connect-project" />
-<p><code>TerraScaleClient::new(options)</code> returns <code>SdkResult&lt;TerraScaleClient&gt;</code>. An invalid URL or header fails there, before any request is sent.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ClientOptions" Id="sdk-rust-code-client-options" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Builder</th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>ClientOptions::new(url)</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr><tr><td><code>.files_url(url)</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>url</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps for multi-GB uploads/downloads)</td></tr><tr><td><code>.region_url(region, url)</code> / <code>.region_urls(iter)</code></td><td>empty</td><td>Optional per-region origin overrides for automatic <code>X-TerraScale-Regions</code> pinning (defaults to <code>https://{region}.terrascale.tech</code>)</td></tr><tr><td><code>.api_key(key)</code></td><td>None</td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr><tr><td><code>.token(token)</code></td><td>None</td><td>Session token (<code>ts_sess_...</code>). Takes precedence over the API key</td></tr><tr><td><code>.timeout(Option&lt;Duration&gt;)</code></td><td><code>DEFAULT_TIMEOUT</code> (30s)</td><td>Per-request timeout. <code>None</code> or a zero duration disables it</td></tr><tr><td><code>.header(name, value)?</code></td><td></td><td>Extra header on every request. Returns <code>SdkResult</code> because the name or value can be invalid</td></tr><tr><td><code>.http_client(reqwest::Client)</code></td><td>Built in</td><td>Custom client, for proxies, mTLS or tracing</td></tr><tr><td><code>.bookmark(value)</code></td><td>None</td><td>Initial causal bookmark (see <a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr><tr><td><code>.forward_bookmarks(bool)</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr></tbody></table></div>
-<p>Nearly every method takes a trailing <code>Option&lt;&amp;RequestOptions&gt;</code>. <code>RequestOptions::new().timeout(d)</code> overrides the timeout for one call, <code>.no_timeout()</code> disables it, and <code>.header(name, value)?</code> adds a header. A timed-out request fails with <code>ErrorKind::Timeout</code>. For JSON calls the timeout covers the whole request, including reading the body; for file downloads, backup downloads and event streams it covers only the wait for response headers.</p>
-<p>The client exposes <code>auth()</code>, <code>projects()</code>, <code>billing()</code>, <code>analytics()</code>, <code>oauth_clients()</code>, <code>discovery()</code> and <code>databases()</code>, plus the factories <code>db(name)</code>, <code>db_for_project(project_id, name)</code>, <code>files(Option&lt;&amp;str&gt;)</code> and <code>webhooks(Option&lt;&amp;str&gt;)</code>. Pass <code>None</code> to <code>files</code> and <code>webhooks</code> to use the project inferred from the API key. <code>client.databases()</code> manages the key's own project; use <code>create_with_options</code> (or <code>projects().create_database_with_options</code>) with <code>CreateDatabaseOptions { regions: Some(vec!["gru".into()]), ..Default::default() }</code> to scope a database to specific regions:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Databases" Id="sdk-rust-code-databases" />
-<DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens and per-user clients" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Tokens" Id="sdk-rust-code-tokens" />
-<p><code>client.with_token(Some(token))?</code> returns a new client that shares the configuration and connection pool, carries its own token and starts from a copy of the current bookmark. Use it per request in a server that acts for many users. <code>client.set_token(token)?</code> changes the token in place, and <code>client.token()</code> returns it as <code>Option&lt;Arc&lt;str&gt;&gt;</code>.</p>
+<MethodSignatureCard Name="TerraScaleClient::new(options)"
+                     Signature="pub fn new(options: ClientOptions) -> SdkResult<TerraScaleClient>"
+                     Returns="SdkResult<TerraScaleClient>"
+                     Scope="API key or session"
+                     Description="Validates URL and headers locally, exposing auth(), projects(), databases(), billing(), analytics(), oauth_clients(), discovery(), db(), files() and webhooks()." />
+<CodeSnippet Language="Rust" Title="Connect with an API key" Code="@SdkRustSnippets.Connect" Id="sdk-rust-code-connect" />
+<p>With an API key, <code>client.db(name)</code> calls the short <code>/databases/{name}/...</code> routes and infers the project (<code>db.project_inferred() == true</code>). With a user session token, pass the project explicitly with <code>client.db_for_project(project_id, name)</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Connect with a user session and project ID" Code="@SdkRustSnippets.ConnectProject" Id="sdk-rust-code-connect-project" />
+<CodeSnippet Language="Rust" Title="Configure ClientOptions and per-call RequestOptions" Code="@SdkRustSnippets.ClientOptions" Id="sdk-rust-code-client-options" />
+<ApiParameterTable Caption="ClientOptions builder methods" Headers="@BuilderOptionHeaders">
+    <tr><td><code>ClientOptions::new(url)</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr>
+    <tr><td><code>.files_url(url)</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>url</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps)</td></tr>
+    <tr><td><code>.region_url(region, url)</code> / <code>.region_urls(iter)</code></td><td>empty</td><td>Per-region origin overrides for automatic <code>X-TerraScale-Regions</code> pinning</td></tr>
+    <tr><td><code>.api_key(key)</code></td><td><code>None</code></td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr>
+    <tr><td><code>.token(token)</code></td><td><code>None</code></td><td>Session token (<code>ts_sess_...</code>); takes precedence over the API key</td></tr>
+    <tr><td><code>.timeout(Option&lt;Duration&gt;)</code></td><td><code>DEFAULT_TIMEOUT</code> (<span class="tabular-nums">30</span>s)</td><td>Per-request timeout (<code>None</code> or zero disables)</td></tr>
+    <tr><td><code>.header(name, value)?</code></td><td></td><td>Extra header on every request; returns <code>SdkResult</code> for validation</td></tr>
+    <tr><td><code>.http_client(reqwest::Client)</code></td><td>Built in</td><td>Custom client for proxies, mTLS or tracing</td></tr>
+    <tr><td><code>.bookmark(value)</code></td><td><code>None</code></td><td>Initial causal bookmark (<a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr>
+    <tr><td><code>.forward_bookmarks(bool)</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr>
+</ApiParameterTable>
+<p>Nearly every method accepts a trailing <code>Option&lt;&amp;RequestOptions&gt;</code> for per-call timeouts and headers. Timed-out calls return <code>ErrorKind::Timeout</code> (covering the full body on JSON calls, or only headers on downloads and event streams). Pass <code>None</code> to <code>files</code> and <code>webhooks</code> to infer the project from the API key, or pass <code>CreateDatabaseOptions { regions: Some(vec!["gru".into()]), ..Default::default() }</code> to scope database regions:</p>
+<CodeSnippet Language="Rust" Title="Manage databases on short routes" Code="@SdkRustSnippets.Databases" Id="sdk-rust-code-databases" />
+
+<DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens" />
+<CodeSnippet Language="Rust" Title="Derive per-user clients with with_token" Code="@SdkRustSnippets.Tokens" Id="sdk-rust-code-tokens" />
+<p><code>client.with_token(Some(token))?</code> returns a new client sharing the connection pool and config with its own token and copied bookmark. <code>client.set_token(token)?</code> updates in place and <code>client.token()</code> returns <code>Option&lt;Arc&lt;str&gt;&gt;</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="results-not-panics" Text="Results, not panics" />
-<p>Every fallible method returns <code>SdkResult&lt;T&gt;</code>:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ErrorShape" Id="sdk-rust-code-error-shape" />
-<p><code>ErrorCategory</code> has sixteen variants and is not <code>#[non_exhaustive]</code>, so a <code>match</code> without a wildcard makes the compiler flag any category you forgot:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Describe" Id="sdk-rust-code-describe" />
-<p><code>kind</code> is <code>ErrorKind::Http</code>, <code>Network</code>, <code>Timeout</code>, <code>Aborted</code>, <code>Parse</code> or <code>Invalid</code>, and <code>kind.as_str()</code> gives its wire name. <code>code</code> is the API code as a <code>String</code>, such as <code>"unique_violation"</code> or <code>"precondition_failed"</code>; compare it directly. <code>request_id</code> comes from <code>X-Request-ID</code>, and <code>retry_after_seconds</code> from <code>Retry-After</code>. When a failed response came through the TerraScale edge, <code>region()</code> returns the region that answered (<code>X-TerraScale-Region</code>) and <code>failover()</code> the regions that failed or were skipped (<code>X-TerraScale-Failover</code>); both are <code>None</code> otherwise. <code>SdkError</code> implements <code>std::error::Error</code> and <code>Display</code>, so <code>?</code> converts it into <code>Box&lt;dyn Error&gt;</code> or <code>anyhow::Error</code>.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ErrorHelpers" Id="sdk-rust-code-error-helpers" />
-<p><code>403</code> failures such as <code>insufficient_scope</code> and <code>owner_session_required</code> have category <code>Forbidden</code>, and a failed write precondition (<code>412 precondition_failed</code>) has category <code>Conflict</code>. Paths are checked before any request is sent: an empty, <code>.</code> or <code>..</code> segment, or one containing <code>\</code> or a control character, fails with <code>ErrorKind::Invalid</code> and code <code>validation_error</code>, so a key such as <code>users/../avatar.png</code> is never sent.</p>
+<MethodSignatureCard Name="SdkResult<T>"
+                     Signature="pub type SdkResult<T> = Result<T, SdkError>"
+                     Returns="Result<T, SdkError>"
+                     Description="Structured error carrying kind, exhaustive 16-variant ErrorCategory, status, code, request_id, region(), failover() and is_outcome_unknown()." />
+<CodeSnippet Language="Rust" Title="SdkResult and SdkError shape" Code="@SdkRustSnippets.ErrorShape" Id="sdk-rust-code-error-shape" />
+<p><code>ErrorCategory</code> has <span class="tabular-nums">16</span> variants and is not <code>#[non_exhaustive]</code>, so matching without a wildcard enforces exhaustiveness at compile time:</p>
+<CodeSnippet Language="Rust" Title="Exhaustive match on ErrorCategory" Code="@SdkRustSnippets.Describe" Id="sdk-rust-code-describe" />
+<p><code>kind</code> is <code>ErrorKind::Http</code>, <code>Network</code>, <code>Timeout</code>, <code>Aborted</code>, <code>Parse</code> or <code>Invalid</code>. <code>code</code> is a wire <code>String</code> such as <code>"unique_violation"</code> or <code>"precondition_failed"</code>. Edge responses also populate <code>region()</code> and <code>failover()</code>. <code>SdkError</code> implements <code>std::error::Error</code> and <code>Display</code> for <code>?</code> propagation.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Retry safety and <code>is_outcome_unknown()</code>:</strong> A <span class="tabular-nums">502</span>, <span class="tabular-nums">503</span> or <span class="tabular-nums">504</span> on a non-idempotent write such as an insert or patch is never retried automatically and sets <code>is_outcome_unknown()</code>. Read the data back before retrying.</div>
+</div>
+<CodeSnippet Language="Rust" Title="Inspect retryability and error helpers" Code="@SdkRustSnippets.ErrorHelpers" Id="sdk-rust-code-error-helpers" />
+<p><span class="tabular-nums">403</span> failures such as <code>insufficient_scope</code> and <code>owner_session_required</code> map to <code>ErrorCategory::Forbidden</code>; <span class="tabular-nums">412</span> <code>precondition_failed</code> maps to <code>Conflict</code>. Path segments are validated locally before dispatch so empty, <code>.</code>, <code>..</code>, <code>\</code> or control characters fail immediately with <code>ErrorKind::Invalid</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="retries" Text="Retries" />
-<p><code>error.is_retryable()</code> accounts for rate limits, failures before dispatch and transient failures on idempotent requests. Check it before retrying. Terminal errors include <code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code> and <code>tiering_disabled</code>. Edge errors follow the same rules: <code>UNKNOWN_REGION</code> (400, not retryable), <code>REGION_UNAVAILABLE</code> (503), <code>UPSTREAM_UNAVAILABLE</code> (502) and <code>UPSTREAM_TIMEOUT</code> (504, sent with <code>Retry-After: 2</code>). A 502, 503 or 504 on a write that is not idempotent, such as an insert or a patch, is never retried automatically and sets <code>is_outcome_unknown()</code>: read the data back before you retry. A small helper honours <code>retry_after_seconds</code>:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Retry" Id="sdk-rust-code-retry" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.RetryUse" Id="sdk-rust-code-retry-use" />
+<p><code>error.is_retryable()</code> accounts for rate limits and transient failures on idempotent requests while excluding terminal codes (<code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code>, <code>tiering_disabled</code>, <code>UNKNOWN_REGION</code>). A small helper honours <code>retry_after_seconds</code>:</p>
+<CodeSnippet Language="Rust" Title="Async retry helper" Code="@SdkRustSnippets.Retry" Id="sdk-rust-code-retry" />
+<CodeSnippet Language="Rust" Title="Retry an idempotent operation" Code="@SdkRustSnippets.RetryUse" Id="sdk-rust-code-retry-use" />
+
 <DocsHeadingAnchor Level="2" Id="accounts-projects-and-keys" Text="Accounts, projects and keys" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Accounts" Id="sdk-rust-code-accounts" />
-<p><code>register</code>, <code>login</code> and <code>complete_mfa_challenge</code> take a <code>persist_token: bool</code>. With <code>true</code> they store the session token on the client; with <code>false</code> the client is unchanged, which is what a server handling many users should do; then call <code>client.with_token(Some(&amp;token))?</code> per user. <code>logout</code>, <code>logout_all</code> and <code>delete_me</code> take the same flag to clear it. Use a session to create, rename or delete projects and to manage API keys and OAuth clients. A project key can read its own project. Trying to manage its keys or OAuth clients returns <code>403 owner_session_required</code>.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Login" Id="sdk-rust-code-login" />
-<p><code>login</code> returns <code>LoginResponse::Authenticated(AuthResponse)</code> or, when the account has MFA, <code>LoginResponse::MfaRequired { challenge_token }</code>.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Session tokens on shared servers:</strong> <code>register</code>, <code>login</code> and <code>complete_mfa_challenge</code> take <code>persist_token: bool</code>. Pass <code>false</code> on multi-user servers and derive per-user clients via <code>client.with_token(Some(&amp;token))?</code>. Managing projects, keys or OAuth clients with an API key returns <span class="tabular-nums">403</span> <code>owner_session_required</code>.</div>
+</div>
+<CodeSnippet Language="Rust" Title="Register, create project and mint API key" Code="@SdkRustSnippets.Accounts" Id="sdk-rust-code-accounts" />
+<CodeSnippet Language="Rust" Title="Login and MFA challenge" Code="@SdkRustSnippets.Login" Id="sdk-rust-code-login" />
+<p><code>login</code> returns <code>LoginResponse::Authenticated(AuthResponse)</code> or <code>LoginResponse::MfaRequired { challenge_token }</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="account-lifecycle" Text="Account lifecycle" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.AccountLifecycle" Id="sdk-rust-code-account-lifecycle" />
-<p>Before exporting or deleting an account, call <code>step_up_requirements</code>. If the session needs a fresh sign-in, sign in again. For password or two-factor verification, supply the requested credentials to <code>export_account_data_with_step_up</code> or <code>delete_me_with_step_up</code>. The bodyless methods below work only when no additional verification is required.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>me</code>, <code>update_me</code>, <code>delete_me</code></td><td><code>GET</code>, <code>PATCH</code>, <code>DELETE /auth/me</code></td></tr><tr><td><code>export_account_data</code></td><td><code>GET /auth/me/export</code></td></tr><tr><td><code>change_password</code></td><td><code>POST /auth/password</code></td></tr><tr><td><code>verify_email</code>, <code>resend_verification</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr><tr><td><code>forgot_password</code>, <code>reset_password</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr><tr><td><code>mfa_status</code>, <code>setup_mfa</code>, <code>confirm_mfa</code>, <code>disable_mfa</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable</code></td></tr><tr><td><code>list_sessions</code>, <code>revoke_session</code></td><td><code>GET /auth/sessions</code>, <code>DELETE /auth/sessions/{sessionId}</code></td></tr><tr><td><code>logout_all</code></td><td><code>POST /auth/logout-all</code></td></tr><tr><td><code>social_start_url(provider, next)</code></td><td>Builds <code>/auth/social/{provider}/start?next=...</code> without a request. Providers are <code>"google"</code> and <code>"github"</code></td></tr></tbody></table></div>
+<CodeSnippet Language="Rust" Title="Step-up verification, MFA and sessions" Code="@SdkRustSnippets.AccountLifecycle" Id="sdk-rust-code-account-lifecycle" />
+<p>Call <code>step_up_requirements</code> before exporting or deleting an account and pass credentials to <code>export_account_data_with_step_up</code> or <code>delete_me_with_step_up</code> when required:</p>
+<ApiParameterTable Caption="Account lifecycle methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>me</code>, <code>update_me</code>, <code>delete_me</code></td><td><code>GET</code>, <code>PATCH</code>, <code>DELETE /auth/me</code></td></tr>
+    <tr><td><code>export_account_data</code></td><td><code>GET /auth/me/export</code></td></tr>
+    <tr><td><code>change_password</code></td><td><code>POST /auth/password</code></td></tr>
+    <tr><td><code>verify_email</code>, <code>resend_verification</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr>
+    <tr><td><code>forgot_password</code>, <code>reset_password</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr>
+    <tr><td><code>mfa_status</code>, <code>setup_mfa</code>, <code>confirm_mfa</code>, <code>disable_mfa</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable</code></td></tr>
+    <tr><td><code>list_sessions</code>, <code>revoke_session</code></td><td><code>GET /auth/sessions</code>, <code>DELETE /auth/sessions/{sessionId}</code></td></tr>
+    <tr><td><code>logout_all</code></td><td><code>POST /auth/logout-all</code></td></tr>
+    <tr><td><code>social_start_url(provider, next)</code></td><td>Builds <code>/auth/social/{provider}/start?next=...</code> locally (<code>"google"</code>, <code>"github"</code>)</td></tr>
+</ApiParameterTable>
 <p>See <DocsLink Href="/docs/auth-and-billing#account-lifecycle">Account lifecycle</DocsLink> for the server rules.</p>
+
 <DocsHeadingAnchor Level="3" Id="projects-and-scoped-keys" Text="Projects and scoped keys" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ProjectsKeys" Id="sdk-rust-code-projects-keys" />
-<p>Leave <code>scopes</code> as <code>None</code> for a full-access key, or list any of <code>ApiKeyScope::Read</code>, <code>Write</code> and <code>Admin</code>. <code>expires_at</code> is an RFC 3339 string. <code>rotate_key</code> replaces the secret in place: the key keeps its id, name, scopes and expiry, and the old secret stops working. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Create and rotate scoped API keys" Code="@SdkRustSnippets.ProjectsKeys" Id="sdk-rust-code-projects-keys" />
+<p>Leave <code>scopes</code> as <code>None</code> for full access or pass <code>ApiKeyScope::Read</code>, <code>Write</code> and <code>Admin</code>. <code>expires_at</code> is an RFC 3339 string. <code>rotate_key</code> keeps the key ID, name, scopes and expiry while issuing a new secret. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="pagination" Text="Pagination" />
-<p>Every list method has a <code>..._page</code> twin that takes <code>Option&lt;&amp;PageOptions { limit, cursor }&gt;</code> and returns <code>Page&lt;T&gt; { items, next_cursor }</code>. <code>stream_cursor_pages(fetch, initial)</code> walks any of them as a <code>Stream</code>, and stops if the server repeats a cursor:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Pagination" Id="sdk-rust-code-pagination" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Pages</th><th>Method</th></tr></thead><tbody><tr><td>Projects</td><td><code>client.projects().list_page(opts, None)</code></td></tr><tr><td>API keys</td><td><code>client.projects().list_keys_page(project_id, opts, None)</code></td></tr><tr><td>Databases</td><td><code>client.databases().list_page(opts, None)</code></td></tr><tr><td>OAuth clients</td><td><code>client.oauth_clients().list_page(project_id, opts, None)</code></td></tr><tr><td>Buckets</td><td><code>files.list_buckets_page(opts, None)</code></td></tr><tr><td>Objects</td><td><code>files.list_objects_page(bucket, opts)</code></td></tr><tr><td>Webhook deliveries</td><td><code>hooks.list_deliveries_page(webhook_id, opts)</code> with <code>ListDeliveriesOptions { limit, before }</code></td></tr></tbody></table></div>
+<p>Every list method has a <code>..._page</code> twin accepting <code>Option&lt;&amp;PageOptions { limit, cursor }&gt;</code> and returning <code>Page&lt;T&gt; { items, next_cursor }</code>. <code>stream_cursor_pages(fetch, initial)</code> walks any of them as a <code>Stream</code>:</p>
+<CodeSnippet Language="Rust" Title="Stream cursor pages" Code="@SdkRustSnippets.Pagination" Id="sdk-rust-code-pagination" />
+<ApiParameterTable Caption="Paginated list methods" Headers="@PagesMethodHeaders">
+    <tr><td>Projects</td><td><code>client.projects().list_page(opts, None)</code></td></tr>
+    <tr><td>API keys</td><td><code>client.projects().list_keys_page(project_id, opts, None)</code></td></tr>
+    <tr><td>Databases</td><td><code>client.databases().list_page(opts, None)</code></td></tr>
+    <tr><td>OAuth clients</td><td><code>client.oauth_clients().list_page(project_id, opts, None)</code></td></tr>
+    <tr><td>Buckets</td><td><code>files.list_buckets_page(opts, None)</code></td></tr>
+    <tr><td>Objects</td><td><code>files.list_objects_page(bucket, opts)</code></td></tr>
+    <tr><td>Webhook deliveries</td><td><code>hooks.list_deliveries_page(webhook_id, opts)</code> with <code>ListDeliveriesOptions { limit, before }</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="team-members-and-audit-log" Text="Team members and audit log" />
-<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite a <code>ProjectRole::Member</code> or <code>Viewer</code>. Only the owner can grant <code>ProjectRole::Admin</code>. Share the invitation link privately. The invitee accepts with their own session, then the inviter updates that user's role.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Team" Id="sdk-rust-code-team" />
-<p>The project client also has <code>remove_member(project_id, user_id, None)</code> and <code>revoke_invite</code>. Removing a member revokes their API keys and pending invites and deletes their webhooks and OAuth clients by default. The SDK does not send <code>keep</code> yet, and <code>RemoveMemberOptions { revoke_created }</code> no longer changes anything: <code>true</code> sends <code>?revokeCreated=true</code>, which the server accepts and ignores. It returns <code>RemovedProjectMemberResponse { removed, user_id, created_credentials, revoked_credentials }</code>, where <code>created_credentials</code> is <code>MemberCreatedCredentials { api_keys, webhooks, oauth_clients }</code> counting what the member created and <code>revoked_credentials</code> is <code>MemberRevokedCredentials { api_keys, webhooks, oauth_clients }</code> counting what was revoked or deleted. The server's <code>revoked</code> and <code>kept</code> lists are not decoded yet. A role below the route's requirement fails with code <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema collections" />
-<p>Describe collections with <code>CollectionSchema</code> and the <code>FieldSpec</code> constructors. Every builder method takes <code>self</code> and returns it, so definitions chain.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Schema" Id="sdk-rust-code-schema" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.SchemaCreate" Id="sdk-rust-code-schema-create" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Constructor</th><th>Wire type</th><th>Constraint modifiers</th></tr></thead><tbody><tr><td><code>FieldSpec::text()</code></td><td><code>Text</code></td><td><code>length(min, max)</code>, <code>allowed_values</code></td></tr><tr><td><code>FieldSpec::whole()</code></td><td><code>Whole</code></td><td><code>range(min, max)</code></td></tr><tr><td><code>FieldSpec::real()</code></td><td><code>Real</code></td><td><code>range(min, max)</code></td></tr><tr><td><code>FieldSpec::boolean()</code></td><td><code>Bool</code></td><td></td></tr><tr><td><code>FieldSpec::datetime()</code></td><td><code>DateTime</code></td><td></td></tr><tr><td><code>FieldSpec::json()</code></td><td><code>Json</code></td><td></td></tr><tr><td><code>FieldSpec::reference(collection)</code></td><td><code>Ref</code></td><td><code>on_delete</code>: <code>OnDeleteAction::Restrict</code>, <code>Cascade</code> or <code>SetNull</code></td></tr></tbody></table></div>
-<p>Every field also takes <code>required()</code>, <code>unique()</code>, <code>searchable()</code> and <code>default_value(value)</code>. Modes are <code>CollectionMode::Schemaless</code>, <code>Schema</code> and <code>Hybrid</code>. <code>RelationSpec::new(target, local_field)</code> takes <code>.target_field(name)</code> and <code>.many()</code>.</p>
+<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite <code>ProjectRole::Member</code> or <code>Viewer</code>; only the owner can grant <code>ProjectRole::Admin</code>.</p>
+<CodeSnippet Language="Rust" Title="Invite members, update roles and read audit logs" Code="@SdkRustSnippets.Team" Id="sdk-rust-code-team" />
+<ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>projects().list_members(project_id, None)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
+    <tr><td><code>projects().invite_member(project_id, req, None)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>projects().accept_invite(token, None)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
+    <tr><td><code>projects().update_member_role(project_id, user_id, role, None)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>projects().remove_member(project_id, user_id, opts)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>projects().revoke_invite(project_id, invite_id, None)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
+    <tr><td><code>projects().list_audit_logs(project_id, opts, None)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
+</ApiParameterTable>
+<p><code>remove_member</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default, returning <code>RemovedProjectMemberResponse { removed, user_id, created_credentials, revoked_credentials }</code>. Roles below the route requirement fail with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
+<p>Describe collections with chainable <code>CollectionSchema</code> and <code>FieldSpec</code> constructors:</p>
+<CodeSnippet Language="Rust" Title="Define a CollectionSchema" Code="@SdkRustSnippets.Schema" Id="sdk-rust-code-schema" />
+<CodeSnippet Language="Rust" Title="Create schema-full collections" Code="@SdkRustSnippets.SchemaCreate" Id="sdk-rust-code-schema-create" />
+<ApiParameterTable Caption="FieldSpec constructors" Headers="@ConstructorHeaders">
+    <tr><td><code>FieldSpec::text()</code></td><td><code>Text</code></td><td><code>length(min, max)</code>, <code>allowed_values</code></td></tr>
+    <tr><td><code>FieldSpec::whole()</code></td><td><code>Whole</code></td><td><code>range(min, max)</code></td></tr>
+    <tr><td><code>FieldSpec::real()</code></td><td><code>Real</code></td><td><code>range(min, max)</code></td></tr>
+    <tr><td><code>FieldSpec::boolean()</code></td><td><code>Bool</code></td><td></td></tr>
+    <tr><td><code>FieldSpec::datetime()</code></td><td><code>DateTime</code></td><td></td></tr>
+    <tr><td><code>FieldSpec::json()</code></td><td><code>Json</code></td><td></td></tr>
+    <tr><td><code>FieldSpec::reference(collection)</code></td><td><code>Ref</code></td><td><code>on_delete</code>: <code>OnDeleteAction::Restrict</code>, <code>Cascade</code> or <code>SetNull</code></td></tr>
+</ApiParameterTable>
+<p>Every field supports <code>required()</code>, <code>unique()</code>, <code>searchable()</code> and <code>default_value(value)</code>. Modes are <code>CollectionMode::Schemaless</code>, <code>Schema</code> and <code>Hybrid</code>. <code>RelationSpec::new(target, local_field)</code> adds <code>.target_field(name)</code> and <code>.many()</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="schema-evolution" Text="Schema evolution" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.SchemaEvolution" Id="sdk-rust-code-schema-evolution" />
-<p><code>add_field</code>, <code>drop_field</code>, <code>add_relation</code> and <code>drop_relation</code> return the updated <code>CollectionDefinition</code>. <code>list_indexes</code> includes the implicit <code>{field}_unique</code> index behind every unique field, flagged <code>implicit</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink> for which fields can be dropped.</p>
+<CodeSnippet Language="Rust" Title="Add/drop fields, relations and list indexes" Code="@SdkRustSnippets.SchemaEvolution" Id="sdk-rust-code-schema-evolution" />
+<p><code>add_field</code>, <code>drop_field</code>, <code>add_relation</code> and <code>drop_relation</code> return the updated <code>CollectionDefinition</code>. <code>list_indexes</code> includes implicit <code>{field}_unique</code> indexes flagged <code>implicit</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
-<p>Bind a type with <code>db.collection::&lt;T&gt;(name)</code>. Document methods need <code>T: Serialize + DeserializeOwned + Send + Sync + 'static</code>.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.PostType" Id="sdk-rust-code-post-type" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.TypedCrud" Id="sdk-rust-code-typed-crud" />
-<p>Reads and writes return <code>StoredDocument&lt;T&gt; { id, created_at, updated_at, data }</code>. <code>update</code> takes any <code>Serialize</code> patch, usually <code>json!</code>, and changes only the listed fields. <code>upsert</code> creates or replaces the document with that id. A document or patch that does not serialize to a JSON object fails with <code>ErrorKind::Invalid</code> before it is sent. <code>collection.typed::&lt;U&gt;()</code> rebinds the same collection to another type.</p>
+<p>Bind a serde type with <code>db.collection::&lt;T&gt;(name)</code> (<code>T: Serialize + DeserializeOwned + Send + Sync + 'static</code>):</p>
+<CodeSnippet Language="Rust" Title="Define a serde document struct" Code="@SdkRustSnippets.PostType" Id="sdk-rust-code-post-type" />
+<CodeSnippet Language="Rust" Title="Typed document CRUD" Code="@SdkRustSnippets.TypedCrud" Id="sdk-rust-code-typed-crud" />
+<p>Reads and writes return <code>StoredDocument&lt;T&gt; { id, created_at, updated_at, data }</code>. <code>update</code> takes any <code>Serialize</code> patch (such as <code>json!</code>), <code>upsert</code> creates or replaces, non-object payloads fail locally with <code>ErrorKind::Invalid</code>, and <code>collection.typed::&lt;U&gt;()</code> rebinds to another type.</p>
+
 <DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ConditionalWrites" Id="sdk-rust-code-conditional-writes" />
-<p><code>UpdateOptions::expected_updated_at</code> and <code>WriteOptions::expected_updated_at</code> make the write conditional on the document's <code>updatedAt</code>; a stale value fails with <code>412 precondition_failed</code> and category <code>Conflict</code>. <code>UpdateOptions::unset</code> removes fields, and <code>unset::merge_unset_patch</code> builds the same <code>$unset</code> patch from a <code>serde_json::Map</code>.</p>
+<CodeSnippet Language="Rust" Title="Optimistic concurrency and field removal" Code="@SdkRustSnippets.ConditionalWrites" Id="sdk-rust-code-conditional-writes" />
+<p><code>UpdateOptions::expected_updated_at</code> and <code>WriteOptions::expected_updated_at</code> guard writes against stale <code>updatedAt</code> values (<span class="tabular-nums">412</span> <code>precondition_failed</code>, category <code>Conflict</code>). <code>UpdateOptions::unset</code> and <code>unset::merge_unset_patch</code> remove fields cleanly.</p>
+
 <DocsHeadingAnchor Level="3" Id="bulk-inserts-updates-and-deletes" Text="Bulk inserts, updates and deletes" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Bulk" Id="sdk-rust-code-bulk" />
-<p>All three run atomically and require the <code>write</code> scope on API keys. <code>bulk_insert</code> accepts 1 to 250 documents (<code>MAX_BULK_INSERT_DOCUMENTS</code>) in one transaction. An empty slice or more than 250 documents returns <code>validation_error</code> without sending a request; the empty case carries the server's own message, <code>documents must contain between 1 and 250 documents.</code> <code>bulk_update</code> and <code>bulk_delete</code> take a <code>&amp;FilterNode</code>, report <code>matched</code>, <code>affected</code> and the touched <code>ids</code>, and fail with <code>400 validation_error</code> if more than 1000 documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
-<DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
-<p><code>collection.export(CollectionExportOptions { format, filter, sort, select, limit, ..Default::default() }).await?</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns a <code>DownloadedExport</code>, a live response stream like <code>DownloadedObject</code>: read it with <code>bytes().await?</code> or <code>text().await?</code>, or take the body as a byte stream with <code>into_stream()</code>, which returns an <code>Option</code> because a body can be consumed only once. <code>format</code> is <code>CollectionExportFormat::Ndjson</code> (the default, one <code>StoredDocument</code> JSON per line) or <code>CollectionExportFormat::Json</code> (one array); <code>filter</code>, <code>sort</code>, <code>select</code> and <code>limit</code> (1 to <code>COLLECTION_EXPORT_MAX_LIMIT</code>, 50,000; default 10,000) match <code>list</code>. A <code>limit</code> outside that range fails with <code>validation_error</code> before any request is sent, and the request timeout covers only the wait for response headers. <code>file_name()</code> comes from <code>Content-Disposition</code>. Pair it with <code>bulk_insert</code> to copy data between collections or environments.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Export" Id="sdk-rust-code-export" />
+<CodeSnippet Language="Rust" Title="Atomic bulk insert, update and delete" Code="@SdkRustSnippets.Bulk" Id="sdk-rust-code-bulk" />
+<p>All three run atomically and require the <code>write</code> scope. <code>bulk_insert</code> accepts <span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> documents (<code>MAX_BULK_INSERT_DOCUMENTS</code>) and validates locally before dispatch. <code>bulk_update</code> and <code>bulk_delete</code> accept <code>&amp;FilterNode</code>, report <code>matched</code>, <code>affected</code> and <code>ids</code>, and fail with <span class="tabular-nums">400</span> <code>validation_error</code> if more than <span class="tabular-nums">1,000</span> documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="schemaless-documents" Text="Schemaless documents" />
-<p><code>db.collection::&lt;Value&gt;(name)</code> works with plain <code>serde_json::Value</code> documents. <code>Value</code> is also the default type parameter. Nested fields are addressed with dots.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Schemaless" Id="sdk-rust-code-schemaless" />
+<p><code>db.collection::&lt;Value&gt;(name)</code> works with plain <code>serde_json::Value</code> documents (<code>Value</code> is the default type parameter) and supports dot-notation paths:</p>
+<CodeSnippet Language="Rust" Title="Schemaless document operations" Code="@SdkRustSnippets.Schemaless" Id="sdk-rust-code-schemaless" />
+
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.ListCountGet" Id="sdk-rust-code-list-count-get" />
-<p>Option structs implement <code>Default</code>, so set only what you need and finish with <code>..ListOptions::default()</code>. <code>SortSpec::parse("-views")</code> means descending; <code>SortSpec::asc</code> and <code>SortSpec::desc</code> build one directly. <code>count</code> returns a <code>u64</code>.</p>
+<CodeSnippet Language="Rust" Title="List, count and get with Default options" Code="@SdkRustSnippets.ListCountGet" Id="sdk-rust-code-list-count-get" />
+<p>Option structs implement <code>Default</code>, so finish with <code>..ListOptions::default()</code>. <code>SortSpec::parse("-views")</code> sorts descending; <code>SortSpec::asc</code> and <code>SortSpec::desc</code> construct sort specs directly; <code>count</code> returns <code>u64</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="filter-builders" Text="Filter builders" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Filters" Id="sdk-rust-code-filters" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Builders</th><th>Meaning</th></tr></thead><tbody><tr><td><code>Filter::eq</code>, <code>neq</code>, <code>gt</code>, <code>gte</code>, <code>lt</code>, <code>lte</code></td><td>Comparisons. Values are anything <code>Into&lt;Value&gt;</code></td></tr><tr><td><code>Filter::in_list</code>, <code>not_in</code></td><td>Membership</td></tr><tr><td><code>Filter::contains</code>, <code>i_contains</code>, <code>starts_with</code>, <code>ends_with</code></td><td>Text matching. <code>i_contains</code> ignores case</td></tr><tr><td><code>Filter::array_contains</code>, <code>exists(field, bool)</code>, <code>is_null</code>, <code>is_not_null</code></td><td>Arrays and presence</td></tr><tr><td><code>Filter::and(iter)</code>, <code>or(iter)</code>, <code>not(node)</code>, <code>node.and(other)</code>, <code>node.or(other)</code></td><td>Combinators</td></tr><tr><td><code>Filter::relation(name, Option&lt;FilterNode&gt;)</code></td><td>Matches documents with a related document; <code>None</code> means any</td></tr></tbody></table></div>
+<CodeSnippet Language="Rust" Title="Compose FilterNode expressions" Code="@SdkRustSnippets.Filters" Id="sdk-rust-code-filters" />
+<ApiParameterTable Caption="Filter builders" Headers="@FilterHeaders">
+    <tr><td><code>Filter::eq</code>, <code>neq</code>, <code>gt</code>, <code>gte</code>, <code>lt</code>, <code>lte</code></td><td>Comparisons (values are anything <code>Into&lt;Value&gt;</code>)</td></tr>
+    <tr><td><code>Filter::in_list</code>, <code>not_in</code></td><td>Membership</td></tr>
+    <tr><td><code>Filter::contains</code>, <code>i_contains</code>, <code>starts_with</code>, <code>ends_with</code></td><td>Text matching (<code>i_contains</code> ignores case)</td></tr>
+    <tr><td><code>Filter::array_contains</code>, <code>exists(field, bool)</code>, <code>is_null</code>, <code>is_not_null</code></td><td>Arrays and presence</td></tr>
+    <tr><td><code>Filter::and(iter)</code>, <code>or(iter)</code>, <code>not(node)</code>, <code>node.and(other)</code>, <code>node.or(other)</code></td><td>Combinators</td></tr>
+    <tr><td><code>Filter::relation(name, Option&lt;FilterNode&gt;)</code></td><td>Matches documents with a related document (<code>None</code> means any)</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="query-builder" Text="Query builder" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.QueryBuilder" Id="sdk-rust-code-query-builder" />
-<p><code>collection.query()</code> returns a <code>QueryBuilder&lt;T&gt;</code> value. Each method consumes and returns the builder, so <code>clone()</code> it to branch a shared base query. The shortcuts <code>where_eq</code>, <code>where_neq</code>, <code>where_gt</code>, <code>where_gte</code>, <code>where_lt</code>, <code>where_lte</code>, <code>where_in</code>, <code>where_not_in</code>, <code>where_contains</code>, <code>where_i_contains</code>, <code>where_starts_with</code>, <code>where_ends_with</code>, <code>where_is_null</code> and <code>where_is_not_null</code> are and-ed together; use <code>filter</code>, <code>and</code>, <code>or</code>, <code>not</code> and <code>where_relation</code> with a full <code>FilterNode</code> for anything else, such as <code>Filter::array_contains</code>. <code>run</code> returns a page, and <code>first</code> returns <code>Option&lt;StoredDocument&lt;T&gt;&gt;</code>.</p>
+<CodeSnippet Language="Rust" Title="Fluent QueryBuilder" Code="@SdkRustSnippets.QueryBuilder" Id="sdk-rust-code-query-builder" />
+<p><code>collection.query()</code> returns a consuming <code>QueryBuilder&lt;T&gt;</code>; call <code>clone()</code> to branch a shared base query. <code>run</code> returns a page and <code>first</code> returns <code>Option&lt;StoredDocument&lt;T&gt;&gt;</code>.</p>
+
+<DocsHeadingAnchor Level="3" Id="filter-shortcuts" Text="Filter shortcuts" />
+<p>The builder exposes <span class="tabular-nums">14</span> AND-ed filter shortcuts: <code>where_eq</code>, <code>where_neq</code>, <code>where_gt</code>, <code>where_gte</code>, <code>where_lt</code>, <code>where_lte</code>, <code>where_in</code>, <code>where_not_in</code>, <code>where_contains</code>, <code>where_i_contains</code>, <code>where_starts_with</code>, <code>where_ends_with</code>, <code>where_is_null</code> and <code>where_is_not_null</code>. Use <code>filter</code>, <code>and</code>, <code>or</code>, <code>not</code> and <code>where_relation</code> with a <code>FilterNode</code> for operators such as <code>Filter::array_contains</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="cursor-pagination" Text="Cursor pagination" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.CursorPagination" Id="sdk-rust-code-cursor-pagination" />
-<p>Keep the same filter and sort while you follow <code>next_cursor</code>; <code>None</code> means the last page. <code>include_total(false)</code> skips the count query. See <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Manual cursor pagination" Code="@SdkRustSnippets.CursorPagination" Id="sdk-rust-code-cursor-pagination" />
+<p>Keep filter and sort identical across pages; <code>None</code> marks the last page. <code>include_total(false)</code> skips the count query. See <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="streaming-pages" Text="Streaming pages" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Streaming" Id="sdk-rust-code-streaming" />
-<p><code>stream_items</code> and <code>stream_pages</code> return <code>impl Stream + Send + 'static</code> that follows the cursor for you. Pin them with <code>std::pin::pin!</code> before calling <code>StreamExt::next</code>. Dropping the stream stops fetching, and an error ends it after it is yielded.</p>
+<CodeSnippet Language="Rust" Title="Stream items and pages with futures::Stream" Code="@SdkRustSnippets.Streaming" Id="sdk-rust-code-streaming" />
+<p><code>stream_items</code> and <code>stream_pages</code> return <code>impl Stream + Send + 'static</code>. Pin them with <code>std::pin::pin!</code> before calling <code>StreamExt::next</code>; dropping the stream stops fetching immediately.</p>
+
 <DocsHeadingAnchor Level="2" Id="relationships" Text="Relationships" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Relationships" Id="sdk-rust-code-relationships" />
-<p><code>IncludeSpec::new(relation)</code> with <code>alias</code>, <code>filter</code>, <code>sort</code>, <code>limit</code> and nested <code>include</code> embeds related documents; <code>include_relation(name)</code> is the short form. <code>where_relation</code> filters by related documents, and <code>not(Filter::relation(name, None))</code> finds documents with none.</p>
+<CodeSnippet Language="Rust" Title="Include and filter by relations" Code="@SdkRustSnippets.Relationships" Id="sdk-rust-code-relationships" />
+<p><code>IncludeSpec::new(relation)</code> supports <code>alias</code>, <code>filter</code>, <code>sort</code>, <code>limit</code> and nested <code>include</code>; <code>include_relation(name)</code> is the short form. <code>where_relation</code> filters by related documents and <code>not(Filter::relation(name, None))</code> matches documents without relations.</p>
+
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Aggregates" Id="sdk-rust-code-aggregates" />
-<p><code>AggregateMetric::new(alias, function, field)</code> takes <code>AggregateFunction::Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> or <code>Max</code>; <code>Count</code> takes <code>None</code> as the field. <code>search</code> runs BM25-ranked full-text search through <code>POST .../search</code>; <code>SearchOptions</code> sets <code>filter</code>, <code>include</code>, <code>select</code>, <code>include_total</code>, <code>limit</code> (1 to 200, default 20) and <code>offset</code>.</p>
+<CodeSnippet Language="Rust" Title="Aggregations and BM25 full-text search" Code="@SdkRustSnippets.Aggregates" Id="sdk-rust-code-aggregates" />
+<p><code>AggregateMetric::new(alias, function, field)</code> supports <code>Count</code>, <code>Sum</code>, <code>Avg</code>, <code>Min</code> and <code>Max</code>. <code>search</code> executes BM25-ranked FTS5 search via <code>POST .../search</code> with limit <span class="tabular-nums">1</span>–<span class="tabular-nums">200</span> (default <span class="tabular-nums">20</span>).</p>
+
+<DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
+<p><code>collection.export(CollectionExportOptions { ..Default::default() }).await?</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and returns a streaming <code>DownloadedExport</code> (read with <code>bytes()</code>, <code>text()</code> or <code>into_stream()</code>). Supports <code>CollectionExportFormat::Ndjson</code> (default) or <code>Json</code> with <code>limit</code> <span class="tabular-nums">1</span>–<span class="tabular-nums">50,000</span> (default <span class="tabular-nums">10,000</span>). Pair with <code>bulk_insert</code> to copy collections between environments:</p>
+<CodeSnippet Language="Rust" Title="Stream export and re-import" Code="@SdkRustSnippets.Export" Id="sdk-rust-code-export" />
+
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Transactions" Id="sdk-rust-code-transactions" />
-<p><code>db.begin_transaction()</code> returns a <code>TransactionBuilder</code>. <code>create</code> takes an optional id, <code>update</code> takes a patch and a slice of fields to unset, and <code>commit(opts)</code> sends everything as one request. An operation that cannot be encoded is reported by <code>commit</code> before anything is sent. All operations commit in one transaction or none do, and a failure returns the failing operation's error, such as <code>foreign_key_violation</code>. <code>db.run_transaction</code> sends a prebuilt <code>TransactionRequest</code>.</p>
+<MethodSignatureCard Name="db.begin_transaction()"
+                     Signature="pub fn begin_transaction(&self) -> TransactionBuilder"
+                     Returns="SdkResult<TransactionResult>"
+                     Method="POST"
+                     Route="/databases/{database}/transactions"
+                     Scope="API key: write or session"
+                     Description="Builds creates, updates (with unset) and deletes and commits them inside a single atomic SQLite transaction." />
+<CodeSnippet Language="Rust" Title="Atomic multi-document transaction" Code="@SdkRustSnippets.Transactions" Id="sdk-rust-code-transactions" />
+<p>Encoding errors are reported locally by <code>commit</code> before sending. All operations commit atomically or roll back with the failing error such as <code>foreign_key_violation</code>. <code>db.run_transaction</code> sends a prebuilt <code>TransactionRequest</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
-<p>A Live query keeps a result set current over one server-sent event stream. The SDK applies each change to a local snapshot, verifies digests, reconnects with backoff and resyncs after a gap. Each handle publishes snapshots through a <code>tokio::sync::watch</code> channel. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.LiveBasic" Id="sdk-rust-code-live-basic" />
-<p><code>feed.changed().await</code> waits for the next snapshot and returns <code>None</code> once the handle is closed. Live queries reject <code>offset</code> and <code>cursor</code>; use <code>limit</code> and <code>sort</code> to shape the window.</p>
+<MethodSignatureCard Name="db.live(options)"
+                     Signature="pub fn live(&self, options: LiveSessionOptions) -> LiveSession"
+                     Returns="LiveSession"
+                     Method="POST"
+                     Route="/databases/{database}/live"
+                     Scope="API key: read or session"
+                     Description="Multiplexes up to 16 live queries over one SSE stream, publishing immutable Arc<LiveSnapshot<T>> updates via tokio::sync::watch." />
+<p>A Live query maintains a local snapshot over one SSE stream, verifies digests, reconnects with backoff and resyncs after gaps. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Open a single live query" Code="@SdkRustSnippets.LiveBasic" Id="sdk-rust-code-live-basic" />
+<p><code>feed.changed().await</code> waits for the next snapshot and returns <code>None</code> once closed. Live queries reject <code>offset</code> and <code>cursor</code>; shape windows with <code>limit</code> and <code>sort</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="handles-and-snapshots" Text="Handles and snapshots" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.LiveSession" Id="sdk-rust-code-live-session" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Purpose</th></tr></thead><tbody><tr><td><code>session.query::&lt;T&gt;</code>, <code>doc::&lt;T&gt;</code>, <code>search::&lt;T&gt;</code>, <code>aggregate</code></td><td>Open a <code>LiveQuery&lt;T&gt;</code> on the shared stream. <code>aggregate</code> returns <code>LiveQuery&lt;Value&gt;</code></td></tr><tr><td><code>handle.get()</code></td><td>The current <code>Arc&lt;LiveSnapshot&lt;T&gt;&gt;</code> with <code>items()</code>, <code>len()</code>, <code>is_empty()</code>, <code>get(id)</code>, <code>total</code>, <code>status</code>, <code>error</code>, <code>at</code> (the query's stream position as of its last published update) and <code>pending</code></td></tr><tr><td><code>handle.changed().await</code>, <code>wait_for(pred).await</code></td><td>Wait for the next snapshot, or for one that matches</td></tr><tr><td><code>handle.receiver()</code></td><td>A <code>watch::Receiver</code> to move into your own task</td></tr><tr><td><code>snapshot.aggregates::&lt;R&gt;()</code></td><td>Decodes aggregate rows into your type</td></tr><tr><td><code>handle.view::&lt;U&gt;()</code>, <code>target()</code>, <code>status()</code>, <code>close()</code></td><td>Re-typed view, mutation target, status and cleanup</td></tr><tr><td><code>session.own</code>, <code>reconnect</code>, <code>resync</code>, <code>close</code>, <code>status</code>, <code>error</code>, <code>watermark</code>, <code>size</code></td><td>Session control</td></tr></tbody></table></div>
-<p>Status is <code>LiveStatus::Connecting</code>, <code>Live</code>, <code>Reconnecting</code>, <code>Error</code> or <code>Closed</code>. <code>LiveSessionOptions</code> implements <code>Default</code> and sets <code>headers</code>, <code>debounce</code> (16ms), <code>reconnect_delay</code> (1s), <code>max_reconnect_delay</code> (30s), <code>max_reconnect_attempts</code>, <code>idle_timeout</code> (60s), <code>max_event_bytes</code> (<code>DEFAULT_MAX_EVENT_BYTES</code>, 8 MiB), <code>verify_digests</code> (<code>true</code>) and <code>settle_timeout</code> (30s). Dropping the last handle to a session closes it. A query builder becomes a live query with <code>query_from</code>:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.LiveFromQuery" Id="sdk-rust-code-live-from-query" />
-<p>The session sends <code>max_event_bytes</code> to the server as <code>maxEventBytes</code>. The server rejects values below 65,536 (<code>MIN_MAX_EVENT_BYTES</code>), so a smaller option puts every query of the session in <code>LiveStatus::Error</code> with <code>validation_error</code> and nothing is sent. A query whose result does not fit in one event gets its own error instead of ending the stream: its handle shows <code>LiveStatus::Error</code> with <code>error.code == "event_too_large"</code>, the server's <code>message</code> and <code>is_retryable()</code>, and keeps its last rows, while the session and every other query stay live. The query returns to <code>Live</code> with a full reset once its result fits again. Any other per-query error behaves the same way. Only a connection that still ends on an oversized event reconnects with backoff; the session then shows <code>event_too_large</code> until the next connection applies a frame.</p>
+<CodeSnippet Language="Rust" Title="Share one LiveSession across handles" Code="@SdkRustSnippets.LiveSession" Id="sdk-rust-code-live-session" />
+<ApiParameterTable Caption="LiveSession and LiveQuery members" Headers="@MemberPurposeHeaders">
+    <tr><td><code>session.query::&lt;T&gt;</code>, <code>doc::&lt;T&gt;</code>, <code>search::&lt;T&gt;</code>, <code>aggregate</code></td><td>Open a <code>LiveQuery&lt;T&gt;</code> on the shared stream (<code>aggregate</code> returns <code>LiveQuery&lt;Value&gt;</code>)</td></tr>
+    <tr><td><code>handle.get()</code></td><td>Current <code>Arc&lt;LiveSnapshot&lt;T&gt;&gt;</code> with <code>items()</code>, <code>len()</code>, <code>get(id)</code>, <code>total</code>, <code>status</code>, <code>error</code>, <code>at</code> and <code>pending</code></td></tr>
+    <tr><td><code>handle.changed().await</code>, <code>wait_for(pred).await</code></td><td>Wait for the next snapshot or one matching a predicate</td></tr>
+    <tr><td><code>handle.receiver()</code></td><td>Cloneable <code>tokio::sync::watch::Receiver</code> for background tasks</td></tr>
+    <tr><td><code>snapshot.aggregates::&lt;R&gt;()</code></td><td>Decodes aggregate rows into your serde type</td></tr>
+    <tr><td><code>handle.view::&lt;U&gt;()</code>, <code>target()</code>, <code>status()</code>, <code>close()</code></td><td>Re-typed view, mutation target, status and cleanup</td></tr>
+    <tr><td><code>session.own</code>, <code>reconnect</code>, <code>resync</code>, <code>close</code>, <code>status</code>, <code>error</code>, <code>watermark</code>, <code>size</code></td><td>Session control and inspection</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="LiveSessionOptions fields" Headers="@LiveOptionHeaders">
+    <tr><td><code>debounce</code></td><td class="tabular-nums">16 ms</td><td>Wait after adding/closing queries before reopening</td></tr>
+    <tr><td><code>reconnect_delay</code> / <code>max_reconnect_delay</code></td><td class="tabular-nums">1 s / 30 s</td><td>Backoff bounds (capped by <code>max_reconnect_attempts</code>)</td></tr>
+    <tr><td><code>idle_timeout</code></td><td class="tabular-nums">60 s</td><td>Reconnect when no events or heartbeats arrive</td></tr>
+    <tr><td><code>max_event_bytes</code></td><td class="tabular-nums">8 MiB (<code>DEFAULT_MAX_EVENT_BYTES</code>)</td><td>Largest event accepted (min <span class="tabular-nums">65,536</span> via <code>MIN_MAX_EVENT_BYTES</code>)</td></tr>
+    <tr><td><code>verify_digests</code></td><td><code>true</code></td><td>Verify per-query digests and resync on mismatch</td></tr>
+    <tr><td><code>settle_timeout</code></td><td class="tabular-nums">30 s</td><td>Timeout for optimistic mutation confirmation</td></tr>
+    <tr><td><code>headers</code></td><td>empty</td><td>Extra headers on the stream request</td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="Rust" Title="Convert a QueryBuilder into a live query" Code="@SdkRustSnippets.LiveFromQuery" Id="sdk-rust-code-live-from-query" />
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Per-query error isolation:</strong> Dropping the last handle closes the session. If a single query exceeds <code>max_event_bytes</code>, only that handle enters <code>LiveStatus::Error</code> (<code>event_too_large</code>) while keeping its last rows, leaving the session and all other queries live until it recovers with a full reset.</div>
+</div>
+
 <DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Optimistic mutations" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Optimistic" Id="sdk-rust-code-optimistic" />
-<p><code>session.mutate()</code> applies each write to the local snapshots at once, marked <code>pending</code>, then sends it. A <code>LiveMutation</code> moves through <code>LiveMutationStatus::Pending</code>, <code>Written</code> and <code>Settled</code>; <code>written().await</code> resolves when the server accepts it and <code>settled().await</code> when the stream confirms it. On failure the change is rolled back and the status is <code>Failed</code>. Each query tracks its own stream position, so the pending row leaves a query as soon as that query's position covers the write, in the same snapshot that shows the server's row. A query in error, or one with no result yet, keeps the pending row until it applies a change that covers the write. <code>settled()</code> completes when every healthy query of the session covers the write; a query still waiting for its first result holds it open until that result arrives, and a query in error never holds it open. Writes made through <code>session.mutate()</code> send <code>X-TerraScale-Live-Stream</code> (<code>LIVE_STREAM_HEADER</code>) with the id of the session's current connection, so the server confirms them on the stream at once instead of on its next tick. <code>LiveInsertOptions { into, at }</code> places a new row in specific handles at <code>InsertPosition::Start</code>, <code>End</code> or <code>At(n)</code>. <code>insert</code>, <code>update</code> and <code>delete</code> are available; there is no live <code>upsert</code>.</p>
+<CodeSnippet Language="Rust" Title="Apply optimistic mutations and await settled()" Code="@SdkRustSnippets.Optimistic" Id="sdk-rust-code-optimistic" />
+<p><code>session.mutate()</code> overlays writes immediately (<code>Pending</code> → <code>Written</code> → <code>Settled</code>, or <code>Failed</code> with rollback). Writes send <code>X-TerraScale-Live-Stream</code> (<code>LIVE_STREAM_HEADER</code>) so the server confirms them immediately. <code>LiveInsertOptions { into, at }</code> places new rows at <code>InsertPosition::Start</code>, <code>End</code> or <code>At(n)</code>; <code>insert</code>, <code>update</code> and <code>delete</code> are supported (no live <code>upsert</code>).</p>
+
 <DocsHeadingAnchor Level="3" Id="live-query-cache" Text="Live query cache" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.LiveCache" Id="sdk-rust-code-live-cache" />
-<p><code>LiveQueryCache::new(db, options)</code> deduplicates identical queries and pools them into sessions of up to <code>max_queries_per_session</code> (<code>DEFAULT_MAX_QUERIES_PER_SESSION</code>, 16). <code>acquire_query</code>, <code>acquire_doc</code>, <code>acquire_aggregate</code> and <code>acquire_search</code> return a <code>CachedLiveQuery&lt;T&gt;</code>. Hold the <code>RetainGuard</code> from <code>retain()</code> while you use it: once every guard is dropped or released, the query closes after <code>grace</code> (<code>DEFAULT_LIVE_CACHE_GRACE</code>, 300ms). <code>on_invalidate</code> returns an <code>InvalidateGuard</code> that unsubscribes on drop.</p>
+<CodeSnippet Language="Rust" Title="Deduplicate live queries with LiveQueryCache" Code="@SdkRustSnippets.LiveCache" Id="sdk-rust-code-live-cache" />
+<p><code>LiveQueryCache::new(db, options)</code> pools up to <code>max_queries_per_session</code> (default <span class="tabular-nums">16</span>) queries per session. Hold the <code>RetainGuard</code> returned by <code>retain()</code>; after the last guard drops, the query closes after <code>grace</code> (default <span class="tabular-nums">300</span>ms). <code>on_invalidate</code> returns an RAII <code>InvalidateGuard</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
-<p>For raw change events instead of a maintained result set, subscribe to a collection, a database or a whole project:</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Subscribe" Id="sdk-rust-code-subscribe" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.SubscribeLevels" Id="sdk-rust-code-subscribe-levels" />
-<p><code>subscribe</code> returns <code>SdkResult&lt;ChangeSubscription&lt;T&gt;&gt;</code>. Read it with <code>next().await</code> or turn it into a <code>Stream</code> with <code>into_stream()</code>. Each <code>ChangeEvent&lt;T&gt;</code> carries <code>event_id</code>, <code>seq</code>, <code>hlc</code>, <code>event_type</code>, <code>collection</code>, <code>document_id</code> and the decoded <code>document</code>. <code>ChangeEvent</code>, <code>ParsedEventId</code> and <code>SubscriptionEvent</code> are <code>#[non_exhaustive]</code> because the server can add fields and event kinds: destructure with <code>..</code> and give a <code>match</code> a wildcard arm. The live output types <code>LiveSnapshot</code>, <code>LiveRow</code>, <code>LiveWatermark</code>, <code>LiveWireError</code> and <code>MutationState</code>, the discovery types <code>DiscoveryResponse</code>, <code>RegionPeer</code> and <code>LiveCapability</code>, and <code>SdkError</code> are <code>#[non_exhaustive]</code> for the same reason. <code>SubscribeOptions::max_event_bytes</code> (8 MiB, at least 65,536, otherwise <code>subscribe</code> returns <code>validation_error</code>) is sent as the <code>maxEventBytes</code> query value; a change whose event would be larger arrives without its document and with <code>document_omitted == Some("event_too_large")</code>, and the stream continues. Fetch the document yourself if you need it. The subscription reconnects with <code>Last-Event-ID</code> and jittered backoff capped at 30s. When the server cannot resume your position it reopens from the current position and yields <code>SubscriptionEvent::Resync { reason }</code>, unless <code>on_overflow</code> is <code>OverflowPolicy::Stop</code>. It stops on a revoked key, a request a retry cannot fix, or <code>close()</code>; then check <code>error()</code>. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>
+<p>For raw change events instead of maintained result sets, subscribe at collection, database or project scope:</p>
+<CodeSnippet Language="Rust" Title="Subscribe to a collection change stream" Code="@SdkRustSnippets.Subscribe" Id="sdk-rust-code-subscribe" />
+<CodeSnippet Language="Rust" Title="Subscribe at database and project scope" Code="@SdkRustSnippets.SubscribeLevels" Id="sdk-rust-code-subscribe-levels" />
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong><code>#[non_exhaustive]</code> types:</strong> <code>ChangeEvent</code>, <code>ParsedEventId</code>, <code>SubscriptionEvent</code>, <code>LiveSnapshot</code>, <code>LiveRow</code>, <code>LiveWatermark</code>, <code>LiveWireError</code>, <code>MutationState</code>, <code>DiscoveryResponse</code>, <code>RegionPeer</code>, <code>LiveCapability</code> and <code>SdkError</code> are <code>#[non_exhaustive]</code>. Destructure with <code>..</code> and include a wildcard arm in <code>match</code>.</div>
+</div>
+<p>Read <code>ChangeSubscription&lt;T&gt;</code> with <code>next().await</code> or <code>into_stream()</code>. Subscriptions reconnect with <code>Last-Event-ID</code> and jittered backoff up to <span class="tabular-nums">30</span>s, yielding <code>SubscriptionEvent::Resync { reason }</code> on overflow unless <code>on_overflow</code> is <code>OverflowPolicy::Stop</code>. Changes exceeding <code>SubscribeOptions::max_event_bytes</code> (default <span class="tabular-nums">8</span> MiB, min <span class="tabular-nums">65,536</span>) arrive with <code>document_omitted == Some("event_too_large")</code> while keeping the stream running. See <DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="files" Text="Files" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Files" Id="sdk-rust-code-files" />
-<p>The delete sends the upload’s quoted SHA-256 as <code>If-Match</code>. If the content has changed in the serving region, the server keeps the current object and returns <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink>.</p>
-<p><code>put</code> takes any <code>impl Into&lt;reqwest::Body&gt;</code>: a <code>Vec&lt;u8&gt;</code>, <code>Bytes</code>, a <code>String</code> or a <code>&amp;'static str</code>. <code>get</code> returns a <code>DownloadedObject</code>; read it with <code>bytes().await</code> or <code>text().await</code>, or take the body as a byte stream with <code>into_stream()</code>, which returns an <code>Option</code> because a body can be consumed only once.</p>
+<CodeSnippet Language="Rust" Title="Upload, download and conditionally delete objects" Code="@SdkRustSnippets.Files" Id="sdk-rust-code-files" />
+<p>The delete sends the upload's quoted SHA-256 as <code>If-Match</code>, returning <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink> if the object changed. <code>put</code> accepts any <code>impl Into&lt;reqwest::Body&gt;</code> (<code>Vec&lt;u8&gt;</code>, <code>Bytes</code>, <code>String</code>, <code>&amp;'static str</code>); <code>DownloadedObject</code> exposes <code>bytes().await</code>, <code>text().await</code> and one-shot <code>into_stream()</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="caching-ranges-and-head" Text="Caching, ranges and HEAD" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.FilesCaching" Id="sdk-rust-code-files-caching" />
-<p><code>PutObjectOptions { if_none_match_any: true }</code> creates the object only if the key is free. <code>GetObjectOptions::if_none_match</code> returns <code>not_modified</code> with no body when the ETag still matches. <code>range</code> takes <code>ByteRange::From { start, end }</code> or <code>ByteRange::Suffix</code>, and <code>disposition</code> takes <code>Disposition::Inline</code> or <code>Attachment</code>. See <DocsLink Href="/docs/files#download">Download</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Conditional uploads, byte ranges and HEAD" Code="@SdkRustSnippets.FilesCaching" Id="sdk-rust-code-files-caching" />
+<p><code>PutObjectOptions { if_none_match_any: true }</code> enforces create-only uploads, <code>GetObjectOptions::if_none_match</code> returns <code>not_modified</code> on <span class="tabular-nums">304</span>, <code>range</code> accepts <code>ByteRange::From { start, end }</code> or <code>ByteRange::Suffix</code>, and <code>disposition</code> selects <code>Disposition::Inline</code> or <code>Attachment</code>. See <DocsLink Href="/docs/files#download">Download</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="backups-and-restore" Text="Backups and restore" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Backups" Id="sdk-rust-code-backups" />
-<p>Backups are Zstd-compressed database snapshots with SHA-256 checksums. <code>download_backup</code> returns a <code>DownloadedBackup { backup_id, sha256, file_name, object }</code>. A restore bumps the database <code>restore_epoch</code> so every replica converges on the restored state. See <DocsLink Href="/docs/operations#backups-and-restore">Backups and restore</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Create, download and restore backups" Code="@SdkRustSnippets.Backups" Id="sdk-rust-code-backups" />
+<p>Backups are Zstd-compressed SQLite snapshots with SHA-256 checksums. <code>download_backup</code> returns <code>DownloadedBackup { backup_id, sha256, file_name, object }</code>; restore bumps <code>restore_epoch</code> so every replica converges. See <DocsLink Href="/docs/operations#backups-and-restore">Backups and restore</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Tiering" Id="sdk-rust-code-tiering" />
-<p><code>tier</code> is <code>"hot"</code> or <code>"cold"</code>. Cold databases hydrate transparently on the next request; call <code>hydrate</code> to warm one up ahead of traffic. <code>evict</code> fails with <code>tiering_disabled</code> when cold storage is unavailable, and that code is never retryable.</p>
+<CodeSnippet Language="Rust" Title="Evict to cold storage and hydrate" Code="@SdkRustSnippets.Tiering" Id="sdk-rust-code-tiering" />
+<p><code>tier</code> is <code>"hot"</code> or <code>"cold"</code>. Cold databases hydrate transparently on the next request; call <code>hydrate</code> to warm ahead of traffic. Unavailable cold storage returns non-retryable <code>tiering_disabled</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
-<p>Use a user session for account billing. Set <code>manage_existing_subscription</code> to <code>false</code> for a new checkout or <code>true</code> to manage an existing subscription in the portal. Redirect the user to the returned URL. When self-hosting, replace <code>https://terrascale.tech</code> in the return URLs with your TerraScale origin.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Billing" Id="sdk-rust-code-billing" />
-<p>The plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. <code>checkout(plan, success_url, cancel_url, opts)</code> and <code>portal(return_url, opts)</code> return hosted URLs to redirect the user to. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+<p>Use a user session for account billing. Set <code>manage_existing_subscription</code> to <code>false</code> for checkout or <code>true</code> for portal management and redirect to the returned URL:</p>
+<CodeSnippet Language="Rust" Title="Check usage and create checkout or portal URL" Code="@SdkRustSnippets.Billing" Id="sdk-rust-code-billing" />
+<p>Plans are <code>free</code> (<span class="tabular-nums">$0</span>), <code>hobby</code> (<span class="tabular-nums">$3</span>/mo), <code>pro</code> (<span class="tabular-nums">$29</span>/mo) and <code>enterprise</code> (<span class="tabular-nums">$999</span>/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Plans</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Analytics" Id="sdk-rust-code-analytics" />
-<p>Ranges are <code>AnalyticsRange::Hour</code>, <code>Day</code>, <code>Week</code> and <code>Month</code>. Pass <code>None</code> as the project to use the API key's project.</p>
+<CodeSnippet Language="Rust" Title="Fetch project analytics and metrics" Code="@SdkRustSnippets.Analytics" Id="sdk-rust-code-analytics" />
+<p>Ranges are <code>AnalyticsRange::Hour</code>, <code>Day</code>, <code>Week</code> and <code>Month</code>. Pass <code>None</code> as the project to infer it from the API key.</p>
+
 <DocsHeadingAnchor Level="2" Id="webhooks" Text="Webhooks" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Webhooks" Id="sdk-rust-code-webhooks" />
-<p>The <code>whsec_...</code> secret is returned once by <code>create</code> and <code>rotate_secret</code>. After a rotation the old secret keeps signing alongside the new one until <code>previous_secret_expires_at</code> (24 hours). See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Create, test and rotate webhooks" Code="@SdkRustSnippets.Webhooks" Id="sdk-rust-code-webhooks" />
+<p>The <code>whsec_...</code> secret is returned once by <code>create</code> and <code>rotate_secret</code>. After rotation, the old secret continues signing until <code>previous_secret_expires_at</code> (<span class="tabular-nums">24</span> hours). See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="verify-signatures" Text="Verify signatures" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.VerifyWebhook" Id="sdk-rust-code-verify-webhook" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.VerifyWebhookUse" Id="sdk-rust-code-verify-webhook-use" />
-<p><code>verify_webhook_signature(secret, header, payload, options)</code> checks the <code>WEBHOOK_SIGNATURE_HEADER</code> value against the raw body in constant time and rejects timestamps more than <code>DEFAULT_WEBHOOK_TOLERANCE_SECONDS</code> (300) away from now. Verify the bytes exactly as received, before any JSON decoding. <code>VerifyWebhookOptions</code> sets <code>tolerance_seconds</code> (<code>None</code> disables the window) and <code>now_unix_seconds</code> for tests. It is synchronous, so it fits any web framework.</p>
+<MethodSignatureCard Name="verify_webhook_signature"
+                     Signature="pub fn verify_webhook_signature(secret: &str, header: &str, payload: &[u8], options: VerifyWebhookOptions) -> SdkResult<VerifiedWebhookSignature>"
+                     Returns="SdkResult<VerifiedWebhookSignature>"
+                     Description="Synchronous constant-time HMAC-SHA256 verification over raw body bytes with a 300-second default window." />
+<CodeSnippet Language="Rust" Title="Verify webhook signature" Code="@SdkRustSnippets.VerifyWebhook" Id="sdk-rust-code-verify-webhook" />
+<CodeSnippet Language="Rust" Title="Invoke verifier in an HTTP handler" Code="@SdkRustSnippets.VerifyWebhookUse" Id="sdk-rust-code-verify-webhook-use" />
+<p>Verify the exact raw bytes before JSON decoding against <code>WEBHOOK_SIGNATURE_HEADER</code>. <code>VerifyWebhookOptions</code> configures <code>tolerance_seconds</code> (default <code>DEFAULT_WEBHOOK_TOLERANCE_SECONDS</code> = <span class="tabular-nums">300</span>; <code>None</code> disables) and <code>now_unix_seconds</code> for tests.</p>
+
 <DocsHeadingAnchor Level="2" Id="oauth-clients-and-discovery" Text="OAuth clients and discovery" />
-<p>Register the client once. Follow the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and request <code>offline_access</code> for refresh tokens. After checking the callback state, exchange the returned <code>code</code> using the original PKCE <code>verifier</code>. If the server returns a refresh token, the example refreshes once and revokes the grant.</p>
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.OAuth" Id="sdk-rust-code-oauth" />
-<p><code>client.discovery()</code> also has <code>health</code>, <code>ready</code>, <code>regions</code>, <code>openid_configuration</code> and <code>jwks</code>; <code>DiscoveryResponse::endpoints</code> is a <code>BTreeMap</code>, and <code>DiscoveryResponse::live()</code> returns the server's <code>LiveCapability</code>, including <code>max_queries_per_stream</code>. <code>oauth_clients()</code> has <code>create</code>, <code>list</code>, <code>list_page</code>, <code>update</code>, <code>rotate_secret</code>, <code>delete</code>, <code>exchange_code</code>, <code>refresh_token</code>, <code>revoke_token</code> and <code>user_info</code>. See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth and OIDC</DocsLink>.</p>
+<p>Register the client once, run the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and <code>offline_access</code>, exchange the code with the PKCE verifier, refresh once if returned, and revoke the grant:</p>
+<CodeSnippet Language="Rust" Title="OAuth clients, token exchange and discovery" Code="@SdkRustSnippets.OAuth" Id="sdk-rust-code-oauth" />
+<p><code>client.discovery()</code> provides <code>health</code>, <code>ready</code>, <code>regions</code>, <code>openid_configuration</code> and <code>jwks</code> (<code>DiscoveryResponse::live()</code> reports <code>LiveCapability</code>). <code>oauth_clients()</code> provides <code>create</code>, <code>list</code>, <code>list_page</code>, <code>update</code>, <code>rotate_secret</code>, <code>delete</code>, <code>exchange_code</code>, <code>refresh_token</code>, <code>revoke_token</code> and <code>user_info</code>. See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth and OIDC</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<CodeSnippet Language="Rust" Code="@SdkRustSnippets.Bookmarks" Id="sdk-rust-code-bookmarks" />
-<p>Every write response carries <code>X-TerraScale-Bookmark</code> (<code>BOOKMARK_HEADER</code>). The client keeps the newest one and, with <code>forward_bookmarks</code> on, sends it with every request, so a read in another region waits for your write. The response reports <code>X-TerraScale-Bookmark-Status: reached</code> or <code>timeout</code>. Pass a bookmark to another client or process with <code>ClientOptions::bookmark</code> or <code>set_bookmark</code>. Treat the bookmark as an opaque value.</p>
-<p>Through the TerraScale edge, a write response also carries <code>X-TerraScale-Affinity: {region}.{expiry}</code> (<code>AFFINITY_HEADER</code>), with the expiry in Unix seconds. The client keeps the value with the latest expiry next to the bookmark, so a value that expires earlier than the stored one, or has already expired, does not replace it, and a client from <code>with_token</code> starts from its parent's value. Until the expiry passes on your clock it sends the value unchanged on every request, reads, writes, live sessions and change streams included, so the edge keeps a recent writer in the region that has the write. An <code>X-TerraScale-Affinity</code> header you set yourself, in the client's default headers or in a request's headers, wins over the stored value. A value that does not end in <code>.{integer}</code> is ignored, and a response without the header changes nothing. <code>client.affinity()</code> returns the current value.</p>
-<p>When a region-scoped database answers through a wrong-region proxy with <code>X-TerraScale-Regions</code>, the client caches that hint for 5 minutes and pins subsequent calls for that database directly to <code>https://{region}.terrascale.tech</code> (or the matching entry in <code>region_urls</code>), falling back to the base URL automatically on network, timeout or <code>5xx</code> errors. On eligible canonical <code>GET</code> reads without a bookmark, the client also caches and sends the server's <code>v0.</code> edge read token (<code>X-TerraScale-Read-Token</code>) to leverage the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>, while reads carrying <code>X-TerraScale-Bookmark</code> bypass the edge cache.</p>
+<CodeSnippet Language="Rust" Title="Forward causal bookmarks across clients" Code="@SdkRustSnippets.Bookmarks" Id="sdk-rust-code-bookmarks" />
+<p>Every write returns <code>X-TerraScale-Bookmark</code> (<code>BOOKMARK_HEADER</code>), forwarded automatically when <code>forward_bookmarks</code> is enabled. Responses report <code>X-TerraScale-Bookmark-Status: reached</code> or <code>timeout</code>. Pass bookmarks across processes with <code>ClientOptions::bookmark</code> or <code>set_bookmark</code>.</p>
+<p>Edge writes also return <code>X-TerraScale-Affinity: {region}.{expiry}</code> (<code>AFFINITY_HEADER</code>), kept with the latest expiry next to the bookmark (<code>client.affinity()</code>) and sent across reads, writes, live sessions and change streams until expiry. Region-scoped databases answering with <code>X-TerraScale-Regions</code> are pinned for <span class="tabular-nums">5</span> minutes to <code>https://{region}.terrascale.tech</code> (or <code>region_urls</code>) with automatic fallback on network, timeout or <code>5xx</code> errors. Eligible canonical <code>GET</code> reads without a bookmark cache and send <code>X-TerraScale-Read-Token</code> for the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>.</p>
+
+<section class="docs-block" aria-label="Other SDKs and API reference">
+    <div class="docs-sdk-strip">
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>.NET SDK</strong>
+                <span>AOT-safe C# client &amp; union outcomes</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>TypeScript SDK</strong>
+                <span>Typed client, signals &amp; React hooks</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-go" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>Go SDK</strong>
+                <span>Zero-dep generics &amp; iter.Seq2</span>
+            </div>
+        </DocsLink>
+        <a href="@DashboardUrls.ApiDocs" class="docs-sdk-card">
+            <span aria-hidden="true">@UiIcons.Svg("BookOpen", 20)</span>
+            <div>
+                <strong>HTTP API reference</strong>
+                <span>Interactive OpenAPI endpoints</span>
+            </div>
+        </a>
+    </div>
+</section>
+
+@code {
+    private static readonly DocsCodeTab[] QuickInstallTabs =
+    [
+        new("cargo add", "Shell", "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale"),
+        new("Local path", "Shell", "cargo add terrascale-sdk --path ../terrascale/sdk/rust"),
+    ];
+
+    private static readonly string[] PropertyHeaders = ["Property", "Value"];
+    private static readonly string[] BuilderOptionHeaders = ["Builder", "Default", "Purpose"];
+    private static readonly string[] MethodRouteHeaders = ["Method", "Route"];
+    private static readonly string[] PagesMethodHeaders = ["Pages", "Method"];
+    private static readonly string[] ConstructorHeaders = ["Constructor", "Wire type", "Constraint modifiers"];
+    private static readonly string[] FilterHeaders = ["Builders", "Meaning"];
+    private static readonly string[] MemberPurposeHeaders = ["Member", "Purpose"];
+    private static readonly string[] LiveOptionHeaders = ["LiveSessionOptions", "Default", "Purpose"];
+}

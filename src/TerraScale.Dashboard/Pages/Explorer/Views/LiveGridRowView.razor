@@ -3,12 +3,36 @@
 @if (Header)
 {
     <tr>
-        <th scope="col">ID</th>
+        <th scope="col" aria-sort="@AriaSort("id")">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@SortClick("id")">
+                <span>ID</span>
+                @if (SortIcon("id") is { } idIcon)
+                {
+                    @UiIcons.Svg(idIcon, 12)
+                }
+            </button>
+        </th>
         @foreach (var column in Columns)
         {
-            <th scope="col" class="mono">@column</th>
+            <th scope="col" class="mono" aria-sort="@AriaSort(column)">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono" data-on:click="@SortClick(column)">
+                    <span>@column</span>
+                    @if (SortIcon(column) is { } colIcon)
+                    {
+                        @UiIcons.Svg(colIcon, 12)
+                    }
+                </button>
+            </th>
         }
-        <th scope="col">Updated</th>
+        <th scope="col" aria-sort="@AriaSort("updatedAt")">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@SortClick("updatedAt")">
+                <span>Updated</span>
+                @if (SortIcon("updatedAt") is { } updatedIcon)
+                {
+                    @UiIcons.Svg(updatedIcon, 12)
+                }
+            </button>
+        </th>
         <th scope="col"><span class="sr-only">Actions</span></th>
     </tr>
 }
@@ -16,17 +40,13 @@ else if (Items.Count == 0)
 {
     <tr>
         <td colspan="@(Columns.Count + 3)">
-            @if (!State.CanQuery)
+            @if (ProjectId is { Length: > 0 } currentProject)
             {
-                <EmptyState Title="Check the query" Message="Correct the fields above or reset the query." Icon="Search" />
-            }
-            else if (State.Offset > 0)
-            {
-                <EmptyState Title="No documents on this page" Message="Use the page controls below to return to earlier results." Icon="Table" />
+                <ExplorerEmptyResults State="@State" ProjectId="@currentProject" />
             }
             else
             {
-                <EmptyState Title="No documents match" Message="Adjust your query filters or insert a new document above." Icon="Table" />
+                <span>No documents found</span>
             }
         </td>
     </tr>
@@ -36,8 +56,23 @@ else
     foreach (var doc in Items)
     {
         var rawJson = ExplorerSamples.Editable(doc, State.Include);
-        <tr id="@ExplorerRoutes.GridRowId(doc.Id)" data-grid-row-id="@doc.Id" data-doc-id="@doc.Id">
-            <td class="ts-nowrap"><CopyPill Value="@doc.Id" Display="@ShortId(doc.Id)" Label="document id" /></td>
+        var createdText = DashboardFormat.Date(doc.CreatedAt);
+        var updatedText = DashboardFormat.Date(doc.UpdatedAt);
+        <tr id="@ExplorerRoutes.GridRowId(doc.Id)"
+            data-grid-row-id="@doc.Id"
+            data-doc-id="@doc.Id"
+            data-doc-created="@createdText"
+            data-doc-updated="@updatedText"
+            data-doc-json="@rawJson">
+            <td class="ts-nowrap">
+                <div class="row">
+                    <code class="mono" title="@doc.Id">@ShortId(doc.Id)</code>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy="@doc.Id" aria-label="@($"Copy document id {doc.Id}")">
+                        @UiIcons.Svg("Copy", 13)
+                        <span class="sr-only" data-copy-label>Copy ID</span>
+                    </button>
+                </div>
+            </td>
             @foreach (var column in Columns)
             {
                 if (!doc.Data.TryGetValue(column, out var value) || value.ValueKind == JsonValueKind.Undefined)
@@ -50,14 +85,43 @@ else
                 }
                 else
                 {
-                    <td class="@CellClass(value)">@FormatCell(value)</td>
+                    <td class="@CellClass(value)" title="@FullCellTitle(value)">@FormatCell(value)</td>
                 }
             }
-            <td class="muted mono ts-nowrap ts-date">@DashboardFormat.Date(doc.UpdatedAt)</td>
-            <td>
+            <td class="muted mono ts-nowrap">@updatedText</td>
+            <td class="ts-nowrap">
                 <div class="ts-row-actions">
-                    <button type="button" class="btn btn-ghost btn-sm" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">@UiIcons.Svg("Pencil", 13) Edit</button>
-                    <button type="button" class="btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson"><span data-copy-label>Copy JSON</span></button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-label="@($"Inspect document {doc.Id}")" data-on:click="@Inspect">
+                        @UiIcons.Svg("Eye", 13)
+                        <span>Inspect</span>
+                    </button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-label="@($"Edit document {doc.Id}")" data-on:click="@Edit">
+                        @UiIcons.Svg("Pencil", 13)
+                        <span>Edit</span>
+                    </button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" aria-label="@($"Copy document {doc.Id} JSON")" data-copy="@rawJson">
+                        @UiIcons.Svg("Copy", 13)
+                        <span data-copy-label>Copy JSON</span>
+                    </button>
+                    @if (ProjectId is { Length: > 0 } projectId)
+                    {
+                        var deleteBusy = ExplorerRoutes.Busy(projectId, "delete", State.Database, State.Collection, doc.Id);
+                        var deleteUrl = DashboardTabs.ActionUrl(ExplorerRoutes.Key, "delete", projectId);
+                        <form id="@($"griddelete-{State.TargetKey(projectId)}-{doc.Id}-{doc.UpdatedAt.UtcTicks}")"
+                              action="@deleteUrl"
+                              method="post"
+                              data-indicator="@deleteBusy"
+                              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(deleteUrl, $"Document '{doc.Id}' will be permanently deleted from '{State.Database}.{State.Collection}' in project '{projectId}'.", "Delete this document?", "Delete document")">
+                            <ExplorerTargetFields State="@State" />
+                            <input type="hidden" name="id" value="@doc.Id" />
+                            <input type="hidden" name="@ExplorerVersion.FieldName" value="@ExplorerVersion.Format(doc.UpdatedAt)" />
+                            @if (State.IsFirstPage)
+                            {
+                                <input type="hidden" name="@ExplorerRoutes.LiveField" data-attr:value="@LiveValue" />
+                            }
+                            <SubmitButton Busy="@deleteBusy" Class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" AriaLabel="@($"Delete document {doc.Id}")">@UiIcons.Svg("Trash", 13)</SubmitButton>
+                        </form>
+                    }
                 </div>
             </td>
         </tr>
@@ -72,18 +136,50 @@ else
     public ExplorerState State { get; set; } = default!;
 
     [Parameter]
+    public string? ProjectId { get; set; }
+
+    [Parameter]
     public IReadOnlyList<StoredDocument> Items { get; set; } = [];
 
     [Parameter]
     public bool Header { get; set; }
 
+    private const string LiveValue = $"+${ExplorerRoutes.LiveActiveSignal}";
+
+    private const string Inspect =
+        "const row = el.closest('tr'); const dlg = document.getElementById('explorer-inspector'); if (!row || !dlg) return; "
+        + "dlg.dataset.inspectDocId = row.dataset.docId || ''; "
+        + "const idEl = document.getElementById('explorer-inspector-id'); if (idEl) idEl.textContent = row.dataset.docId || ''; "
+        + "const createdEl = document.getElementById('explorer-inspector-created'); if (createdEl) createdEl.textContent = row.dataset.docCreated || '—'; "
+        + "const updatedEl = document.getElementById('explorer-inspector-updated'); if (updatedEl) updatedEl.textContent = row.dataset.docUpdated || '—'; "
+        + "const codeEl = document.querySelector('#explorer-inspector-snippet code'); if (codeEl) codeEl.textContent = row.dataset.docJson || '{}'; "
+        + "const copyIdEl = document.getElementById('explorer-inspector-copy-id'); if (copyIdEl) copyIdEl.dataset.copyValue = row.dataset.docId || ''; "
+        + "if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); } else { dlg.setAttribute('open', ''); }";
+
     private const string Edit =
         "const id = el.closest('tr').dataset.gridRowId; $_explorerView = 'cards'; "
         + "requestAnimationFrame(() => { const list = document.getElementById('explorer-documents'); if (!list) return; "
         + "const open = () => { const card = document.getElementById('doc-' + id); if (card?.parentElement !== list) return false; "
-        + "card.querySelector('[data-action-open]')?.click(); return true; }; "
+        + "const editor = card.querySelector('details'); editor.open = true; editor.querySelector('summary')?.focus({preventScroll: true}); "
+        + "editor.scrollIntoView({block: 'center'}); return true; }; "
         + "if (!open()) { const observer = new MutationObserver(() => { if (!list.getClientRects().length || open()) observer.disconnect(); }); "
         + "observer.observe(list, {childList: true}); setTimeout(() => observer.disconnect(), 3000); } })";
+
+    private string? AriaSort(string field) =>
+        string.Equals(State.Sort, field, StringComparison.Ordinal) ? "ascending"
+        : string.Equals(State.Sort, $"-{field}", StringComparison.Ordinal) ? "descending"
+        : null;
+
+    private string? SortIcon(string field) =>
+        string.Equals(State.Sort, field, StringComparison.Ordinal) ? "ArrowUp"
+        : string.Equals(State.Sort, $"-{field}", StringComparison.Ordinal) ? "ArrowDown"
+        : null;
+
+    private string SortClick(string field)
+    {
+        var next = string.Equals(State.Sort, $"-{field}", StringComparison.Ordinal) ? field : $"-{field}";
+        return $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.sort.value = {DashboardJson.JsString(next)}; f.requestSubmit(); }}";
+    }
 
     private static string ShortId(string id) => id.Length > 14 ? $"{id[..14]}…" : id;
 
@@ -98,9 +194,18 @@ else
     {
         JsonValueKind.String => Truncate(element.GetString() ?? string.Empty),
         JsonValueKind.Array => $"[{element.GetArrayLength()} items]",
-        JsonValueKind.Object => "{object}",
+        JsonValueKind.Object => $"{{{element.EnumerateObject().Count()} keys}}",
         _ => element.GetRawText(),
     };
 
+    private static string? FullCellTitle(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString() is { Length: > 42 } text ? text : null,
+        JsonValueKind.Array or JsonValueKind.Object => TruncateTitle(element.GetRawText()),
+        _ => null,
+    };
+
     private static string Truncate(string value) => value.Length > 42 ? $"{value[..42]}…" : value;
+
+    private static string TruncateTitle(string value) => value.Length > 320 ? $"{value[..320]}…" : value;
 }

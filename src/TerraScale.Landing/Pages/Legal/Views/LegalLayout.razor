@@ -1,73 +1,181 @@
 @inject DashboardAssets StaticAssets
+@inject DashboardOptions Options
 <DocumentShell Title="@($"{Title} · TerraScale")" Description="@Description" BodyClass="legal-page">
+    <HeadContent>
+        <link rel="canonical" href="@CanonicalHref" />
+        <meta property="og:type" content="article" />
+        <meta property="og:site_name" content="TerraScale" />
+        <meta property="og:title" content="@($"{Title} · TerraScale")" />
+        <meta property="og:description" content="@Description" />
+        <meta property="og:url" content="@CanonicalHref" />
+        <meta name="twitter:card" content="summary" />
+        <meta name="twitter:title" content="@($"{Title} · TerraScale")" />
+        <meta name="twitter:description" content="@Description" />
+        <script type="module" src="@StaticAssets["article-nav.js"]"></script>
+        @LegalStyles.Markup
+    </HeadContent>
     <ChildContent>
-        <header class="site-header">
-            <div class="container site-nav">
-                <a class="site-brand" href="/"><img src="@StaticAssets["assets/logo-terrascale-white.svg"]" alt="TerraScale" /></a>
-                <nav class="site-links" aria-label="Primary">
-                    <a href="@DashboardUrls.Docs">Docs</a>
-                    <a href="@DashboardUrls.ApiDocs">API reference</a>
-                </nav>
-                <details class="site-menu">
-                    <summary class="btn btn-ghost btn-sm" aria-label="Open navigation menu">@UiIcons.Svg("Menu", 16) Menu</summary>
-                    <nav class="site-menu-panel" aria-label="Mobile">
-                        <a href="/">Home</a>
-                        <a href="@DashboardUrls.Docs">Docs</a>
-                        <a href="@DashboardUrls.ApiDocs">API reference</a>
-                        @if (SignedIn)
-                        {
-                            <a href="@DashboardUrls.AppHome">Open console</a>
-                        }
-                        else
-                        {
-                            <a href="@DashboardUrls.Login">Sign in</a>
-                            <a href="@DashboardUrls.Register">Start free</a>
-                        }
-                    </nav>
-                </details>
-                <div class="site-actions">
-                    @if (SignedIn)
-                    {
-                        <a class="btn btn-primary btn-sm" href="@DashboardUrls.AppHome">Open console</a>
-                    }
-                    else
-                    {
-                        <a class="btn btn-ghost btn-sm" href="@DashboardUrls.Login">Sign in</a>
-                        <a class="btn btn-primary btn-sm" href="@DashboardUrls.Register">Start free</a>
-                    }
-                </div>
-            </div>
-        </header>
+        <SiteHeader ActiveNav="legal"
+                    CtaHref="@CtaHref"
+                    CtaLabel="@CtaLabel"
+                    SecondaryHref="@SecondaryHref"
+                    SecondaryLabel="@SecondaryLabel"
+                    ShowThemeToggle="true" />
 
-        <main class="legal-main">
-            <div class="container">
-                <div class="legal-article">
-                    <nav class="legal-tabs" aria-label="Legal and trust">
-                        <a class="@TabClass(DashboardUrls.Terms)" href="@DashboardUrls.Terms" aria-current="@Current(DashboardUrls.Terms)">Terms of Service</a>
-                        <a class="@TabClass(DashboardUrls.Privacy)" href="@DashboardUrls.Privacy" aria-current="@Current(DashboardUrls.Privacy)">Privacy Policy</a>
-                        <a class="@TabClass(DashboardUrls.Security)" href="@DashboardUrls.Security" aria-current="@Current(DashboardUrls.Security)">Security</a>
-                    </nav>
-                    <article class="legal-prose" data-legal-page="@Path.TrimStart('/')">
-                        <h1>@Title</h1>
-                        <p class="legal-updated">Last updated @LastUpdated</p>
-                        @ChildContent
-                    </article>
+        <main id="main" class="ts-legal-main" tabindex="-1">
+            <div class="ts-wrap">
+                <div class="ts-legal-grid">
+                    <aside class="ts-legal-rail" aria-label="Legal navigation">
+                        <div class="ts-legal-rail-group">
+                            <p class="ts-legal-rail-label">Documents</p>
+                            <nav class="ts-legal-doc-nav" aria-label="Legal documents">
+                                <a class="@DocNavClass(DashboardUrls.Terms)" href="@DashboardUrls.Terms" aria-current="@Current(DashboardUrls.Terms)">
+                                    @UiIcons.Svg("FileText", 15)
+                                    <span>Terms of Service</span>
+                                </a>
+                                <a class="@DocNavClass(DashboardUrls.Privacy)" href="@DashboardUrls.Privacy" aria-current="@Current(DashboardUrls.Privacy)">
+                                    @UiIcons.Svg("Lock", 15)
+                                    <span>Privacy Policy</span>
+                                </a>
+                                <a class="@DocNavClass(DashboardUrls.Security)" href="@DashboardUrls.Security" aria-current="@Current(DashboardUrls.Security)">
+                                    @UiIcons.Svg("ShieldCheck", 15)
+                                    <span>Security</span>
+                                </a>
+                            </nav>
+                        </div>
+
+                        @if (Sections.Count > 0)
+                        {
+                            <div class="ts-legal-rail-group">
+                                <p class="ts-legal-rail-label">On this page</p>
+                                <nav class="ts-legal-toc" aria-label="On this page">
+                                    @foreach (var item in Sections)
+                                    {
+                                        <a class="ts-legal-toc-link" href="@($"#{item.Id}")">
+                                            <span class="ts-legal-toc-num tabular-nums">@item.Number.</span>
+                                            <span>@item.Title</span>
+                                        </a>
+                                    }
+                                </nav>
+                            </div>
+                        }
+
+                        <div class="ts-legal-rail-actions">
+                            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm ts-legal-print-btn" onclick="window.print()">
+                                @UiIcons.Svg("Printer", 15)
+                                <span>Print or save PDF</span>
+                            </button>
+                        </div>
+                    </aside>
+
+                    <div class="ts-legal-column">
+                        <nav class="ts-legal-mobile-tabs" aria-label="Legal documents">
+                            <a class="@MobileTabClass(DashboardUrls.Terms)" href="@DashboardUrls.Terms" aria-current="@Current(DashboardUrls.Terms)">Terms of Service</a>
+                            <a class="@MobileTabClass(DashboardUrls.Privacy)" href="@DashboardUrls.Privacy" aria-current="@Current(DashboardUrls.Privacy)">Privacy Policy</a>
+                            <a class="@MobileTabClass(DashboardUrls.Security)" href="@DashboardUrls.Security" aria-current="@Current(DashboardUrls.Security)">Security</a>
+                        </nav>
+
+                        <header class="ts-legal-header">
+                            <div class="ts-legal-meta-bar">
+                                <StatusPill Label="@CategoryLabel" Tone="muted" ShowDot="false" />
+                                <span class="ts-legal-date-badge tabular-nums">
+                                    Effective <time datetime="@EffectiveDate.Iso">@EffectiveDate.Display</time>
+                                </span>
+                                <span class="ts-legal-date-sep" aria-hidden="true">·</span>
+                                <span class="ts-legal-date-meta tabular-nums">
+                                    Updated <time datetime="@UpdatedDate.Iso">@UpdatedDate.Display</time>
+                                </span>
+                            </div>
+                            <h1 class="ts-legal-title">@Title</h1>
+                            <p class="ts-legal-lead">@Description</p>
+                            <button class="ts-btn ts-btn-ghost ts-legal-print-mobile" type="button" onclick="window.print()">
+                                @UiIcons.Svg("Printer", 15)
+                                <span>Print or save PDF</span>
+                            </button>
+                        </header>
+
+                        @if (Sections.Count > 0)
+                        {
+                            <details class="ts-legal-toc-mobile">
+                                <summary class="ts-legal-toc-mobile-trigger">
+                                    <span>On this page (@Sections.Count sections)</span>
+                                    @UiIcons.Svg("ChevronDown", 16)
+                                </summary>
+                                <nav class="ts-legal-toc-mobile-list" aria-label="Table of contents">
+                                    @foreach (var item in Sections)
+                                    {
+                                        <a class="ts-legal-toc-mobile-link" data-on:click="el.closest('details').open = false" href="@($"#{item.Id}")">
+                                            <span class="ts-legal-toc-num tabular-nums">@item.Number.</span>
+                                            <span>@item.Title</span>
+                                        </a>
+                                    }
+                                </nav>
+                            </details>
+                        }
+
+                        @if (SummaryFacts.Count > 0)
+                        {
+                            <section class="ts-legal-summary" aria-label="Document summary">
+                                <h2 class="ts-legal-summary-title">At a glance</h2>
+                                <dl class="ts-legal-summary-grid">
+                                    @foreach (var fact in SummaryFacts)
+                                    {
+                                        <div class="ts-legal-summary-item">
+                                            <dt>@fact.Label</dt>
+                                            <dd>@fact.Value</dd>
+                                        </div>
+                                    }
+                                </dl>
+                            </section>
+                        }
+
+                        <article class="ts-legal-prose" data-legal-page="@Path.TrimStart('/')">
+                            @ChildContent
+                        </article>
+
+                        @if (ContactEmail is { Length: > 0 })
+                        {
+                            <aside class="ts-callout ts-callout-info ts-legal-contact" aria-label="Document contact">
+                                <div class="ts-legal-contact-body">
+                                    <p class="ts-legal-contact-title">@(ContactHeading ?? "Questions about this document")</p>
+                                    @if (ContactDescription is { Length: > 0 })
+                                    {
+                                        <p class="ts-legal-contact-text">@ContactDescription</p>
+                                    }
+                                </div>
+                                <a class="ts-btn ts-btn-secondary ts-btn-sm ts-legal-contact-action" href="@($"mailto:{ContactEmail}")">
+                                    @UiIcons.Svg("Mail", 15)
+                                    <span>@ContactEmail</span>
+                                </a>
+                            </aside>
+                        }
+
+                        <a class="ts-legal-top" href="#main">Back to top</a>
+                        @if (Previous is not null || Next is not null)
+                        {
+                            <nav class="ts-legal-pager" aria-label="Related legal documents">
+                                @if (Previous is not null)
+                                {
+                                    <a class="ts-legal-pager-card" href="@Previous.Href">
+                                        <span class="ts-legal-pager-dir">@UiIcons.Svg("ArrowLeft", 14) @Previous.Direction</span>
+                                        <span class="ts-legal-pager-title">@Previous.Title</span>
+                                    </a>
+                                }
+                                @if (Next is not null)
+                                {
+                                    <a class="ts-legal-pager-card ts-legal-pager-next" href="@Next.Href">
+                                        <span class="ts-legal-pager-dir">@Next.Direction @UiIcons.Svg("ArrowRight", 14)</span>
+                                        <span class="ts-legal-pager-title">@Next.Title</span>
+                                    </a>
+                                }
+                            </nav>
+                        }
+                    </div>
                 </div>
             </div>
         </main>
 
-        <footer class="site-footer">
-            <div class="container row-between legal-footer">
-                <span>© TerraScale</span>
-                <nav class="row legal-footer-links" aria-label="Footer">
-                    <a href="@DashboardUrls.Terms">Terms</a>
-                    <a href="@DashboardUrls.Privacy">Privacy</a>
-                    <a href="@DashboardUrls.Security">Security</a>
-                    <a href="@DashboardUrls.RegionHealth">Region health</a>
-                    <a href="@DashboardUrls.Support">Support</a>
-                </nav>
-            </div>
-        </footer>
+        <SiteFooter ActivePath="@Path" ShowThemeToggle="true" />
     </ChildContent>
 </DocumentShell>
 
@@ -87,12 +195,57 @@
     public string Path { get; set; } = string.Empty;
 
     [Parameter]
+    public string CategoryLabel { get; set; } = "Legal";
+
+    [Parameter, EditorRequired]
+    public LegalDate EffectiveDate { get; set; } = new("2026-12-06", "December 6, 2026");
+
+    [Parameter, EditorRequired]
+    public LegalDate UpdatedDate { get; set; } = new("2026-12-12", LastUpdated);
+
+    [Parameter]
+    public IReadOnlyList<LegalSectionItem> Sections { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<LegalSummaryFact> SummaryFacts { get; set; } = [];
+
+    [Parameter]
+    public string? ContactHeading { get; set; }
+
+    [Parameter]
+    public string? ContactDescription { get; set; }
+
+    [Parameter]
+    public string? ContactEmail { get; set; }
+
+    [Parameter]
+    public LegalCrossLink? Previous { get; set; }
+
+    [Parameter]
+    public LegalCrossLink? Next { get; set; }
+
+    [Parameter]
     public bool SignedIn { get; set; }
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
-    private string TabClass(string href) => string.Equals(href, Path, StringComparison.Ordinal) ? "legal-tab active" : "legal-tab";
+    private string CanonicalHref => new Uri(Options.PublicUri, Path).AbsoluteUri;
 
-    private string? Current(string href) => string.Equals(href, Path, StringComparison.Ordinal) ? "page" : null;
+    private string CtaHref => SignedIn ? DashboardUrls.AppHome : DashboardUrls.Register;
+
+    private string CtaLabel => SignedIn ? "Open console" : "Start free";
+
+    private string? SecondaryHref => SignedIn ? null : DashboardUrls.Login;
+
+    private string? SecondaryLabel => SignedIn ? null : "Sign in";
+
+    private string DocNavClass(string href) =>
+        string.Equals(href, Path, StringComparison.Ordinal) ? "ts-legal-doc-link is-active" : "ts-legal-doc-link";
+
+    private string MobileTabClass(string href) =>
+        string.Equals(href, Path, StringComparison.Ordinal) ? "ts-legal-mobile-tab is-active" : "ts-legal-mobile-tab";
+
+    private string? Current(string href) =>
+        string.Equals(href, Path, StringComparison.Ordinal) ? "page" : null;
 }

@@ -1,20 +1,40 @@
-<div class="empty-state">
-    <h1>Documentation page not found</h1>
+<StatusPage Class="docs-not-found"
+            Tone="@DashboardTones.Info"
+            Icon="Search"
+            Title="Documentation page not found"
+            Description="@DescriptionText"
+            PrimaryHref="@DashboardUrls.Docs"
+            PrimaryLabel="Docs overview"
+            SecondaryHref="/docs/quickstart"
+            SecondaryLabel="Read quickstart">
     @if (MissingSlug is { Length: > 0 })
     {
-        <p>No documentation page matches <code>@MissingSlug</code>.</p>
+        <p class="docs-not-found-path">Requested path: <code>/docs/@MissingSlug</code></p>
     }
-    else
-    {
-        <p>The requested documentation page does not exist.</p>
-    }
-    <div class="empty-actions">
-        <DocsLink Href="@DashboardUrls.Docs" Class="btn btn-primary btn-sm">Docs overview</DocsLink>
-        <DocsLink Href="/docs/quickstart" Class="btn btn-secondary btn-sm">Quickstart</DocsLink>
+    <div class="docs-not-found-search">
+        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-on:click="@DocsNav.OpenSearch">
+            @UiIcons.Svg("Search", 14)
+            <span>Search documentation</span>
+        </button>
     </div>
-</div>
+    <div class="docs-not-found-links" aria-label="Popular guides">
+        <DocsLink Href="/docs/data-model" Class="docs-not-found-link">Data model</DocsLink>
+        <DocsLink Href="/docs/querying" Class="docs-not-found-link">Querying</DocsLink>
+        <DocsLink Href="/docs/realtime" Class="docs-not-found-link">Realtime</DocsLink>
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-not-found-link">.NET SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-typescript" Class="docs-not-found-link">TypeScript SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-go" Class="docs-not-found-link">Go SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-rust" Class="docs-not-found-link">Rust SDK</DocsLink>
+        <DocsLink Href="/docs/architecture" Class="docs-not-found-link">Architecture</DocsLink>
+    </div>
+</StatusPage>
 
 @code {
     [Parameter]
     public string? MissingSlug { get; set; }
+
+    private string DescriptionText =>
+        MissingSlug is { Length: > 0 }
+            ? "No documentation guide matches that address. Search the docs or jump to one of the core guides below."
+            : "The requested documentation page does not exist. Search the docs or start from the overview.";
 }

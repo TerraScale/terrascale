@@ -1,0 +1,86 @@
+<article class="@RootClass" id="@Id">
+    <header class="ts-method-card-head">
+        <div class="ts-method-card-title-row">
+            <h3 class="ts-method-card-name mono">@Name</h3>
+            @if (Method is { Length: > 0 })
+            {
+                <Badge Tone="@MethodTone" Mono="true" Text="@Method.ToUpperInvariant()" />
+            }
+            @if (Scope is { Length: > 0 })
+            {
+                <Badge Tone="@DashboardTones.Muted" Text="@Scope" />
+            }
+        </div>
+        @if (Route is { Length: > 0 })
+        {
+            <code class="ts-method-card-route mono">@Route</code>
+        }
+        @if (Returns is { Length: > 0 })
+        {
+            <div class="ts-method-card-returns">
+                <span class="ts-method-card-returns-label">Returns</span>
+                <code class="mono">@Returns</code>
+            </div>
+        }
+    </header>
+    @if (Signature is { Length: > 0 })
+    {
+        <pre class="ts-method-card-sig mono"><code>@Signature</code></pre>
+    }
+    @if (Description is { Length: > 0 })
+    {
+        <p class="ts-method-card-desc">@Description</p>
+    }
+    @if (ChildContent is not null)
+    {
+        <div class="ts-method-card-body">
+            @ChildContent
+        </div>
+    }
+</article>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Signature { get; set; }
+
+    [Parameter]
+    public string? Returns { get; set; }
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public string? Method { get; set; }
+
+    [Parameter]
+    public string? Route { get; set; }
+
+    [Parameter]
+    public string? Scope { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string MethodTone => (Method ?? string.Empty).ToUpperInvariant() switch
+    {
+        "GET" => DashboardTones.Info,
+        "POST" => DashboardTones.Ok,
+        "PUT" or "PATCH" => "sky",
+        "DELETE" => DashboardTones.Danger,
+        _ => DashboardTones.Muted,
+    };
+
+    private string RootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-method-card ts-card {Class}"
+            : "ts-method-card ts-card";
+}

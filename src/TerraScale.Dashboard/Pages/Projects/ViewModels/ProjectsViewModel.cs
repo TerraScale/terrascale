@@ -6,33 +6,30 @@ namespace TerraScale.Dashboard.Pages.Projects.ViewModels;
 
 public sealed class ProjectsViewModel(TimeProvider timeProvider)
 {
+    private const int MaxMetricsProjects = 12;
+
     public async ValueTask<ProjectsModel> LoadAsync(
-        DashboardTabScope scope,
+        TerraScaleClient sdk,
+        string? requestedProjectId,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(sdk);
         var now = timeProvider.GetUtcNow();
-        var (projects, error) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(scope.Client, cancellationToken));
-        if (error is not null)
+        var projectsTask = PagedListing.ProjectsAsync(sdk, cancellationToken);
+        var summaryTask = sdk.Auth.GetSummaryAsync(cancellationToken);
+        await Task.WhenAll(projectsTask, summaryTask);
+        var (projects, error) = ShellViewModel.ProjectsOf(await projectsTask);
+        var summary = ShellViewModel.SummaryOf(await summaryTask);
+        var activeProjectId = ActiveOf(projects, requestedProjectId);
+        var (metrics, truncated) = await LoadMetricsAsync(sdk, projects, activeProjectId, cancellationToken);
+        return new ProjectsModel(projects, activeProjectId, error ?? actionError, now, trigger)
         {
-            return new ProjectsModel([], scope.ProjectId, error, now, trigger);
-        }
-
-        if (projects.Count == 0)
-        {
-            return new ProjectsModel(
-                [],
-                null,
-                actionError,
-                now,
-                trigger,
-                scope.User,
-                ShellViewModel.SummaryOf(await scope.Client.Auth.GetSummaryAsync(cancellationToken)));
-        }
-
-        return new ProjectsModel(projects, ActiveOf(projects, scope.ProjectId), actionError, now, trigger);
+            Metrics = metrics,
+            Summary = summary,
+            MetricsTruncated = truncated,
+        };
     }
 
     public static async ValueTask<ProjectCommandOutcome> CreateAsync(
@@ -51,12 +48,18 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
         return await sdk.Projects.CreateAsync(name, cancellationToken) switch
         {
             ProjectInfo project => new ProjectRedirected(
-                onboarding ? DashboardUrls.Append(DashboardTabs.PageUrl("databases", project.Id), "onboarding", "1") : ProjectsRoutes.PageUrl(project.Id),
+                onboarding ? DashboardTabs.PageUrl("databases", project.Id) : ProjectsRoutes.PageUrl(project.Id),
                 project.Id,
                 false),
             ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),
         };
     }
+
+    public static ValueTask<ProjectCommandOutcome> CreateAsync(
+        TerraScaleClient sdk,
+        string name,
+        CancellationToken cancellationToken) =>
+        CreateAsync(sdk, name, false, cancellationToken);
 
     public static async ValueTask<ProjectCommandOutcome> RenameAsync(
         TerraScaleClient sdk,
@@ -144,6 +147,74 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
                 target,
                 DashboardErrorMapper.Map(failed.Failure) with { Title = $"Seeding stopped at {failed.Step}" }),
         };
+    }
+
+    private static async ValueTask<(IReadOnlyDictionary<string, ProjectMetrics> Metrics, bool Truncated)> LoadMetricsAsync(
+        TerraScaleClient sdk,
+        IReadOnlyList<ProjectInfo> projects,
+        string? activeProjectId,
+        CancellationToken cancellationToken)
+    {
+        if (projects.Count == 0)
+        {
+            return (new Dictionary<string, ProjectMetrics>(StringComparer.Ordinal), false);
+        }
+
+        var targets = new List<ProjectInfo>(Math.Min(projects.Count, MaxMetricsProjects));
+        if (activeProjectId is { Length: > 0 } activeId
+            && projects.FirstOrDefault(p => string.Equals(p.Id, activeId, StringComparison.Ordinal)) is { } activeProject)
+        {
+            targets.Add(activeProject);
+        }
+
+        foreach (var project in projects)
+        {
+            if (targets.Count >= MaxMetricsProjects)
+            {
+                break;
+            }
+
+            if (targets.All(existing => !string.Equals(existing.Id, project.Id, StringComparison.Ordinal)))
+            {
+                targets.Add(project);
+            }
+        }
+
+        var tasks = targets.Select(project => LoadProjectMetricsAsync(sdk, project.Id, cancellationToken)).ToArray();
+        var results = await Task.WhenAll(tasks);
+        var map = new Dictionary<string, ProjectMetrics>(results.Length, StringComparer.Ordinal);
+        foreach (var (projectId, metrics) in results)
+        {
+            if (metrics is not null)
+            {
+                map[projectId] = metrics;
+            }
+        }
+
+        return (map, projects.Count > targets.Count);
+    }
+
+    private static async Task<(string ProjectId, ProjectMetrics? Metrics)> LoadProjectMetricsAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        CancellationToken cancellationToken) =>
+        await PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) switch
+        {
+            IReadOnlyList<DatabaseInfo> items => (projectId, MetricsOf(items)),
+            ApiFailure => (projectId, null),
+        };
+
+    private static ProjectMetrics MetricsOf(IReadOnlyList<DatabaseInfo> databases)
+    {
+        var visible = databases.Where(static db => !db.IsPlatform).ToList();
+        var regions = visible
+            .SelectMany(static db => db.Regions)
+            .Where(static region => !string.IsNullOrWhiteSpace(region))
+            .Select(static region => region.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        return new ProjectMetrics(visible.Count, regions);
     }
 
     private static string? ActiveOf(IReadOnlyList<ProjectInfo> projects, string? requested) =>

@@ -53,7 +53,7 @@ public sealed class DocsNavigateEndpoint(DocsIndex index) : EndpointWithoutReque
             await writer.PatchSignalsAsync(DashboardResponses.Signals(signals), cancellationToken: ct);
             await writer.PatchComponentAsync<DocsArticle>(articleParams, DocsNav.ArticleSelector, DatastarPatchMode.Outer, ct);
             await writer.PatchComponentAsync<DocsToc>(tocParams, DocsNav.TocSelector, DatastarPatchMode.Outer, ct);
-            await writer.ExecuteScriptAsync($"document.title = {title}; {scroll}", autoRemove: true, ct);
+            await writer.ExecuteScriptAsync($"document.title = {title}; document.dispatchEvent(new Event('ts-docs-navigated')); {scroll}", autoRemove: true, ct);
         });
     }
 
@@ -73,7 +73,7 @@ public sealed class DocsNavigateEndpoint(DocsIndex index) : EndpointWithoutReque
             await writer.PatchSignalsAsync(DashboardResponses.Signals(signals), cancellationToken: ct);
             await writer.PatchComponentAsync<DocsArticle>(articleParams, DocsNav.ArticleSelector, DatastarPatchMode.Outer, ct);
             await writer.PatchComponentAsync<DocsToc>(null, DocsNav.TocSelector, DatastarPatchMode.Outer, ct);
-            await writer.ExecuteScriptAsync($"document.title = {title}; window.scrollTo({{ top: 0, behavior: 'instant' }});", autoRemove: true, ct);
+            await writer.ExecuteScriptAsync($"document.title = {title}; document.dispatchEvent(new Event('ts-docs-navigated')); window.scrollTo({{ top: 0, behavior: 'instant' }});", autoRemove: true, ct);
         });
     }
 }

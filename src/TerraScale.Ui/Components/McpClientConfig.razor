@@ -1,12 +1,38 @@
-<div class="ts-snippet">
-    <div class="ts-snippet-head">
-        <span class="ts-snippet-label">mcp.json</span>
-        <button type="button" class="btn btn-secondary btn-sm" data-copy-value="@ConfigJson">
+<div class="ts-code-block ts-snippet" id="@Id" data-signals__ifmissing="@InitialSignals">
+    <div class="ts-code-header ts-snippet-head">
+        <div class="ts-code-tabs" role="tablist" aria-label="MCP client configuration">
+            <button type="button" class="ts-code-tab" role="tab"
+                    data-class:is-active="@($"${SignalName} === 'mcp'")"
+                    data-attr:aria-selected="@($"${SignalName} === 'mcp' ? 'true' : 'false'")"
+                    data-on:click="@($"${SignalName} = 'mcp'")">mcp.json</button>
+            <button type="button" class="ts-code-tab" role="tab"
+                    data-class:is-active="@($"${SignalName} === 'claude'")"
+                    data-attr:aria-selected="@($"${SignalName} === 'claude' ? 'true' : 'false'")"
+                    data-on:click="@($"${SignalName} = 'claude'")">Claude Code</button>
+            <button type="button" class="ts-code-tab" role="tab"
+                    data-class:is-active="@($"${SignalName} === 'cursor'")"
+                    data-attr:aria-selected="@($"${SignalName} === 'cursor' ? 'true' : 'false'")"
+                    data-on:click="@($"${SignalName} = 'cursor'")">Cursor</button>
+        </div>
+        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm ts-copy-btn copy-btn btn btn-secondary btn-sm"
+                data-show="@($"${SignalName} === 'mcp'")" data-copy="@ConfigJson" data-copy-value="@ConfigJson" aria-label="Copy mcp.json">
+            @UiIcons.Svg("Copy", 14)
+            <span data-copy-label>Copy</span>
+        </button>
+        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm ts-copy-btn copy-btn btn btn-secondary btn-sm" style="display: none"
+                data-show="@($"${SignalName} === 'claude'")" data-copy="@ClaudeCommand" data-copy-value="@ClaudeCommand" aria-label="Copy Claude Code command">
+            @UiIcons.Svg("Copy", 14)
+            <span data-copy-label>Copy</span>
+        </button>
+        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm ts-copy-btn copy-btn btn btn-secondary btn-sm" style="display: none"
+                data-show="@($"${SignalName} === 'cursor'")" data-copy="@ConfigJson" data-copy-value="@ConfigJson" aria-label="Copy Cursor configuration">
             @UiIcons.Svg("Copy", 14)
             <span data-copy-label>Copy</span>
         </button>
     </div>
-    <pre class="ts-snippet-body"><code>@ConfigJson</code></pre>
+    <pre class="ts-snippet-body" data-show="@($"${SignalName} === 'mcp'")"><code>@ConfigJson</code></pre>
+    <pre class="ts-snippet-body" style="display: none" data-show="@($"${SignalName} === 'claude'")"><code>@ClaudeCommand</code></pre>
+    <pre class="ts-snippet-body" style="display: none" data-show="@($"${SignalName} === 'cursor'")"><code>@ConfigJson</code></pre>
 </div>
 
 @code {
@@ -19,16 +45,56 @@
     [Parameter]
     public string? ApiKey { get; set; }
 
+    [Parameter]
+    public string Id { get; set; } = "ts-mcp-config";
+
+    private string SignalName => $"_mcp_{SanitizeId(Id)}";
+
+    private string InitialSignals =>
+        DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SignalName] = "mcp" });
+
+    private string BaseUri => EndpointUrl.TrimEnd('/');
+
+    private string Token => ApiKey is { Length: > 0 } ? ApiKey : "<your-api-key>";
+
     private string ConfigJson
     {
         get
         {
-            var baseUri = EndpointUrl.TrimEnd('/');
-            var token = ApiKey is { Length: > 0 } ? ApiKey : "<your-api-key>";
             var projectLine = ProjectId is { Length: > 0 }
                 ? $",\n        \"X-TerraScale-Project\": \"{ProjectId}\""
                 : string.Empty;
-            return "{\n  \"mcpServers\": {\n    \"terrascale\": {\n      \"type\": \"http\",\n      \"url\": \"" + baseUri + "/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer " + token + "\"" + projectLine + "\n      }\n    }\n  }\n}";
+            return "{\n  \"mcpServers\": {\n    \"terrascale\": {\n      \"type\": \"http\",\n      \"url\": \"" + BaseUri + "/mcp\",\n      \"headers\": {\n        \"Authorization\": \"Bearer " + Token + "\"" + projectLine + "\n      }\n    }\n  }\n}";
         }
+    }
+
+    private string ClaudeCommand
+    {
+        get
+        {
+            var projectHeader = ProjectId is { Length: > 0 }
+                ? $" \\\n  --header \"X-TerraScale-Project: {ProjectId}\""
+                : string.Empty;
+            return $"claude mcp add --transport http terrascale {BaseUri}/mcp \\\n  --header \"Authorization: Bearer {Token}\"{projectHeader}";
+        }
+    }
+
+    private static string SanitizeId(string value)
+    {
+        var chars = new char[value.Length];
+        var length = 0;
+        foreach (var ch in value)
+        {
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                chars[length++] = char.ToLowerInvariant(ch);
+            }
+            else if (ch is '-' or '_')
+            {
+                chars[length++] = '_';
+            }
+        }
+
+        return length > 0 ? new string(chars, 0, length) : "default";
     }
 }

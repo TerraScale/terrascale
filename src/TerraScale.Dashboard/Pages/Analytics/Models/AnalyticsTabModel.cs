@@ -15,6 +15,12 @@ public sealed record AnalyticsTabModel(
     DashboardError? DatabasesError,
     string LiveLabel)
 {
+    public string CurrentUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, Sort);
+
+    public string ExplorerUrl => DashboardTabs.PageUrl("explorer", ProjectId);
+
+    public static string QuickstartUrl => $"{DashboardUrls.Docs}/quickstart";
+
     public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort);
 
     public string DatabaseUrl(string? database) => AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort);
@@ -34,6 +40,8 @@ public sealed record AnalyticsTabModel(
 
     public long BytesOut => Analytics?.Totals.BytesOut ?? Summary?.BytesOut ?? 0;
 
+    public long TotalBytes => BytesIn + BytesOut;
+
     public AnalyticsStorage Storage => Analytics?.Storage ?? (Summary is { } summary
         ? new AnalyticsStorage(summary.HotDbBytes, summary.ColdDbBytes, summary.BlobBytes, summary.HotDbBytes + summary.ColdDbBytes + summary.BlobBytes)
         : new AnalyticsStorage(0, 0, 0, 0));
@@ -49,6 +57,61 @@ public sealed record AnalyticsTabModel(
     public double P95 => Analytics?.Totals.LatencyMs.P95 ?? Summary?.P95Ms ?? 0d;
 
     public double P99 => Analytics?.Totals.LatencyMs.P99 ?? Summary?.P99Ms ?? 0d;
+
+    public bool HasTraffic => Requests > 0 || BytesIn > 0 || BytesOut > 0;
+
+    public bool HasLatency => Requests > 0 && (P50 > 0d || P95 > 0d || P99 > 0d);
+
+    public IReadOnlyList<(string Range, string Label)> WiderRanges => Range switch
+    {
+        "1h" => [("24h", "View last 24h"), ("7d", "View last 7d")],
+        "24h" => [("7d", "View last 7d"), ("30d", "View last 30d")],
+        "7d" => [("30d", "View last 30d")],
+        _ => [],
+    };
+
+    public IReadOnlyList<BreakdownBarItem> StatusBreakdown => Analytics is { Totals: { Requests: > 0 } totals }
+        ? [
+            new BreakdownBarItem(
+                "2xx Successful",
+                DashboardFormat.Count(totals.Status2xx),
+                Share(totals.Status2xx, totals.Requests),
+                Tone: DashboardTones.Ok),
+            new BreakdownBarItem(
+                "4xx Client errors",
+                DashboardFormat.Count(totals.Status4xx),
+                Share(totals.Status4xx, totals.Requests),
+                Tone: DashboardTones.Warn),
+            new BreakdownBarItem(
+                "5xx Server errors",
+                DashboardFormat.Count(totals.Status5xx),
+                Share(totals.Status5xx, totals.Requests),
+                Tone: DashboardTones.Danger),
+        ]
+        : [];
+
+    public IReadOnlyList<BreakdownBarItem> StorageBreakdown => Storage is { TotalBytes: > 0 } storage
+        ? [
+            new BreakdownBarItem(
+                "Hot DB",
+                DashboardFormat.Bytes(storage.HotDbBytes),
+                Share(storage.HotDbBytes, storage.TotalBytes),
+                $"{DashboardFormat.Count(storage.HotDbBytes)} B",
+                DashboardTones.Accent),
+            new BreakdownBarItem(
+                "Cold DB",
+                DashboardFormat.Bytes(storage.ColdDbBytes),
+                Share(storage.ColdDbBytes, storage.TotalBytes),
+                $"{DashboardFormat.Count(storage.ColdDbBytes)} B",
+                "sky"),
+            new BreakdownBarItem(
+                "Object blobs",
+                DashboardFormat.Bytes(storage.BlobBytes),
+                Share(storage.BlobBytes, storage.TotalBytes),
+                $"{DashboardFormat.Count(storage.BlobBytes)} B",
+                "teal"),
+        ]
+        : [];
 
     public AnalyticsCoverage? Coverage => Analytics?.Coverage ?? Summary?.Coverage;
 
@@ -72,4 +135,7 @@ public sealed record AnalyticsTabModel(
         ArgumentNullException.ThrowIfNull(endpoint);
         return endpoint.Requests == 0 ? 0 : (double)endpoint.Errors / endpoint.Requests;
     }
+
+    private static double Share(long part, long total) =>
+        total > 0 ? Math.Clamp((double)part / total * 100d, 0d, 100d) : 0d;
 }

@@ -1,13 +1,16 @@
 @if (Model.Show)
 {
-    <div class="alert alert-warn" role="status" id="account-email-verification">
-        <div class="stack-sm">
-            <strong>Verify your email address</strong>
-            <span>We sent a verification link to <span class="mono">@Model.Email</span>. Verifying it secures password resets and lets you sign in with Google or GitHub using the same address.</span>
-            <form action="@Model.ResendUrl" method="post" data-indicator="@Model.Busy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ResendUrl)">
-                <SubmitButton Busy="@Model.Busy" Class="btn btn-secondary btn-sm">Resend verification email</SubmitButton>
-            </form>
+    <div class="ts-callout ts-callout-warn" role="status" id="account-email-verification">
+        <div class="ts-row">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+            <div class="stack-xs">
+                <strong class="ts-callout-title">Verify your email address</strong>
+                <span class="ts-callout-message">We sent a verification link to <code class="mono">@Model.Email</code>. Verifying it secures password resets and lets you sign in with Google or GitHub using the same address.</span>
+            </div>
         </div>
+        <form action="@Model.ResendUrl" method="post" data-indicator="@Model.Busy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ResendUrl)">
+            <SubmitButton Busy="@Model.Busy" Variant="secondary" Size="sm">Resend verification email</SubmitButton>
+        </form>
     </div>
 }
 

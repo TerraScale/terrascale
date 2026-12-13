@@ -3,18 +3,51 @@
     {
         @if (Hits.Count == 0)
         {
-            <div class="docs-search-empty">No matches for "@Query"</div>
+            <div class="docs-search-empty">
+                <p class="docs-search-empty-title">No documentation matches "@Query"</p>
+                <p class="docs-search-empty-hint">Try a shorter term such as “queries”, “webhooks” or “Go”.</p>
+                <button type="button" class="ts-btn ts-btn-secondary" data-on:click="@DocsNav.ShowGuides">Clear search and show guides</button>
+            </div>
         }
         else
         {
-            @foreach (var hit in Hits)
-            {
-                <a class="docs-search-hit" href="@hit.Href" data-on:click="@DocsNav.Link">
-                    <span class="docs-search-hit-meta">@hit.Section</span>
-                    <span class="docs-search-hit-title">@hit.Title</span>
-                    <span class="docs-search-hit-snippet">@hit.Snippet</span>
-                </a>
-            }
+            <div class="docs-search-summary">
+                <span class="tabular-nums">@Hits.Count @(Hits.Count == 1 ? "result" : "results")</span>
+            </div>
+            <div id="docs-match-list" class="docs-search-list" role="listbox" aria-label="Matching documentation">
+                @for (var i = 0; i < Hits.Count; i++)
+                {
+                    var hit = Hits[i];
+                    var isFirst = i == 0;
+                    <a id="@($"docs-hit-{i}")"
+                       class="@(isFirst ? "docs-search-hit is-active" : "docs-search-hit")"
+                       role="option"
+                       aria-selected="@(isFirst ? "true" : "false")"
+                       href="@hit.Href"
+                       data-on:click="@DocsNav.Link">
+                        <span class="docs-search-hit-body">
+                            <span class="docs-search-hit-head">
+                                <span class="docs-search-hit-title">@hit.Title</span>
+                                <span class="docs-search-hit-meta">@hit.Section</span>
+                            </span>
+                            <span class="docs-search-hit-snippet">
+                                @foreach (var segment in HighlightSnippet(hit.Snippet))
+                                {
+                                    if (segment.Highlight)
+                                    {
+                                        <mark>@segment.Text</mark>
+                                    }
+                                    else
+                                    {
+                                        @segment.Text
+                                    }
+                                }
+                            </span>
+                        </span>
+                        <span class="docs-search-hit-arrow" aria-hidden="true">@UiIcons.Svg("ChevronRight", 15)</span>
+                    </a>
+                }
+            </div>
         }
     }
 </div>
@@ -27,4 +60,58 @@
     public IReadOnlyList<DocsSearchHit> Hits { get; set; } = [];
 
     private bool HasQuery => !string.IsNullOrWhiteSpace(Query);
+
+    private IReadOnlyList<SnippetSegment> HighlightSnippet(string snippet)
+    {
+        if (string.IsNullOrEmpty(snippet) || string.IsNullOrWhiteSpace(Query))
+        {
+            return [new SnippetSegment(snippet, false)];
+        }
+
+        var terms = Query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (terms.Length == 0)
+        {
+            return [new SnippetSegment(snippet, false)];
+        }
+
+        var segments = new List<SnippetSegment>();
+        var cursor = 0;
+        while (cursor < snippet.Length)
+        {
+            var matchIndex = -1;
+            var matchLength = 0;
+            foreach (var term in terms)
+            {
+                if (term.Length < 2)
+                {
+                    continue;
+                }
+
+                var found = snippet.IndexOf(term, cursor, StringComparison.OrdinalIgnoreCase);
+                if (found >= 0 && (matchIndex < 0 || found < matchIndex || (found == matchIndex && term.Length > matchLength)))
+                {
+                    matchIndex = found;
+                    matchLength = term.Length;
+                }
+            }
+
+            if (matchIndex < 0)
+            {
+                segments.Add(new SnippetSegment(snippet[cursor..], false));
+                break;
+            }
+
+            if (matchIndex > cursor)
+            {
+                segments.Add(new SnippetSegment(snippet[cursor..matchIndex], false));
+            }
+
+            segments.Add(new SnippetSegment(snippet.Substring(matchIndex, matchLength), true));
+            cursor = matchIndex + matchLength;
+        }
+
+        return segments;
+    }
+
+    private readonly record struct SnippetSegment(string Text, bool Highlight);
 }

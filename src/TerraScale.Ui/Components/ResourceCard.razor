@@ -1,0 +1,132 @@
+@if (Href is { Length: > 0 } href && ActionsContent is null)
+{
+    <a class="ts-card ts-resource-card ts-card-link" href="@href" id="@Id" data-on:click="@OnClickExpression">
+        <div class="ts-resource-card-head">
+            <div class="ts-resource-card-heading">
+                @if (Icon is { Length: > 0 })
+                {
+                    <span class="ts-resource-card-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
+                }
+                <div class="ts-resource-card-titles">
+                    <h3 class="ts-resource-card-title">@Title</h3>
+                    @if (Subtitle is { Length: > 0 })
+                    {
+                        <p class="ts-resource-card-sub">@Subtitle</p>
+                    }
+                </div>
+            </div>
+            @if (StatusLabel is { Length: > 0 })
+            {
+                <span class="@($"ts-status-pill is-{SafeTone}")">
+                    <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
+                    @StatusLabel
+                </span>
+            }
+        </div>
+        @if (ChildContent is not null)
+        {
+            <div class="ts-resource-card-body">@ChildContent</div>
+        }
+        @if (MetaContent is not null)
+        {
+            <div class="ts-resource-card-meta">@MetaContent</div>
+        }
+    </a>
+}
+else
+{
+    <article class="@ArticleClass" id="@Id">
+        <div class="ts-resource-card-head">
+            <div class="ts-resource-card-heading">
+                @if (Icon is { Length: > 0 })
+                {
+                    <span class="ts-resource-card-icon" aria-hidden="true">@UiIcons.Svg(Icon, 18)</span>
+                }
+                <div class="ts-resource-card-titles">
+                    <h3 class="ts-resource-card-title">
+                        @if (Href is { Length: > 0 } linkHref)
+                        {
+                            <a class="ts-resource-card-link" href="@linkHref" data-on:click="@OnClickExpression">@Title</a>
+                        }
+                        else
+                        {
+                            @Title
+                        }
+                    </h3>
+                    @if (Subtitle is { Length: > 0 })
+                    {
+                        <p class="ts-resource-card-sub">@Subtitle</p>
+                    }
+                </div>
+            </div>
+            <div class="ts-resource-card-right">
+                @if (StatusLabel is { Length: > 0 })
+                {
+                    <span class="@($"ts-status-pill is-{SafeTone}")">
+                        <span class="@($"ts-status-dot is-{SafeTone}")" aria-hidden="true"></span>
+                        @StatusLabel
+                    </span>
+                }
+                @if (ActionsContent is not null)
+                {
+                    <div class="ts-resource-card-actions">@ActionsContent</div>
+                }
+            </div>
+        </div>
+        @if (ChildContent is not null)
+        {
+            <div class="ts-resource-card-body">@ChildContent</div>
+        }
+        @if (MetaContent is not null)
+        {
+            <div class="ts-resource-card-meta">@MetaContent</div>
+        }
+    </article>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Subtitle { get; set; }
+
+    [Parameter]
+    public string? Href { get; set; }
+
+    [Parameter]
+    public string? StatusLabel { get; set; }
+
+    [Parameter]
+    public string StatusTone { get; set; } = DashboardTones.Muted;
+
+    [Parameter]
+    public RenderFragment? MetaContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? ActionsContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public string? OnClickExpression { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string ArticleClass =>
+        Href is { Length: > 0 } ? "ts-card ts-resource-card ts-card-link" : "ts-card ts-resource-card";
+
+    private string SafeTone => StatusTone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "info" or "accent" => DashboardTones.Info,
+        _ => DashboardTones.Muted,
+    };
+}

@@ -1,0 +1,31 @@
+<div class="ts-recovery-wrap" id="@Id">
+    <ol class="ts-recovery-grid">
+        @foreach (var item in Codes)
+        {
+            <li class="ts-recovery-code"><code class="mono">@item</code></li>
+        }
+    </ol>
+    @if (Codes.Count > 0)
+    {
+        <div class="ts-recovery-actions">
+            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm ts-copy-btn copy-btn btn btn-secondary btn-sm"
+                    data-copy="@AllCodes" data-copy-value="@AllCodes" aria-label="@CopyLabel">
+                @UiIcons.Svg("Copy", 14)
+                <span data-copy-label>@CopyLabel</span>
+            </button>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<string> Codes { get; set; } = [];
+
+    [Parameter]
+    public string CopyLabel { get; set; } = "Copy all codes";
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    private string AllCodes => string.Join('\n', Codes);
+}

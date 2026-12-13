@@ -1,17 +1,74 @@
-<button type="submit" class="@Class" id="@Id" title="@Title" disabled="@Disabled" aria-label="@AriaLabel" @attributes="BusyAttributes">@ChildContent</button>
+<button type="@Type"
+        class="@ResolvedClass"
+        id="@Id"
+        name="@Name"
+        value="@Value"
+        title="@Title"
+        disabled="@Disabled"
+        aria-label="@AriaLabel"
+        @attributes="BusyAttributes">
+    @if (BusyLabel is { Length: > 0 } && Busy.Length > 0 && !Disabled)
+    {
+        <span class="ts-btn-label" data-show="@($"!${Busy}")">
+            @if (Icon is { Length: > 0 })
+            {
+                @UiIcons.Svg(Icon, 16)
+            }
+            @ChildContent
+        </span>
+        <span class="ts-btn-busy" data-show="@($"${Busy}")" style="display: none">
+            <span class="ts-spinner" aria-hidden="true"></span>
+            <span>@BusyLabel</span>
+        </span>
+    }
+    else
+    {
+        @if (Icon is { Length: > 0 })
+        {
+            @UiIcons.Svg(Icon, 16)
+        }
+        @ChildContent
+    }
+</button>
 
 @code {
-    [Parameter, EditorRequired]
+    private const string DefaultClass = "btn btn-primary";
+
+    [Parameter]
     public string Busy { get; set; } = string.Empty;
 
     [Parameter]
-    public string Class { get; set; } = "btn btn-primary";
+    public string Class { get; set; } = DefaultClass;
+
+    [Parameter]
+    public string? Variant { get; set; }
+
+    [Parameter]
+    public string? Size { get; set; }
+
+    [Parameter]
+    public bool Block { get; set; }
 
     [Parameter]
     public bool Disabled { get; set; }
 
     [Parameter]
     public string? DisabledWhen { get; set; }
+
+    [Parameter]
+    public string? BusyLabel { get; set; }
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
+    public string Type { get; set; } = "submit";
+
+    [Parameter]
+    public string? Name { get; set; }
+
+    [Parameter]
+    public string? Value { get; set; }
 
     [Parameter]
     public string? Title { get; set; }
@@ -24,6 +81,43 @@
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private string ResolvedClass
+    {
+        get
+        {
+            string baseClasses;
+            if (Variant is { Length: > 0 } && string.Equals(Class, DefaultClass, StringComparison.Ordinal))
+            {
+                var variantKey = Variant.ToLowerInvariant() switch
+                {
+                    "secondary" => "secondary",
+                    "danger" => "danger",
+                    "ghost" => "ghost",
+                    _ => "primary",
+                };
+                baseClasses = $"ts-btn ts-btn-{variantKey} btn btn-{variantKey}";
+            }
+            else if (string.Equals(Class, DefaultClass, StringComparison.Ordinal))
+            {
+                baseClasses = "ts-btn ts-btn-primary btn btn-primary";
+            }
+            else
+            {
+                baseClasses = Class.Contains("ts-btn", StringComparison.Ordinal) ? Class : $"ts-btn {Class}";
+            }
+
+            var sizeClass = Size?.ToLowerInvariant() switch
+            {
+                "sm" => " ts-btn-sm btn-sm",
+                "lg" => " ts-btn-lg btn-lg",
+                _ => string.Empty,
+            };
+
+            var blockClass = Block ? " ts-btn-block btn-block" : string.Empty;
+            return $"{baseClasses}{sizeClass}{blockClass}";
+        }
+    }
 
     private Dictionary<string, object>? BusyAttributes
     {

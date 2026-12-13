@@ -46,7 +46,7 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
         var outcome = await AuthViewModel.CompleteMfaAsync(
             sdk.Anonymous(HttpContext),
             challenge.ChallengeToken,
-            form["code"].Trim(),
+            NormalizeCode(form["code"]),
             challenge.Next,
             cancellationToken);
         return outcome switch
@@ -68,5 +68,40 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
     {
         AuthRequest.ClearMfa(HttpContext);
         return AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, expired.Error));
+    }
+
+    private static string NormalizeCode(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var count = 0;
+        foreach (var ch in trimmed)
+        {
+            if (!char.IsWhiteSpace(ch))
+            {
+                count++;
+            }
+        }
+
+        if (count == trimmed.Length)
+        {
+            return trimmed;
+        }
+
+        return string.Create(count, trimmed, static (span, source) =>
+        {
+            var index = 0;
+            foreach (var ch in source)
+            {
+                if (!char.IsWhiteSpace(ch))
+                {
+                    span[index++] = ch;
+                }
+            }
+        });
     }
 }

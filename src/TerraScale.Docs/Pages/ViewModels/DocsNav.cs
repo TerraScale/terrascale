@@ -7,6 +7,7 @@ public static class DocsNav
 {
     public const string SlugSignal = "_docsSlug";
     public const string NavSignal = "_docsNav";
+    public const string SearchOpenSignal = "_docsSearch";
     public const string LoadingSignal = "_docsLoading";
     public const string QuerySignal = "_docsQuery";
     public const string SearchFailedSignal = "_docsSearchFailed";
@@ -28,7 +29,7 @@ public static class DocsNav
     private const string Controller = "(window.__tsDocsNav && window.__tsDocsNav.abort(), window.__tsDocsNav = new AbortController())";
     private const string SearchController = "(window.__tsDocsSearch && window.__tsDocsSearch.abort(), window.__tsDocsSearch = new AbortController())";
 
-    private const string ResetSearch = $"window.__tsDocsSearch?.abort(), ${QuerySignal} = '', ${SearchFailedSignal} = false";
+    private const string ResetSearch = $"window.__tsDocsSearch?.abort(), ${QuerySignal} = '', ${SearchFailedSignal} = false, ${SearchOpenSignal} = false";
 
     public static readonly string Link =
         $"{DashboardNav.PlainClick} && (evt.preventDefault(), el.closest('details')?.removeAttribute('open'), ${NavSignal} = false, {ResetSearch}, ${LoadingSignal} = true, history.pushState(null, '', el.getAttribute('href')), {NavigateTo("el.getAttribute('href')")})";
@@ -42,7 +43,13 @@ public static class DocsNav
         + $" : ${LoadingSignal} && (${LoadingSignal} = false, history.replaceState(null, '', ${SlugSignal} && ${SlugSignal} !== '__missing__' ? '{DashboardUrls.Docs}/' + ${SlugSignal} : '{DashboardUrls.Docs}')))";
 
     public static readonly string OpenSearch =
-        $"${NavSignal} = true, ${FocusSignal} = ${FocusSignal} + 1";
+        $"${NavSignal} = false, ${SearchOpenSignal} = true, ${FocusSignal} = ${FocusSignal} + 1";
+
+    public static readonly string ShowGuides =
+        $"window.__tsDocsSearch?.abort(), ${QuerySignal} = '', ${SearchFailedSignal} = false, ${FocusSignal} = ${FocusSignal} + 1";
+
+    public static readonly string CloseSearch =
+        $"${NavSignal} = false, {ResetSearch}";
 
     public static readonly string FocusSearchEffect =
         $"${FocusSignal} > 0 && requestAnimationFrame(() => document.getElementById({DashboardJson.JsString(SearchInputId)})?.focus())";
@@ -51,12 +58,15 @@ public static class DocsNav
         $"${SearchFailedSignal} = false, ${QuerySignal}.trim() ? @get({DashboardJson.JsString($"{SearchRoute}?{SearchQuery}=")} + encodeURIComponent(${QuerySignal}.trim()), {{requestCancellation: {SearchController}, retryMaxCount: 1}}) : window.__tsDocsSearch?.abort()";
 
     public static readonly string ClearSearch =
-        $"evt.key === 'Escape' && ({ResetSearch}, ${NavSignal} = false, el.blur())";
+        $"evt.key === 'Escape' ? (evt.preventDefault(), {ResetSearch}, ${NavSignal} = false, el.blur()) : window.__tsDocsSearchKey?.(evt)";
 
     public static readonly string KeyboardShortcut =
-        $"(evt.key === 'Escape' && ${NavSignal}) ? (evt.preventDefault(), ${NavSignal} = false, {ResetSearch}) : ((((evt.metaKey || evt.ctrlKey) && evt.key.toLowerCase() === 'k') || (evt.key === '/' && !evt.metaKey && !evt.ctrlKey && !evt.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || ''))) && (evt.preventDefault(), {OpenSearch}))";
+        $"(evt.key === 'Escape' && (${SearchOpenSignal} || ${NavSignal})) ? (evt.preventDefault(), ${NavSignal} = false, {ResetSearch}) : ((((evt.metaKey || evt.ctrlKey) && evt.key.toLowerCase() === 'k') || (evt.key === '/' && !evt.metaKey && !evt.ctrlKey && !evt.altKey && !document.activeElement?.isContentEditable && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName || ''))) && (evt.preventDefault(), {OpenSearch}))";
 
     public static string IsSlug(string slug) => $"${SlugSignal} === {DashboardJson.JsString(slug)}";
+
+    public static string IsAnySlug(params string[] slugs) =>
+        string.Join(" || ", slugs.Select(IsSlug));
 
     public static DocsTarget ParseTarget(string? raw)
     {

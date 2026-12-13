@@ -1,28 +1,29 @@
-<form id="@Id" class="sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
-    <div class="sidebar-project-head">
-        @if (ActiveProject is { } activeProj)
-        {
-            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(activeProj.Id)" aria-hidden="true">@RegionCatalog.InitialOf(activeProj.Name)</span>
-        }
-        else
-        {
-            <span class="ts-context-tile" data-tone="blue" aria-hidden="true">T</span>
-        }
-        <label class="field-label" for="ts-project">Project</label>
-    </div>
-    @if (Projects.Count == 0)
+<form id="@Id" class="ts-project-picker sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
+    @if (ActiveProject is { } activeProj)
     {
-        <span class="muted sidebar-empty">No projects yet</span>
+        <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(activeProj.Id)" aria-hidden="true">@RegionCatalog.InitialOf(activeProj.Name)</span>
     }
     else
     {
-        <select id="ts-project" name="projectId" class="select" data-effect="@($"el.value = ${DashboardTabs.ProjectSignal}")" data-on:change="@DashboardNav.ProjectChange">
-            @foreach (var project in Projects)
-            {
-                <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
-            }
-        </select>
-        <noscript><button type="submit" class="btn btn-secondary btn-sm">Switch</button></noscript>
+        <span class="ts-context-tile" data-tone="blue" aria-hidden="true">T</span>
+    }
+    <label class="sr-only" for="ts-project">Active project</label>
+    @if (Projects.Count == 0)
+    {
+        <a class="ts-project-empty" href="@($"{DashboardTabs.PageUrl("projects", null)}#projects-create")" data-on:click="@DashboardNav.Page">Create project</a>
+    }
+    else
+    {
+        <div class="ts-project-select-wrap">
+            <select id="ts-project" name="projectId" class="ts-project-select select" aria-label="Switch project" data-effect="@($"el.value = ${DashboardTabs.ProjectSignal}")" data-on:change="@DashboardNav.ProjectChange">
+                @foreach (var project in Projects)
+                {
+                    <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
+                }
+            </select>
+            <span class="ts-project-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
+        </div>
+        <noscript><button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Switch</button></noscript>
     }
 </form>
 

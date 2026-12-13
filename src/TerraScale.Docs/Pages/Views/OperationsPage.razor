@@ -1,33 +1,131 @@
 <h1>Operations</h1>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#tiered-storage">Check storage</a>
+    <a href="#backups-and-restore">Restore a backup</a>
+    <a href="#analytics">Inspect usage</a>
+</nav>
+<p>Storage tiering, backups, restores and usage analytics are built into every TerraScale project. All routes below accept the owner's session or a project API key: reads require the <code>read</code> scope, while evict, hydrate and every backup route require <code>admin</code>.</p>
+
+<div class="ts-metric-bar" aria-label="Operations summary">
+    <div class="ts-metric-item">
+        <span class="muted">Cold &amp; backup residency</span>
+        <strong>São Paulo (gru)</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Snapshot size cap</span>
+        <strong>64 GiB</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Scheduled retention</span>
+        <strong>8 copies · 60 days</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Analytics windows</span>
+        <strong>1h · 24h · 7d · 30d</strong>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="2" Id="hosted-storage" Text="Where hosted data is stored" />
-<p>On terrascale.tech, the regions you select control where live database replicas run. TerraScale stores cold database snapshots, tiered files and database backups in São Paulo, Brazil, including for databases whose live replicas run only in Frankfurt or San Jose. Selecting a single region does not guarantee that all copies stay there.</p>
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Cold data, tiered files and backups reside in São Paulo</strong>
+        <p>On <code>terrascale.tech</code>, the regions you select control where live database replicas run. TerraScale stores cold database snapshots, tiered files and database backups in São Paulo, Brazil — including for databases whose live replicas run only in Frankfurt or San Jose. Selecting a single region does not guarantee that all copies stay there.</p>
+    </div>
+</div>
 <p>Bringing your own encryption key (BYOK) or storage (BYOS) requires an <DocsLink Href="/docs/auth-and-billing#enterprise-options">Enterprise agreement</DocsLink>. Confirm which data and regions the agreement covers before choosing a deployment.</p>
 <p>A project snapshot covers one database. Export files separately and keep an independent copy of critical data. The hosted limit is 64 GiB per snapshot, measured against both the uncompressed database and the compressed backup.</p>
-<p>Storage tiering, backups and analytics are part of every project. All routes below accept the owner's session or a project API key. Reads need the <code>read</code> scope; evict, hydrate and every backup route need <code>admin</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="stripe-usage" Text="Automatic usage invoicing" />
-<p>When Stripe is configured, the service enables automatic usage billing by default. Set <code>TS_REQUEST_OVERAGE_INVOICING=off</code> to disable new authorizations and settlement across all nodes. Use <code>stripe</code> to enable it. Local development supports <code>preview</code> to test metering without posting invoice items. Preview budgets cannot authorize live charges.</p>
-<p>Configure Stripe webhooks, the $29 monthly <code>TS_STRIPE_PRICE_PRO</code> and the $999 monthly <code>TS_STRIPE_PRICE_ENTERPRISE</code> or the Stripe price lookup key <code>terrascale_enterprise_999_usd_monthly</code>. For Enterprise agreements, link the TerraScale customer and set subscription metadata <code>userId</code> to the account owner. Use one licensed monthly USD item with quantity one. Keep Stripe's collection method consistent with the agreement. Do not add a second usage meter.</p>
-<p>One node in each region samples Enterprise storage hourly. Each database counts once in its first selected region. A single node counts shared files and backups and processes closed months. Check <code>usageBilling</code> on Pro and Enterprise in <code>GET /billing/plans</code> to verify the mode. Settlement waits for initial system replication and reachable peers. Review events 7950–7953 for pending items, failures and posted counts. Reconcile the usage key against Stripe invoice item metadata <code>terraScaleUsage</code> before resolving any uncertain charge. Automatic creation stops after 23 hours of uncertainty. A posted item is pending until Stripe invoices it.</p>
+<p>When Stripe is configured, the service enables automatic usage billing by default. Set <code>TS_REQUEST_OVERAGE_INVOICING=off</code> to disable new authorizations and settlement across all nodes. Use <code>stripe</code> to enable it. Local development supports <code>preview</code> to test metering without posting invoice items; preview budgets cannot authorize live charges.</p>
+<p>Configure Stripe webhooks, the $29 monthly <code>TS_STRIPE_PRICE_PRO</code> and the $999 monthly <code>TS_STRIPE_PRICE_ENTERPRISE</code> or the Stripe price lookup key <code>terrascale_enterprise_999_usd_monthly</code>. For Enterprise agreements, link the TerraScale customer and set subscription metadata <code>userId</code> to the account owner. Use one licensed monthly USD item with quantity one, keep Stripe's collection method consistent with the agreement, and do not add a second usage meter.</p>
+<p>One node in each region samples Enterprise storage hourly, counting each database once in its first selected region. A single node counts shared files and backups and processes closed months. Check <code>usageBilling</code> on Pro and Enterprise in <code>GET /billing/plans</code> to verify the mode. Settlement waits for initial system replication and reachable peers. Review events 7950–7953 for pending items, failures and posted counts, and reconcile the usage key against Stripe invoice item metadata <code>terraScaleUsage</code> before resolving any uncertain charge. Automatic creation stops after 23 hours of uncertainty; a posted item is pending until Stripe invoices it.</p>
+
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<p>Use <code>GET /projects/{projectId}/databases/{database}/storage</code> to check the current tier. A <code>hot</code> database is active. A <code>cold</code> database loads automatically on the next data request. To move an inactive database to cold storage, use <code>POST .../evict</code>.</p>
+<p>Databases move between active (<StatusPill Label="hot" Tone="ok" />) and archived (<StatusPill Label="cold" Tone="info" />) tiers without losing data. A cold database loads automatically on the next data request.</p>
+
+<div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
+    <svg viewBox="0 0 720 132" width="100%" role="img" aria-label="Database storage tiering lifecycle between hot active SQLite and cold snapshot in Sao Paulo">
+        <rect x="16" y="24" width="232" height="84" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-ok)" stroke-width="1.25" />
+        <text x="32" y="48" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Hot tier</text>
+        <text x="32" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">Active SQLite replicas</text>
+        <text x="32" y="92" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Instant reads &amp; writes</text>
+
+        <path d="M 248 48 L 464 48" fill="none" stroke="var(--ts-info)" stroke-width="1.5" />
+        <polygon points="464,43 472,48 464,53" fill="var(--ts-info)" />
+        <text x="292" y="38" fill="var(--ts-info)" font-size="13" font-family="var(--ts-font-mono)">POST .../evict</text>
+
+        <path d="M 472 84 L 256 84" fill="none" stroke="var(--ts-ok)" stroke-width="1.5" />
+        <polygon points="256,79 248,84 256,89" fill="var(--ts-ok)" />
+        <text x="272" y="102" fill="var(--ts-ok)" font-size="13" font-family="var(--ts-font-mono)">Hydrate or read</text>
+
+        <rect x="472" y="24" width="232" height="84" rx="8" fill="var(--ts-surface-raised)" stroke="var(--ts-info)" stroke-width="1.25" />
+        <text x="488" y="48" fill="var(--ts-info)" font-size="13" font-family="var(--ts-font-mono)">Cold tier</text>
+        <text x="488" y="70" fill="var(--ts-ink)" font-size="14" font-weight="500" font-family="var(--ts-font-sans)">Snapshot in GRU</text>
+        <text x="488" y="92" fill="var(--ts-muted)" font-size="13" font-family="var(--ts-font-sans)">Loads on demand</text>
+    </svg>
+</div>
+
+<ApiParameterTable Caption="Storage tiering routes" Headers="@StorageRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/databases/{database}/storage</code></td><td><code>read</code></td><td>Returns current tier (<code>hot</code> or <code>cold</code>) and byte sizes</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/databases/{database}/evict</code></td><td><code>admin</code></td><td>Moves an inactive database to cold storage</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/databases/{database}/hydrate</code></td><td><code>admin</code></td><td>Warms a cold database back to hot storage</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="hydrate" Text="Hydrate" />
-<p>Use <code>POST .../hydrate</code> before a traffic spike to prepare a cold database. The response has <code>hydrated</code> set to <code>false</code> if the database was already active.</p>
+<p>Use <code>POST .../hydrate</code> before a traffic spike to prepare a cold database. The response sets <code>hydrated</code> to <code>false</code> if the database was already active.</p>
+
 <DocsHeadingAnchor Level="2" Id="backups-and-restore" Text="Backups and restore" />
-<p>Self-hosted single-node deployments enable incremental backups by default. Deployments configured with peers use full backups by default. Enable <code>TS_BACKUPS_INCREMENTAL_ENABLED</code> on a cluster only after every node is upgraded and backup creation, retention and deletion for each database are coordinated on a single node.</p>
-<p>Where incremental backups are enabled, TerraScale stores a full base snapshot and can save only changed blocks for subsequent backups. It starts a new full snapshot when the chain reaches its limit or a delta would save too little. <code>format</code> identifies the stored representation. <code>chainDepth</code> counts the steps from the base.</p>
-<p>Downloads always provide a complete compressed SQLite snapshot. For incremental backups, <code>compressedBytes</code> and <code>compressedSha256</code> describe the stored delta. Verify the downloaded file against the <code>X-TerraScale-Sha256</code> response header and the decompressed database against <code>rawSha256</code>. Deleting a parent through the backups API can take longer while dependent backups are rewritten. Keep the underlying storage objects intact.</p>
-<p>Create a snapshot before a migration. Keep its ID to download or restore it later. Downloads use Zstd compression. Verify the SHA-256 checksum before using a downloaded file.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>POST</code></td><td><code>.../databases/{database}/backups</code></td><td><code>{ "label": "before-migration" }</code> (optional)</td><td><code>201</code> <code>BackupInfo</code></td></tr><tr><td><code>GET</code></td><td><code>.../databases/{database}/backups</code></td><td></td><td><code>{ "items": BackupInfo[], "schedule": BackupSchedule }</code></td></tr><tr><td><code>GET</code></td><td><code>.../databases/{database}/backups/{backupId}/download</code></td><td></td><td><code>application/zstd</code> file with <code>X-TerraScale-Sha256</code></td></tr><tr><td><code>POST</code></td><td><code>.../databases/{database}/backups/{backupId}/restore</code></td><td></td><td><code>RestoreBackupResponse</code></td></tr><tr><td><code>DELETE</code></td><td><code>.../databases/{database}/backups/{backupId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr></tbody></table></div>
-<CodeSnippet Language="Shell" Code="@OperationsSnippets.S03" Id="operations-code-03" />
-<p>Restoring a backup replaces the current database across regions. Pause writes before restoring and confirm the restored data is available in every selected region before resuming. Writes accepted during this transition can be lost. Refresh live queries and reload any affected views.</p>
+<p>Self-hosted single-node deployments enable incremental backups by default; deployments configured with peers use full backups by default. Enable <code>TS_BACKUPS_INCREMENTAL_ENABLED</code> on a cluster only after every node is upgraded and backup creation, retention and deletion for each database are coordinated on a single node.</p>
+<p>Where incremental backups are enabled, TerraScale stores a full base snapshot and can save only changed blocks for subsequent backups, starting a new full snapshot when the chain reaches its limit or a delta would save too little. <code>format</code> identifies the stored representation and <code>chainDepth</code> counts steps from the base.</p>
+<p>Downloads always provide a complete compressed SQLite snapshot. For incremental backups, <code>compressedBytes</code> and <code>compressedSha256</code> describe the stored delta; verify the downloaded file against the <code>X-TerraScale-Sha256</code> response header and the decompressed database against <code>rawSha256</code>. Deleting a parent through the backups API can take longer while dependent backups are rewritten — keep the underlying storage objects intact.</p>
+<p>Create a snapshot before a migration and keep its ID to download or restore it later. Downloads use Zstd compression; verify the <code>X-TerraScale-Sha256</code> checksum before using a downloaded file.</p>
+<ApiParameterTable Caption="Backup and restore routes" Headers="@BackupRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../databases/{database}/backups</code></td><td><code>{ "label": "before-migration" }</code> (optional)</td><td><code>201</code> <code>BackupInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../databases/{database}/backups</code></td><td></td><td><code>{ "items": BackupInfo[], "schedule": BackupSchedule }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../databases/{database}/backups/{backupId}/download</code></td><td></td><td><code>application/zstd</code> file with <code>X-TerraScale-Sha256</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../databases/{database}/backups/{backupId}/restore</code></td><td></td><td><code>RestoreBackupResponse</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>.../databases/{database}/backups/{backupId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="Create a labeled database backup" Language="Shell" Code="@OperationsSnippets.S03" Id="operations-code-03" />
+<div class="ts-callout ts-callout-danger">
+    <div class="ts-stack-xs">
+        <strong>Pause writes before restoring</strong>
+        <p>Restoring a backup replaces the current database across every selected region. Pause application writes before restoring and confirm the restored data is available in every selected region before resuming — writes accepted during the transition can be lost. Refresh live queries and reload affected views afterwards.</p>
+    </div>
+</div>
 <p>If you reach the backup limit, download and verify an older snapshot before deleting it to make room.</p>
+
 <DocsHeadingAnchor Level="3" Id="scheduled-backups" Text="Scheduled backups" />
 <p>Open <strong>Databases → Backups</strong> to check the schedule, retention and last completed backup for a database. The hosted service retains up to eight scheduled snapshots per database with a 60-day age policy and protects the most recent scheduled copy. If a cold database still matches its last scheduled snapshot and the backup object is present, the scheduler can skip up to two intervals before refreshing the copy.</p>
+
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
 <p>Track request volume, error rate, bandwidth and response times by project or database. When coverage is incomplete, treat the numbers as partial totals.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Query</th><th>Response</th></tr></thead><tbody><tr><td><code>GET</code></td><td><code>/projects/{projectId}/analytics</code></td><td><code>range</code>, optional <code>database</code></td><td><code>ProjectAnalytics</code></td></tr><tr><td><code>GET</code></td><td><code>/projects/{projectId}/metrics/summary</code></td><td><code>range</code></td><td><code>MetricsSummary</code></td></tr></tbody></table></div>
-<p><code>range</code> is <code>1h</code> (default, minute resolution), <code>24h</code>, <code>7d</code> (hourly) or <code>30d</code> (daily). Anything else returns <code>400 invalid_range</code>.</p>
-<CodeSnippet Language="Shell" Code="@OperationsSnippets.S05" Id="operations-code-05" />
-<CodeSnippet Language="JSON" Code="@OperationsSnippets.S06" Id="operations-code-06" />
+<ApiParameterTable Caption="Analytics and metrics routes" Headers="@AnalyticsRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/analytics</code></td><td><code>range</code>, optional <code>database</code></td><td><code>ProjectAnalytics</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/metrics/summary</code></td><td><code>range</code></td><td><code>MetricsSummary</code></td></tr>
+</ApiParameterTable>
+<p><code>range</code> is <code>1h</code> (default, minute resolution), <code>24h</code>, <code>7d</code> (hourly) or <code>30d</code> (daily). Any other value returns <code>400 invalid_range</code>.</p>
+<CodeSnippet Title="Request: 24-hour database analytics" Language="Shell" Code="@OperationsSnippets.S05" Id="operations-code-05" />
+<CodeSnippet Title="Response: ProjectAnalytics" Language="JSON" Code="@OperationsSnippets.S06" Id="operations-code-06" />
+
 <DocsHeadingAnchor Level="2" Id="sdks" Text="SDKs" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Task</th><th>TypeScript</th><th>.NET</th><th>Go</th><th>Rust</th></tr></thead><tbody><tr><td>Storage status</td><td><code>db.getStorage()</code></td><td><code>db.GetStorageAsync()</code></td><td><code>db.GetStorage(ctx)</code></td><td><code>db.get_storage(None)</code></td></tr><tr><td>Evict</td><td><code>db.evict()</code></td><td><code>db.EvictAsync()</code></td><td><code>db.Evict(ctx)</code></td><td><code>db.evict(None)</code></td></tr><tr><td>Hydrate</td><td><code>db.hydrate()</code></td><td><code>db.HydrateAsync()</code></td><td><code>db.Hydrate(ctx)</code></td><td><code>db.hydrate(None)</code></td></tr><tr><td>Database details</td><td><code>db.get()</code></td><td><code>db.GetDetailsAsync()</code></td><td><code>db.Get(ctx)</code></td><td><code>db.get(None)</code></td></tr><tr><td>Backups</td><td><code>db.createBackup()</code>, <code>listBackups()</code>, <code>downloadBackup()</code>, <code>restoreBackup()</code>, <code>deleteBackup()</code></td><td><code>CreateBackupAsync</code>, <code>ListBackupsAsync</code>, <code>DownloadBackupAsync</code>, <code>RestoreBackupAsync</code>, <code>DeleteBackupAsync</code></td><td><code>CreateBackup</code>, <code>ListBackups</code>, <code>DownloadBackup</code>, <code>RestoreBackup</code>, <code>DeleteBackup</code></td><td><code>create_backup</code>, <code>list_backups</code>, <code>download_backup</code>, <code>restore_backup</code>, <code>delete_backup</code></td></tr><tr><td>Analytics</td><td><code>ts.analytics.getAnalytics()</code>, <code>getMetricsSummary()</code></td><td><code>client.Analytics.GetAnalyticsAsync()</code>, <code>GetMetricsSummaryAsync()</code></td><td><code>client.Analytics().GetAnalytics(...)</code>, <code>GetMetricsSummary(...)</code></td><td><code>client.analytics().get(...)</code>, <code>metrics_summary(...)</code></td></tr></tbody></table></div>
+<ApiParameterTable Caption="Operations SDK methods across languages" Headers="@SdkMatrixHeaders">
+    <tr><td>Storage status</td><td><code>db.getStorage()</code></td><td><code>db.GetStorageAsync()</code></td><td><code>db.GetStorage(ctx)</code></td><td><code>db.get_storage(None)</code></td></tr>
+    <tr><td>Evict</td><td><code>db.evict()</code></td><td><code>db.EvictAsync()</code></td><td><code>db.Evict(ctx)</code></td><td><code>db.evict(None)</code></td></tr>
+    <tr><td>Hydrate</td><td><code>db.hydrate()</code></td><td><code>db.HydrateAsync()</code></td><td><code>db.Hydrate(ctx)</code></td><td><code>db.hydrate(None)</code></td></tr>
+    <tr><td>Database details</td><td><code>db.get()</code></td><td><code>db.GetDetailsAsync()</code></td><td><code>db.Get(ctx)</code></td><td><code>db.get(None)</code></td></tr>
+    <tr><td>Create backup</td><td><code>db.createBackup()</code></td><td><code>db.CreateBackupAsync()</code></td><td><code>db.CreateBackup()</code></td><td><code>db.create_backup()</code></td></tr>
+    <tr><td>List backups</td><td><code>db.listBackups()</code></td><td><code>db.ListBackupsAsync()</code></td><td><code>db.ListBackups()</code></td><td><code>db.list_backups()</code></td></tr>
+    <tr><td>Download backup</td><td><code>db.downloadBackup()</code></td><td><code>db.DownloadBackupAsync()</code></td><td><code>db.DownloadBackup()</code></td><td><code>db.download_backup()</code></td></tr>
+    <tr><td>Restore backup</td><td><code>db.restoreBackup()</code></td><td><code>db.RestoreBackupAsync()</code></td><td><code>db.RestoreBackup()</code></td><td><code>db.restore_backup()</code></td></tr>
+    <tr><td>Delete backup</td><td><code>db.deleteBackup()</code></td><td><code>db.DeleteBackupAsync()</code></td><td><code>db.DeleteBackup()</code></td><td><code>db.delete_backup()</code></td></tr>
+    <tr><td>Project analytics</td><td><code>ts.analytics.getAnalytics()</code></td><td><code>client.Analytics.GetAnalyticsAsync()</code></td><td><code>client.Analytics().GetAnalytics(...)</code></td><td><code>client.analytics().get(...)</code></td></tr>
+    <tr><td>Metrics summary</td><td><code>ts.analytics.getMetricsSummary()</code></td><td><code>client.Analytics.GetMetricsSummaryAsync()</code></td><td><code>client.Analytics().GetMetricsSummary(...)</code></td><td><code>client.analytics().metrics_summary(...)</code></td></tr>
+</ApiParameterTable>
+
+@code {
+    private static readonly string[] StorageRouteHeaders = ["Method", "Route", "Scope", "Effect"];
+    private static readonly string[] BackupRouteHeaders = ["Method", "Route", "Body", "Response"];
+    private static readonly string[] AnalyticsRouteHeaders = ["Method", "Route", "Query", "Response"];
+    private static readonly string[] SdkMatrixHeaders = ["Task", "TypeScript", ".NET", "Go", "Rust"];
+}

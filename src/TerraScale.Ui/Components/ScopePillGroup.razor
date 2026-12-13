@@ -1,0 +1,129 @@
+<fieldset class="ts-scope-group" id="@Id">
+    @if (Legend is { Length: > 0 })
+    {
+        <legend class="ts-label">@Legend</legend>
+    }
+    @if (Hint is { Length: > 0 })
+    {
+        <p class="ts-hint">@Hint</p>
+    }
+    @if (HasGroups)
+    {
+        <div class="ts-scope-groups">
+            @foreach (var group in GroupedOptions)
+            {
+                <div class="ts-scope-subgroup">
+                    @if (group.Name is { Length: > 0 })
+                    {
+                        <span class="ts-scope-subgroup-label">@group.Name</span>
+                    }
+                    <div class="ts-scope-pills">
+                        @foreach (var option in group.Options)
+                        {
+                            <label class="@PillClass(option)">
+                                <input type="@InputType" name="@Name" value="@option.Value" checked="@IsSelected(option.Value)"
+                                       disabled="@option.Disabled" class="ts-scope-input" />
+                                <span class="ts-scope-pill-label">@option.Label</span>
+                                @if (option.Description is { Length: > 0 })
+                                {
+                                    <span class="ts-scope-pill-desc">@option.Description</span>
+                                }
+                            </label>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="ts-scope-pills">
+            @foreach (var option in Options)
+            {
+                <label class="@PillClass(option)">
+                    <input type="@InputType" name="@Name" value="@option.Value" checked="@IsSelected(option.Value)"
+                           disabled="@option.Disabled" class="ts-scope-input" />
+                    <span class="ts-scope-pill-label">@option.Label</span>
+                    @if (option.Description is { Length: > 0 })
+                    {
+                        <span class="ts-scope-pill-desc">@option.Description</span>
+                    }
+                </label>
+            }
+        </div>
+    }
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Legend { get; set; }
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ScopePillOption> Options { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyCollection<string>? SelectedValues { get; set; }
+
+    [Parameter]
+    public bool SingleSelect { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Hint { get; set; }
+
+    private sealed record OptionGroup(string? Name, List<ScopePillOption> Options);
+
+    private HashSet<string> SelectedSet { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private IReadOnlyList<OptionGroup> GroupedOptions { get; set; } = [];
+
+    private bool HasGroups { get; set; }
+
+    private string InputType => SingleSelect ? "radio" : "checkbox";
+
+    protected override void OnParametersSet()
+    {
+        SelectedSet = SelectedValues is { Count: > 0 }
+            ? new HashSet<string>(SelectedValues, StringComparer.OrdinalIgnoreCase)
+            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        HasGroups = Options.Any(static option => option.Group is { Length: > 0 });
+        if (!HasGroups)
+        {
+            GroupedOptions = [];
+            return;
+        }
+
+        var groups = new List<OptionGroup>();
+        var lookup = new Dictionary<string, OptionGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var option in Options)
+        {
+            var key = option.Group ?? string.Empty;
+            if (!lookup.TryGetValue(key, out var group))
+            {
+                group = new OptionGroup(option.Group, []);
+                lookup[key] = group;
+                groups.Add(group);
+            }
+
+            group.Options.Add(option);
+        }
+
+        GroupedOptions = groups;
+    }
+
+    private bool IsSelected(string value) => SelectedSet.Contains(value);
+
+    private string PillClass(ScopePillOption option)
+    {
+        var selected = IsSelected(option.Value) ? " is-selected" : string.Empty;
+        var danger = option.Danger ? " is-danger" : string.Empty;
+        var disabled = option.Disabled ? " is-disabled" : string.Empty;
+        return $"ts-scope-pill{selected}{danger}{disabled}";
+    }
+}

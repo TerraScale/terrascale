@@ -1,13 +1,16 @@
-<div class="empty-state" id="@Id">
+<div class="@CssClass" id="@Id">
     @if (Icon is { Length: > 0 })
     {
-        <span class="empty-icon" aria-hidden="true">@UiIcons.Svg(ResolveIcon(Icon), 20)</span>
+        <span class="empty-icon ts-empty-icon" aria-hidden="true">@UiIcons.Svg(ResolveIcon(Icon), 20)</span>
     }
-    <h3>@Title</h3>
-    <p>@Message</p>
+    <h3 class="ts-empty-title">@Title</h3>
+    @if (Message is { Length: > 0 })
+    {
+        <p class="ts-empty-message">@Message</p>
+    }
     @if (ChildContent is not null)
     {
-        <div class="empty-actions">@ChildContent</div>
+        <div class="empty-actions ts-empty-actions">@ChildContent</div>
     }
 </div>
 
@@ -25,7 +28,27 @@
     public string? Id { get; set; }
 
     [Parameter]
+    public bool Flush { get; set; }
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private string CssClass
+    {
+        get
+        {
+            var flush = Flush ? " ts-empty-flush" : string.Empty;
+            var compact = Compact ? " ts-empty-compact" : string.Empty;
+            var extra = Class is { Length: > 0 } ? $" {Class}" : string.Empty;
+            return $"empty-state ts-empty-state{flush}{compact}{extra}";
+        }
+    }
 
     private static string ResolveIcon(string icon) => icon switch
     {

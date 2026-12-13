@@ -29,7 +29,7 @@ public static class AccountMfaViewModel
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(rawCode);
-        var code = rawCode.Trim();
+        var code = NormalizeCode(rawCode);
         if (code.Length != 6 || !code.All(char.IsAsciiDigit))
         {
             return new AccountValidationFailed("Enter the 6-digit code from your authenticator app.");
@@ -52,7 +52,7 @@ public static class AccountMfaViewModel
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
-        var code = input.Code.Trim();
+        var code = NormalizeCode(input.Code);
         if (code.Length == 0)
         {
             return new AccountValidationFailed("Enter an authenticator code or a recovery code.");
@@ -75,7 +75,7 @@ public static class AccountMfaViewModel
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(input);
-        var code = input.Code.Trim();
+        var code = NormalizeCode(input.Code);
         if (code.Length != 6 || !code.All(char.IsAsciiDigit))
         {
             return new AccountValidationFailed("Enter the 6-digit code from your authenticator app.");
@@ -87,4 +87,7 @@ public static class AccountMfaViewModel
             ApiFailure failure => new AccountApiFailed(failure, RefreshTab: false),
         };
     }
+
+    private static string NormalizeCode(string raw) =>
+        string.Concat(raw.Where(static c => !char.IsWhiteSpace(c)));
 }

@@ -1,47 +1,81 @@
-<AuthLayout PageTitle="Sign in with magic link · TerraScale" Heading="@(Model.Token is { Length: > 0 } ? "Finish signing in" : "Email a sign-in link")" Subtitle="@(Model.Token is { Length: > 0 } ? "Confirm below to complete your sign-in to TerraScale." : "We will email a single-use link that signs you in without a password.")">
-    @if (Model.Token is { Length: > 0 })
-    {
-        <form class="stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <input type="hidden" name="token" value="@Model.Token" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Signing in…' : 'Continue and sign in'">Continue and sign in</button>
-        </form>
-    }
-    else if (Model.Sent is { Length: > 0 } sent)
-    {
-        <ErrorBanner Id="magic-link-sent" Tone="@DashboardTones.Ok" Title="Check your email" Message="@sent" />
-        @if (Model.Next != DashboardUrls.AppHome)
+@inject DashboardAssets StaticAssets
+@if (Model.Sent is { Length: > 0 } sent)
+{
+    <DocumentShell Title="Check your email · TerraScale" BodyClass="auth-page">
+        <a class="skip-link" href="#auth-main">Skip to content</a>
+        <main id="auth-main">
+            <StatusPage Title="Check your email" Description="@sent" Tone="@DashboardTones.Ok" Icon="Mail">
+                <div id="magic-link-sent" class="ts-stack stack">
+                    @if (Model.Next != DashboardUrls.AppHome)
+                    {
+                        <p class="ts-hint field-hint">Open the link in this browser to return to where you left off.</p>
+                    }
+                    <p class="ts-hint field-hint">Use the newest link within 10 minutes. If it hasn’t arrived, check your spam folder.</p>
+                    <form class="ts-stack-sm stack-sm" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                        <input type="hidden" name="step" value="prepare" />
+                        <input type="hidden" name="next" value="@Model.Next" />
+                        <input type="hidden" name="email" value="@Model.Email" />
+                        <SubmitButton Busy="_busy" BusyLabel="Preparing…" Variant="secondary" Size="lg" Block="true">Check email or request another link</SubmitButton>
+                    </form>
+                    <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
+                        <input type="hidden" name="step" value="prepare" />
+                        <input type="hidden" name="next" value="@Model.Next" />
+                        <input type="hidden" name="email" value="@Model.Email" />
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a 6-digit code</button>
+                    </form>
+                </div>
+            </StatusPage>
+        </main>
+        <AuthFooter />
+    </DocumentShell>
+}
+else
+{
+    <AuthLayout PageTitle="Sign-in link · TerraScale" Heading="@(Model.Token is { Length: > 0 } ? "Finish signing in" : "Email a sign-in link")" Subtitle="@(Model.Token is { Length: > 0 } ? "Confirm below to complete your sign-in to TerraScale." : "Open the link in this browser within 10 minutes. You can use it once.")" ShowAside="false">
+        @if (Model.Token is { Length: > 0 })
         {
-            <p class="auth-footer">Open the link in this browser to return to where you left off.</p>
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+                <input type="hidden" name="token" value="@Model.Token" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Sign in</SubmitButton>
+            </form>
+            <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
+                <input type="hidden" name="step" value="prepare" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <input type="hidden" name="email" value="@Model.Email" />
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a 6-digit code</button>
+            </form>
         }
-        <form class="auth-footer" method="post" action="@DashboardUrls.LoginMagic">
-            <input type="hidden" name="step" value="prepare" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <input type="hidden" name="email" value="@Model.Email" />
-            The link expires in 10 minutes. Check spam and wait a minute before trying again.
-            <button type="submit" class="btn btn-ghost btn-sm">Request another link</button>
-        </form>
-    }
-    else
-    {
-        <form class="stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <label class="field">
-                <span class="field-label">Email</span>
-                <input class="input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" placeholder="you@company.com" required autofocus="@(Model.Error is null)" />
-            </label>
-            <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy" data-text="$_busy ? 'Sending link…' : 'Send sign-in link'">Send sign-in link</button>
-        </form>
-    }
-    <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
-        <input type="hidden" name="step" value="prepare" />
-        <input type="hidden" name="next" value="@Model.Next" />
-        <input type="hidden" name="email" value="@Model.Email" />
-        <button type="submit" class="btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button> · <button type="submit" class="btn btn-ghost btn-sm">Use a 6-digit code instead</button>
-    </form>
-</AuthLayout>
+        else
+        {
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_emailError: false, _busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <FormField Label="Email" For="login-email">
+                    <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null)" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
+                    <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
+                </FormField>
+                <SubmitButton Busy="_busy" BusyLabel="Sending link…" Variant="primary" Size="lg" Block="true">Send sign-in link</SubmitButton>
+            </form>
+            <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block" data-passkey-login data-next="@Model.Next" hidden>
+                @UiIcons.Svg("KeyRound", 16)
+                <span>Use a passkey</span>
+            </button>
+            <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
+            <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
+            <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
+                <input type="hidden" name="step" value="prepare" />
+                <input type="hidden" name="next" value="@Model.Next" />
+                <input type="hidden" name="email" value="@Model.Email" />
+                <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
+                <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a 6-digit code</button>
+            </form>
+        }
+    </AuthLayout>
+}
 
 @code {
     [Parameter, EditorRequired]

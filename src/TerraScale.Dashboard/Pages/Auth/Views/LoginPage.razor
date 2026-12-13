@@ -1,61 +1,62 @@
 @inject DashboardAssets StaticAssets
-<AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale">
-    <p class="auth-switch">New here? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
-    <SocialButtons Options="@Model.Options" Next="@Model.Next" />
-    <form class="stack" method="post" action="@DashboardUrls.Login" data-signals="{_busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-        <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-        @if (Model.SessionEnded && Model.Error is null)
-        {
-            <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." />
-        }
-        <input type="hidden" name="next" value="@Model.Next" />
-        <label class="field">
-            <span class="field-label">Email</span>
-            <span class="auth-input-icon">
-                @UiIcons.Svg("Mail", 17)
-                <input id="login-email" class="input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && !Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
-            </span>
-        </label>
-        <div class="field">
-            <div class="field-label-row">
-                <label class="field-label" for="login-password">Password</label>
-                <a href="@DashboardUrls.ForgotPassword" id="login-forgot-password" class="field-link">Forgot password?</a>
-            </div>
-            <div class="password-control auth-input-icon">
-                @UiIcons.Svg("LockKeyhole", 17)
-                <input id="login-password" class="input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="current-password" required />
-                <button type="button" class="password-toggle" aria-controls="login-password" aria-label="Show password" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
-                    <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
-                    <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
-                </button>
-            </div>
-        </div>
-        <button type="submit" class="btn btn-primary btn-block" data-attr:aria-disabled="$_busy" data-class:is-loading="$_busy">
-            <span data-text="$_busy ? 'Signing in…' : 'Sign in'">Sign in</span>
-            <span data-show="!$_busy">@UiIcons.Svg("ArrowRight", 17)</span>
-        </button>
-    </form>
-    <div class="auth-divider">Sign in without a password</div>
-    <form class="auth-alt-actions" method="post" action="@DashboardUrls.LoginCode">
-        <input type="hidden" name="step" value="prepare" />
-        <input type="hidden" name="next" value="@Model.Next" />
-        <input type="hidden" name="email" />
-        <button type="submit" data-on:click="@CarryEmail" id="login-with-code" class="btn btn-secondary btn-block" formaction="@DashboardUrls.LoginCode">
-            @UiIcons.Svg("Mail", 16)
-            <span>Email code</span>
-        </button>
-        <button type="submit" data-on:click="@CarryEmail" id="login-with-magic" class="btn btn-secondary btn-block" formaction="@DashboardUrls.LoginMagic">
-            @UiIcons.Svg("Link", 16)
-            <span>Email link</span>
-        </button>
-        <button type="button" id="login-with-passkey" class="btn btn-secondary btn-block" aria-describedby="passkey-hint" data-passkey-login data-next="@Model.Next" hidden>
-            @UiIcons.Svg("KeyRound", 16)
-            <span>Passkey</span>
-        </button>
-        <p id="passkey-hint" class="field-hint">Some security keys need your email. Enter it above before choosing Passkey.</p>
-        <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
-    </form>
-    <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
+<AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale" ShowAside="true">
+    <HeaderAction>
+        <p class="auth-switch">New here? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
+    </HeaderAction>
+    <ChildContent>
+        <SocialButtons Options="@Model.Options" Next="@Model.Next" />
+        <form class="ts-stack stack" method="post" action="@DashboardUrls.Login" data-signals="{_emailError: false, _busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+            @if (Model.SessionEnded && Model.Error is null)
+            {
+                <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." />
+            }
+            <input type="hidden" name="next" value="@Model.Next" />
+            <FormField Label="Email" For="login-email">
+                <span class="auth-input-icon">
+                    @UiIcons.Svg("Mail", 17)
+                    <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username webauthn" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && string.IsNullOrEmpty(Model.Email) && !Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
+                </span>
+                <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
+            </FormField>
+            <FormField For="login-password">
+                <div class="field-label-row">
+                    <label class="ts-label field-label" for="login-password">Password</label>
+                    <a href="@DashboardUrls.ForgotPassword" id="login-forgot-password" class="field-link">Forgot password?</a>
+                </div>
+                <div class="password-control auth-input-icon">
+                    @UiIcons.Svg("LockKeyhole", 17)
+                    <input id="login-password" class="ts-input input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="current-password" required autofocus="@(Model.Error is null && !string.IsNullOrEmpty(Model.Email))" aria-invalid="@(Model.Error?.Code == ApiErrorCodes.InvalidCredentials ? "true" : null)" />
+                    <button type="button" class="password-toggle" aria-controls="login-password" aria-label="Show password" data-attr:aria-label="$_showPw ? 'Hide password' : 'Show password'" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
+                        <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
+                        <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
+                    </button>
+                </div>
+            </FormField>
+            <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true" Icon="ArrowRight">Sign in</SubmitButton>
+        </form>
+        <DividerLabel Text="Sign in without a password" />
+        <form class="auth-alt-actions" method="post" action="@DashboardUrls.LoginCode">
+            <input type="hidden" name="step" value="prepare" />
+            <input type="hidden" name="next" value="@Model.Next" />
+            <input type="hidden" name="email" value="@Model.Email" />
+            <button type="submit" data-on:click="@CarryEmail" id="login-with-code" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" formaction="@DashboardUrls.LoginCode">
+                @UiIcons.Svg("Mail", 16)
+                <span>Email code</span>
+            </button>
+            <button type="submit" data-on:click="@CarryEmail" id="login-with-magic" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" formaction="@DashboardUrls.LoginMagic">
+                @UiIcons.Svg("Link", 16)
+                <span>Sign-in link</span>
+            </button>
+            <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" aria-describedby="passkey-hint" data-passkey-login data-next="@Model.Next" hidden>
+                @UiIcons.Svg("KeyRound", 16)
+                <span>Passkey</span>
+            </button>
+            <p id="passkey-hint" class="ts-hint field-hint">If your passkey isn’t listed, enter your email above and try again.</p>
+            <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
+        </form>
+        <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
+    </ChildContent>
 </AuthLayout>
 
 @code {

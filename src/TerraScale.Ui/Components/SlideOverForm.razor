@@ -1,0 +1,98 @@
+@if (TriggerLabel is { Length: > 0 })
+{
+    <button type="button" class="@TriggerClass" data-slideover-open="@Id" aria-haspopup="dialog" aria-controls="@Id">
+        @if (TriggerIcon is { Length: > 0 })
+        {
+            @UiIcons.Svg(TriggerIcon, 16)
+        }
+        <span>@TriggerLabel</span>
+    </button>
+}
+
+<dialog class="ts-slideover" data-preserve-attr="open" id="@Id" aria-labelledby="@TitleId" aria-describedby="@(Description is { Length: > 0 } ? DescId : null)">
+    <div class="ts-slideover-panel">
+        <header class="ts-slideover-header">
+            <div class="ts-slideover-heading">
+                <h2 class="ts-slideover-title" id="@TitleId">@Title</h2>
+                @if (Description is { Length: > 0 })
+                {
+                    <p class="ts-slideover-desc" id="@DescId">@Description</p>
+                }
+            </div>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-slideover-close aria-label="Close panel">
+                @UiIcons.Svg("X", 16)
+            </button>
+        </header>
+        <form class="ts-slideover-form" id="@FormId" enctype="@Encoding" method="@Method" action="@(string.IsNullOrWhiteSpace(Action) ? "#" : Action)" data-on:submit__prevent="@SubmitExpression">
+            <div class="ts-slideover-body">
+                @ChildContent
+            </div>
+            <div class="ts-drawer-error" role="alert" data-drawer-error hidden></div>
+            <footer class="ts-slideover-footer">
+                <button type="button" class="ts-btn ts-btn-ghost btn btn-ghost" data-slideover-close>@CancelLabel</button>
+                <button type="submit" class="@SubmitButtonClass"
+                        data-attr:disabled="@(BusySignal is { Length: > 0 } ? $"${BusySignal}" : null)"
+                        data-attr:aria-busy="@(BusySignal is { Length: > 0 } ? $"${BusySignal} ? 'true' : 'false'" : null)">
+                    @SubmitLabel
+                </button>
+            </footer>
+        </form>
+    </div>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public string? TriggerLabel { get; set; }
+
+    [Parameter]
+    public string? TriggerIcon { get; set; }
+
+    [Parameter]
+    public string TriggerClass { get; set; } = "ts-btn ts-btn-primary btn btn-primary";
+
+    [Parameter]
+    public string? FormId { get; set; }
+
+    [Parameter]
+    public string? Encoding { get; set; }
+
+    [Parameter]
+    public string? Action { get; set; }
+
+    [Parameter]
+    public string Method { get; set; } = "post";
+
+    [Parameter]
+    public string SubmitLabel { get; set; } = "Save";
+
+    [Parameter]
+    public string CancelLabel { get; set; } = "Cancel";
+
+    [Parameter]
+    public string? SubmitExpression { get; set; }
+
+    [Parameter]
+    public string? BusySignal { get; set; }
+
+    [Parameter]
+    public bool SubmitDanger { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string TitleId => $"{Id}-title";
+
+    private string DescId => $"{Id}-desc";
+
+    private string SubmitButtonClass =>
+        SubmitDanger ? "ts-btn ts-btn-danger btn btn-danger" : "ts-btn ts-btn-primary btn btn-primary";
+}

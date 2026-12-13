@@ -22,6 +22,15 @@ public sealed class CreateWebhookActionEndpoint(DashboardTabScopes scopes, Webho
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
         WebhooksViewModel.CreateAsync(scope.Client, projectId, new CreateWebhookInput(form["url"], form["description"], Events, form["startDisabled"] != "true"), cancellationToken);
+
+    protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        await base.RenderTabAsync(writer, scope, view, cancellationToken);
+        await writer.ExecuteScriptAsync(
+            $"const dialog = document.getElementById({DashboardJson.JsString(WebhooksRoutes.CreateSlideOverId)}); if (dialog) {{ dialog.querySelector('form')?.reset(); if (dialog.open) dialog.close(); }}",
+            autoRemove: true,
+            cancellationToken);
+    }
 }
 
 public sealed class UpdateWebhookActionEndpoint(DashboardTabScopes scopes, WebhooksViewModel viewModel) : WebhookActionEndpoint(scopes, viewModel)
@@ -30,6 +39,15 @@ public sealed class UpdateWebhookActionEndpoint(DashboardTabScopes scopes, Webho
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
         WebhooksViewModel.UpdateAsync(scope.Client, projectId, new UpdateWebhookInput(form["target"], form["url"], form["description"], Events), cancellationToken);
+
+    protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
+    {
+        await base.RenderTabAsync(writer, scope, view, cancellationToken);
+        await writer.ExecuteScriptAsync(
+            $"const dialog = document.getElementById({DashboardJson.JsString(WebhooksRoutes.EditSlideOverId)}); if (dialog && dialog.open) dialog.close();",
+            autoRemove: true,
+            cancellationToken);
+    }
 }
 
 public sealed class ToggleWebhookActionEndpoint(DashboardTabScopes scopes, WebhooksViewModel viewModel) : WebhookActionEndpoint(scopes, viewModel)

@@ -1,69 +1,107 @@
 @inject DashboardAssets StaticAssets
+@{
+    var loadSiteStyles = IncludeSiteStyles
+        || string.Equals(BodyClass, "landing-page", StringComparison.Ordinal)
+        || string.Equals(BodyClass, "legal-page", StringComparison.Ordinal)
+        || string.Equals(BodyClass, "site-page", StringComparison.Ordinal);
+}
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-radius="sharp">
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="@(BodyClass == "app-page" ? "dark" : "dark light")" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#090a0c" />
     <title>@Title</title>
     <meta name="description" content="@Description" />
     <link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
-    @if (string.Equals(BodyClass, "landing-page", StringComparison.Ordinal))
-    {
-        <link rel="preload" href="/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-        <link rel="preload" href="/fonts/dm-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-    }
-    else
-    {
-        <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-        <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-    }
-    @foreach (var sheet in Stylesheets)
+    <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    @foreach (var sheet in CoreStylesheets)
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
     }
-    @if (BodyClass != "app-page")
+    @if (loadSiteStyles)
     {
-        <script>
-        (function () {
-          const system = window.matchMedia('(prefers-color-scheme: dark)');
-          const key = 'ts_auth_theme';
-          function savedTheme() {
-            let saved;
-            try { saved = localStorage.getItem(key); } catch {}
-            return saved === 'light' || saved === 'system' ? saved : 'dark';
-          }
-          let choice = savedTheme();
-          function apply() {
-            document.documentElement.dataset.theme = choice === 'system' ? (system.matches ? 'dark' : 'light') : choice;
-            const picker = document.querySelector('.auth-theme-picker');
-            if (picker) {
-              picker.querySelector('input[value="' + choice + '"]').checked = true;
-              picker.hidden = false;
-            }
-          }
-          function restore() {
-            choice = savedTheme();
-            apply();
-          }
-          apply();
-          document.addEventListener('DOMContentLoaded', apply);
-          system.addEventListener('change', apply);
-          window.addEventListener('storage', event => {
-            if (event.key === key || event.key === null) restore();
-          });
-          window.addEventListener('pageshow', event => {
-            if (event.persisted) restore();
-          });
-          document.addEventListener('change', event => {
-            if (!event.target.matches('.auth-theme-picker input')) return;
-            choice = event.target.value;
-            try { localStorage.setItem(key, choice); } catch {}
-            apply();
-          });
-        })();
-        </script>
+        <link rel="stylesheet" href="@StaticAssets["site.css"]" />
     }
+    <script>
+    (function () {
+      const system = window.matchMedia('(prefers-color-scheme: dark)');
+      const key = 'ts_auth_theme';
+      function savedTheme() {
+        let saved;
+        try { saved = localStorage.getItem(key); } catch {}
+        return saved === 'light' || saved === 'system' ? saved : 'dark';
+      }
+      let choice = savedTheme();
+      function resolvedTheme() {
+        return choice === 'system' ? (system.matches ? 'dark' : 'light') : choice;
+      }
+      function apply() {
+        const resolved = resolvedTheme();
+        document.documentElement.dataset.theme = resolved;
+        const meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', resolved === 'light' ? '#f5f5f4' : '#090a0c');
+        document.querySelectorAll('select.theme-picker').forEach(el => { el.value = choice; });
+        const picker = document.querySelector('.auth-theme-picker');
+        if (picker) {
+          const input = picker.querySelector('input[value="' + choice + '"]');
+          if (input) input.checked = true;
+          picker.hidden = false;
+        }
+        document.querySelectorAll('[data-theme-toggle]').forEach(btn => {
+          const target = btn.getAttribute('data-theme-value');
+          if (target) {
+            const active = choice === target;
+            btn.setAttribute('aria-pressed', String(active));
+            btn.classList.toggle('is-active', active);
+          } else {
+            btn.setAttribute('aria-pressed', String(resolved === 'light'));
+            btn.setAttribute('aria-label', resolved === 'light' ? 'Switch to dark theme' : 'Switch to light theme');
+          }
+        });
+      }
+      function setChoice(next) {
+        choice = next === 'light' || next === 'system' ? next : 'dark';
+        try { localStorage.setItem(key, choice); } catch {}
+        apply();
+      }
+      function restore() {
+        choice = savedTheme();
+        apply();
+      }
+      window.__tsTheme = {
+        get: () => choice,
+        resolved: resolvedTheme,
+        set: setChoice,
+        cycle: () => setChoice(resolvedTheme() === 'dark' ? 'light' : 'dark')
+      };
+      apply();
+      document.addEventListener('DOMContentLoaded', apply);
+      system.addEventListener('change', apply);
+      window.addEventListener('storage', event => {
+        if (event.key === key || event.key === null) restore();
+      });
+      window.addEventListener('pageshow', event => {
+        if (event.persisted) restore();
+      });
+      document.addEventListener('change', event => {
+        if (!event.target.matches('select.theme-picker, .auth-theme-picker input')) return;
+        setChoice(event.target.value);
+      });
+      document.addEventListener('click', event => {
+        const toggle = event.target.closest('[data-theme-toggle]');
+        if (!toggle) return;
+        const val = toggle.getAttribute('data-theme-value');
+        if (val === 'dark' || val === 'light' || val === 'system') {
+          setChoice(val);
+        } else {
+          setChoice(resolvedTheme() === 'dark' ? 'light' : 'dark');
+        }
+      });
+    })();
+    </script>
     @if (BodyClass is "auth-page" or "app-page" or "landing-page")
     {
         <script src="@StaticAssets["assets/region-map.js"]" defer></script>
@@ -77,16 +115,19 @@
 </html>
 
 @code {
-    private static readonly string[] Stylesheets = ["app.css", "site.css", "components.css"];
+    private static readonly string[] CoreStylesheets = ["tokens.css", "core.css", "app.css", "components.css"];
 
     [Parameter]
     public string Title { get; set; } = "TerraScale";
 
     [Parameter]
-    public string Description { get; set; } = "TerraScale is a managed document database with Schema, Schemaless and Hybrid collections, document relationships, live queries, files and authentication.";
+    public string Description { get; set; } = "TerraScale is a document database on SQLite with schema-full collections, relations, live queries, files and auth.";
 
     [Parameter]
     public string? BodyClass { get; set; }
+
+    [Parameter]
+    public bool IncludeSiteStyles { get; set; }
 
     [Parameter]
     public RenderFragment? HeadContent { get; set; }

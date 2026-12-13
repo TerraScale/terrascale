@@ -1,0 +1,177 @@
+@if (ResolvedTabs.Count > 1)
+{
+    <div class="@RootClass" id="@ResolvedId" data-signals="@InitialSignals">
+        <div class="ts-install-header">
+            <div class="ts-code-tabs ts-install-tabs" role="tablist" aria-label="@(Label is { Length: > 0 } ? Label : "Install options")">
+                @for (var i = 0; i < ResolvedTabs.Count; i++)
+                {
+                    var index = i;
+                    var tab = ResolvedTabs[i];
+                    var tabId = $"{ResolvedId}-tab-{index}";
+                    var panelId = $"{ResolvedId}-panel-{index}";
+                    <button type="button"
+                            id="@tabId"
+                            class="@(index == 0 ? "ts-code-tab tab active is-active" : "ts-code-tab tab")"
+                            role="tab"
+                            aria-selected="@(index == 0 ? "true" : "false")"
+                            aria-controls="@panelId"
+                            tabindex="@(index == 0 ? "0" : "-1")"
+                            data-attr:aria-selected="@($"${SignalName} === {index} ? 'true' : 'false'")"
+                            data-attr:tabindex="@($"${SignalName} === {index} ? '0' : '-1'")"
+                            data-class:active="@($"${SignalName} === {index}")"
+                            data-class:is-active="@($"${SignalName} === {index}")"
+                            data-on:click="@($"${SignalName} = {index}")"
+                            data-on:keydown="@KeyNavExpression(index, ResolvedTabs.Count)">@tab.Label</button>
+                }
+            </div>
+        </div>
+        @for (var i = 0; i < ResolvedTabs.Count; i++)
+        {
+            var index = i;
+            var tab = ResolvedTabs[i];
+            var tabId = $"{ResolvedId}-tab-{index}";
+            var panelId = $"{ResolvedId}-panel-{index}";
+            <div id="@panelId"
+                 class="ts-install-panel"
+                 role="tabpanel"
+                 aria-labelledby="@tabId"
+                 data-show="@($"${SignalName} === {index}")"
+                 style="@(index == 0 ? null : "display: none")">
+                <div class="ts-install-row">
+                    <span class="ts-install-prompt" aria-hidden="true">@UiIcons.Svg("Terminal", 14)</span>
+                    <pre class="ts-install-code mono"><code>@tab.Code</code></pre>
+                    <button type="button"
+                            class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                            aria-label="@($"Copy {tab.Label} command")"
+                            data-on:click="@PanelCopyExpression">Copy</button>
+                </div>
+            </div>
+        }
+    </div>
+}
+else if (SingleCommand is { Length: > 0 })
+{
+    <div class="@RootClass" id="@ResolvedId">
+        @if (Label is { Length: > 0 })
+        {
+            <div class="ts-install-header">
+                <span class="ts-install-label">@Label</span>
+            </div>
+        }
+        <div class="ts-install-panel">
+            <div class="ts-install-row">
+                <span class="ts-install-prompt" aria-hidden="true">@UiIcons.Svg("Terminal", 14)</span>
+                <pre class="ts-install-code mono"><code>@SingleCommand</code></pre>
+                <button type="button"
+                        class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                        aria-label="Copy install command"
+                        data-on:click="@PanelCopyExpression">Copy</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string PanelCopyExpression =
+        DashboardResponses.CopyText("el.closest('.ts-install-panel').querySelector('code')");
+
+    [Parameter]
+    public string Command { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public IReadOnlyList<DocsCodeTab>? SecondaryCommands { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private IReadOnlyList<DocsCodeTab> ResolvedTabs
+    {
+        get
+        {
+            if (SecondaryCommands is not { Count: > 0 } extra)
+            {
+                return Command is { Length: > 0 }
+                    ? [new DocsCodeTab(Label is { Length: > 0 } ? Label : "Install", "Shell", Command)]
+                    : [];
+            }
+
+            if (Command is not { Length: > 0 })
+            {
+                return extra;
+            }
+
+            var hasPrimary = false;
+            foreach (var tab in extra)
+            {
+                if (string.Equals(tab.Code, Command, StringComparison.Ordinal))
+                {
+                    hasPrimary = true;
+                    break;
+                }
+            }
+
+            if (hasPrimary)
+            {
+                return extra;
+            }
+
+            var merged = new List<DocsCodeTab>(extra.Count + 1)
+            {
+                new(Label is { Length: > 0 } ? Label : "Install", "Shell", Command),
+            };
+            merged.AddRange(extra);
+            return merged;
+        }
+    }
+
+    private string? SingleCommand =>
+        ResolvedTabs.Count == 1 ? ResolvedTabs[0].Code : null;
+
+    private string ResolvedId =>
+        Id is { Length: > 0 } ? Id : $"ts-install-{Slugify(Label ?? Command)}";
+
+    private string SignalName => $"_inst_{Slugify(ResolvedId)}";
+
+    private string InitialSignals =>
+        DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SignalName] = 0 });
+
+    private string RootClass =>
+        Class is { Length: > 0 } ? $"ts-install-bar {Class}" : "ts-install-bar";
+
+    private string KeyNavExpression(int index, int count)
+    {
+        var next = (index + 1) % count;
+        var prev = (index - 1 + count) % count;
+        var last = count - 1;
+        return $"evt.key === 'ArrowRight' ? (evt.preventDefault(), ${SignalName} = {next}, el.parentElement.children[{next}]?.focus()) : "
+            + $"evt.key === 'ArrowLeft' ? (evt.preventDefault(), ${SignalName} = {prev}, el.parentElement.children[{prev}]?.focus()) : "
+            + $"evt.key === 'Home' ? (evt.preventDefault(), ${SignalName} = 0, el.parentElement.children[0]?.focus()) : "
+            + $"evt.key === 'End' ? (evt.preventDefault(), ${SignalName} = {last}, el.parentElement.children[{last}]?.focus()) : null";
+    }
+
+    private static string Slugify(string value)
+    {
+        Span<char> buffer = stackalloc char[Math.Min(value.Length, 24)];
+        var count = 0;
+        foreach (var ch in value)
+        {
+            if (count >= buffer.Length)
+            {
+                break;
+            }
+
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                buffer[count++] = char.ToLowerInvariant(ch);
+            }
+        }
+
+        return count > 0 ? new string(buffer[..count]) : "cmd";
+    }
+}

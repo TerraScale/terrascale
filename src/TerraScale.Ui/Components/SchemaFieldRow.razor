@@ -1,0 +1,64 @@
+<div class="ts-schema-row" id="@Id">
+    <div class="ts-schema-row-main">
+        <code class="ts-schema-field-name">@Name</code>
+        <span class="ts-schema-type mono">@FieldType</span>
+        @if (DefaultValue is { Length: > 0 })
+        {
+            <span class="ts-schema-default mono">= @DefaultValue</span>
+        }
+    </div>
+    <div class="ts-schema-constraints">
+        @if (Required)
+        {
+            <span class="ts-status-pill is-info">Required</span>
+        }
+        @if (Unique)
+        {
+            <span class="ts-status-pill is-ok">Unique</span>
+        }
+        @if (Indexed)
+        {
+            <span class="ts-status-pill is-muted">Indexed</span>
+        }
+        @if (RelationTarget is { Length: > 0 })
+        {
+            <span class="ts-status-pill is-info mono">
+                @UiIcons.Svg("Link", 12)
+                <span>@RelationTarget</span>
+            </span>
+        }
+    </div>
+    @if (ActionsContent is not null)
+    {
+        <div class="ts-schema-row-actions">@ActionsContent</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string FieldType { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool Required { get; set; }
+
+    [Parameter]
+    public bool Indexed { get; set; }
+
+    [Parameter]
+    public bool Unique { get; set; }
+
+    [Parameter]
+    public string? RelationTarget { get; set; }
+
+    [Parameter]
+    public string? DefaultValue { get; set; }
+
+    [Parameter]
+    public RenderFragment? ActionsContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+}

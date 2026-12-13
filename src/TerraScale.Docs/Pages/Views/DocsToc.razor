@@ -1,19 +1,45 @@
 <aside id="@DocsNav.TocId" class="docs-toc" aria-label="On this page">
     @if (Headings.Count > 0)
     {
-        <div class="docs-toc-title">On this page</div>
-        <ul class="docs-toc-list">
-            @foreach (var heading in Headings)
-            {
-                <li>
-                    <a class="@(heading.Level >= 3 ? "docs-toc-link docs-toc-level-3" : "docs-toc-link")" href="@($"#{heading.Id}")">@heading.Text</a>
-                </li>
-            }
-        </ul>
+        <div class="docs-toc-desktop">
+            <div class="docs-toc-title">On this page</div>
+            <ul class="docs-toc-list">
+                @foreach (var heading in Headings)
+                {
+                    <li>
+                        <a class="@LinkClass(heading.Level)" href="@($"#{heading.Id}")" data-toc-id="@heading.Id">@heading.Text</a>
+                    </li>
+                }
+            </ul>
+        </div>
+        <details class="docs-toc-mobile">
+            <summary class="docs-toc-mobile-summary">
+                <span class="docs-toc-mobile-label">
+                    @UiIcons.Svg("Menu", 15)
+                    <span>On this page</span>
+                </span>
+                <span class="docs-toc-mobile-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 15)</span>
+            </summary>
+            <ul class="docs-toc-list docs-toc-mobile-list">
+                @foreach (var heading in Headings)
+                {
+                    <li>
+                        <a class="@LinkClass(heading.Level)" href="@($"#{heading.Id}")" data-on:click="el.closest('details')?.removeAttribute('open')">@heading.Text</a>
+                    </li>
+                }
+            </ul>
+        </details>
     }
 </aside>
 
 @code {
     [Parameter]
     public IReadOnlyList<DocsHeading> Headings { get; set; } = [];
+
+    private static string LinkClass(int level) => level switch
+    {
+        3 => "docs-toc-link docs-toc-level-3",
+        >= 4 => "docs-toc-link docs-toc-level-4",
+        _ => "docs-toc-link",
+    };
 }

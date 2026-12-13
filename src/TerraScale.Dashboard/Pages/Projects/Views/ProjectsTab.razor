@@ -1,115 +1,381 @@
-<div class="stack" data-tab="projects" id="projects-tab">
-    <ErrorBanner Error="@Model.Error" Id="projects-error" />
-    @if (Model.User is { } user && Model.Projects.Count == 0)
-    {
-        <ProjectOnboarding User="@user" Summary="@Model.Summary">
-            <ProjectNameDialog Model="@Model" />
-        </ProjectOnboarding>
-    }
-    else if (Model.Projects.Count > 0)
-    {
-        <div class="ts-toolbar" id="projects-directory">
-            <div class="ts-toolbar-meta">
-                <h2 class="card-title">Projects</h2>
-                <span class="ts-tab-count">@DashboardFormat.Count(Model.Projects.Count)</span>
-                <span class="muted ts-meta-text" title="@ConsoleActions.LiveLabel(Model.LastEvent, Model.RenderedAt)">@DashboardFormat.Count(Model.OwnedCount) owned · @DashboardFormat.Count(Model.Projects.Count - Model.OwnedCount) shared</span>
-            </div>
-            <div class="ts-toolbar-actions">
-                @if (Model.Filterable)
-                {
-                    <TableFilter Signal="@ProjectsFilter" TableId="projects-table" Placeholder="Filter by name or ID…" Label="Filter projects" />
-                }
-                <ProjectNameDialog Model="@Model" />
-            </div>
-        </div>
-        <DataTable TItem="ProjectInfo" Items="@Model.Projects" Id="projects-table" Caption="Projects">
-            <Header>
-                <th>Project</th>
-                <th>Project ID</th>
-                <th>Role</th>
-                <th>Created</th>
-                <th><span class="sr-only">Actions</span></th>
-            </Header>
-            <Row Context="project">
-                <tr id="@($"projects-row-{project.Id}")" data-project-id="@project.Id" data-filter-text="@DashboardFilter.Text(project.Name, project.Id)" data-show="@(Model.Filterable ? ProjectsFilterShow : null)" class="@(Model.IsActive(project) ? "ts-row-active" : null)">
-                    <td>
-                        <div class="ts-media">
-                            <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
-                            <a class="row-link ts-break" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page" title="@($"Open databases in {project.Name}")"><strong>@project.Name</strong></a>
-                            @if (project.IsPersonal)
-                            {
-                                <Badge Tone="@DashboardTones.Info" Text="Personal Project" Title="Only the owner can access this project" />
-                            }
-                            @if (project.IsPlatform)
-                            {
-                                <Badge Tone="@DashboardTones.Accent" Text="Platform" />
-                            }
-                            @if (Model.IsActive(project))
-                            {
-                                <Badge Tone="@DashboardTones.Ok" Dot="true" Text="Active" />
-                            }
-                        </div>
-                    </td>
-                    <td data-label="Project ID"><CopyPill Value="@project.Id" Display="@(project.Id.Length > 14 ? project.Id[..12] + "…" : project.Id)" Label="@($"project ID for {project.Name}")" /></td>
-                    <td data-label="Role"><span class="muted">@ProjectsModel.RoleOf(project)</span></td>
-                    <td data-label="Created"><span class="muted ts-nowrap mono ts-date" title="@DashboardFormat.Date(project.CreatedAt)">@project.CreatedAt.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)</span></td>
-                    <td>
-                        <div class="ts-row-actions">
-                            <a class="btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("connect", project.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Terminal", 14) Connect</a>
-                            @{
-                                var editable = !project.IsPlatform && ProjectsModel.IsOwner(project);
-                                var menuId = $"project-actions-{project.Id}";
-                            }
-                            <button type="button" class="btn btn-ghost btn-sm ts-icon-btn" popovertarget="@menuId" aria-label="@($"Actions for {project.Name}")">
-                                @UiIcons.Svg("Ellipsis", 17)
-                            </button>
-                            <div popover="auto" class="project-actions" id="@menuId" aria-label="@($"Actions for {project.Name}")">
-                                <div class="menu-identity">
-                                    <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
-                                    <span><strong class="truncate" title="@project.Name">@project.Name</strong><span>@ProjectsModel.RoleOf(project)@(Model.IsActive(project) ? " · Active" : "")</span></span>
-                                </div>
-                                <hr class="ts-menu-sep" />
-                                <a class="ts-menu-item project-mobile-connect" href="@DashboardTabs.PageUrl("connect", project.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Terminal", 15) Connect</a>
-                                @if (!Model.IsActive(project))
-                                {
-                                    <a class="ts-menu-item" href="@ProjectsRoutes.PageUrl(project.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("ChevronsUpDown", 15) Switch project</a>
-                                }
-                                <a class="ts-menu-item" href="@DashboardTabs.PageUrl("databases", project.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Database", 15) Databases</a>
-                                <a class="ts-menu-item" href="@DashboardTabs.PageUrl("health", project.Id)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Activity", 15) Regions &amp; health</a>
-                                @if (Model.IsActive(project) && ProjectsModel.CanCreateDatabase(project))
-                                {
-                                    <button type="button" class="ts-menu-item" aria-haspopup="dialog" data-action-open="projects-seed">@UiIcons.Svg("Layers", 15) Seed demo data</button>
-                                }
-                                <hr class="ts-menu-sep" />
-                                <button type="button" class="ts-menu-item" data-copy-value="@project.Id">@UiIcons.Svg("Copy", 15) <span data-copy-label>Copy project ID</span></button>
-                                @if (editable)
-                                {
-                                    <button type="button" class="ts-menu-item" aria-haspopup="dialog" data-action-open="@($"project-rename-{project.Id}-dialog")">@UiIcons.Svg("Pencil", 15) Rename</button>
-                                    <hr class="ts-menu-sep" />
-                                    <button type="button" class="ts-menu-item" aria-haspopup="dialog" data-action-open="@($"project-delete-{project.Id}")">@UiIcons.Svg("Trash2", 15) Delete project</button>
-                                }
-                            </div>
-                            @if (editable)
-                            {
-                                <ProjectNameDialog Model="@Model" Project="@project" />
-                                <ProjectDeleteDialog Project="@project" ActionUrl="@Model.ActionUrl("delete")" />
-                            }
-                        </div>
-                    </td>
-                </tr>
-            </Row>
-        </DataTable>
-    }
+@inject DashboardOptions Options
+<div class="ts-page-standard stack-lg"
+     data-tab="projects"
+     id="projects-tab"
+     data-signals__ifmissing="@InitialSignals"
+     data-on:click="@HandleModalClick"
+     data-on:close__capture="@HandleDialogClose">
+    <SectionHeader Id="projects-header"
+                   Level="2"
+                   Eyebrow="Workspace"
+                   Title="Projects"
+                   Description="Isolate databases, storage buckets, API keys, and webhooks per project. Billing is shared across your account.">
+        <Actions>
+            @if (Model.Projects.Count > 0)
+            {
+                <SlideOverForm Id="projects-create"
+                               Title="Create project"
+                               Description="Projects isolate databases, files, API keys, and team access. Your first project is personal; paid plans add team projects."
+                               TriggerLabel="New project"
+                               TriggerIcon="Plus"
+                               TriggerClass="ts-btn ts-btn-primary btn btn-primary"
+                               Action="@Model.ActionUrl("create")"
+                               SubmitLabel="Create project"
+                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+                    <FormField Label="Project name"
+                               For="projects-create-name"
+                               Required="true"
+                               Hint="Start with a lowercase letter and use a-z, 0-9, or underscores (up to 63 characters).">
+                        <input class="ts-input input mono"
+                               id="projects-create-name"
+                               name="name"
+                               type="text"
+                               placeholder="acme_production"
+                               required
+                               pattern="[a-z][a-z0-9_]{0,62}"
+                               autocomplete="off"
+                               spellcheck="false" />
+                    </FormField>
+                </SlideOverForm>
+            }
+        </Actions>
+    </SectionHeader>
 
-    @if (Model.Active is { } active && ProjectsModel.CanCreateDatabase(active))
+    <ErrorBanner Error="@Model.Error" Id="projects-error" />
+
+    <MetricSummaryBar Id="projects-metrics" AriaLabel="Workspace summary">
+        <div class="ts-metric-item" id="projects-total">
+            <span class="stat-label">@UiIcons.Svg("FolderKanban", 14)<span>Active projects</span></span>
+            <strong class="stat-value tabular-nums">@DashboardFormat.Count(Model.Projects.Count)</strong>
+            <span class="stat-sub tabular-nums">
+                @if (Model.Projects.Count == 0)
+                {
+                    @:No projects yet
+                }
+                else
+                {
+                    @($"{DashboardFormat.Count(Model.OwnedCount)} owned · {DashboardFormat.Count(Model.SharedCount)} shared")
+                }
+            </span>
+        </div>
+        <div class="ts-metric-item" id="projects-databases-total">
+            <span class="stat-label">@UiIcons.Svg("Database", 14)<span>Total databases</span></span>
+            <strong class="stat-value tabular-nums">@Model.TotalDatabasesDisplay</strong>
+            <span class="stat-sub">@Model.DatabaseMetaDisplay</span>
+        </div>
+        <div class="ts-metric-item" id="projects-plan-status">
+            <span class="stat-label">@UiIcons.Svg("CreditCard", 14)<span>Plan status</span></span>
+            <div class="row">
+                <strong class="stat-value">@Model.PlanNameDisplay</strong>
+                <StatusPill Label="@Model.PlanStatusLabel" Tone="@Model.PlanStatusTone" />
+            </div>
+            <span class="stat-sub">@Model.PlanDetailDisplay</span>
+        </div>
+    </MetricSummaryBar>
+
+    @if (Model.Projects.Count == 0)
     {
-        <ActionDialog Id="projects-seed" Title="@($"Seed demo data in {active.Name}")" Label="Seed demo" ShowTrigger="false">
-            <form action="@Model.ActionUrl("seed-starter")" method="post" class="stack" data-indicator="@Model.SeedBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("seed-starter"))">
-                <input type="hidden" name="target" value="@active.Id" />
-                <p>Create the <code>starter</code> database with customers, linked orders and schemaless events. Existing rows stay unchanged.</p>
-                <SubmitButton Busy="@Model.SeedBusy" Class="btn btn-primary btn-sm">Seed demo</SubmitButton>
+        <EmptyState Id="projects-create"
+                    Icon="FolderKanban"
+                    Title="Create your first project"
+                    Message="Your first project is personal and owner-only. Name it below to start provisioning databases, buckets, and API keys.">
+            <form action="@Model.ActionUrl("create")"
+                  method="post"
+                  class="stack"
+                  id="projects-create-form"
+                  style="width: min(440px, 100%); text-align: left"
+                  data-indicator="@Model.CreateBusy"
+                  data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+                <FormField Label="Project name"
+                           For="projects-first-name"
+                           Required="true"
+                           Hint="Start with a lowercase letter and use a-z, 0-9, or underscores.">
+                    <input class="ts-input input mono"
+                           id="projects-first-name"
+                           name="name"
+                           type="text"
+                           placeholder="acme_production"
+                           required
+                           pattern="[a-z][a-z0-9_]{0,62}"
+                           autocomplete="off"
+                           spellcheck="false" />
+                </FormField>
+                <SubmitButton Busy="@Model.CreateBusy"
+                              Variant="primary"
+                              Icon="Plus"
+                              Block="true"
+                              BusyLabel="Creating project…">Create your first project</SubmitButton>
             </form>
-        </ActionDialog>
+        </EmptyState>
+
+        <MetricSummaryBar Id="projects-next-steps" AriaLabel="What comes next">
+            <div class="ts-metric-item">
+                <span class="stat-label">@UiIcons.Svg("Database", 14)<span>Step 1 · Provision a database</span></span>
+                <span class="muted">Create a multi-region database or seed the starter demo with sample collections.</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label">@UiIcons.Svg("KeyRound", 14)<span>Step 2 · Issue an API key</span></span>
+                <span class="muted">Generate a scoped key for the .NET, TypeScript, Go, or Rust SDK and MCP clients.</span>
+            </div>
+            <div class="ts-metric-item">
+                <span class="stat-label">@UiIcons.Svg("Search", 14)<span>Step 3 · Query live data</span></span>
+                <span class="muted">Inspect documents in Explorer or stream signed change events to your backend.</span>
+            </div>
+        </MetricSummaryBar>
+    }
+    else
+    {
+        <section class="stack" id="projects-directory" aria-label="Projects directory">
+            <ActionToolbar Id="projects-toolbar" AriaLabel="Project directory controls">
+                <LeftContent>
+                    @if (Model.Filterable)
+                    {
+                        <div class="table-filter ts-table-filter" role="search">
+                            <div class="ts-table-filter-row">
+                                <div class="table-filter-field ts-table-filter-field">
+                                    <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                                    <input class="ts-input input ts-table-filter-input"
+                                           type="search"
+                                           placeholder="Filter projects by name, ID, role, or region…"
+                                           autocomplete="off"
+                                           spellcheck="false"
+                                           aria-label="Filter projects" aria-controls="projects-grid"
+                                           data-bind="@ProjectsFilter"
+                                           data-on:keydown="@FilterClearOnEscape"
+                                           data-ignore-morph />
+                                    <button type="button"
+                                            class="ts-table-filter-clear"
+                                            style="display: none"
+                                            aria-label="Clear filter"
+                                            data-show="@($"${ProjectsFilter}.trim().length > 0")"
+                                            data-on:click="@FilterClearExpression; el.parentElement.querySelector('input').focus()">
+                                        @UiIcons.Svg("X", 14)
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                    else if (Model.Active is { } singleProject)
+                    {
+                        <div class="row">
+                            <StatusPill Label="Active workspace" Tone="@DashboardTones.Ok" Detail="@singleProject.Name" />
+                        </div>
+                    }
+                </LeftContent>
+                <RightContent>
+                    @if (Model.Active is { } seedTarget && ProjectsModel.CanCreateDatabase(seedTarget))
+                    {
+                        <form action="@Model.ActionUrl("seed-starter")"
+                              method="post"
+                              id="projects-seed"
+                              data-indicator="@Model.SeedBusy"
+                              data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("seed-starter"))">
+                            <input type="hidden" name="target" value="@seedTarget.Id" />
+                            <SubmitButton Busy="@Model.SeedBusy"
+                                          Variant="secondary"
+                                          Size="sm"
+                                          Icon="Sparkles"
+                                          Id="projects-seed-heading"
+                                          Title="@($"Add sample customers, orders and events to {seedTarget.Name}. Existing rows are kept.")"
+                                          BusyLabel="Seeding demo…">Seed starter demo</SubmitButton>
+                        </form>
+                    }
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                       href="@DashboardTabs.PageUrl("billing", Model.ActiveProjectId)"
+                       data-on:click="@DashboardNav.Page">
+                        @UiIcons.Svg("CreditCard", 14)
+                        <span>Manage billing</span>
+                    </a>
+                </RightContent>
+            </ActionToolbar>
+
+            <div class="grid-2" id="projects-grid">
+                @foreach (var project in Model.Projects)
+                {
+                    var isActive = Model.IsActive(project);
+                    var needsDatabase = ProjectsModel.CanCreateDatabase(project) && Model.Metrics.TryGetValue(project.Id, out var metrics) && metrics.DatabaseCount == 0;
+                    <div id="@($"projects-row-{project.Id}")"
+                         data-project-id="@project.Id"
+                         data-filter-text="@Model.FilterTextOf(project)"
+                         data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
+                        <ResourceCard Id="@($"project-card-{project.Id}")"
+                                      Title="@project.Name"
+                                      Subtitle="@($"{(project.IsPersonal ? "Personal workspace" : "Team workspace")} · Created {DashboardFormat.Date(project.CreatedAt)}")"
+                                      Href="@DashboardTabs.PageUrl("databases", project.Id)"
+                                      OnClickExpression="@DashboardNav.Page"
+                                      Icon="FolderKanban"
+                                      StatusLabel="@(isActive ? "Active" : null)"
+                                      StatusTone="@DashboardTones.Ok">
+                            <ActionsContent>
+                                @if (!isActive)
+                                {
+                                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                       href="@ProjectsRoutes.PageUrl(project.Id)"
+                                       data-on:click="@DashboardNav.Page">
+                                        @UiIcons.Svg("Layers", 14)
+                                        <span>Switch project</span>
+                                    </a>
+                                }
+                            </ActionsContent>
+                            <ChildContent>
+                                <KeyValueMetaRow AriaLabel="@($"Metadata for {project.Name}")">
+                                    <div class="ts-kv-item">
+                                        <dt class="stat-label">Project ID</dt>
+                                        <dd style="margin: 0"><CopyPill Value="@project.Id" Label="@($"project ID for {project.Name}")" /></dd>
+                                    </div>
+                                    <div class="ts-kv-item">
+                                        <dt class="stat-label">Databases</dt>
+                                        <dd class="tabular-nums" style="margin: 0">@Model.DatabaseSummaryOf(project)</dd>
+                                    </div>
+                                    <div class="ts-kv-item">
+                                        <dt class="stat-label">Regions</dt>
+                                        <dd class="mono" style="margin: 0">@Model.RegionSummaryOf(project)</dd>
+                                    </div>
+                                    <div class="ts-kv-item">
+                                        <dt class="stat-label">Role</dt>
+                                        <dd style="margin: 0" title="@(ProjectsModel.IsOwner(project) ? null : "Only the owner can rename or delete this project.")">@ProjectsModel.RoleOf(project)</dd>
+                                    </div>
+                                </KeyValueMetaRow>
+                            </ChildContent>
+                            <MetaContent>
+                                <div class="row-between">
+                                    <div class="row">
+                                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                           href="@(DashboardTabs.PageUrl("databases", project.Id) + (needsDatabase ? "#databases-create" : string.Empty))"
+                                           data-on:click="@DashboardNav.Page">
+                                            @UiIcons.Svg("Database", 14)
+                                            <span>@(needsDatabase ? "Create database" : "Open databases")</span>
+                                        </a>
+                                        @if (!needsDatabase)
+                                        {
+                                            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("explorer", project.Id)" data-on:click="@DashboardNav.Page">
+                                                @UiIcons.Svg("Search", 14) Explorer
+                                            </a>
+                                        }
+                                        @if (ProjectsModel.CanManageKeys(project))
+                                        {
+                                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                               href="@DashboardTabs.PageUrl("keys", project.Id)"
+                                               data-on:click="@DashboardNav.Page">
+                                                @UiIcons.Svg("KeyRound", 14)
+                                                <span>API keys</span>
+                                            </a>
+                                        }
+                                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                           href="@DashboardTabs.PageUrl("team", project.Id)"
+                                           data-on:click="@DashboardNav.Page">
+                                            @UiIcons.Svg("Users", 14)
+                                            <span>Team</span>
+                                        </a>
+                                    </div>
+                                    @if (ProjectsModel.IsOwner(project))
+                                    {
+                                        <div class="row">
+                                            <button type="button"
+                                                    class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                                    data-slideover-open="@($"project-rename-{project.Id}")"
+                                                    aria-haspopup="dialog"
+                                                    aria-controls="@($"project-rename-{project.Id}")">
+                                                @UiIcons.Svg("Pencil", 14)
+                                                <span>Rename</span>
+                                            </button>
+                                            <button type="button"
+                                                    class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm"
+                                                    aria-haspopup="dialog"
+                                                    aria-controls="@($"project-delete-{project.Id}")"
+                                                    aria-label="@($"Delete project {project.Name}")"
+                                                    data-on:click="@OpenDeleteFor(project.Id)">
+                                                @UiIcons.Svg("Trash2", 14)
+                                                <span>Delete</span>
+                                            </button>
+                                        </div>
+                                    }
+                                </div>
+                            </MetaContent>
+                        </ResourceCard>
+                    </div>
+                }
+            </div>
+
+            @if (Model.Filterable)
+            {
+                <div style="display: none" data-show="@NoCardMatches" role="status">
+                    <EmptyState Title="No matching projects"
+                                Message="Try a different project name, ID, role, or region."
+                                Icon="Search"
+                                Compact="true">
+                        <button type="button"
+                                class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                                data-on:click="@FilterClearExpression">Clear filter</button>
+                    </EmptyState>
+                </div>
+            }
+        </section>
+
+        @if (Model.Active is { } connect)
+        {
+            <section class="stack" id="projects-connect" aria-label="Developer setup">
+                <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
+                    <div class="row">
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                           href="@DashboardTabs.PageUrl("explorer", connect.Id)"
+                           data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("Search", 14)
+                            <span>Open Explorer</span>
+                        </a>
+                        @if (ProjectsModel.CanManageKeys(connect))
+                        {
+                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                               href="@($"{DashboardTabs.PageUrl("keys", connect.Id)}#keys-api-form")"
+                               data-on:click="@DashboardNav.Page">
+                                @UiIcons.Svg("KeyRound", 14)
+                                <span>Create API key</span>
+                            </a>
+                        }
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                           href="@($"{DashboardUrls.Docs}/quickstart")">
+                            @UiIcons.Svg("BookOpen", 14)
+                            <span>Read quickstart</span>
+                        </a>
+                    </div>
+                </QuickConnectPanel>
+
+                <section class="ts-section-flat stack" id="projects-mcp-connect">
+                    <SectionHeader Level="2"
+                                   Eyebrow="AI editors"
+                                   Title="MCP client configuration"
+                                   Description="@($"Connect AI coding agents directly to project {connect.Name}.")" />
+                    <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@connect.Id" />
+                </section>
+            </section>
+        }
+
+        @foreach (var owned in Model.Projects.Where(ProjectsModel.IsOwner))
+        {
+            <SlideOverForm Id="@($"project-rename-{owned.Id}")"
+                           Title="@($"Rename {owned.Name}")"
+                           Description="Updating the project name keeps its project ID, databases, API keys, and endpoints unchanged."
+                           Action="@Model.ActionUrl("rename")"
+                           SubmitLabel="Save name"
+                           SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("rename"))">
+                <input type="hidden" name="target" value="@owned.Id" />
+                <FormField Label="Project name"
+                           For="@($"project-rename-name-{owned.Id}")"
+                           Required="true"
+                           Hint="Start with a lowercase letter and use a-z, 0-9, or underscores.">
+                    <input class="ts-input input mono"
+                           id="@($"project-rename-name-{owned.Id}")"
+                           name="name"
+                           type="text"
+                           value="@owned.Name"
+                           required
+                           pattern="[a-z][a-z0-9_]{0,62}"
+                           autocomplete="off"
+                           spellcheck="false" />
+                </FormField>
+            </SlideOverForm>
+            <ProjectDeleteDialog Project="@owned" ActionUrl="@Model.ActionUrl("delete")" ActiveSignal="@DeleteDialogSignal" />
+        }
     }
 </div>
 
@@ -119,5 +385,30 @@
 
     private const string ProjectsFilter = "_projectsFilter";
 
+    private const string DeleteDialogSignal = "_projectsDeleteId";
+
+    private static readonly string InitialSignals = DashboardResponses.Signals(
+        new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            [ProjectsFilter] = string.Empty,
+            [DeleteDialogSignal] = string.Empty,
+        });
+
     private static readonly string ProjectsFilterShow = DashboardFilter.Show(ProjectsFilter);
+
+    private static readonly string FilterClearOnEscape = $"evt.key === 'Escape' && (${ProjectsFilter} = '')";
+
+    private static readonly string FilterClearExpression = $"${ProjectsFilter} = ''";
+
+    private static readonly string NoCardMatches =
+        $"${ProjectsFilter}.trim().length > 0 && ![...document.querySelectorAll('#projects-grid [data-filter-text]')].some(item => (item.dataset.filterText || '').includes(${ProjectsFilter}.trim().toLowerCase()))";
+
+    private static readonly string HandleModalClick =
+        $"(() => {{ const close = evt.target && evt.target.closest ? evt.target.closest('[data-modal-close]') : null; if (close) {{ const d = close.closest('dialog'); if (d) {{ d.querySelector('form')?.reset(); if (d.open) d.close(); }} ${DeleteDialogSignal} = ''; return; }} if (evt.target && evt.target.tagName === 'DIALOG' && evt.target.open && evt.target.id.startsWith('project-delete-')) {{ const r = evt.target.getBoundingClientRect(); if (evt.clientX < r.left || evt.clientX > r.right || evt.clientY < r.top || evt.clientY > r.bottom) {{ evt.target.querySelector('form')?.reset(); evt.target.close(); ${DeleteDialogSignal} = ''; }} }} }})()";
+
+    private static readonly string HandleDialogClose =
+        $"evt.target && evt.target.tagName === 'DIALOG' && evt.target.id.startsWith('project-delete-') && (evt.target.querySelector('form')?.reset(), ${DeleteDialogSignal} = '')";
+
+    private static string OpenDeleteFor(string projectId) =>
+        $"(() => {{ ${DeleteDialogSignal} = {DashboardJson.JsString(projectId)}; requestAnimationFrame(() => {{ const d = document.getElementById({DashboardJson.JsString($"project-delete-{projectId}")}); if (!d) return; d.querySelector('form')?.reset(); const input = d.querySelector('[data-confirm-input]'); if (input) input.dispatchEvent(new Event('input', {{ bubbles: true }})); if (!d.open) d.showModal(); input?.focus(); }}); }})()";
 }

@@ -14,12 +14,18 @@ public static class FilesRoutes
     public const int ObjectPageSize = 200;
     public const int MaxCursorLength = 1024;
     public const string ReplaceSlotId = "files-upload-replace";
+    public const string SlideOverReplaceSlotId = "files-slideover-upload-replace";
+    public const string CreateBucketSlideOverId = "files-create-bucket-slideover";
+    public const string UploadSourceField = "uploadSource";
+    public const string SlideOverSource = "slideover";
     public const string ReplaceField = "replace";
     public const int MaxPrefixLength = 512;
     public const int MaxKeyLength = 512;
     public const string DefaultContentType = "application/octet-stream";
 
     public static string UploadFormId(string projectId, string bucket) => $"files-upload-{Uri.EscapeDataString(projectId)}-{bucket}";
+
+    public static string UploadSlideOverId(string projectId, string bucket) => $"files-upload-slideover-{Uri.EscapeDataString(projectId)}-{bucket}";
 
     public static string PrefixOf(WorkspaceView view)
     {
@@ -68,8 +74,53 @@ public static class FilesRoutes
     public static string FragmentUrl(string projectId, string bucket) =>
         WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (BucketField, bucket));
 
+    public static string PrefixUrl(string projectId, string bucket, string prefix) =>
+        PageUrl(projectId, bucket, prefix, null);
+
+    public static string PrefixFragmentUrl(string projectId, string bucket, string prefix) =>
+        PageFragmentUrl(projectId, bucket, prefix, null);
+
     public static string DownloadUrl(string projectId, string bucket, string key) =>
         $"/projects/{Uri.EscapeDataString(projectId)}/buckets/{Uri.EscapeDataString(bucket)}/objects/{WorkspaceExpressions.PathSegments(key)}";
+
+    public static string AbsoluteDownloadUrl(Uri? publicUri, string projectId, string bucket, string key)
+    {
+        var relative = DownloadUrl(projectId, bucket, key);
+        return publicUri is not null ? new Uri(publicUri, relative).AbsoluteUri : relative;
+    }
+
+    public static IReadOnlyList<(string Label, string Prefix)> Breadcrumbs(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        if (prefix.Length == 0)
+        {
+            return [];
+        }
+
+        var parts = prefix.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+        {
+            return [];
+        }
+
+        var items = new List<(string Label, string Prefix)>(parts.Length);
+        var builder = new StringBuilder();
+        var trailingSlash = prefix.EndsWith('/');
+        for (var i = 0; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            builder.Append(part);
+            var isLast = i == parts.Length - 1;
+            if (!isLast || trailingSlash)
+            {
+                builder.Append('/');
+            }
+
+            items.Add((part, builder.ToString()));
+        }
+
+        return items;
+    }
 
     public static string? KeyOf(string requested, string fileName, string prefix)
     {

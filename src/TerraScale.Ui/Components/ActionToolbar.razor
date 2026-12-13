@@ -1,0 +1,37 @@
+<div class="@CssClass" id="@Id" role="@(AriaLabel is { Length: > 0 } ? "toolbar" : null)" aria-label="@AriaLabel">
+    @if (LeftContent is not null || RightContent is not null)
+    {
+        <div class="ts-toolbar-left">@LeftContent</div>
+        @if (ChildContent is not null)
+        {
+            <div class="ts-toolbar-center">@ChildContent</div>
+        }
+        <div class="ts-toolbar-right">@RightContent</div>
+    }
+    else
+    {
+        @ChildContent
+    }
+</div>
+
+@code {
+    [Parameter]
+    public RenderFragment? LeftContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? RightContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public string? AriaLabel { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-toolbar {Class}" : "ts-toolbar";
+}

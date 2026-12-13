@@ -1,94 +1,200 @@
 <h1>Auth &amp; Billing</h1>
+<nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#api-keys">Create a key</a>
+    <a href="#team-members">Invite teammates</a>
+    <a href="#oauth-oidc">Set up OAuth</a>
+    <a href="#plans">Compare plans</a>
+</nav>
 <p>Identity, API keys, OAuth and billing all live on <code>terrascale.tech</code>. The same origin serves the web console, the API and the OAuth/OIDC issuer, so there is one session and one base URL.</p>
+
+<div class="ts-metric-bar" aria-label="Auth and billing summary">
+    <div class="ts-metric-item">
+        <span class="muted">Session lifetime</span>
+        <strong>30 days (HttpOnly)</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Team capacity</span>
+        <strong>Up to 250 members</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">OIDC tokens</span>
+        <strong>1h access · 30d refresh</strong>
+    </div>
+    <div class="ts-metric-item">
+        <span class="muted">Monthly reset</span>
+        <strong>00:00 UTC · 1st</strong>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="2" Id="credentials" Text="Credentials" />
 <p>Every authenticated request carries one token, checked in this order:</p>
 <ol>
     <li><code>Authorization: Bearer &lt;token&gt;</code> header</li>
     <li><code>ts_session</code> cookie</li>
 </ol>
-<div class="table-wrap"><table class="table"><thead><tr><th>Token</th><th>Prefix</th><th>Issued by</th><th>Scope</th></tr></thead><tbody><tr><td>Session</td><td><code>ts_sess_</code></td><td><code>/auth/register</code>, <code>/auth/login</code>, social or OAuth sign-in</td><td>Every project the user owns</td></tr><tr><td>API key</td><td><code>ts_key_</code></td><td><code>POST /projects/{projectId}/keys</code></td><td>Exactly one project, limited by its <a href="#scopes">scopes</a></td></tr></tbody></table></div>
+<ApiParameterTable Caption="Authentication token types" Headers="@TokenHeaders">
+    <tr><td>Session</td><td><code>ts_sess_</code></td><td><code>/auth/register</code>, <code>/auth/login</code>, social or OAuth sign-in</td><td>Every project the user owns</td></tr>
+    <tr><td>API key</td><td><code>ts_key_</code></td><td><code>POST /projects/{projectId}/keys</code></td><td>Exactly one project, limited by its <a href="#scopes">scopes</a></td></tr>
+</ApiParameterTable>
 <p>Missing, expired or invalid tokens return <code>401 unauthorized</code>. Some routes refuse API keys outright:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Routes</th><th>API key response</th></tr></thead><tbody><tr><td><code>PATCH</code> and <code>DELETE /projects/{projectId}</code>, every <code>/projects/{projectId}/keys</code> and <code>/projects/{projectId}/oauth/clients</code> route</td><td><code>403 owner_session_required</code></td></tr><tr><td><code>POST /projects</code>, <code>/auth/password</code>, <code>/auth/sessions</code>, <code>/auth/logout-all</code>, <code>PATCH</code> and <code>DELETE /auth/me</code>, <code>/billing/subscription</code>, <code>/billing/usage</code>, <code>/billing/checkout</code>, <code>/billing/portal</code></td><td><code>403 forbidden</code></td></tr></tbody></table></div>
-<p>Only a user session passes there: the project owner's, or an admin member's for keys and OAuth clients (see <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>). A leaked API key can therefore never mint more keys, rename or delete its project, or touch billing. <code>GET /projects/{projectId}</code> accepts an API key for its own project, so a server can read the project's metadata with its key.</p>
+<ApiParameterTable Caption="Routes that reject API keys" Headers="@RefusedRoutesHeaders">
+    <tr><td><code>PATCH</code> and <code>DELETE /projects/{projectId}</code>, every <code>/projects/{projectId}/keys</code> and <code>/projects/{projectId}/oauth/clients</code> route</td><td><code>403 owner_session_required</code></td></tr>
+    <tr><td><code>POST /projects</code>, <code>/auth/password</code>, <code>/auth/sessions</code>, <code>/auth/logout-all</code>, <code>PATCH</code> and <code>DELETE /auth/me</code>, <code>/billing/subscription</code>, <code>/billing/usage</code>, <code>/billing/checkout</code>, <code>/billing/portal</code></td><td><code>403 forbidden</code></td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-ok">
+    <div class="ts-stack-xs">
+        <strong>Blast-radius isolation for API keys</strong>
+        <p>Only a user session passes those routes (the project owner, or an admin member for keys and OAuth clients — see <a href="#team-members">Team members</a>). A leaked API key can never mint more keys, rename or delete its project, or touch billing. <code>GET /projects/{projectId}</code> still accepts an API key for its own project so servers can read metadata.</p>
+    </div>
+</div>
+
 <DocsHeadingAnchor Level="2" Id="email-and-password" Text="Email and password" />
 <DocsHeadingAnchor Level="3" Id="register" Text="Register" />
-<p><code>POST /auth/register</code> returns <code>201</code> and sets the session cookie.</p>
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S01" Id="auth-and-billing-code-01" />
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S02" Id="auth-and-billing-code-02" />
-<p>Emails must contain <code>@@</code>, passwords need at least 8 characters.</p>
+<p><code>POST /auth/register</code> returns <code>201</code> and sets the session cookie. Emails must contain <code>@@</code>, and passwords need at least 8 characters.</p>
+<CodeSnippet Title="Request: register account" Language="JSON" Code="@AuthAndBillingSnippets.S01" Id="auth-and-billing-code-01" />
+<CodeSnippet Title="Response: 201 AuthResponse" Language="JSON" Code="@AuthAndBillingSnippets.S02" Id="auth-and-billing-code-02" />
+
 <DocsHeadingAnchor Level="3" Id="login" Text="Login" />
 <p><code>POST /auth/login</code> returns <code>200</code> with the same <code>AuthResponse</code>, or <code>401 invalid_credentials</code>.</p>
-<p>When two-factor authentication is on, login returns <code>{ "mfaRequired": true, "challengeToken": "…" }</code> without a session or cookie. Finish within 5 minutes with <code>POST /auth/mfa/challenge</code> and <code>{ "challengeToken", "code" }</code>, where <code>code</code> is a current 6-digit TOTP code or a single-use recovery code. Manage two-factor with <code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup</code>, <code>POST /auth/mfa/confirm</code> and <code>POST /auth/mfa/disable</code>. <code>POST /auth/me/export</code> downloads a JSON copy of your account data without any secrets or hashes, after the step-up described under Account.</p>
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S03" Id="auth-and-billing-code-03" />
+<CodeSnippet Title="Request: email and password login" Language="JSON" Code="@AuthAndBillingSnippets.S03" Id="auth-and-billing-code-03" />
+<p>When two-factor authentication is on, login returns <code>{ "mfaRequired": true, "challengeToken": "…" }</code> without a session or cookie. Finish within 5 minutes with <code>POST /auth/mfa/challenge</code> and <code>{ "challengeToken", "code" }</code>, where <code>code</code> is a current 6-digit TOTP code or a single-use recovery code. Manage two-factor with <code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup</code>, <code>POST /auth/mfa/confirm</code> and <code>POST /auth/mfa/disable</code>. <code>POST /auth/me/export</code> downloads a JSON copy of your account data without secrets or hashes after <a href="#step-up-verification">step-up verification</a>.</p>
+
 <DocsHeadingAnchor Level="3" Id="session-cookie" Text="Session cookie" />
-<p>Register and login set:</p>
-<CodeSnippet Language="Text" Code="@AuthAndBillingSnippets.S04" Id="auth-and-billing-code-04" />
-<p>The cookie is HTTP-only, so page scripts never see the token. It lives for 30 days and is <code>Secure</code> over HTTPS. Browser apps on <code>terrascale.tech</code> call the API with <code>credentials: 'include'</code>; servers and CLIs use the Bearer header.</p>
+<p>Register and login set an HTTP-only cookie valid for 30 days (<code>Secure</code> over HTTPS) so page scripts never see the token. Browser apps on <code>terrascale.tech</code> call the API with <code>credentials: 'include'</code>; servers and CLIs use the Bearer header.</p>
+<CodeSnippet Title="Session Set-Cookie header" Language="Text" Code="@AuthAndBillingSnippets.S04" Id="auth-and-billing-code-04" />
+
 <DocsHeadingAnchor Level="3" Id="current-user-and-logout" Text="Current user and logout" />
 <p><code>GET /auth/me</code> returns <code>UserInfo</code>. <code>POST /auth/logout</code> revokes the session server side, clears the cookie and returns <code>{ "signedOut": true }</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="account-lifecycle" Text="Account lifecycle" />
-<p>These routes need the user's own session.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>PATCH</code></td><td><code>/auth/me</code></td><td><code>{ "name": "Ada Lovelace" }</code></td><td><code>UserInfo</code></td></tr><tr><td><code>GET</code></td><td><code>/auth/me/step-up</code></td><td></td><td><code>{ "passwordRequired": true, "codeRequired": false, "signInRequired": false, "recentSignInUntil": null }</code></td></tr><tr><td><code>POST</code></td><td><code>/auth/me/export</code></td><td><code>{ "password"?: "...", "code"?: "..." }</code></td><td><code>AccountDataExport</code> JSON without secrets or hashes</td></tr><tr><td><code>POST</code></td><td><code>/auth/password</code></td><td><code>{ "currentPassword": "...", "newPassword": "..." }</code></td><td><code>{ "changed": true, "revokedSessions": 2 }</code></td></tr><tr><td><code>POST</code></td><td><code>/auth/verify-email</code></td><td><code>{ "token": "..." }</code></td><td><code>{ "verified": true }</code></td></tr><tr><td><code>POST</code></td><td><code>/auth/resend-verification</code></td><td></td><td><code>{ "sent": true, "alreadyVerified": false }</code></td></tr><tr><td><code>POST</code></td><td><code>/auth/forgot-password</code></td><td><code>{ "email": "..." }</code></td><td><code>202 { "accepted": true, "message": "..." }</code> (enumeration-safe)</td></tr><tr><td><code>POST</code></td><td><code>/auth/reset-password</code></td><td><code>{ "token": "...", "newPassword": "..." }</code></td><td><code>{ "reset": true, "revokedSessions": 2 }</code></td></tr><tr><td><code>GET</code></td><td><code>/auth/sessions</code></td><td></td><td><code>{ "items": SessionInfo[] }</code></td></tr><tr><td><code>DELETE</code></td><td><code>/auth/sessions/{sessionId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr><tr><td><code>POST</code></td><td><code>/auth/logout-all</code></td><td></td><td><code>{ "revoked": 3 }</code></td></tr><tr><td><code>DELETE</code></td><td><code>/auth/me</code></td><td><code>{ "password"?: "...", "code"?: "..." }</code></td><td><code>{ "id": "...", "deletedProjects": 2, "deleted": true }</code></td></tr></tbody></table></div>
+<p>These routes need the user's own session. Open realtime streams authenticated with a revoked session end with a <DocsLink Href="/docs/realtime#stream-endings"><code>revoked</code></DocsLink> event.</p>
+<ApiParameterTable Caption="Account lifecycle routes" Headers="@MethodRouteBodyResponseHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/auth/me</code></td><td><code>{ "name": "Ada Lovelace" }</code></td><td><code>UserInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/auth/me/step-up</code></td><td></td><td><code>{ "passwordRequired": true, "codeRequired": false, "signInRequired": false, "recentSignInUntil": null }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/me/export</code></td><td><code>{ "password"?: "...", "code"?: "..." }</code></td><td><code>AccountDataExport</code> JSON without secrets or hashes</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/password</code></td><td><code>{ "currentPassword": "...", "newPassword": "..." }</code></td><td><code>{ "changed": true, "revokedSessions": 2 }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/verify-email</code></td><td><code>{ "token": "..." }</code></td><td><code>{ "verified": true }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/resend-verification</code></td><td></td><td><code>{ "sent": true, "alreadyVerified": false }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/forgot-password</code></td><td><code>{ "email": "..." }</code></td><td><code>202 { "accepted": true, "message": "..." }</code> (enumeration-safe)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/reset-password</code></td><td><code>{ "token": "...", "newPassword": "..." }</code></td><td><code>{ "reset": true, "revokedSessions": 2 }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/auth/sessions</code></td><td></td><td><code>{ "items": SessionInfo[] }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/auth/sessions/{sessionId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/auth/logout-all</code></td><td></td><td><code>{ "revoked": 3 }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/auth/me</code></td><td><code>{ "password"?: "...", "code"?: "..." }</code></td><td><code>{ "id": "...", "deletedProjects": 2, "deleted": true }</code></td></tr>
+</ApiParameterTable>
 <ul>
     <li><strong>Profile</strong>: <code>name</code> is 1 to 120 characters without control characters. <code>UserInfo.emailVerified</code> reports whether the account's email address has been verified.</li>
     <li><strong>Email verification &amp; password reset</strong>: when email delivery is available, registration sends a single-use verification link, <code>/auth/forgot-password</code> always returns <code>202</code> without revealing whether an email exists, and <code>/auth/reset-password</code> revokes every active session and OAuth refresh token.</li>
-    <li><strong>Password</strong>: <code>newPassword</code> is 8 to 256 characters. A wrong <code>currentPassword</code> returns <code>403 invalid_credentials</code> and counts toward the account's sign-in limit, so after too many the route answers <code>429 account_locked</code> with <code>Retry-After</code>, even for the right password; accounts created through social sign-in have no password and get <code>400 validation_error</code>. Every other session is revoked; the session that made the request stays signed in. Under heavy load the server may answer <code>503 auth_busy</code> with <code>Retry-After</code>.</li>
-    <li><strong>Sessions</strong>: <code>SessionInfo</code> is <code>{ "id", "createdAt", "expiresAt", "current" }</code>. <code>current</code> marks the session making the request. An unknown id returns <code>404 session_not_found</code>.</li>
-    <li><strong>Sign out everywhere</strong>: <code>logout-all</code> revokes every session, including the current one, and clears the cookie.</li>
-    <li><strong>Step-up for delete and export</strong>: <code>DELETE /auth/me</code> and <code>POST /auth/me/export</code> take <code>{ "password", "code" }</code> in the JSON body and need a user session; an API key gets <code>403 forbidden</code> and an OAuth access token <code>401 unauthorized</code>. An account with a password must send it (<code>403 password_required</code>, wrong: <code>403 invalid_password</code>). With two-factor on, also send a current authenticator code or a recovery code, which is used up (<code>403 mfa_code_required</code>, wrong: <code>403 invalid_mfa_code</code>). An account without a password (Google or GitHub only) needs a session that signed in during the last 10 minutes, otherwise <code>403 reauthentication_required</code>: sign in with the provider again and retry. Wrong passwords and codes count toward the same per-account limits as sign-in and then answer <code>429 account_locked</code> or <code>429 mfa_locked</code> with <code>Retry-After</code>. <code>GET /auth/me/step-up</code> tells a client which of these this session needs; <code>GET /auth/me/export</code> without a body still works only when none is needed.</li>
-    <li><strong>Delete account</strong>: deletes every project the user owns (with their databases, files and keys), then the user, and clears the cookie. A database that is busy at that moment returns <code>409 database_busy</code>; retry the request. After deletion the email address can be registered again.</li>
+    <li><strong>Password</strong>: <code>newPassword</code> is 8 to 256 characters. A wrong <code>currentPassword</code> returns <code>403 invalid_credentials</code> and counts toward the account's sign-in limit (eventually answering <code>429 account_locked</code> with <code>Retry-After</code> even for the right password). Social-only accounts have no password and get <code>400 validation_error</code>. Every other session is revoked while the current session stays signed in. Under heavy load the server may answer <code>503 auth_busy</code> with <code>Retry-After</code>.</li>
+    <li><strong>Sessions</strong>: <code>SessionInfo</code> is <code>{ "id", "createdAt", "expiresAt", "current" }</code>, where <code>current</code> marks the calling session. An unknown id returns <code>404 session_not_found</code>. <code>logout-all</code> revokes every session including the current one and clears the cookie.</li>
+    <li><strong>Delete account</strong>: deletes every owned project (with its databases, files and keys), deletes the user and clears the cookie. If a database is busy it returns <code>409 database_busy</code> so you can retry. Afterwards the email address can be registered again.</li>
 </ul>
-<p>Open realtime streams that authenticated with a revoked session end with a <DocsLink Href="/docs/realtime#stream-endings"><code>revoked</code></DocsLink> event.</p>
+
+<DocsHeadingAnchor Level="3" Id="step-up-verification" Text="Step-up verification" />
+<p><code>DELETE /auth/me</code> and <code>POST /auth/me/export</code> require a user session (API keys get <code>403 forbidden</code>, OAuth access tokens get <code>401 unauthorized</code>) and accept <code>{ "password", "code" }</code> in the JSON body. Call <code>GET /auth/me/step-up</code> to check which factors the current session requires. <code>GET /auth/me/export</code> without a body works only when no step-up factor is required.</p>
+<ApiParameterTable Caption="Step-up verification requirements by account type" Headers="@StepUpHeaders">
+    <tr><td>Account with password</td><td>Send current <code>password</code> in the JSON body</td><td><code>403 password_required</code>, <code>403 invalid_password</code></td></tr>
+    <tr><td>Two-factor enabled</td><td>Also send a current TOTP <code>code</code> or single-use recovery code</td><td><code>403 mfa_code_required</code>, <code>403 invalid_mfa_code</code></td></tr>
+    <tr><td>Social-only (Google or GitHub)</td><td>Session must have signed in within the last 10 minutes</td><td><code>403 reauthentication_required</code></td></tr>
+</ApiParameterTable>
+<p>Wrong passwords and codes count toward the same per-account limits as sign-in and answer <code>429 account_locked</code> or <code>429 mfa_locked</code> with <code>Retry-After</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="social-login" Text="Social login" />
-<p>When available, <code>/login</code> and <code>/register</code> offer Google and GitHub through <code>/auth/social/{provider}/start</code>. A social sign-in creates or links the TerraScale user by verified email and issues the same <code>ts_session</code> cookie. When the account has two-factor authentication on, no session is issued until the TOTP challenge is completed.</p>
-<p><code>GET /auth/social</code> lists the linked providers as <code>{ "items": [{ "provider", "email", "createdAt" }], "availableProviders": [...] }</code>. <code>DELETE /auth/social/{provider}</code> unlinks one and returns <code>409 last_auth_method</code> when it is the only way left to sign in (no password and no other linked provider), or <code>404 social_identity_not_found</code> when it is not linked. <code>GET /auth/me/summary</code> returns the user, <code>mfaEnabled</code>, <code>linkedProviders</code>, <code>planSlug</code>, <code>planName</code>, <code>subscriptionStatus</code>, <code>cancelAtPeriodEnd</code>, <code>currentPeriodEnd</code>, <code>ownedProjects</code> and <code>sharedProjects</code> in one call.</p>
-<p>To start social sign-in from your own page, link to <code>/auth/social/{provider}/start?next=/app</code> (<code>google</code> or <code>github</code>). <code>next</code> (or <code>returnUrl</code>) must be a relative path starting with a single <code>/</code>, otherwise the route returns <code>400 invalid_return_url</code>. All four SDKs build this URL for you: <code>SocialStartUrl</code> in .NET, <code>socialStartUrl</code> in TypeScript, <code>SocialStartURL</code> in Go and <code>social_start_url</code> in Rust.</p>
+<p>When available, <code>/login</code> and <code>/register</code> offer Google and GitHub through <code>/auth/social/{provider}/start</code>. A social sign-in creates or links the TerraScale user by verified email and issues the same <code>ts_session</code> cookie. When two-factor authentication is on, no session is issued until the TOTP challenge completes.</p>
+<p><code>GET /auth/social</code> lists linked providers as <code>{ "items": [{ "provider", "email", "createdAt" }], "availableProviders": [...] }</code>. <code>DELETE /auth/social/{provider}</code> unlinks one and returns <code>409 last_auth_method</code> if it is the only sign-in method left (no password and no other provider), or <code>404 social_identity_not_found</code> if not linked. <code>GET /auth/me/summary</code> returns the user, <code>mfaEnabled</code>, <code>linkedProviders</code>, <code>planSlug</code>, <code>planName</code>, <code>subscriptionStatus</code>, <code>cancelAtPeriodEnd</code>, <code>currentPeriodEnd</code>, <code>ownedProjects</code> and <code>sharedProjects</code> in one call.</p>
+<p>To start social sign-in from your own page, link to <code>/auth/social/{provider}/start?next=/app</code> (<code>google</code> or <code>github</code>). <code>next</code> (or <code>returnUrl</code>) must be a relative path starting with a single <code>/</code>, otherwise the route returns <code>400 invalid_return_url</code>. All four SDKs build this URL: <code>SocialStartUrl</code> in .NET, <code>socialStartUrl</code> in TypeScript, <code>SocialStartURL</code> in Go and <code>social_start_url</code> in Rust.</p>
+
 <DocsHeadingAnchor Level="3" Id="rate-limits" Text="Rate limits" />
-<p>Sign-in routes (<code>/auth/login</code>, <code>/auth/register</code>, <code>/auth/social/*</code>, <code>/oauth/authorize</code>, <code>/oauth/consent</code>, <code>/oauth/token</code>) are rate limited. Excess requests return <code>429 rate_limited</code> with <code>Retry-After</code>.</p>
+<p>Sign-in routes (<code>/auth/login</code>, <code>/auth/register</code>, <code>/auth/social/&#42;</code>, <code>/oauth/authorize</code>, <code>/oauth/consent</code>, <code>/oauth/token</code>) are rate limited. Excess requests return <code>429 rate_limited</code> with <code>Retry-After</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="feature-gates" Text="Feature gates" />
-<p>Use <strong>Auth</strong> in the dashboard to roll out a feature to one tenant before enabling it for everyone in a project. Create a gate called <code>exports</code> with the default off, then enable it for <code>org_42</code>. Remove the override to restore the project default. Deleting the gate removes all its overrides.</p>
-<p>In your backend, verify the signed-in user's membership and derive the tenant ID from that membership. Use a project read key to evaluate the gate before running the operation. Keep the key on your server. A feature decision does not grant permission to access tenant data. Allow the operation only after authorization and a successful decision with <code>enabled: true</code>.</p>
-<CodeSnippet Language="Shell" Code="@AuthAndBillingSnippets.Features" Id="auth-feature-example" />
-<p>All paths below start with <code>/projects/{projectId}/auth/features</code>. Owners and admins use a session to manage gates. A viewer or higher, or a key with read scope, can evaluate one gate.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Request</th><th>Effect</th></tr></thead><tbody>
-<tr><td><code>GET</code> on the base path</td><td>List defaults and overrides in <code>items</code>.</td></tr>
-<tr><td><code>PUT /exports</code></td><td>Set the default with <code>{"enabled": false}</code>. Include <code>"tenantId": "org_42"</code> to set an override on an existing gate.</td></tr>
-<tr><td><code>GET /exports?tenantId=org_42</code></td><td>Returns <code>key</code>, <code>enabled</code> and <code>source</code>. The tenant override wins, followed by the project default. A missing key returns <code>false</code> and <code>missing</code>.</td></tr>
-<tr><td><code>DELETE /exports?tenantId=org_42</code></td><td>Remove one override. Omit the query to delete the entire gate.</td></tr>
-</tbody></table></div>
-<p>Successful writes return <code>204</code>. Keys and tenant IDs are case-sensitive and start with an ASCII letter or digit. They also allow dots, underscores and hyphens. Keys allow up to 64 characters. Tenant IDs also allow colons and can reach 128 characters. Use opaque IDs without personal information. Each project supports 500 defaults and overrides combined. Changes replicate across regions, so another region can briefly return an earlier decision.</p>
+<p>Use <strong>Auth</strong> in the dashboard to roll out a feature to one tenant before enabling it for everyone in a project. Create a gate called <code>exports</code> with the default off, then enable it for <code>org_42</code>. Remove the override to restore the project default; deleting the gate removes all its overrides.</p>
+<p>In your backend, verify the signed-in user's membership, derive the tenant ID from that membership, and use a project <code>read</code> key on your server to evaluate the gate before running the operation. A feature decision does not grant permission to access tenant data: allow the operation only after authorization and a successful decision with <code>enabled: true</code>.</p>
+<CodeSnippet Title="Evaluate a tenant feature gate with a read API key" Language="Shell" Code="@AuthAndBillingSnippets.Features" Id="auth-feature-example" />
+<p>All paths below start with <code>/projects/{projectId}/auth/features</code>. Owners and admins use a session to manage gates; a viewer or higher, or a key with the <code>read</code> scope, can evaluate one gate.</p>
+<ApiParameterTable Caption="Feature gate routes" Headers="@RequestEffectHeaders">
+    <tr><td><code>GET</code> on the base path</td><td>List defaults and overrides in <code>items</code></td></tr>
+    <tr><td><code>PUT /exports</code></td><td>Set the default with <code>{"enabled": false}</code>. Include <code>"tenantId": "org_42"</code> to set an override on an existing gate</td></tr>
+    <tr><td><code>GET /exports?tenantId=org_42</code></td><td>Returns <code>key</code>, <code>enabled</code> and <code>source</code>. The tenant override wins, followed by the project default. A missing key returns <code>false</code> and <code>missing</code></td></tr>
+    <tr><td><code>DELETE /exports?tenantId=org_42</code></td><td>Remove one override. Omit the query to delete the entire gate</td></tr>
+</ApiParameterTable>
+<p>Successful writes return <code>204</code>. Keys and tenant IDs are case-sensitive, start with an ASCII letter or digit, and allow dots, underscores and hyphens (keys up to 64 characters; tenant IDs also allow colons and up to 128 characters — use opaque IDs without personal information). Each project supports 500 defaults and overrides combined. Changes replicate across regions, so another region can briefly return an earlier decision.</p>
+
 <DocsHeadingAnchor Level="2" Id="projects" Text="Projects" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>POST</code></td><td><code>/projects</code></td><td><code>{ "name": "blog" }</code></td><td><code>201</code> <code>ProjectInfo</code></td></tr><tr><td><code>GET</code></td><td><code>/projects?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": ProjectInfo[], "nextCursor": "..." }</code></td></tr><tr><td><code>GET</code></td><td><code>/projects/{projectId}</code></td><td></td><td><code>ProjectInfo</code></td></tr><tr><td><code>PATCH</code></td><td><code>/projects/{projectId}</code></td><td><code>{ "name": "journal" }</code></td><td><code>ProjectInfo</code></td></tr><tr><td><code>DELETE</code></td><td><code>/projects/{projectId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr></tbody></table></div>
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S05" Id="auth-and-billing-code-05" />
-<p>Project names match <code>^[a-z][a-z0-9_]{0,62}$</code>. The owner and the project's <DocsLink Href="/docs/auth-and-billing#team-members">team members</DocsLink> can reach a project; other users get <code>403 forbidden</code>. <code>GET /projects</code> lists owned and shared projects, and each item's <code>role</code> is the caller's role on it. Renaming to a name the owner already uses returns <code>409 conflict</code>. With an API key, <code>GET /projects</code> lists only the key's project.</p>
+<ApiParameterTable Caption="Project management routes" Headers="@MethodRouteBodyResponseHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects</code></td><td><code>{ "name": "blog" }</code></td><td><code>201</code> <code>ProjectInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": ProjectInfo[], "nextCursor": "..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}</code></td><td></td><td><code>ProjectInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}</code></td><td><code>{ "name": "journal" }</code></td><td><code>ProjectInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="ProjectInfo response" Language="JSON" Code="@AuthAndBillingSnippets.S05" Id="auth-and-billing-code-05" />
+<p>Project names match <code>^[a-z][a-z0-9_]{0,62}$</code>. The owner and the project's <a href="#team-members">team members</a> can reach a project; other users get <code>403 forbidden</code>. <code>GET /projects</code> lists owned and shared projects with each item's caller <code>role</code>. Renaming to an existing name returns <code>409 conflict</code>. With an API key, <code>GET /projects</code> lists only that key's project.</p>
+
 <DocsHeadingAnchor Level="3" Id="cursor-pagination" Text="Cursor pagination" />
-<p><code>GET /projects</code>, <code>/projects/{projectId}/keys</code>, <code>/projects/{projectId}/databases</code>, <code>/projects/{projectId}/buckets</code>, <code>.../buckets/{bucket}/objects</code> and <code>/projects/{projectId}/oauth/clients</code> share one scheme:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Query</th><th>Default</th><th>Notes</th></tr></thead><tbody><tr><td><code>limit</code></td><td><code>1000</code></td><td><code>1</code> to <code>1000</code></td></tr><tr><td><code>cursor</code></td><td></td><td>The previous response's <code>nextCursor</code></td></tr></tbody></table></div>
-<p><code>nextCursor</code> is present only when another page exists. Cursors are opaque; anything malformed returns <code>400 validation_error</code>.</p>
+<p><code>GET /projects</code>, <code>/projects/{projectId}/keys</code>, <code>/projects/{projectId}/databases</code>, <code>/projects/{projectId}/buckets</code>, <code>.../buckets/{bucket}/objects</code> and <code>/projects/{projectId}/oauth/clients</code> share one cursor scheme. <code>nextCursor</code> is present only when another page exists; malformed cursors return <code>400 validation_error</code>.</p>
+<ApiParameterTable Caption="Cursor pagination query parameters" Headers="@QueryDefaultNotesHeaders">
+    <tr><td><code>limit</code></td><td><code>1000</code></td><td><code>1</code> to <code>1000</code></td></tr>
+    <tr><td><code>cursor</code></td><td></td><td>The previous response's <code>nextCursor</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="api-keys" Text="API keys" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>POST</code></td><td><code>/projects/{projectId}/keys</code></td><td><code>{ "name": "backend", "scopes"?: [...], "expiresAt"?: "..." }</code></td><td><code>201</code> <code>CreatedApiKeyResponse</code></td></tr><tr><td><code>GET</code></td><td><code>/projects/{projectId}/keys?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": ApiKeyInfo[], "nextCursor": "..." }</code></td></tr><tr><td><code>POST</code></td><td><code>/projects/{projectId}/keys/{keyId}/rotate</code></td><td></td><td><code>CreatedApiKeyResponse</code> with a new <code>secret</code></td></tr><tr><td><code>DELETE</code></td><td><code>/projects/{projectId}/keys/{keyId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr></tbody></table></div>
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S06" Id="auth-and-billing-code-06" />
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S07" Id="auth-and-billing-code-07" />
+<ApiParameterTable Caption="API key management routes" Headers="@MethodRouteBodyResponseHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/keys</code></td><td><code>{ "name": "backend", "scopes"?: [...], "expiresAt"?: "..." }</code></td><td><code>201</code> <code>CreatedApiKeyResponse</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/keys?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": ApiKeyInfo[], "nextCursor": "..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/keys/{keyId}/rotate</code></td><td></td><td><code>CreatedApiKeyResponse</code> with a new <code>secret</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/keys/{keyId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="Request: create scoped API key" Language="JSON" Code="@AuthAndBillingSnippets.S06" Id="auth-and-billing-code-06" />
+<CodeSnippet Title="Response: 201 CreatedApiKeyResponse" Language="JSON" Code="@AuthAndBillingSnippets.S07" Id="auth-and-billing-code-07" />
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Secrets are shown once</strong>
+        <p>The full <code>secret</code> is returned only on creation or rotation — TerraScale stores only a keyed hash. <code>Rotate</code> replaces the secret in place (keeping id, name, scopes and expiry), invalidating the old secret on the next request.</p>
+    </div>
+</div>
 <ul>
-    <li>The full <code>secret</code> is returned once. TerraScale stores only a keyed hash.</li>
-    <li><code>prefix</code> identifies the key in listings and logs. <code>lastUsedAt</code> appears once the key has authenticated. The console shows it as of the moment the page loaded; reload the page to see newer use. Fields without a value are omitted.</li>
-    <li><code>expiresAt</code> must be in the future. After it passes, the key returns <code>401 unauthorized</code>.</li>
-    <li><strong>Rotate</strong> replaces the secret in place: the key keeps its id, name, scopes and expiry, the old secret stops working on the next request, and the new one is returned once.</li>
-    <li>Revoking a key takes effect on the next request and ends its realtime streams.</li>
+    <li><code>prefix</code> identifies the key in listings and logs. <code>lastUsedAt</code> appears once the key has authenticated (reload the console page to see newer use; unset fields are omitted).</li>
+    <li><code>expiresAt</code> must be in the future. After expiry, the key returns <code>401 unauthorized</code>.</li>
+    <li>Revoking a key takes effect on the next request and ends its open realtime streams.</li>
 </ul>
+
 <DocsHeadingAnchor Level="3" Id="scopes" Text="Scopes" />
-<p>Omit <code>scopes</code> for a full-access key. Otherwise list one or more of <code>read</code>, <code>write</code> and <code>admin</code>; they combine, so a key that must read and write lists both. Using a key outside its scopes returns <code>403 insufficient_scope</code>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Allows</th></tr></thead><tbody><tr><td><code>read</code></td><td>Every <code>GET</code> and <code>HEAD</code> in the project (except the admin areas below), plus <code>query</code>, <code>search</code>, <code>aggregate</code> and realtime <code>events</code></td></tr><tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, and object upload and delete</td></tr><tr><td><code>admin</code></td><td>Everything else: databases, collections, fields, indexes, relations, buckets, hydrate and evict, and every backup, webhook and audit log route, including reads</td></tr></tbody></table></div>
-<p>An API key belongs to exactly one project. Using it on another project's routes returns <code>403 forbidden</code>. Databases, collections, documents, buckets, backups, webhooks and analytics are all reached through <code>/projects/{projectId}/...</code>, so the check covers every resource.</p>
+<p>Omit <code>scopes</code> for a full-access key. Otherwise list one or more of <code>read</code>, <code>write</code> and <code>admin</code>; they combine, and using a key outside its scopes returns <code>403 insufficient_scope</code>. An API key belongs to exactly one project; calling another project's routes returns <code>403 forbidden</code>.</p>
+<ApiParameterTable Caption="API key scopes" Headers="@ScopeAllowsHeaders">
+    <tr><td><code>read</code></td><td>Every <code>GET</code> and <code>HEAD</code> in the project (except admin areas below), plus <code>query</code>, <code>search</code>, <code>aggregate</code> and realtime <code>events</code></td></tr>
+    <tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, and object upload and delete</td></tr>
+    <tr><td><code>admin</code></td><td>Everything else: databases, collections, fields, indexes, relations, buckets, hydrate and evict, and every backup, webhook and audit log route, including reads</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="team-members" Text="Team members" />
-<p>A project has one owner and up to 250 members. Each member has one role; higher roles include everything below them.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Role</th><th>Allows</th></tr></thead><tbody><tr><td><code>owner</code></td><td>Everything, including renaming and deleting the project and inviting or changing admins. The owner's role cannot be changed or removed.</td></tr><tr><td><code>admin</code></td><td>API keys, OAuth clients, inviting and managing members and viewers, backups, webhooks and the audit log (including listing and reading them), plus everything a member can do</td></tr><tr><td><code>member</code></td><td>Creating and changing databases, collections, fields, indexes, relations, buckets, documents and files, plus hydrate and evict</td></tr><tr><td><code>viewer</code></td><td>Reads of data and project details: <code>GET</code>, queries, search, aggregates and realtime events. Backups, webhooks, webhook deliveries and the audit log need <code>admin</code>.</td></tr></tbody></table></div>
-<p>A session below the route's requirement gets <code>403 insufficient_role</code>. API keys keep their own <DocsLink Href="/docs/auth-and-billing#scopes">scopes</DocsLink> and are not affected by roles.</p>
-<p><strong>Offboarding:</strong> removing a member revokes what they created in the project, by default and in the same call. Their API keys stop working, their webhooks and OAuth clients are deleted (the clients' secrets and refresh tokens stop working), and invites they sent that are still pending are revoked. Their sessions keep access to their account but lose access to the project, and their open realtime streams close. Check the member removal preview and review the member list afterwards. An invitation accepted before removal can create a separate membership that you must remove separately.</p>
-<p>To keep specific credentials, list their ids in <code>keep</code> on <code>DELETE /projects/{projectId}/members/{userId}</code>: comma-separated or repeated (<code>?keep=id1,id2</code> or <code>?keep=id1&amp;keep=id2</code>), at most 100 ids, each an API key id, webhook id or OAuth client id the member created. Any other id returns <code>400 validation_error</code>, and so does <code>keep</code> when you remove yourself. Pending invites cannot be kept. <code>?revokeCreated=false</code> is no longer supported and returns <code>400 validation_error</code>; <code>?revokeCreated=true</code> is accepted and changes nothing. The kept ids are stored with the removal: repeating the <code>DELETE</code> without <code>keep</code> still keeps them, and only a later removal, after the member is invited back, replaces the list. A kept API key continues to authenticate project requests within its scopes, but cannot create, update or rotate webhooks (those calls return <code>403 member_removed</code>).</p>
-<p>To see what a removal would do without doing it, call <code>GET /projects/{projectId}/members/{userId}/removal-preview</code> with the same <code>keep</code> list. It needs the same permissions as the removal and answers with the same <code>revoked</code> and <code>kept</code> lists the removal would return now, with <code>"removed": false</code>; nothing is changed or recorded. The dashboard shows this list before you confirm.</p>
-<p>The response is <code>{ "removed": true, "userId": "...", "createdCredentials": { "apiKeys", "webhooks", "oAuthClients" }, "revokedCredentials": { "apiKeys", "webhooks", "oAuthClients" }, "revoked": [{ "kind", "id", "name" }], "kept": [{ "kind", "id", "name" }] }</code>. <code>kind</code> is <code>api_key</code>, <code>webhook</code>, <code>oauth_client</code> or <code>invite</code>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Minimum role</th></tr></thead><tbody><tr><td><code>GET</code></td><td><code>/projects/{projectId}/members</code></td><td></td><td><code>viewer</code> (pending <code>invites</code> only for admins)</td></tr><tr><td><code>POST</code></td><td><code>/projects/{projectId}/members/invite</code></td><td><code>{ "email": "...", "role": "viewer" }</code></td><td><code>admin</code> (<code>owner</code> to invite an admin)</td></tr><tr><td><code>POST</code></td><td><code>/projects/invites/accept</code></td><td><code>{ "token": "ts_inv_..." }</code></td><td>The invited user's session</td></tr><tr><td><code>PATCH</code></td><td><code>/projects/{projectId}/members/{userId}</code></td><td><code>{ "role": "admin" }</code></td><td><code>admin</code> (<code>owner</code> to grant or change admin)</td></tr><tr><td><code>DELETE</code></td><td><code>/projects/{projectId}/members/{userId}</code></td><td></td><td>Any member removing themselves; otherwise <code>admin</code> (<code>owner</code> to remove an admin)</td></tr><tr><td><code>DELETE</code></td><td><code>/projects/{projectId}/invites/{inviteId}</code></td><td></td><td><code>admin</code> (<code>owner</code> for an admin invite)</td></tr></tbody></table></div>
+<p>A project has one owner and up to 250 members. Each member has one role; higher roles include everything below them. A session below a route's minimum role returns <code>403 insufficient_role</code>; API keys keep their own <a href="#scopes">scopes</a> and are unaffected by roles.</p>
+<ApiParameterTable Caption="Project team roles" Headers="@RoleAllowsHeaders">
+    <tr><td><code>owner</code></td><td>Everything, including renaming and deleting the project and inviting or changing admins. The owner's role cannot be changed or removed.</td></tr>
+    <tr><td><code>admin</code></td><td>API keys, OAuth clients, inviting and managing members and viewers, backups, webhooks and the audit log (including listing and reading them), plus everything a member can do</td></tr>
+    <tr><td><code>member</code></td><td>Creating and changing databases, collections, fields, indexes, relations, buckets, documents and files, plus hydrate and evict</td></tr>
+    <tr><td><code>viewer</code></td><td>Reads of data and project details: <code>GET</code>, queries, search, aggregates and realtime events. Backups, webhooks, webhook deliveries and the audit log require <code>admin</code>.</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="Team membership routes" Headers="@MemberRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/members</code></td><td></td><td><code>viewer</code> (pending <code>invites</code> only for admins)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/members/invite</code></td><td><code>{ "email": "...", "role": "viewer" }</code></td><td><code>admin</code> (<code>owner</code> to invite an admin)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/invites/accept</code></td><td><code>{ "token": "ts_inv_..." }</code></td><td>The invited user's session</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td><code>{ "role": "admin" }</code></td><td><code>admin</code> (<code>owner</code> to grant or change admin)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td></td><td>Any member removing themselves; otherwise <code>admin</code> (<code>owner</code> to remove an admin)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/invites/{inviteId}</code></td><td></td><td><code>admin</code> (<code>owner</code> for an admin invite)</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="offboarding" Text="Offboarding and credential revocation" />
+<div class="ts-callout ts-callout-warn">
+    <div class="ts-stack-xs">
+        <strong>Removing a member revokes their created credentials by default</strong>
+        <p>In the same call, removing a member revokes API keys they created, deletes their webhooks and OAuth clients (invalidating secrets and refresh tokens), cancels their pending invites, removes their project access and closes their open realtime streams. Preview the impact first with <code>GET /projects/{projectId}/members/{userId}/removal-preview</code>.</p>
+    </div>
+</div>
+<p>To keep specific credentials, pass their ids in <code>keep</code> on <code>DELETE /projects/{projectId}/members/{userId}</code>: comma-separated or repeated (<code>?keep=id1,id2</code> or <code>?keep=id1&amp;keep=id2</code>), up to 100 ids, each an API key, webhook or OAuth client id created by that member. Any other id — or passing <code>keep</code> when removing yourself — returns <code>400 validation_error</code>. Pending invites cannot be kept. <code>?revokeCreated=false</code> is no longer supported (<code>400 validation_error</code>); <code>?revokeCreated=true</code> is accepted as a no-op. Kept ids are stored with the removal so repeating <code>DELETE</code> without <code>keep</code> still retains them until a later removal after re-invitation. A kept API key keeps authenticating project requests within its scopes, but cannot create, update or rotate webhooks (<code>403 member_removed</code>). An invitation accepted before removal can create a separate membership that must be removed separately.</p>
+<p><code>GET /projects/{projectId}/members/{userId}/removal-preview</code> takes the same <code>keep</code> parameter and permissions, returning the exact <code>revoked</code> and <code>kept</code> lists with <code>"removed": false</code> without changing state. The dashboard displays this preview before confirmation.</p>
+<CodeSnippet Title="Member removal response (kind: api_key | webhook | oauth_client | invite)" Language="JSON" Code="@AuthAndBillingSnippets.RemovalResponseJson" Id="auth-and-billing-removal-response" />
+
 <DocsHeadingAnchor Level="3" Id="invites" Text="Invites" />
 <ul>
     <li>An invite returns its <code>token</code> and an <code>acceptUrl</code> (<code>/invites/accept?token=...</code>) once. TerraScale stores only a keyed hash of the token.</li>
@@ -96,18 +202,44 @@
     <li>Invites expire after 7 days and work once. An unknown, used, revoked or expired token returns <code>404 invite_not_found</code>.</li>
     <li>Inviting the owner or an existing member returns <code>409 conflict</code>. Inviting the same email again replaces the pending invite.</li>
 </ul>
+
 <DocsHeadingAnchor Level="2" Id="audit-log" Text="Audit log" />
-<p>TerraScale records security-relevant changes to each project. Owners and admins can read the log with a session, and API keys can read it with the <code>admin</code> scope. Members and viewers get <code>403 insufficient_role</code> and keys without the <code>admin</code> scope get <code>403 insufficient_scope</code>, because entries show other people's email addresses and IP addresses.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Response</th></tr></thead><tbody><tr><td><code>GET</code></td><td><code>/projects/{projectId}/audit?action=&amp;limit=&amp;cursor=</code></td><td><code>{ "items": [AuditLogEntry], "nextCursor"? }</code></td></tr><tr><td><code>GET</code></td><td><code>/audit</code></td><td>The same, for the API key's project</td></tr></tbody></table></div>
-<p>Entries are newest first. <code>limit</code> is <code>1</code> to <code>200</code> (default <code>50</code>), and <code>action</code> keeps only one action. Each entry has <code>actorType</code> (<code>user</code> or <code>api_key</code>), <code>actorId</code>, <code>actorLabel</code> (the user's email or the key's prefix), <code>action</code>, <code>targetType</code>, <code>targetId</code>, <code>createdAt</code> and optional <code>metadata</code>. <code>ipAddress</code> is included when it was recorded.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Area</th><th>Actions</th></tr></thead><tbody><tr><td>Members</td><td><code>member.invited</code>, <code>member.joined</code>, <code>member.role_updated</code>, <code>member.removed</code>, <code>invite.revoked</code></td></tr><tr><td>API keys</td><td><code>api_key.created</code>, <code>api_key.rotated</code>, <code>api_key.revoked</code></td></tr><tr><td>Project and databases</td><td><code>project.updated</code>, <code>database.created</code>, <code>database.deleted</code></td></tr><tr><td>Backups</td><td><code>backup.created</code>, <code>backup.restored</code>, <code>backup.deleted</code></td></tr><tr><td>Webhooks</td><td><code>webhook.created</code>, <code>webhook.deleted</code>, <code>webhook.secret_rotated</code></td></tr></tbody></table></div>
+<p>TerraScale records security-relevant changes to each project. Owners and admins can read the log with a session, and API keys can read it with the <code>admin</code> scope. Members and viewers get <code>403 insufficient_role</code> and keys without <code>admin</code> get <code>403 insufficient_scope</code> because entries include email addresses and IP addresses.</p>
+<ApiParameterTable Caption="Audit log routes" Headers="@AuditRouteHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/audit?action=&amp;limit=&amp;cursor=</code></td><td><code>{ "items": [AuditLogEntry], "nextCursor"? }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/audit</code></td><td>The same, for the API key's project</td></tr>
+</ApiParameterTable>
+<p>Entries are newest first. <code>limit</code> is <code>1</code> to <code>200</code> (default <code>50</code>), and <code>action</code> filters to one action. Each entry includes <code>actorType</code> (<code>user</code> or <code>api_key</code>), <code>actorId</code>, <code>actorLabel</code> (email or key prefix), <code>action</code>, <code>targetType</code>, <code>targetId</code>, <code>createdAt</code>, optional <code>metadata</code> and recorded <code>ipAddress</code>.</p>
+<ApiParameterTable Caption="Recorded audit log actions" Headers="@AuditAreaHeaders">
+    <tr><td>Members</td><td><code>member.invited</code>, <code>member.joined</code>, <code>member.role_updated</code>, <code>member.removed</code>, <code>invite.revoked</code></td></tr>
+    <tr><td>API keys</td><td><code>api_key.created</code>, <code>api_key.rotated</code>, <code>api_key.revoked</code></td></tr>
+    <tr><td>Project and databases</td><td><code>project.updated</code>, <code>database.created</code>, <code>database.deleted</code></td></tr>
+    <tr><td>Backups</td><td><code>backup.created</code>, <code>backup.restored</code>, <code>backup.deleted</code></td></tr>
+    <tr><td>Webhooks</td><td><code>webhook.created</code>, <code>webhook.deleted</code>, <code>webhook.secret_rotated</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="oauth-oidc" Text="OAuth / OIDC" />
-<p><code>terrascale.tech</code> is an OpenID Connect provider, so your apps can offer "Sign in with TerraScale". Clients discover every endpoint from the metadata document.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Route</th><th>Purpose</th></tr></thead><tbody><tr><td><code>GET /.well-known/openid-configuration</code></td><td>Issuer metadata</td></tr><tr><td><code>GET /.well-known/jwks.json</code></td><td>Public keys for ID token verification</td></tr><tr><td><code>GET /oauth/authorize</code></td><td>Starts the Authorization Code flow</td></tr><tr><td><code>GET /oauth/consent</code>, <code>POST /oauth/consent</code></td><td>Consent screen and the user's <code>approve</code> or <code>deny</code> decision</td></tr><tr><td><code>POST /oauth/token</code></td><td><code>authorization_code</code> and <code>refresh_token</code> grants</td></tr><tr><td><code>GET /oauth/userinfo</code></td><td>Claims for an access token. A token without the <code>openid</code> scope gets <code>403 insufficient_scope</code></td></tr><tr><td><code>POST /oauth/revoke</code></td><td>RFC 7009 token revocation</td></tr></tbody></table></div>
-<p>Supported scopes are <code>openid</code>, <code>profile</code>, <code>email</code> and <code>offline_access</code>. Access tokens last 1 hour, refresh tokens 30 days and authorization codes 10 minutes. Clients authenticate with <code>none</code> (public clients with PKCE <code>S256</code>), <code>client_secret_basic</code> or <code>client_secret_post</code>.</p>
+<p><code>terrascale.tech</code> is an OpenID Connect provider so your apps can offer "Sign in with TerraScale". Clients discover every endpoint from the metadata document. Supported scopes are <code>openid</code>, <code>profile</code>, <code>email</code> and <code>offline_access</code>; access tokens last 1 hour, refresh tokens 30 days and authorization codes 10 minutes. Clients authenticate with <code>none</code> (public clients with PKCE <code>S256</code>), <code>client_secret_basic</code> or <code>client_secret_post</code>.</p>
+<ApiParameterTable Caption="OAuth and OIDC endpoints" Headers="@OAuthEndpointHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/.well-known/openid-configuration</code></td><td>Issuer metadata</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/.well-known/jwks.json</code></td><td>Public keys for ID token verification</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/oauth/authorize</code></td><td>Starts the Authorization Code flow</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /> <Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/consent</code></td><td>Consent screen and the user's <code>approve</code> or <code>deny</code> decision</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/token</code></td><td><code>authorization_code</code> and <code>refresh_token</code> grants</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/oauth/userinfo</code></td><td>Claims for an access token. Without <code>openid</code> scope returns <code>403 insufficient_scope</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/revoke</code></td><td>RFC 7009 token revocation</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="register-an-oauth-client" Text="Register an OAuth client" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>POST</code></td><td><code>/projects/{projectId}/oauth/clients</code></td><td><code>{ "name", "redirectUris", "scopes"?, "isPublic"? }</code></td><td><code>201</code> <code>CreatedOAuthClientResponse</code></td></tr><tr><td><code>GET</code></td><td><code>/projects/{projectId}/oauth/clients?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": OAuthClientInfo[], "nextCursor": "..." }</code></td></tr><tr><td><code>PATCH</code></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td><code>{ "name"?, "redirectUris"? }</code></td><td><code>OAuthClientInfo</code></td></tr><tr><td><code>POST</code></td><td><code>/projects/{projectId}/oauth/clients/{clientId}/rotate-secret</code></td><td></td><td><code>CreatedOAuthClientResponse</code> with a new <code>clientSecret</code></td></tr><tr><td><code>DELETE</code></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr></tbody></table></div>
+<ApiParameterTable Caption="OAuth client management routes" Headers="@MethodRouteBodyResponseHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/oauth/clients</code></td><td><code>{ "name", "redirectUris", "scopes"?, "isPublic"? }</code></td><td><code>201</code> <code>CreatedOAuthClientResponse</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/oauth/clients?limit=&amp;cursor=</code></td><td></td><td><code>{ "items": OAuthClientInfo[], "nextCursor": "..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td><code>{ "name"?, "redirectUris"? }</code></td><td><code>OAuthClientInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}/rotate-secret</code></td><td></td><td><code>CreatedOAuthClientResponse</code> with a new <code>clientSecret</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/oauth/clients/{clientId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
+</ApiParameterTable>
 <p>Confidential clients (<code>"isPublic": false</code>) receive a <code>clientSecret</code> once. Redirect URIs must match exactly. Rotating the secret of a public client returns <code>400 public_client</code>; an unknown client returns <code>404 oauth_client_not_found</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="flow" Text="Flow" />
 <ol>
     <li>Generate a random <code>code_verifier</code> and its SHA-256 <code>code_challenge</code>.</li>
@@ -118,37 +250,49 @@
     <li>Verify the ID token signature against <code>jwks_uri</code> and check <code>iss</code>, <code>aud</code> and <code>exp</code>.</li>
     <li>Refresh with <code>grant_type=refresh_token</code> when you requested <code>offline_access</code>.</li>
 </ol>
+
 <DocsHeadingAnchor Level="3" Id="revoke-tokens" Text="Revoke tokens" />
 <p><code>POST /oauth/revoke</code> takes <code>token</code>, optional <code>token_type_hint</code> (<code>access_token</code> or <code>refresh_token</code>) and the client's credentials, as a form or JSON body. Refresh tokens (<code>ts_rt_...</code>) are revoked immediately. Access tokens are short-lived JWTs and are not tracked, so revoking one returns success and the token stays valid until it expires. The response is always <code>{ "revoked": true }</code> for a valid client, including for unknown tokens, as RFC 7009 requires.</p>
-<CodeSnippet Language="Shell" Code="@AuthAndBillingSnippets.S08" Id="auth-and-billing-code-08" />
+<CodeSnippet Title="Revoke an OAuth token" Language="Shell" Code="@AuthAndBillingSnippets.S08" Id="auth-and-billing-code-08" />
+
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
-<p>Stripe Checkout requests a billing address and offers tax ID collection where supported. You can review your invoices in the billing portal.</p>
-<p>Billing runs on Stripe and is attached to your TerraScale account. Card details are handled by Stripe and never touch TerraScale servers.</p>
+<p>Billing runs on Stripe and is attached to your TerraScale account. Card details are handled by Stripe and never touch TerraScale servers. Stripe Checkout requests a billing address and offers tax ID collection where supported; you can review invoices anytime in the billing portal.</p>
+
 <DocsHeadingAnchor Level="3" Id="plans" Text="Plans" />
-<p>Your first project is a Personal Project. It stays owner-only when you upgrade. Paid plans add separate team projects. Storage and monthly origin requests are shared across all projects you own. Monthly counters reset at midnight UTC on the first day of the month.</p>
-<div class="table-wrap"><table class="table">
-<thead><tr><th>Plan</th><th>Slug</th><th>Monthly fee</th><th>Team projects</th><th>Databases per project</th><th>Buckets per project</th><th>Seats per team project</th><th>Storage</th><th>Origin requests/month</th><th>Row reads/month</th><th>Row writes/month</th></tr></thead>
-<tbody>
-<tr><td>Free</td><td><code>free</code></td><td>$0</td><td>0</td><td>5</td><td>5</td><td>0</td><td>5 GiB</td><td>3M</td><td>500M</td><td>10M</td></tr>
-<tr><td>Hobby</td><td><code>hobby</code></td><td>$3</td><td>3</td><td>10</td><td>10</td><td>3</td><td>10 GiB</td><td>10M · upgrade to Pro for more</td><td>5B</td><td>25M</td></tr>
-<tr><td>Pro</td><td><code>pro</code></td><td>$29</td><td>19</td><td>20</td><td>20</td><td>15</td><td>50 GiB</td><td>100M · optional $0.75/M extra</td><td>100B</td><td>100M</td></tr>
-<tr><td>Enterprise</td><td><code>enterprise</code></td><td>$999 + usage</td><td>99</td><td>100</td><td>100</td><td>100</td><td>500 GiB</td><td>$0.65/M from the first request</td><td colspan="2">Custom</td></tr>
-</tbody></table></div>
-<p><strong>Repeat reads are free on a CDN cache hit.</strong> The first cache fill uses an origin request. A new SDK client may first make a separate request to get its read token. See <DocsLink Href="/docs/architecture#read-cdn">how to check for a hit</DocsLink>.</p>
+<p>Your first project is a Personal Project and stays owner-only when you upgrade; paid plans add separate team projects. Storage and monthly origin requests are shared across all projects you own, and monthly counters reset at midnight UTC on the first day of the month.</p>
+<ApiParameterTable Caption="TerraScale plan comparison matrix" Headers="@PlanMatrixHeaders">
+    <tr><td>Slug</td><td><code>free</code></td><td><code>hobby</code></td><td><code>pro</code></td><td><code>enterprise</code></td></tr>
+    <tr><td>Monthly fee</td><td>$0</td><td>$3</td><td>$29</td><td>$999 + usage</td></tr>
+    <tr><td>Team projects</td><td>0</td><td>3</td><td>19</td><td>99</td></tr>
+    <tr><td>Databases per project</td><td>5</td><td>10</td><td>20</td><td>100</td></tr>
+    <tr><td>Buckets per project</td><td>5</td><td>10</td><td>20</td><td>100</td></tr>
+    <tr><td>Seats per team project</td><td>0</td><td>3</td><td>15</td><td>100</td></tr>
+    <tr><td>Storage (account-wide)</td><td>5 GiB</td><td>10 GiB</td><td>50 GiB</td><td>500 GiB</td></tr>
+    <tr><td>Origin requests / month</td><td>3M</td><td>10M · upgrade to Pro for more</td><td>100M · optional $0.75/M extra</td><td>$0.65/M from the first request</td></tr>
+    <tr><td>Row reads / month</td><td>500M</td><td>5B</td><td>100B</td><td>Custom</td></tr>
+    <tr><td>Row writes / month</td><td>10M</td><td>25M</td><td>100M</td><td>Custom</td></tr>
+    <tr><td>Regions per new database</td><td>1</td><td>1</td><td>Up to 3</td><td>Dedicated</td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-info">
+    <div class="ts-stack-xs">
+        <strong>Repeat reads are free on a CDN cache hit</strong>
+        <p>The first cache fill uses an origin request, and a new SDK client may first make a separate request to get its read token (see <DocsLink Href="/docs/architecture#read-cdn">how to check for a hit</DocsLink>). Row allowances are informational during rollout with no row overage fees or cutoffs — reads count top-level result rows (counts return one row), writes count directly changed documents, and internal index work, scanned rows and realtime frames are excluded.</p>
+    </div>
+</div>
 <DocsHeadingAnchor Level="3" Id="request-alerts" Text="Request alerts and spending limits" />
-<p>Billing shows an alert when Free, Hobby or Pro usage reaches 80%, 90% or 100% of the monthly origin allowance. Where email delivery is configured, verified owners also receive usage alerts. <code>GET /billing/usage</code> returns the highest threshold reached in <code>requestAlertPercent</code>. Usage updates in batches. A burst can cross multiple thresholds between updates.</p>
-<p><strong>Free and Hobby have fixed limits.</strong> Hobby stops at 10 million origin requests. Upgrade to Pro for more. Pro includes 100 million requests and stops there by default. Extra requests on Pro cost <strong>$0.75 per million</strong> with an opt-in cap. Active Pro subscribers see a quote in Billing and in <code>requestBudget</code>. To opt in, submit <code>period</code>, <code>planSlug</code>, the quoted <code>rateCentsPerMillion</code> and a <code>capCents</code> from 1 to 100000 to <code>POST /billing/request-budget</code> using your user session. You can authorize one cap per UTC month. It expires automatically. Submit zero to stop early for the rest of the month.</p>
-<p>For example, Pro with 120 million origin requests and a sufficient cap costs $44 for the month. The 20 million extra requests cost $15. Hobby stops at 10 million and cannot authorize spending. Enterprise meters each origin request from the first one.</p>
+<p>Billing shows an alert when Free, Hobby or Pro usage reaches 80%, 90% or 100% of the monthly origin allowance. Where email delivery is configured, verified owners also receive usage alerts. <code>GET /billing/usage</code> returns the highest threshold reached in <code>requestAlertPercent</code>. Usage updates in batches, so a burst can cross multiple thresholds between updates.</p>
+<p><strong>Free and Hobby have fixed limits.</strong> Hobby stops at 10 million origin requests — upgrade to Pro for more. Pro includes 100 million requests and stops there by default. Extra requests on Pro cost <strong>$0.75 per million</strong> with an opt-in cap. Active Pro subscribers see a quote in Billing and in <code>requestBudget</code>. To opt in, submit <code>period</code>, <code>planSlug</code>, the quoted <code>rateCentsPerMillion</code> and a <code>capCents</code> from 1 to 100000 to <code>POST /billing/request-budget</code> using your user session. You can authorize one cap per UTC month; it expires automatically, and submitting zero stops early for the rest of the month.</p>
+<p>For example, Pro with 120 million origin requests and a sufficient cap costs $44 for the month (the 20 million extra requests cost $15). Hobby stops at 10 million and cannot authorize spending. Enterprise meters each origin request from the first one.</p>
 <p>Only extra origin requests count toward a budget. Metering can lag across regions. The estimated charge is rounded to the nearest cent and capped at the authorized amount. Stopping a budget preserves the extra requests already used. A budget never renews and unused spending capacity costs nothing.</p>
-<p>Row allowances are informational during rollout. There are no row overage fees or cutoffs. We count top-level result rows from document, list, query, search and aggregate reads. A count returns one row. Writes count directly changed documents, including each change in a batch. These counters exclude internal index work, scanned rows and realtime frames.</p>
-<p>Free and Hobby place new databases in one region. Pro supports up to three. Existing databases keep their placement.</p>
-<p>Enterprise costs $999 per month plus $0.65 per million origin requests and $0.80 per GiB-month. The 500 GiB storage limit is an operating cap. TerraScale samples database, object and backup bytes hourly. We divide the sum of hourly GiB samples by the hours in that UTC month. For example, 20 GiB held for half the month adds $8. Missing samples count as zero. See <a href="#enterprise-options">Enterprise-only options</a> for contract terms. Existing Scale subscriptions retain their terms.</p>
+<p>Free and Hobby place new databases in one region; Pro supports up to three; existing databases keep their placement. Enterprise costs $999 per month plus $0.65 per million origin requests and $0.80 per GiB-month. The 500 GiB storage limit is an operating cap. TerraScale samples database, object and backup bytes hourly and divides the sum of hourly GiB samples by the hours in that UTC month (for example, 20 GiB held for half the month adds $8; missing samples count as zero). See <a href="#enterprise-options">Enterprise-only options</a> for contract terms. Existing legacy Scale subscriptions retain their terms.</p>
+
 <DocsHeadingAnchor Level="3" Id="automatic-usage" Text="Automatic Stripe billing" />
-<p>Stripe bills your subscription in advance. After a UTC calendar month ends, TerraScale allows six hours for regional meters to settle, then adds a usage line to the next scheduled subscription invoice. A renewal on the first day may precede settlement. Check the month printed on the line in the Stripe portal. Your subscription date does not reset your usage.</p>
+<p>Stripe bills your subscription in advance. After a UTC calendar month ends, TerraScale allows six hours for regional meters to settle, then adds a usage line to the next scheduled subscription invoice. A renewal on the first day may precede settlement — check the month printed on the line in the Stripe portal. Your subscription date does not reset your usage.</p>
 <p>Pro requires your explicit spending authorization. Enterprise meters requests and storage automatically under your agreement. Usage is prorated by request, combined with applicable storage and rounded once to the nearest cent. Zero charges are omitted. <code>estimatedMonthlyCostCents</code> includes the base fee and accrued usage before taxes and discounts. A plan change or cancellation may require reconciliation.</p>
-<p>Going over a limit returns <code>402 plan_limit_exceeded</code>. See <a href="#quotas">Quotas</a> for exactly what is counted. <code>GET /billing/plans</code> is public, so pricing pages can render it directly:</p>
-<CodeSnippet Language="Shell" Code="@AuthAndBillingSnippets.S09" Id="auth-and-billing-code-09" />
-<CodeSnippet Language="JSON" Code="@AuthAndBillingSnippets.S10" Id="auth-and-billing-code-10" />
+<p>Going over a limit returns <code>402 plan_limit_exceeded</code>; see <a href="#quotas">Quotas</a> for what is counted. <code>GET /billing/plans</code> is public so pricing pages can render it directly:</p>
+<CodeSnippet Title="Request: fetch public plan catalog" Language="Shell" Code="@AuthAndBillingSnippets.S09" Id="auth-and-billing-code-09" />
+<CodeSnippet Title="Response: PlanInfo list" Language="JSON" Code="@AuthAndBillingSnippets.S10" Id="auth-and-billing-code-10" />
+
 <DocsHeadingAnchor Level="3" Id="enterprise-options" Text="Enterprise-only options" />
 <p><strong>BYOK, BYOS and access to certification documents and compliance reports require an Enterprise agreement.</strong> Free, Hobby and Pro exclude these options. The Enterprise base fee covers dedicated regions, service-level commitments and invoice billing.</p>
 <ul>
@@ -157,17 +301,51 @@
     <li><strong>Certifications and compliance reports.</strong> Ask which documents are available and which services, regions and dates they cover. An Enterprise subscription does not certify your application.</li>
 </ul>
 <p><a href="@DashboardUrls.Support">Contact sales</a> to confirm availability and include your requirements in the agreement. Enterprise is arranged through sales and cannot be purchased through self-service checkout.</p>
-<DocsHeadingAnchor Level="3" Id="routes" Text="Routes" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th><th>Body</th><th>Response</th></tr></thead><tbody><tr><td><code>GET</code></td><td><code>/billing/plans</code></td><td></td><td><code>{ "items": PlanInfo[] }</code></td></tr><tr><td><code>GET</code></td><td><code>/billing/subscription</code></td><td></td><td><code>SubscriptionInfo</code> with <code>planSlug</code>, <code>status</code>, <code>currentPeriodEnd</code>, <code>cancelAtPeriodEnd</code> and <code>limits</code></td></tr><tr><td><code>POST</code></td><td><code>/billing/request-budget</code></td><td>Pro quote and spending cap in cents</td><td><a href="#request-alerts">Request budget</a></td></tr><tr><td><code>POST</code></td><td><code>/billing/checkout</code></td><td><code>{ "planSlug": "hobby", "successUrl": "...", "cancelUrl": "..." }</code></td><td><code>{ "sessionId": "...", "url": "https://checkout.stripe.com/..." }</code></td></tr><tr><td><code>POST</code></td><td><code>/billing/portal</code></td><td><code>{ "returnUrl": "..." }</code></td><td><code>{ "url": "https://billing.stripe.com/..." }</code></td></tr><tr><td><code>GET</code></td><td><code>/billing/usage</code></td><td></td><td><code>AccountUsage</code> across every project the user owns</td></tr><tr><td><code>GET</code></td><td><code>/projects/{projectId}/usage</code></td><td></td><td><code>ProjectUsage</code></td></tr><tr><td><code>POST</code></td><td><code>/billing/webhook</code></td><td>Stripe event</td><td>Stripe webhook receiver</td></tr></tbody></table></div>
+
+<DocsHeadingAnchor Level="3" Id="billing-routes" Text="Billing routes" />
+<ApiParameterTable Caption="Billing and usage routes" Headers="@MethodRouteBodyResponseHeaders">
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/plans</code></td><td></td><td><code>{ "items": PlanInfo[] }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/subscription</code></td><td></td><td><code>SubscriptionInfo</code> with <code>planSlug</code>, <code>status</code>, <code>currentPeriodEnd</code>, <code>cancelAtPeriodEnd</code> and <code>limits</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/request-budget</code></td><td>Pro quote and spending cap in cents</td><td><a href="#request-alerts">Request budget</a></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/checkout</code></td><td><code>{ "planSlug": "hobby", "successUrl": "...", "cancelUrl": "..." }</code></td><td><code>{ "sessionId": "...", "url": "https://checkout.stripe.com/..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/portal</code></td><td><code>{ "returnUrl": "..." }</code></td><td><code>{ "url": "https://billing.stripe.com/..." }</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/billing/usage</code></td><td></td><td><code>AccountUsage</code> across every project the user owns</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/usage</code></td><td></td><td><code>ProjectUsage</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/billing/webhook</code></td><td>Stripe event</td><td>Stripe webhook receiver</td></tr>
+</ApiParameterTable>
 <ul>
-    <li><strong>Checkout</strong> opens a Stripe Checkout session. The plan activates as soon as Stripe confirms payment. When email verification is available, checkout requires a verified email address and otherwise returns <code>403 email_unverified</code>, so receipts and payment alerts reach you. Plan activation, failed payments, scheduled cancellations and ended subscriptions each send an email with a link to <code>/app/billing</code>.</li>
+    <li><strong>Checkout</strong> opens a Stripe Checkout session and activates the plan as soon as Stripe confirms payment. When email verification is enabled, checkout requires a verified email (<code>403 email_unverified</code>). Plan activation, failed payments, scheduled cancellations and ended subscriptions each send an email linking to <code>/app/billing</code>.</li>
     <li><strong>Portal</strong> opens the Stripe Customer Portal for payment methods, invoices, plan changes and cancellation.</li>
-    <li><strong>Project usage</strong> reports <code>databasesCount</code>, <code>bucketsCount</code>, <code>objectsCount</code>, <code>apiKeysCount</code>, <code>monthlyRequests</code>, <code>monthlyRowsRead</code>, <code>monthlyRowsWritten</code>, <code>monthlyFrames</code>, <code>monthlyBytesIn</code>, <code>monthlyBytesOut</code> and <code>storageBytes</code> (split into <code>databaseBytes</code>, <code>backupBytes</code> and <code>objectBytes</code>) for the current <code>period</code>, plus <code>planSlug</code>, <code>effectivePlanSlug</code>, <code>subscriptionStatus</code> and the effective plan's <code>limits</code>.</li>
-    <li><strong>Account usage</strong> (<code>GET /billing/usage</code>, session only) returns the same totals summed over the account, plus <code>projectsCount</code>, and one <code>ProjectUsage</code> per project in <code>items</code>.</li>
+    <li><strong>Project usage</strong> reports counts (<code>databasesCount</code>, <code>bucketsCount</code>, <code>objectsCount</code>, <code>apiKeysCount</code>), monthly traffic (<code>monthlyRequests</code>, <code>monthlyRowsRead</code>, <code>monthlyRowsWritten</code>, <code>monthlyFrames</code>, <code>monthlyBytesIn</code>, <code>monthlyBytesOut</code>), storage (<code>storageBytes</code> split into <code>databaseBytes</code>, <code>backupBytes</code> and <code>objectBytes</code>) for the current <code>period</code>, plus <code>planSlug</code>, <code>effectivePlanSlug</code>, <code>subscriptionStatus</code> and effective plan <code>limits</code>.</li>
+    <li><strong>Account usage</strong> (<code>GET /billing/usage</code>, session only) returns the same totals summed over the account, plus <code>projectsCount</code> and one <code>ProjectUsage</code> per project in <code>items</code>.</li>
 </ul>
-<p><code>planSlug</code> is the subscribed plan. <code>effectivePlanSlug</code> is the plan whose limits are enforced: a paid plan only while <code>subscriptionStatus</code> is <code>active</code> or <code>trialing</code>, otherwise <code>free</code>.</p>
-<p>Plan changes fire the <code>billing.updated</code> <DocsLink Href="/docs/webhooks">webhook</DocsLink>. When billing is unavailable, checkout and portal return <code>billing_not_configured</code>.</p>
+<p><code>planSlug</code> is the subscribed plan, while <code>effectivePlanSlug</code> is the enforced plan (a paid plan only while <code>subscriptionStatus</code> is <code>active</code> or <code>trialing</code>, otherwise <code>free</code>). Plan changes fire the <code>billing.updated</code> <DocsLink Href="/docs/webhooks">webhook</DocsLink>. When billing is unavailable, checkout and portal return <code>billing_not_configured</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="quotas" Text="Quotas" />
 <p>Limits come from the effective plan and are enforced on the server:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Limit</th><th>Checked when</th><th>Counted</th></tr></thead><tbody><tr><td><code>maxProjects</code></td><td><code>POST /projects</code></td><td>Projects the user owns</td></tr><tr><td><code>maxDatabasesPerProject</code></td><td><code>POST .../databases</code></td><td>Databases in the project</td></tr><tr><td><code>maxBucketsPerProject</code></td><td><code>POST .../buckets</code></td><td>Buckets in the project</td></tr><tr><td><code>maxMembersPerProject</code></td><td><code>POST .../members/invite</code></td><td>Zero for Personal Projects. Team projects count members plus pending invites, not counting the owner; re-inviting the same email does not take a new seat</td></tr><tr><td><code>maxStorageBytes</code></td><td>Every object upload, and every <code>POST</code>, <code>PUT</code> and <code>PATCH</code> under <code>.../databases</code> except query, search, aggregate, live, evict, hydrate and bulk delete</td><td>Database files, backups and objects across all of the owner's projects, plus uploads in flight</td></tr><tr><td><code>maxMonthlyRequests</code></td><td>Every authenticated project request, in the <code>/projects/{projectId}/...</code> form or the short API key form, except <code>DELETE</code> and the usage, analytics and metrics routes</td><td>Monthly origin requests across the owner’s projects. CDN hits and realtime frames are excluded. Enterprise uses 0 to indicate metered requests without a fixed cap. Existing Scale plans retain per-project limits</td></tr></tbody></table></div>
-<p>Exceeding a limit returns <code>402 plan_limit_exceeded</code>. Check <code>GET /billing/usage</code> for current usage and limits. <code>DELETE</code> requests stay open so you can always free space. Once stored bytes, including automatic backups, exceed <code>maxStorageBytes</code>, uploads and database writes answer <code>402</code> until you delete data or upgrade; reads, queries and deletes keep working. The request counter is cached for about 20 seconds, so it can overshoot slightly.</p>
+<ApiParameterTable Caption="Enforced plan quotas" Headers="@QuotaHeaders">
+    <tr><td><code>maxProjects</code></td><td><code>POST /projects</code></td><td>Projects the user owns</td></tr>
+    <tr><td><code>maxDatabasesPerProject</code></td><td><code>POST .../databases</code></td><td>Databases in the project</td></tr>
+    <tr><td><code>maxBucketsPerProject</code></td><td><code>POST .../buckets</code></td><td>Buckets in the project</td></tr>
+    <tr><td><code>maxMembersPerProject</code></td><td><code>POST .../members/invite</code></td><td>Zero for Personal Projects. Team projects count members plus pending invites, excluding the owner; re-inviting the same email does not take a new seat</td></tr>
+    <tr><td><code>maxStorageBytes</code></td><td>Every object upload, and every <code>POST</code>, <code>PUT</code> and <code>PATCH</code> under <code>.../databases</code> except query, search, aggregate, live, evict, hydrate and bulk delete</td><td>Database files, backups and objects across all owned projects, plus uploads in flight</td></tr>
+    <tr><td><code>maxMonthlyRequests</code></td><td>Every authenticated project request (project-scoped or short API key form) except <code>DELETE</code> and the usage, analytics and metrics routes</td><td>Monthly origin requests across owned projects. CDN hits and realtime frames are excluded. Enterprise uses <code>0</code> for metered requests without a fixed cap. Existing Scale plans retain per-project limits</td></tr>
+</ApiParameterTable>
+<p>Exceeding a limit returns <code>402 plan_limit_exceeded</code>. Check <code>GET /billing/usage</code> for current usage and limits. <code>DELETE</code> requests stay open so you can always free space. Once stored bytes (including automatic backups) exceed <code>maxStorageBytes</code>, uploads and database writes answer <code>402</code> until you delete data or upgrade, while reads, queries and deletes keep working. The request counter is cached for about 20 seconds, so it can overshoot slightly.</p>
+
+@code {
+    private static readonly string[] TokenHeaders = ["Token", "Prefix", "Issued by", "Scope"];
+    private static readonly string[] RefusedRoutesHeaders = ["Routes", "API key response"];
+    private static readonly string[] MethodRouteBodyResponseHeaders = ["Method", "Route", "Body", "Response"];
+    private static readonly string[] StepUpHeaders = ["Account type", "Requirement", "Error codes"];
+    private static readonly string[] RequestEffectHeaders = ["Request", "Effect"];
+    private static readonly string[] QueryDefaultNotesHeaders = ["Query", "Default", "Notes"];
+    private static readonly string[] ScopeAllowsHeaders = ["Scope", "Allows"];
+    private static readonly string[] RoleAllowsHeaders = ["Role", "Allows"];
+    private static readonly string[] MemberRouteHeaders = ["Method", "Route", "Body", "Minimum role"];
+    private static readonly string[] AuditRouteHeaders = ["Method", "Route", "Response"];
+    private static readonly string[] AuditAreaHeaders = ["Area", "Actions"];
+    private static readonly string[] OAuthEndpointHeaders = ["Method", "Route", "Purpose"];
+    private static readonly string[] PlanMatrixHeaders = ["Feature", "Free", "Hobby", "Pro", "Enterprise"];
+    private static readonly string[] QuotaHeaders = ["Limit", "Checked when", "Counted"];
+}

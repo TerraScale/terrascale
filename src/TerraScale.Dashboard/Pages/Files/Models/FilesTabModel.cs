@@ -22,15 +22,15 @@ public sealed record BucketDetailModel(
 
     public string CountValue => DashboardFormat.Count(Objects.Count);
 
-    public string CountSubtitle => IsComplete ? $"All objects {Scope}" : $"This page only · {(HasMore ? "more pages follow" : "last page")}";
+    public string CountSubtitle => IsComplete ? $"All objects {Scope}" : $"This page · {(HasMore ? "more pages follow" : "last page")}";
 
     public string BytesSubtitle => IsComplete ? $"All objects {Scope}" : "This page only";
 
     public string PageSummary => Objects.Count == 0
         ? IsFirstPage ? "No objects." : "No objects on this page."
         : IsComplete
-            ? $"All {DashboardFormat.Count(Objects.Count)} objects, sorted by key."
-            : $"Showing {DashboardFormat.Count(Objects.Count)} objects sorted by key, {Objects[0].Key} to {Objects[^1].Key}.{(HasMore ? " More objects follow on the next page." : " This is the last page.")}";
+            ? $"Showing all {DashboardFormat.Count(Objects.Count)} objects sorted by key."
+            : $"Showing {DashboardFormat.Count(Objects.Count)} objects sorted by key ({Objects[0].Key} to {Objects[^1].Key}).{(HasMore ? " More pages follow." : " Last page.")}";
 }
 
 public sealed record FilesTabModel(
@@ -40,7 +40,10 @@ public sealed record FilesTabModel(
     DashboardError? Error,
     DateTimeOffset RenderedAt,
     DashboardLiveEvent? LastEvent,
-    string? Role = null)
+    string? Role = null,
+    long MaxUploadBytes = 0,
+    Uri? PublicUri = null,
+    ProjectUsage? Usage = null)
 {
     public bool CanWrite => Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member;
 
@@ -50,6 +53,10 @@ public sealed record FilesTabModel(
 
     public string FragmentUrl(string bucket) => FilesRoutes.FragmentUrl(ProjectId, bucket);
 
+    public string PrefixUrl(string bucket, string prefix) => FilesRoutes.PrefixUrl(ProjectId, bucket, prefix);
+
+    public string PrefixFragmentUrl(string bucket, string prefix) => FilesRoutes.PrefixFragmentUrl(ProjectId, bucket, prefix);
+
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([FilesRoutes.Key, ProjectId, action, .. keys]);
 
@@ -58,6 +65,12 @@ public sealed record FilesTabModel(
     public string PageFragmentUrl(BucketDetailModel detail, string? cursor) => FilesRoutes.PageFragmentUrl(ProjectId, detail.Name, detail.Prefix, cursor);
 
     public string DownloadUrl(string bucket, string key) => FilesRoutes.DownloadUrl(ProjectId, bucket, key);
+
+    public string PublicDownloadUrl(string bucket, string key) => FilesRoutes.AbsoluteDownloadUrl(PublicUri, ProjectId, bucket, key);
+
+    public double? StorageQuotaRatio => Usage is { Limits.MaxStorageBytes: > 0 } usage
+        ? (double)usage.StorageBytes / usage.Limits.MaxStorageBytes
+        : null;
 
     public bool IsSelected(BucketInfo bucket) => string.Equals(bucket?.Name, Detail?.Name, StringComparison.Ordinal);
 }

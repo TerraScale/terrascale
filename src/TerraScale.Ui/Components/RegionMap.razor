@@ -1,5 +1,5 @@
 @inject DashboardAssets StaticAssets
-<div class="@MapClass" data-bleed="@(Bleed ? "true" : null)" aria-label="@AriaLabel" role="group">
+<div class="@MapClass" data-bleed="@(Bleed ? "true" : null)" data-region-picker="@PickerTarget" aria-label="@AriaLabel" role="group">
     @if (Items.Count == 0)
     {
         <p class="muted">No regions reported yet.</p>
@@ -8,59 +8,45 @@
     {
         <div class="ts-region-stage">
             <img class="ts-region-art" src="@StaticAssets["assets/world-map.svg"]" alt="" width="1190" height="600" />
-            @if (Picker)
+            @if (Arcs.Count > 0)
             {
-                <canvas class="ts-region-links" width="1190" height="600" aria-hidden="true"></canvas>
+                <svg class="ts-region-arcs" viewBox="0 0 119 60" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+                    <defs>
+                        <linearGradient id="@ArcGradientId" x1="0%" y1="0%" x2="100%" y2="0%">
+                            <stop offset="0%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
+                            <stop offset="50%" stop-color="var(--ts-accent)" stop-opacity="0.96" />
+                            <stop offset="100%" stop-color="var(--ts-cat-sky)" stop-opacity="0.38" />
+                        </linearGradient>
+                    </defs>
+                    @foreach (var arc in Arcs)
+                    {
+                        <g class="ts-region-arc-group" data-arc-from="@arc.From" data-arc-to="@arc.To">
+                            <path class="ts-region-arc-glow" d="@arc.Path" vector-effect="non-scaling-stroke" />
+                            <path class="ts-region-arc" d="@arc.Path" stroke="@($"url(#{ArcGradientId})")" vector-effect="non-scaling-stroke" />
+                        </g>
+                    }
+                </svg>
             }
-            else
-            {
-                <div class="ts-region-echo" aria-hidden="true">
-                    <div class="ts-region-waves"><span></span><span></span></div>
-                </div>
-            }
+            <div class="ts-region-echo" aria-hidden="true">
+                <div class="ts-region-waves"><span></span><span></span></div>
+            </div>
             @foreach (var item in Placed)
             {
                 var meta = item.Meta;
-                <button type="button" class="ts-region-pin @(item.Active ? "active" : "")" value="@meta.Code"
+                <button type="button" class="@($"ts-region-pin{(item.Active ? " active is-active" : string.Empty)}")" value="@meta.Code" data-region="@meta.Code"
                         style="left: @F(meta.MapX * 100 / 119)%; top: @F(meta.MapY * 100 / 60)%"
-                        aria-label="@meta.Name" title="@(item.PingUrl is null && !Picker ? meta.Name : null)" aria-pressed="@(Picker && item.Active ? "true" : "false")">
-                    @if (!NamedPins && (Picker || item.PingUrl is not null || ShowCards))
+                        aria-label="@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")" title="@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")"
+                        aria-pressed="@(Picker ? (item.Active ? "true" : "false") : null)">
+                    @if (DisplayPinLabels)
                     {
-                        <RegionLatency Region="@meta" Url="@item.PingUrl" />
-                    }
-                    else
-                    {
-                        <span class="ts-region-label">
+                        <span class="ts-region-label mono">
                             @if (meta.FlagPath is { Length: > 0 } flag)
                             {
-                                <img src="@StaticAssets[flag]" alt="" width="16" height="12" />
+                                <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
                             }
-                            @if (NamedPins)
-                            {
-                                <span class="pin-city">@(meta.Code == "sjc" ? "Bay Area" : meta.Name)</span>
-                                <span class="pin-code">@meta.Code</span>
-                                @if (ShowPings && item.PingUrl is not null)
-                                {
-                                    <RegionLatency Url="@item.PingUrl" />
-                                }
-                            }
-                            else
-                            {
-                                @meta.Code
-                            }
+                            @meta.Code.ToUpperInvariant()
                         </span>
                     }
-                </button>
-            }
-        </div>
-    }
-    @if (Picker && Items.Count > Placed.Count)
-    {
-        <div class="placement-unmapped">
-            @foreach (var item in Items.Where(static item => !item.HasCoords))
-            {
-                <button type="button" class="btn btn-sm ts-region-name" value="@item.Meta.Code" aria-pressed="@(item.Active ? "true" : "false")">
-                    <RegionFlag Meta="@item.Meta" /> @item.Meta.Name <RegionLatency Url="@item.PingUrl" />
                 </button>
             }
         </div>
@@ -70,7 +56,8 @@
         <ul class="ts-region-callouts">
             @foreach (var item in Items)
             {
-                <li class="ts-region-card @(item.Active ? "active" : "")">
+                var safeTone = SafeTone(item.StatusTone);
+                <li class="@($"ts-region-card{(item.Active ? " active is-selected" : string.Empty)}")">
                     <div class="ts-region-card-top">
                         @if (item.Meta.FlagPath is { Length: > 0 } flag)
                         {
@@ -82,7 +69,8 @@
                         }
                         @if (item.HasCoords)
                         {
-                            <button type="button" class="ts-region-name" title="@item.Meta.Name" value="@item.Meta.Code" aria-pressed="false">@item.Meta.Name</button>
+                            <button type="button" class="ts-region-name" title="@item.Meta.Name" value="@item.Meta.Code"
+                                    aria-pressed="@(Picker ? (item.Active ? "true" : "false") : null)">@item.Meta.Name</button>
                         }
                         else
                         {
@@ -97,16 +85,12 @@
                                 <span class="ts-region-detail truncate">@detail</span>
                             }
                         </span>
-                        @if (ShowPings && item.PingUrl is { Length: > 0 } ping)
+                        @if (item.Status is { Length: > 0 } status)
                         {
-                            <span class="ts-region-ping" data-region-ping="@ping" data-ping-state="pending">
-                                <span class="ts-region-ping-dot" aria-hidden="true"></span>
-                                <span data-ping-text>Measuring…</span>
+                            <span class="@($"ts-status-pill is-{safeTone}")">
+                                <span class="@($"ts-status-dot is-{safeTone}")" aria-hidden="true"></span>
+                                @status
                             </span>
-                        }
-                        else if (item.Status is { Length: > 0 } status)
-                        {
-                            <Badge Text="@status" Tone="@item.StatusTone" Dot="true" />
                         }
                     </div>
                 </li>
@@ -121,8 +105,7 @@
         bool Active = true,
         string? Detail = null,
         string? Status = null,
-        string StatusTone = DashboardTones.Ok,
-        string? PingUrl = null);
+        string StatusTone = DashboardTones.Ok);
 
     private sealed record ResolvedItem(
         RegionMeta Meta,
@@ -130,8 +113,11 @@
         string? Detail,
         string? Status,
         string StatusTone,
-        string? PingUrl,
         bool HasCoords);
+
+    private sealed record RegionArc(string From, string To, string Path);
+
+    private readonly string ArcGradientId = $"ts-arc-{Guid.NewGuid().ToString("N")[..8]}";
 
     [Parameter]
     public IReadOnlyList<RegionMapItem> Regions { get; set; } = [];
@@ -146,16 +132,16 @@
     public bool Picker { get; set; }
 
     [Parameter]
-    public bool NamedPins { get; set; }
-
-    [Parameter]
     public bool Compact { get; set; }
 
     [Parameter]
-    public bool ShowPings { get; set; } = true;
+    public bool ShowCards { get; set; } = true;
 
     [Parameter]
-    public bool ShowCards { get; set; } = true;
+    public bool? ShowPinLabels { get; set; }
+
+    [Parameter]
+    public string? PickerTarget { get; set; }
 
     [Parameter]
     public string AriaLabel { get; set; } = "Global regions";
@@ -163,6 +149,10 @@
     private IReadOnlyList<ResolvedItem> Items { get; set; } = [];
 
     private IReadOnlyList<ResolvedItem> Placed { get; set; } = [];
+
+    private IReadOnlyList<RegionArc> Arcs { get; set; } = [];
+
+    private bool DisplayPinLabels => ShowPinLabels ?? !ShowCards;
 
     private string MapClass =>
         $"ts-region-map{(Bleed ? " ts-region-map-bleed" : string.Empty)}{(Compact ? " ts-region-map-compact" : string.Empty)}";
@@ -177,12 +167,85 @@
         foreach (var item in source)
         {
             var meta = RegionCatalog.Resolve(item.Code);
-            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, item.PingUrl, RegionCatalog.HasKnownCoordinates(item.Code)));
+            resolved.Add(new ResolvedItem(meta, item.Active, item.Detail ?? meta.Country, item.Status, item.StatusTone, RegionCatalog.HasKnownCoordinates(item.Code)));
         }
 
         Items = resolved;
         Placed = resolved.Where(static r => r.HasCoords).DistinctBy(static r => r.Meta.Code).ToList();
+        Arcs = BuildArcs(Placed);
     }
+
+    private static IReadOnlyList<RegionArc> BuildArcs(IReadOnlyList<ResolvedItem> placed)
+    {
+        var active = placed.Where(static r => r.Active).ToList();
+        if (active.Count < 2)
+        {
+            return [];
+        }
+
+        var centerX = active.Average(static r => r.Meta.MapX);
+        var centerY = active.Average(static r => r.Meta.MapY);
+        var arcs = new List<RegionArc>();
+        var fullMesh = active.Count <= 5;
+        for (var i = 0; i < active.Count; i++)
+        {
+            var limit = fullMesh ? active.Count : Math.Min(active.Count, i + 2);
+            for (var j = i + 1; j < limit; j++)
+            {
+                arcs.Add(CreateArc(active[i].Meta, active[j].Meta, active.Count >= 3, centerX, centerY));
+            }
+        }
+
+        if (!fullMesh)
+        {
+            arcs.Add(CreateArc(active[0].Meta, active[^1].Meta, true, centerX, centerY));
+        }
+
+        return arcs;
+    }
+
+    private static RegionArc CreateArc(RegionMeta from, RegionMeta to, bool outward, double centerX, double centerY)
+    {
+        var mx = (from.MapX + to.MapX) / 2d;
+        var my = (from.MapY + to.MapY) / 2d;
+        var dx = to.MapX - from.MapX;
+        var dy = to.MapY - from.MapY;
+        var dist = Math.Sqrt((dx * dx) + (dy * dy));
+        var lift = Math.Clamp(dist * 0.22d, 3.2d, 11.5d);
+        double cx;
+        double cy;
+        if (outward && dist > 0.001d)
+        {
+            var nx = -dy / dist;
+            var ny = dx / dist;
+            var dot = ((mx - centerX) * nx) + ((my - centerY) * ny);
+            if (dot < 0d)
+            {
+                nx = -nx;
+                ny = -ny;
+            }
+
+            cx = Math.Clamp(mx + (nx * lift), 2d, 117d);
+            cy = Math.Clamp(my + (ny * lift), 2d, 58d);
+        }
+        else
+        {
+            cx = mx;
+            cy = Math.Clamp(my - lift, 2d, 58d);
+        }
+
+        var path = $"M {F(from.MapX)} {F(from.MapY)} Q {F(cx)} {F(cy)} {F(to.MapX)} {F(to.MapY)}";
+        return new RegionArc(from.Code, to.Code, path);
+    }
+
+    private static string SafeTone(string? tone) => tone?.ToLowerInvariant() switch
+    {
+        "ok" => DashboardTones.Ok,
+        "warn" => DashboardTones.Warn,
+        "danger" => DashboardTones.Danger,
+        "info" or "accent" => DashboardTones.Info,
+        _ => DashboardTones.Muted,
+    };
 
     private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 }

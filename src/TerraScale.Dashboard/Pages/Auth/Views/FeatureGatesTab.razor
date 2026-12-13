@@ -1,5 +1,4 @@
-<div class="stack-lg feature-gates" data-tab="auth" data-project="@Model.ProjectId">
-    <AuthNavigation ProjectId="@Model.ProjectId" Selected="auth" />
+<div class="ts-page-readable stack-lg feature-gates" data-tab="auth" data-project="@Model.ProjectId">
     @if (Model.Error is { NeedsAdminRole: true })
     {
         <AdminRoleNotice Id="features-admin-only" What="Feature gates and tenant overrides" />
@@ -8,74 +7,134 @@
     {
         <ErrorBanner Error="@error" RetryUrl="@Model.Page(Model.SelectedKey)" />
     }
-    else if (Model.SelectedKey.Length > 0)
+    else
     {
-        <div>
-            <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="btn btn-ghost btn-sm">@UiIcons.Svg("ArrowLeft", 14) All feature gates</a>
-        </div>
-        @if (Model.Selected is { } gate)
+        <SectionHeader Title="Feature gates" Description="Set a default for all tenants, then select a gate to add tenant overrides. Your backend checks the key before allowing access.">
+            <Actions>
+                @if (Model.SelectedKey.Length > 0)
+                {
+                    <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">
+                        @UiIcons.Svg("ArrowLeft", 14)
+                        <span>All feature gates</span>
+                    </a>
+                }
+                else if (Model.Gates.Count > 0)
+                {
+                    <StatusPill Label="@($"{DashboardFormat.Count(Model.EnabledCount)} / {DashboardFormat.Count(Model.Gates.Count)} enabled")"
+                                Tone="@(Model.EnabledCount > 0 ? DashboardTones.Ok : DashboardTones.Muted)"
+                                ShowDot="false" />
+                }
+            </Actions>
+        </SectionHeader>
+
+        @if (Model.SelectedKey.Length > 0)
         {
-            <FeatureGateDetail Model="@Model" Gate="@gate" />
+            @if (Model.Selected is { } gate)
+            {
+                <FeatureGateDetail Model="@Model" Gate="@gate" />
+            }
+            else
+            {
+                <EmptyState Title="Gate not found" Message="This gate may have been deleted. Return to all feature gates to see what’s available." Icon="ShieldCheck">
+                    <a href="@Model.Page()" data-on:click="@Model.Navigate()" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">All feature gates</a>
+                </EmptyState>
+            }
         }
         else
         {
-            <EmptyState Title="Gate not found" Message="This gate may have been deleted. Return to all feature gates to see what’s available." />
-        }
-    }
-    else
-    {
-        <section class="stack" id="feature-gates-list">
-            <div class="ts-toolbar">
-                <span class="muted">@($"{DashboardFormat.Count(Model.Gates.Count)} {(Model.Gates.Count == 1 ? "gate" : "gates")}")</span>
-                <div class="ts-toolbar-actions">
+            <section class="ts-section-flat" aria-labelledby="feature-create-section">
+                <SettingsSectionRow Id="feature-create-section"
+                                    Title="New feature gate"
+                                    Description="Create a key your backend checks, and choose whether it starts enabled or disabled for all tenants.">
+                    <form class="stack" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
+                        <input type="hidden" name="operation" value="create" />
+                        <FormField Label="Feature key" For="feature-key" Hint="Start with a letter or number. Use letters, numbers, dots, underscores, or hyphens." Required="true">
+                            <input id="feature-key" name="key" class="ts-input input mono" placeholder="beta-search" autocomplete="off" spellcheck="false" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*" />
+                        </FormField>
+                        <SwitchControl Name="enabled"
+                                       Id="feature-default"
+                                       Label="Enabled by default"
+                                       Description="Leave this off to enable the feature for individual tenants first."
+                                       Checked="false"
+                                       Value="true"
+                                       UncheckedValue="false"
+                                       OnChangeExpression="el.setAttribute('aria-checked', el.checked ? 'true' : 'false')" />
+                        <div class="row">
+                            <SubmitButton Busy="@Model.Busy("create")" Icon="Plus" BusyLabel="Creating…">Create gate</SubmitButton>
+                        </div>
+                    </form>
+                </SettingsSectionRow>
+            </section>
+
+            <section class="ts-card ts-card-flush" aria-labelledby="feature-gates-list-heading">
+                <header class="ts-card-header">
+                    <div class="stack-xs">
+                        <h2 class="card-title" id="feature-gates-list-heading">Configured gates</h2>
+                        <p class="card-sub">@ConfiguredSummary</p>
+                    </div>
                     @if (Model.Gates.Count > 0)
                     {
                         <TableFilter Signal="@Model.Filter" TableId="feature-list" Placeholder="Filter by key…" Label="Filter gates by key" />
                     }
-                    <ActionDialog Id="gate-create" Title="Create gate" Label="Create gate" Primary="true">
-                        <form class="stack" id="@FeatureGatesModel.CreateForm" method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("create")" data-on:submit__prevent="@ConsoleActions.Submit(Model.ChangeUrl)">
-                            <input type="hidden" name="operation" value="create" />
-                            <div class="field">
-                                <label class="field-label" for="feature-key">Feature key</label>
-                                <input id="feature-key" name="key" class="input mono" placeholder="beta-search" autocomplete="off" spellcheck="false" required maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]*" title="Start with a letter or number. Use letters, numbers, dots, underscores or hyphens." />
-                            </div>
-                            <div class="field feature-state">
-                                <label class="field-label" for="feature-default">Project default</label>
-                                <select id="feature-default" name="enabled" class="select">
-                                    <option value="false" selected>Disabled</option>
-                                    <option value="true">Enabled</option>
-                                </select>
-                            </div>
-                            <SubmitButton Busy="@Model.Busy("create")">@UiIcons.Svg("Plus", 14) Create gate</SubmitButton>
-                        </form>
-                    </ActionDialog>
-                </div>
-            </div>
-            <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Caption="Configured feature gates" EmptyTitle="No gates configured" EmptyMessage="Create a disabled gate to try a feature with selected tenants first.">
-                <Header>
-                    <th>Feature key</th>
-                    <th>Project default</th>
-                    <th>Overrides</th>
-                    <th><span class="sr-only">Actions</span></th>
-                </Header>
-                <Row Context="item">
-                    <tr data-filter-text="@DashboardFilter.Text(item.Key)" data-show="@DashboardFilter.Show(Model.Filter)">
-                        <td><a class="mono" href="@Model.Page(item.Key)" data-on:click="@Model.Navigate(item.Key)">@item.Key</a></td>
-                        <td><FeatureState Enabled="@item.Enabled" /></td>
-                        <td>@($"{DashboardFormat.Count(item.Overrides.Count)} {(item.Overrides.Count == 1 ? "override" : "overrides")}")</td>
-                        <td>
-                            <div class="ts-row-actions">
-                                <a class="btn btn-secondary btn-sm" aria-label="@($"Manage {item.Key}")" href="@Model.Page(item.Key)" data-on:click="@Model.Navigate(item.Key)">Manage @UiIcons.Svg("ChevronRight", 14)</a>
-                            </div>
-                        </td>
-                    </tr>
-                </Row>
-            </DataTable>
-        </section>
+                </header>
+                <DataTable TItem="FeatureGate" Items="@Model.Gates" Id="feature-list" Flush="true" Caption="Configured feature gates" EmptyTitle="No feature gates configured" EmptyMessage="Create a disabled gate above to try a feature with selected tenants first." EmptyIcon="ShieldCheck">
+                    <EmptyActions>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm" href="#feature-key">Enter a feature key</a>
+                    </EmptyActions>
+                    <Header>
+                        <th>Feature key</th>
+                        <th>Status</th>
+                        <th>Project default</th>
+                        <th>Overrides</th>
+                        <th><span class="sr-only">Actions</span></th>
+                    </Header>
+                    <Row Context="item">
+                        <tr data-filter-text="@DashboardFilter.Text(item.Key)" data-show="@DashboardFilter.Show(Model.Filter)">
+                            <td class="mono" data-label="Feature key">@item.Key</td>
+                            <td data-label="Status"><FeatureState Enabled="@item.Enabled" /></td>
+                            <td data-label="Project default">
+                                <form method="post" action="@Model.ChangeUrl" data-indicator="@Model.Busy("default", item.Key)" data-on:submit__prevent="@DefaultConfirm(item)">
+                                    <input type="hidden" name="operation" value="default" />
+                                    <input type="hidden" name="key" value="@item.Key" />
+                                    <input type="hidden" name="enabled" value="@(item.Enabled ? "false" : "true")" />
+                                    <SwitchControl Name="defaultToggle"
+                                                   Id="@FeatureGatesModel.ControlId("gate-default", item.Key)"
+                                                   Label="@(item.Enabled ? "Enabled" : "Disabled")"
+                                                   Checked="@item.Enabled"
+                                                   OnChangeExpression="el.checked = !el.checked; el.setAttribute('aria-checked', el.checked ? 'true' : 'false'); el.form.requestSubmit()" />
+                                </form>
+                            </td>
+                            <td class="mono" data-label="Overrides">@($"{DashboardFormat.Count(item.Overrides.Count)} {(item.Overrides.Count == 1 ? "override" : "overrides")}")</td>
+                            <td data-label="Actions">
+                                <div class="ts-row-actions">
+                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-label="@($"Manage {item.Key}")" href="@Model.Page(item.Key)" data-on:click="@Model.Navigate(item.Key)">Manage @UiIcons.Svg("ChevronRight", 14)</a>
+                                </div>
+                            </td>
+                        </tr>
+                    </Row>
+                </DataTable>
+            </section>
+        }
     }
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public FeatureGatesModel Model { get; set; } = default!;
+
+    private string ConfiguredSummary =>
+        Model.Gates.Count == 0
+            ? "No feature gates configured yet."
+            : $"{DashboardFormat.Count(Model.Gates.Count)} {(Model.Gates.Count == 1 ? "gate" : "gates")} · {DashboardFormat.Count(Model.TotalOverrideCount)} {(Model.TotalOverrideCount == 1 ? "tenant override" : "tenant overrides")}";
+
+    private string DefaultConfirm(FeatureGate item)
+    {
+        var action = item.Enabled ? "Disable" : "Enable";
+        return ConsoleActions.ConfirmSubmit(
+            Model.ChangeUrl,
+            $"{action} this feature for all tenants without an override.",
+            $"{action} {item.Key}?",
+            action,
+            danger: item.Enabled);
+    }
 }

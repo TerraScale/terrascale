@@ -1,34 +1,38 @@
-<dialog class="danger-dialog" id="@($"project-delete-{Project.Id}")" data-preserve-attr="open" data-on:close="el.querySelector('form').reset()" aria-labelledby="@TitleId" aria-describedby="@MessageId">
-    <form class="modal" method="post" action="@ActionUrl" data-on:submit__prevent="@SubmitExpression">
+<div data-show="@($"${ActiveSignal} === {DashboardJson.JsString(Project.Id)}")" style="display: none">
+    <ConfirmModal Id="@DialogId"
+                  Title="@($"Delete project {Project.Name}?")"
+                  Message="@($"This permanently deletes everything in {Project.Name} ({Project.Id}) and cannot be undone.")"
+                  ConfirmLabel="Delete project"
+                  CancelLabel="Cancel"
+                  Danger="true"
+                  Action="@ActionUrl"
+                  SubmitExpression="@ConsoleActions.Submit(ActionUrl)">
         <input type="hidden" name="target" value="@Project.Id" />
-        <div class="modal-header">
-            <strong id="@TitleId">Delete project <span class="mono">@Project.Name</span>?</strong>
-            <Badge Tone="@DashboardTones.Warn" Text="Cannot be undone" Dot="true" />
+        <div class="stack-sm">
+            <ul class="danger-list">
+                <li>Every database with its collections, documents and indexes</li>
+                <li>Every backup of those databases</li>
+                <li>Every bucket and file</li>
+                <li>All API keys and OAuth applications</li>
+                <li>All webhooks, delivery history, members and pending invites</li>
+            </ul>
+            <p class="muted">Your account, other projects, and subscription are not affected.</p>
         </div>
-        <div class="modal-body">
-            <div class="stack-sm" id="@MessageId">
-                <span>This permanently destroys everything in <span class="mono">@Project.Name</span> (<span class="mono">@Project.Id</span>):</span>
-                <ul class="danger-list">
-                    <li>every database with its collections, documents and indexes</li>
-                    <li>every backup of those databases</li>
-                    <li>every bucket and file</li>
-                    <li>all API keys and OAuth applications, so every app using them stops working</li>
-                    <li>all webhooks and their delivery history</li>
-                    <li>the member list and pending invites</li>
-                </ul>
-                <span class="muted">Your account, your other projects and your subscription are not affected.</span>
-            </div>
-            <label class="field">
-                <span class="field-label">Type <strong class="mono">@Project.Name</strong> to confirm</span>
-                <input class="input mono" name="confirmName" required autocomplete="off" spellcheck="false" pattern="@Pattern" title="@($"Type {Project.Name} exactly")" autofocus />
-            </label>
-        </div>
-        <div class="modal-footer">
-            <button type="button" class="btn btn-ghost btn-sm" data-on:click="el.closest('dialog').close()">Cancel</button>
-            <button type="submit" class="btn btn-danger btn-sm">Delete project</button>
-        </div>
-    </form>
-</dialog>
+        <FormField Label="@($"Type {Project.Name} to confirm")" For="@ConfirmInputId" Required="true">
+            <input class="ts-input input mono"
+                   id="@ConfirmInputId"
+                   name="confirmName"
+                   type="text"
+                   required
+                   autocomplete="off"
+                   spellcheck="false"
+                   placeholder="@Project.Name"
+                   pattern="@Pattern"
+                   title="@($"Type {Project.Name} exactly")"
+                   data-confirm-input="@Project.Name" />
+        </FormField>
+    </ConfirmModal>
+</div>
 
 @code {
     [Parameter, EditorRequired]
@@ -37,13 +41,14 @@
     [Parameter, EditorRequired]
     public string ActionUrl { get; set; } = string.Empty;
 
-    private string TitleId => $"project-delete-title-{Project.Id}";
+    [Parameter, EditorRequired]
+    public string ActiveSignal { get; set; } = string.Empty;
 
-    private string MessageId => $"project-delete-message-{Project.Id}";
+    private string DialogId => $"project-delete-{Project.Id}";
+
+    private string ConfirmInputId => $"project-delete-confirm-{Project.Id}";
 
     private const string PatternSyntax = "^$\\.*+?()[]{}|/";
 
     private string Pattern => string.Concat(Project.Name.Select(static c => PatternSyntax.Contains(c, StringComparison.Ordinal) ? $"\\{c}" : $"{c}"));
-
-    private string SubmitExpression => $"el.closest('dialog').close(); {ConsoleActions.Submit(ActionUrl)}";
 }

@@ -1,0 +1,14 @@
+<div class="@RootClass" role="separator" aria-label="@Text">
+    <span class="ts-divider-label-text">@Text</span>
+</div>
+
+@code {
+    [Parameter]
+    public string Text { get; set; } = "or continue with";
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    private string RootClass =>
+        Class is { Length: > 0 } ? $"ts-divider-label {Class}" : "ts-divider-label";
+}

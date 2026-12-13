@@ -1,10 +1,14 @@
-<article class="list-item" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId">
-    <div class="row-between">
-        <div class="row">
-            <Badge Tone="@Tone" Dot="true" Text="@Change.EventType" />
-            <span class="mono">@Change.Collection/@Change.DocumentId</span>
-        </div>
-        <span class="muted mono">@DashboardFormat.Time(Change.Timestamp)</span>
+<article class="ts-health-row" data-event-seq="@Change.Seq" data-event-type="@Change.EventType" data-document-id="@Change.DocumentId" data-show="@ItemVisibility">
+    <div class="row">
+        <StatusPill Label="@EventLabel" Tone="@Tone" ShowDot="true" />
+        <span class="mono">@Change.Collection/@Change.DocumentId</span>
+    </div>
+    <div class="row">
+        <span class="muted mono ts-nowrap">#@Change.Seq.ToString(CultureInfo.InvariantCulture) · @DashboardFormat.Time(Change.Timestamp)</span>
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm copy-btn" data-copy="@Change.DocumentId" aria-label="@($"Copy document id {Change.DocumentId}")">
+            @UiIcons.Svg("Copy", 13)
+            <span data-copy-label>Copy ID</span>
+        </button>
     </div>
 </article>
 
@@ -12,8 +16,19 @@
     [Parameter, EditorRequired]
     public CollectionChangeEvent Change { get; set; } = default!;
 
+    private string ItemVisibility =>
+        $"(!$_explorerFeedPaused || {Change.Seq.ToString(CultureInfo.InvariantCulture)} <= $_explorerFeedPausedSeq) && ($_explorerFeedFilter === 'all' || $_explorerFeedFilter === {DashboardJson.JsString(Change.EventType)})";
+
+    private string EventLabel =>
+        Change.EventType == ChangeEventTypes.Insert ? "Insert"
+        : Change.EventType == ChangeEventTypes.Update ? "Update"
+        : Change.EventType == ChangeEventTypes.Delete ? "Delete"
+        : Change.EventType == ChangeEventTypes.Overflow ? "Overflow"
+        : Change.EventType;
+
     private string Tone =>
         Change.EventType == ChangeEventTypes.Insert ? DashboardTones.Ok
         : Change.EventType == ChangeEventTypes.Update ? DashboardTones.Info
-        : DashboardTones.Muted;
+        : Change.EventType == ChangeEventTypes.Delete ? DashboardTones.Danger
+        : DashboardTones.Warn;
 }

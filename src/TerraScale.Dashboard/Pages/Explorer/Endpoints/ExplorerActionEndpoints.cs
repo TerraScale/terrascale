@@ -78,7 +78,7 @@ public abstract class ExplorerDocumentEndpoint(DashboardTabScopes scopes, Explor
         ExplorerRefresh refresh => WorkspaceResponses.Success(refresh.Title, refresh.Message, render),
         ExplorerInserted inserted => Patched(inserted.Title, inserted.Message, (writer, ct) => inserted.Definition is { } definition
             ? ExplorerRenderer.PatchInsertBodyAsync(writer, projectId, state, definition, ct)
-            : ValueTask.CompletedTask),
+            : ValueTask.CompletedTask).Then((writer, ct) => DashboardResponses.ResetFormAsync(writer, state.InsertFormId(projectId), ct)),
         ExplorerImported imported => WorkspaceResponses.Success(imported.Title, imported.Message, render, state.ImportFormId(projectId)),
         ExplorerDocumentSaved saved => Patched(saved.Title, saved.Message, async (writer, ct) =>
         {

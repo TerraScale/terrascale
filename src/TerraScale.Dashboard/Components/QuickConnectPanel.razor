@@ -1,33 +1,36 @@
 @inject DashboardOptions Options
-<section class="stack-sm" id="@Id" data-quick-connect="@ProjectId">
-    <div class="ts-connect-strip">
-        <div class="ts-connect-fact">
-            <span class="ts-fact-label">Endpoint</span>
+<details class="ts-quick-connect" id="@Id" data-quick-connect="@ProjectId" open="@Open">
+    <summary class="ts-quick-connect-summary">
+        <span class="ts-quick-connect-title">
+            <span class="ts-quick-connect-icon" aria-hidden="true">@UiIcons.Svg("Terminal", 16)</span>
+            <span class="ts-quick-connect-heading">Quick connect</span>
+            <span class="ts-quick-connect-context muted">@ContextSummary</span>
+        </span>
+        <span class="ts-quick-connect-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 16)</span>
+    </summary>
+    <div class="ts-quick-connect-body">
+        <p class="ts-quick-connect-sub muted">@Subtitle</p>
+        <div class="ts-quick-connect-pills">
             <CopyPill Value="@BaseUrl" Label="endpoint URL" />
+            <CopyPill Value="@ProjectId" Label="project ID" />
+            @if (!string.IsNullOrWhiteSpace(DatabaseName))
+            {
+                <CopyPill Value="@DatabaseName" Label="database name" />
+            }
+            @if (!string.IsNullOrWhiteSpace(CollectionName))
+            {
+                <CopyPill Value="@CollectionName" Label="collection name" />
+            }
         </div>
-        <div class="ts-connect-fact">
-            <span class="ts-fact-label">Project</span>
-            <CopyPill Value="@ProjectId" Display="@(ProjectId.Length > 18 ? ProjectId[..16] + "…" : ProjectId)" Label="project ID" />
-        </div>
-        @if (!string.IsNullOrWhiteSpace(DatabaseName))
+        <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.For(Options.PublicUri, ProjectId, DatabaseName, CollectionName)" Class="ts-quick-connect-code" />
+        @if (ChildContent is not null)
         {
-            <div class="ts-connect-fact">
-                <span class="ts-fact-label">Database</span>
-                <Badge Tone="@DashboardTones.Ok" Mono="true" Text="@DatabaseName" Title="Database" />
+            <div class="ts-quick-connect-footer">
+                @ChildContent
             </div>
         }
-        <div class="ts-connect-fact">
-            <span class="ts-fact-label">Auth</span>
-            <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@QuickConnectSnippets.KeyPlaceholder" />
-        </div>
     </div>
-    <DocsCodeGroup Id="@Id" Tabs="@QuickConnectSnippets.For(Options.PublicUri, ProjectId, DatabaseName, CollectionName)" />
-    <details class="ts-inline-note">
-        <summary class="muted">How these examples work</summary>
-        <p class="muted">@Subtitle</p>
-    </details>
-    @ChildContent
-</section>
+</details>
 
 @code {
     [Parameter, EditorRequired]
@@ -43,9 +46,30 @@
     public string Id { get; set; } = "quick-connect";
 
     [Parameter]
+    public bool Open { get; set; } = true;
+
+    [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
     private string BaseUrl => Options.PublicUri.GetLeftPart(UriPartial.Authority);
+
+    private string ContextSummary
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(DatabaseName) && !string.IsNullOrWhiteSpace(CollectionName))
+            {
+                return $"{DatabaseName} / {CollectionName}";
+            }
+
+            if (!string.IsNullOrWhiteSpace(DatabaseName))
+            {
+                return DatabaseName;
+            }
+
+            return "SDK and curl examples";
+        }
+    }
 
     private string Subtitle
     {

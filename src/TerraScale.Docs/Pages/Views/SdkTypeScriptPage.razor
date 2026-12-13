@@ -1,268 +1,537 @@
+@inject DashboardAssets StaticAssets
 <h1>TypeScript SDK</h1>
-<p><code>@@terrascale/sdk</code> is the typed TypeScript client for TerraScale. It has zero runtime dependencies, uses the platform <code>fetch</code>, and runs on Node.js, Bun, Deno, Cloudflare Workers and browsers.</p>
-<p>Every call returns an <code>SdkResult&lt;T&gt;</code> union instead of throwing, so expected failures are part of the type. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically, so you read your own writes even across regions.</p>
+<SdkHeaderCard Language="TypeScript"
+               PackageName="@("@terrascale/sdk")"
+               Version="0.1.0"
+               RuntimeRequirement="Node.js 20+ · ESM · Zero deps"
+               IconSrc="@StaticAssets["assets/language-icons/typescript.svg"]"
+               Description="Use Node.js 20+, npm and Git to build the package. Connect from a server or use the React hooks in your app."
+               InstallLabel="Install TypeScript SDK"
+               SecondaryCommands="@SdkTypeScriptSnippets.Group01"
+               DocsUrl="@DashboardUrls.ApiDocs"
+               SourceUrl="https://github.com/TerraScale/terrascale/tree/main/sdk/ts">
+    <nav class="docs-actions" aria-label="Switch SDK">
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-secondary-link">.NET SDK</DocsLink>
+        <Badge Tone="@DashboardTones.Accent" Text="TypeScript" />
+        <DocsLink Href="/docs/sdk-go" Class="docs-secondary-link">Go SDK</DocsLink>
+        <DocsLink Href="/docs/sdk-rust" Class="docs-secondary-link">Rust SDK</DocsLink>
+        <DocsLink Href="/docs/quickstart" Class="docs-secondary-link">Quickstart</DocsLink>
+    </nav>
+</SdkHeaderCard>
+<SdkStartLinks />
+<p><code>@@terrascale/sdk</code> has zero runtime dependencies, uses the platform <code>fetch</code>, and runs on Node.js, Bun, Deno, Cloudflare Workers and browsers.</p>
+<p>Every call returns an <code>SdkResult&lt;T&gt;</code> union instead of throwing, so expected failures are part of the type. Writes return an <code>X-TerraScale-Bookmark</code> that the client forwards automatically so reads see your writes across regions.</p>
+
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
-<DocsCodeGroup Id="sdk-typescript-cg-01" Tabs="@SdkTypeScriptSnippets.Group01" />
-<p><code>@@terrascale/sdk</code> is not published to npm yet, so install it from a checkout of this repository as shown. The package is ESM only and needs Node.js 20 or newer (<code>engines.node &gt;= 20</code>). It has three entry points, each with its own types:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Import</th><th>Contents</th></tr></thead><tbody><tr><td><code>@@terrascale/sdk</code></td><td>The client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and every type</td></tr><tr><td><code>@@terrascale/sdk/signals</code></td><td>A tiny reactive signals library that turns Live handles into signals</td></tr><tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and the <a href="#react-and-nextjs">React hooks</a> (<code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>). <code>react</code> 18 or newer is only needed if you import this entry</td></tr></tbody></table></div>
-<p>Deep imports such as <code>@@terrascale/sdk/dist/http.js</code> are not supported.</p>
-<p><code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive, so they run in Next.js Server Components, Route Handlers, Server Actions, middleware and the Edge runtime. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code>, so import it from client components only.</p>
-<p>To build or pack the SDK from this repository, use the <code>sdk/ts</code> scripts. <code>npm pack</code> and <code>npm publish</code> run <code>prepack</code>, which compiles <code>src/</code> into <code>dist/</code> first:</p>
-<CodeSnippet Language="Shell" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
-<p>Install the resulting <code>terrascale-sdk-0.1.0.tgz</code> in another project with <code>npm install ./terrascale-sdk-0.1.0.tgz</code>.</p>
+<DocsCodeGroup Id="sdk-typescript-cg-01" AriaLabel="Install TypeScript SDK" Tabs="@SdkTypeScriptSnippets.Group01" />
+<p><code>@@terrascale/sdk</code> is not published to npm yet, so pack and install it from a repository checkout. The package is ESM only, requires Node.js <span class="tabular-nums">20</span> or newer (<code>engines.node &gt;= 20</code>), and exposes three entry points (deep imports like <code>dist/http.js</code> are unsupported):</p>
+<ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
+    <tr><td><code>@@terrascale/sdk</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
+    <tr><td><code>@@terrascale/sdk/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
+    <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Next.js Server and Client boundaries:</strong> <code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
+</div>
+<CodeSnippet Language="Shell" Title="Build and pack from sdk/ts" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
+<p>Install the resulting tarball in another project with <code>npm install ./terrascale-sdk-0.1.0.tgz</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S02" Id="sdk-typescript-code-02" />
-<p>With an API key, <code>ts.db(name)</code> calls the short <code>/databases/{name}/...</code> routes and the project is inferred from the key (<code>db.projectInferred</code> is <code>true</code>). With a user session token, name the project: <code>ts.db(projectId, 'main')</code> calls <code>/projects/{projectId}/databases/main/...</code>. Both return the same <code>DatabaseClient</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S03" Id="sdk-typescript-code-03" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Option</th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>url</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr><tr><td><code>filesUrl</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>url</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps for multi-GB uploads/downloads)</td></tr><tr><td><code>regionUrls</code></td><td></td><td>Optional map of region ID to origin URL (such as <code>{ gru: 'https://gru.terrascale.tech' }</code>) overriding automatic <code>https://{region}.terrascale.tech</code> derivation for <code>X-TerraScale-Regions</code> pinning</td></tr><tr><td><code>apiKey</code></td><td><code>null</code></td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr><tr><td><code>token</code></td><td><code>null</code></td><td>Session token (<code>ts_sess_...</code>). Takes precedence over <code>getToken</code> and <code>apiKey</code>. An empty string with <code>apiKey</code> set fails every call with <code>empty_token</code> instead of falling back to the key</td></tr><tr><td><code>getToken</code></td><td></td><td>Function <code>({ refresh }) =&gt; token</code> called before each request when <code>token</code> is not set. After a <code>401</code> it is asked once for a new token with <code>refresh: true</code>, and the request is repeated if the token changed</td></tr><tr><td><code>credentials</code></td><td></td><td>Pass <code>'include'</code> in a same-origin browser app to reuse the <code>ts_session</code> cookie</td></tr><tr><td><code>fetch</code></td><td><code>globalThis.fetch</code></td><td>Custom fetch implementation</td></tr><tr><td><code>headers</code></td><td></td><td>Extra headers on every request</td></tr><tr><td><code>timeoutMs</code></td><td><code>30000</code></td><td>Per-request timeout in milliseconds. <code>0</code> or <code>null</code> disables it. Override per call with <code>{ timeoutMs }</code></td></tr><tr><td><code>progressTimeoutMs</code></td><td><code>60000</code></td><td>For file downloads, backup downloads and event streams: fail when no bytes arrive for this long. Override per call</td></tr><tr><td><code>maxAttempts</code></td><td><code>3</code></td><td>Attempts per request, including the first. Only failures that are safe to repeat are retried. Override per call; <code>1</code> disables retries</td></tr><tr><td><code>bookmark</code></td><td><code>null</code></td><td>Initial causal bookmark (see <a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr><tr><td><code>forwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr></tbody></table></div>
-<p>A timed-out request fails with <code>kind: 'timeout'</code>. For JSON calls the timeout covers the whole request, including reading the response body. File downloads, backup downloads and event streams have no total timeout unless you pass <code>timeoutMs</code> on the call; they fail only when no bytes arrive for <code>progressTimeoutMs</code>, so a long download or an open <code>subscribe()</code> is not cut off.</p>
-<p>The client exposes <code>ts.auth</code>, <code>ts.projects</code>, <code>ts.billing</code>, <code>ts.analytics</code>, <code>ts.oauthClients</code>, <code>ts.discovery</code> and <code>ts.databases</code>, plus the factories <code>ts.db(database)</code> or <code>ts.db(projectId, database)</code>, <code>ts.files()</code> or <code>ts.files(projectId)</code>, and <code>ts.webhooks()</code> or <code>ts.webhooks(projectId)</code>. <code>ts.withToken(token)</code> returns a new client that shares the transport settings but carries its own token, and <code>ts.setToken(token)</code> changes the token in place.</p>
-<p><code>ts.databases</code> manages the API key's own project through the short <code>/databases</code> routes (<code>unwrap</code> is defined in <a href="#results-not-exceptions">Results, not exceptions</a>). Pass <code>{ regions: ['gru'] }</code> to <code>ts.databases.create(name, options)</code> or <code>ts.projects.createDatabase(projectId, name, options)</code> to scope a database to specific regions:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S04" Id="sdk-typescript-code-04" />
+<MethodSignatureCard Name="createClient(options)"
+                     Signature="createClient(options: ClientOptions): TerraScaleClient"
+                     Returns="TerraScaleClient"
+                     Scope="API key or session"
+                     Description="Creates a client exposing auth, projects, databases, billing, analytics, oauthClients, discovery, plus db(), files() and webhooks() factories." />
+<CodeSnippet Language="TypeScript" Title="Connect with an API key" Code="@SdkTypeScriptSnippets.S02" Id="sdk-typescript-code-02" />
+<p>With an API key, <code>ts.db(name)</code> calls short <code>/databases/{name}/...</code> routes and infers the project (<code>db.projectInferred === true</code>). With a user session token, pass the project explicitly: <code>ts.db(projectId, 'main')</code>. See <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Connect with a user session and project ID" Code="@SdkTypeScriptSnippets.S03" Id="sdk-typescript-code-03" />
+<ApiParameterTable Caption="ClientOptions fields" Headers="@OptionHeaders">
+    <tr><td><code>url</code></td><td></td><td>Base URL, such as <code>https://terrascale.tech</code> or <code>http://127.0.0.1:8080</code></td></tr>
+    <tr><td><code>filesUrl</code></td><td><code>https://files.terrascale.tech</code> for <code>terrascale.tech</code>, else <code>url</code></td><td>Direct base URL for file bucket/object transfers (bypasses proxy body caps)</td></tr>
+    <tr><td><code>regionUrls</code></td><td></td><td>Optional map of region ID to origin URL overriding <code>https://{region}.terrascale.tech</code> for <code>X-TerraScale-Regions</code> pinning</td></tr>
+    <tr><td><code>apiKey</code></td><td><code>null</code></td><td>Project API key (<code>ts_key_...</code>) sent as <code>Authorization: Bearer</code></td></tr>
+    <tr><td><code>token</code></td><td><code>null</code></td><td>Session token (<code>ts_sess_...</code>); takes precedence over <code>getToken</code> and <code>apiKey</code> (empty string fails with <code>empty_token</code>)</td></tr>
+    <tr><td><code>getToken</code></td><td></td><td>Async callback <code>({ refresh }) =&gt; token</code>; retried once with <code>refresh: true</code> on <span class="tabular-nums">401</span></td></tr>
+    <tr><td><code>credentials</code></td><td></td><td>Pass <code>'include'</code> in a same-origin browser app to reuse the <code>ts_session</code> cookie</td></tr>
+    <tr><td><code>fetch</code></td><td><code>globalThis.fetch</code></td><td>Custom fetch implementation</td></tr>
+    <tr><td><code>headers</code></td><td></td><td>Extra headers sent on every request</td></tr>
+    <tr><td><code>timeoutMs</code></td><td class="tabular-nums">30000</td><td>Per-request timeout in ms (<code>0</code> or <code>null</code> disables; override per call)</td></tr>
+    <tr><td><code>progressTimeoutMs</code></td><td class="tabular-nums">60000</td><td>Idle byte timeout for file downloads, backup downloads and event streams</td></tr>
+    <tr><td><code>maxAttempts</code></td><td class="tabular-nums">3</td><td>Attempts per request for safe retries (<code>1</code> disables retries)</td></tr>
+    <tr><td><code>bookmark</code></td><td><code>null</code></td><td>Initial causal bookmark (<a href="#read-your-writes-bookmarks">Bookmarks</a>)</td></tr>
+    <tr><td><code>forwardBookmarks</code></td><td><code>true</code></td><td>Send the latest bookmark on every request</td></tr>
+</ApiParameterTable>
+<p>Timed-out calls fail with <code>kind: 'timeout'</code>. JSON calls bound the full body read; downloads and streams fail only when no bytes arrive for <code>progressTimeoutMs</code>. Pass <code>{ regions: ['gru'] }</code> to <code>ts.databases.create</code> or <code>ts.projects.createDatabase</code> to pin database regions:</p>
+<CodeSnippet Language="TypeScript" Title="Manage databases on short routes" Code="@SdkTypeScriptSnippets.S04" Id="sdk-typescript-code-04" />
+
+<DocsHeadingAnchor Level="3" Id="tokens" Text="Tokens" />
+<p><code>ts.withToken(token)</code> returns a new client sharing transport settings while carrying its own token and copied bookmark without falling back to an API key (an empty string fails with <code>empty_token</code>). <code>ts.setToken(token)</code> updates the token in place, and <code>ts.withHeaders(headers)</code> derives a client with extra headers.</p>
+
 <DocsHeadingAnchor Level="3" Id="browsers-and-cors" Text="Browsers and CORS" />
-<p>A browser app served from the same origin as the API needs nothing extra. An app on another origin, such as a Vite dev server on <code>http://localhost:5173</code>, works only if that origin is allowed (see <DocsLink Href="/docs/architecture#cors">CORS</DocsLink>). Cross-origin requests cannot carry cookies, so authenticate with <code>token</code> or <code>apiKey</code> there, not <code>credentials: 'include'</code>. Never ship a project API key to a browser. Data routes accept only API keys and TerraScale session tokens, so a browser can call them directly only with the session of a signed-in TerraScale account, such as an internal tool for your own team; for your own end users, call TerraScale from your server.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Never ship API keys to browsers:</strong> Same-origin browser apps work out of the box; cross-origin apps (such as Vite on <code>http://localhost:5173</code>) require an allowed <DocsLink Href="/docs/architecture#cors">CORS</DocsLink> origin and must use <code>token</code>, not <code>credentials: 'include'</code>. Never expose <code>ts_key_...</code> to client code — proxy end-user requests through your server.</div>
+</div>
+
 <DocsHeadingAnchor Level="2" Id="results-not-exceptions" Text="Results, not exceptions" />
-<p>Every method resolves to <code>SdkResult&lt;T&gt;</code>:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S05" Id="sdk-typescript-code-05" />
-<p>Narrow on <code>ok</code>, then switch on <code>error.category</code>. The switch below is exhaustive, so TypeScript flags it if a new category is added.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S06" Id="sdk-typescript-code-06" />
-<p><code>SdkError</code> carries <code>kind</code> (<code>http</code>, <code>network</code>, <code>timeout</code>, <code>aborted</code>, <code>parse</code>, <code>invalid</code>), <code>category</code>, <code>status</code>, the API <code>code</code> (such as <code>unique_violation</code>), <code>message</code>, and, when the server sent them, <code>requestId</code> (from <code>X-Request-ID</code>) and <code>retryAfterSeconds</code>. A failed response that came through the TerraScale edge may also carry <code>region</code> (the region that answered, from <code>X-TerraScale-Region</code>) and <code>failover</code> (the regions that failed or were skipped, from <code>X-TerraScale-Failover</code>, as an array). Edge errors use the codes <code>unknown_region</code> (<code>400</code>, not retryable), <code>region_unavailable</code> (<code>503</code>), <code>upstream_unavailable</code> (<code>502</code>) and <code>upstream_timeout</code> (<code>504</code> with <code>Retry-After: 2</code>) and follow the same retry rules as any other status: an <code>upstream_timeout</code> on an insert, patch, bulk write or other non-idempotent write is never retried automatically and is marked <code>outcomeUnknown</code>. After the SDK has made its retry decision the error also carries <code>retryable</code>, and <code>outcomeUnknown: true</code> when a write may have been applied even though it failed, such as a timeout or dropped connection after a non-idempotent request was sent. <code>isRetryable(error)</code> returns <code>retryable</code> when it is set; otherwise it is <code>false</code> when the outcome is unknown, and <code>true</code> for retryable failures such as rate limits. Check <code>OutcomeUnknown</code> before repeating a write, except the codes that will not change on retry: <code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code> and <code>tiering_disabled</code>.</p>
-<p><code>code</code> is typed as <code>SdkErrorCode</code>, which is the exported <code>KnownErrorCode</code> union widened with <code>string</code>. <code>KnownErrorCode</code> covers the server codes, such as <code>owner_session_required</code>, <code>precondition_failed</code> and <code>database_busy</code>, and the SDK's own codes: <code>network_error</code>, <code>timeout</code>, <code>aborted</code>, <code>parse_error</code>, <code>invalid_json</code> and <code>empty_response</code> (a success body that is not JSON or is blank), <code>invalid_document</code> (a document or patch that is not a JSON object), <code>empty_token</code> (an empty token where a token is required; the request is not sent), <code>token_unavailable</code> (the <code>getToken</code> function threw), <code>idle_timeout</code>, <code>stream_ended</code>, <code>invalid_event_stream</code>, and the webhook verification codes (<code>signature_*</code> and <code>crypto_unavailable</code>). Any other code still arrives as a plain string.</p>
-<p><code>403</code> failures such as <code>insufficient_scope</code>, <code>owner_session_required</code> and <code>csrf_blocked</code> have category <code>forbidden</code>. A failed write precondition (<code>412 precondition_failed</code>) has category <code>conflict</code>. When a proxy answers with an HTML error page instead of JSON, <code>message</code> holds a short summary rather than the raw HTML.</p>
-<p>Paths are checked before any request is sent. An empty, <code>.</code> or <code>..</code> segment in a collection, document, bucket or object key, or a segment containing <code>\</code> or a control character such as NUL, fails with <code>kind: 'invalid'</code> and code <code>validation_error</code>. A key such as <code>users/../avatar.png</code> is therefore never sent, so it cannot delete a parent resource.</p>
+<MethodSignatureCard Name="SdkResult<T>"
+                     Signature="{ ok: true; data: T } | { ok: false; error: SdkError }"
+                     Returns="Discriminated union"
+                     Description="Every SDK method resolves to SdkResult<T> with exhaustive error.category switching and KnownErrorCode autocomplete." />
+<CodeSnippet Language="TypeScript" Title="SdkResult union shape" Code="@SdkTypeScriptSnippets.S05" Id="sdk-typescript-code-05" />
+<p>Narrow on <code>result.ok</code>, then switch exhaustively on <code>error.category</code>:</p>
+<CodeSnippet Language="TypeScript" Title="Exhaustive switch on error.category" Code="@SdkTypeScriptSnippets.S06" Id="sdk-typescript-code-06" />
+<p><code>SdkError</code> carries <code>kind</code> (<code>http</code>, <code>network</code>, <code>timeout</code>, <code>aborted</code>, <code>parse</code>, <code>invalid</code>), <code>category</code>, <code>status</code>, <code>code</code> (typed as <code>SdkErrorCode = KnownErrorCode | (string &amp; {})</code>), <code>message</code>, <code>requestId</code>, <code>retryAfterSeconds</code>, plus edge <code>region</code> and <code>failover</code>. <span class="tabular-nums">403</span> errors map to <code>forbidden</code>, <span class="tabular-nums">412</span> <code>precondition_failed</code> maps to <code>conflict</code>, and invalid path segments (<code>.</code>, <code>..</code>, <code>\</code>, control chars) fail locally with <code>kind: 'invalid'</code>.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Retry safety and <code>outcomeUnknown</code>:</strong> Non-idempotent writes that hit <code>upstream_timeout</code> (<span class="tabular-nums">504</span>) or drop mid-flight are never auto-retried and set <code>outcomeUnknown: true</code>. Check <code>outcomeUnknown</code> and read back before repeating a write; terminal codes (<code>feature_unavailable</code>, <code>billing_not_configured</code>, <code>provider_not_configured</code>, <code>tiering_disabled</code>) are never retryable.</div>
+</div>
+
 <DocsHeadingAnchor Level="3" Id="result-helpers" Text="Result helpers" />
-<p>Four small helpers keep the narrowing that <code>result.ok</code> gives you:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.ResultHelpers" Id="sdk-typescript-code-result-helpers" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Helper</th><th>Returns</th></tr></thead><tbody><tr><td><code>isOk(result)</code></td><td><code>true</code> and narrows to <code>SdkSuccess&lt;T&gt;</code>, so <code>result.data</code> is typed</td></tr><tr><td><code>isErr(result)</code></td><td><code>true</code> and narrows to <code>SdkFailure</code>, so <code>result.error</code> is typed</td></tr><tr><td><code>matchResult(result, onOk, onErr)</code></td><td>The value of <code>onOk(data)</code> or <code>onErr(error)</code>. Both callbacks must return the same type</td></tr><tr><td><code>unwrapOr(result, fallback)</code></td><td><code>data</code> on success, otherwise <code>fallback</code>. The error is dropped, so use it only when a failure really means &quot;use the default&quot;</td></tr><tr><td><code>mapResult(result, fn)</code>, <code>flatMapResult(result, fn)</code></td><td>A new result with <code>data</code> transformed; failures pass through unchanged</td></tr></tbody></table></div>
+<p>Functional helpers preserve TypeScript narrowing without boilerplate:</p>
+<CodeSnippet Language="TypeScript" Title="Result narrowing helpers" Code="@SdkTypeScriptSnippets.ResultHelpers" Id="sdk-typescript-code-result-helpers" />
+<ApiParameterTable Caption="SdkResult helper functions" Headers="@HelperReturnsHeaders">
+    <tr><td><code>isOk(result)</code></td><td><code>true</code> and narrows to <code>SdkSuccess&lt;T&gt;</code></td></tr>
+    <tr><td><code>isErr(result)</code></td><td><code>true</code> and narrows to <code>SdkFailure</code></td></tr>
+    <tr><td><code>matchResult(result, onOk, onErr)</code></td><td>Return value of <code>onOk(data)</code> or <code>onErr(error)</code></td></tr>
+    <tr><td><code>unwrapOr(result, fallback)</code></td><td><code>data</code> on success, otherwise <code>fallback</code></td></tr>
+    <tr><td><code>mapResult(result, fn)</code>, <code>flatMapResult(result, fn)</code></td><td>Transforms <code>data</code> while passing failures through unchanged</td></tr>
+</ApiParameterTable>
 <p>The remaining examples use <code>unwrap</code> for brevity.</p>
+
 <DocsHeadingAnchor Level="2" Id="accounts-projects-and-keys" Text="Accounts, projects and keys" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S07" Id="sdk-typescript-code-07" />
-<p><code>register</code>, <code>login</code> and <code>completeMfaChallenge</code> return the session token but keep it on the client only when you pass <code>{ persistToken: true }</code>. <code>logout</code>, <code>logoutAll</code> and <code>deleteMe</code> clear the client's token unless you pass <code>{ persistToken: false }</code>. A server handling many users should leave the shared client unchanged and call <code>ts.withToken(registered.token)</code> per user; <code>withToken</code> never falls back to an API key, and an empty token fails with <code>empty_token</code>. Use a session to create, rename or delete projects and to manage API keys and OAuth clients. A project key can read its own project. Trying to manage its keys or OAuth clients returns <code>403 owner_session_required</code>.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Shared server clients:</strong> <code>register</code>, <code>login</code> and <code>completeMfaChallenge</code> store the session token only when <code>{ persistToken: true }</code> is passed. On multi-user servers, keep the default and call <code>ts.withToken(token)</code> per user. Managing projects, keys or OAuth clients with an API key returns <span class="tabular-nums">403</span> <code>owner_session_required</code>.</div>
+</div>
+<CodeSnippet Language="TypeScript" Title="Register, create project and mint API key" Code="@SdkTypeScriptSnippets.S07" Id="sdk-typescript-code-07" />
+
 <DocsHeadingAnchor Level="3" Id="account-lifecycle" Text="Account lifecycle" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S08" Id="sdk-typescript-code-08" />
-<p>Before exporting or deleting an account, call <code>getStepUpRequirements()</code>. If the session needs a fresh sign-in, sign in again. For password or two-factor verification, supply the requested credentials to <code>exportAccountData({ stepUp })</code> or <code>deleteMe({ stepUp })</code>. The bodyless methods below work only when no additional verification is required.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>me()</code></td><td><code>GET /auth/me</code></td></tr><tr><td><code>updateMe({ name })</code></td><td><code>PATCH /auth/me</code></td></tr><tr><td><code>deleteMe()</code></td><td><code>DELETE /auth/me</code></td></tr><tr><td><code>exportAccountData()</code></td><td><code>GET /auth/me/export</code></td></tr><tr><td><code>getSummary()</code></td><td><code>GET /auth/me/summary</code></td></tr><tr><td><code>listSocialIdentities()</code>, <code>unlinkSocialIdentity(provider)</code></td><td><code>GET /auth/social</code>, <code>DELETE /auth/social/{provider}</code></td></tr><tr><td><code>changePassword({ currentPassword, newPassword })</code></td><td><code>POST /auth/password</code></td></tr><tr><td><code>verifyEmail({ token })</code>, <code>resendVerification()</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr><tr><td><code>forgotPassword({ email })</code>, <code>resetPassword({ token, newPassword })</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr><tr><td><code>getMfaStatus()</code>, <code>setupMfa()</code>, <code>confirmMfa(code)</code>, <code>disableMfa(input)</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable</code></td></tr><tr><td><code>listSessions()</code></td><td><code>GET /auth/sessions</code></td></tr><tr><td><code>revokeSession(sessionId)</code></td><td><code>DELETE /auth/sessions/{sessionId}</code></td></tr><tr><td><code>logoutAll()</code></td><td><code>POST /auth/logout-all</code></td></tr><tr><td><code>socialStartUrl(provider, next?)</code></td><td>Builds <code>/auth/social/{provider}/start?next=...</code> without a request</td></tr></tbody></table></div>
-<p><code>logoutAll</code> revokes every session including the current one, and <code>deleteMe</code> deletes the account with all its projects, so both clear the client's token. See <DocsLink Href="/docs/auth-and-billing#account-lifecycle">Account lifecycle</DocsLink> for the server rules.</p>
+<CodeSnippet Language="TypeScript" Title="Step-up verification, MFA and sessions" Code="@SdkTypeScriptSnippets.S08" Id="sdk-typescript-code-08" />
+<p>Call <code>getStepUpRequirements()</code> before exporting or deleting an account and pass credentials via <code>{ stepUp }</code> when required:</p>
+<ApiParameterTable Caption="Account lifecycle methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>me()</code>, <code>updateMe({ name })</code>, <code>deleteMe()</code></td><td><code>GET</code>, <code>PATCH</code>, <code>DELETE /auth/me</code></td></tr>
+    <tr><td><code>exportAccountData()</code></td><td><code>GET /auth/me/export</code></td></tr>
+    <tr><td><code>getSummary()</code></td><td><code>GET /auth/me/summary</code></td></tr>
+    <tr><td><code>listSocialIdentities()</code>, <code>unlinkSocialIdentity(provider)</code></td><td><code>GET /auth/social</code>, <code>DELETE /auth/social/{provider}</code></td></tr>
+    <tr><td><code>changePassword({ currentPassword, newPassword })</code></td><td><code>POST /auth/password</code></td></tr>
+    <tr><td><code>verifyEmail({ token })</code>, <code>resendVerification()</code></td><td><code>POST /auth/verify-email</code>, <code>POST /auth/resend-verification</code></td></tr>
+    <tr><td><code>forgotPassword({ email })</code>, <code>resetPassword({ token, newPassword })</code></td><td><code>POST /auth/forgot-password</code>, <code>POST /auth/reset-password</code></td></tr>
+    <tr><td><code>getMfaStatus()</code>, <code>setupMfa()</code>, <code>confirmMfa(code)</code>, <code>disableMfa(input)</code></td><td><code>GET /auth/mfa</code>, <code>POST /auth/mfa/setup|confirm|disable</code></td></tr>
+    <tr><td><code>listSessions()</code>, <code>revokeSession(sessionId)</code></td><td><code>GET /auth/sessions</code>, <code>DELETE /auth/sessions/{sessionId}</code></td></tr>
+    <tr><td><code>logoutAll()</code></td><td><code>POST /auth/logout-all</code></td></tr>
+    <tr><td><code>socialStartUrl(provider, next?)</code></td><td>Builds <code>/auth/social/{provider}/start?next=...</code> locally</td></tr>
+</ApiParameterTable>
+<p><code>logoutAll</code> and <code>deleteMe</code> clear the client token unless <code>{ persistToken: false }</code> is passed. See <DocsLink Href="/docs/auth-and-billing#account-lifecycle">Account lifecycle</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="projects-and-scoped-keys" Text="Projects and scoped keys" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S09" Id="sdk-typescript-code-09" />
-<p>Omit <code>scopes</code> for a full-access key, or list any of <code>'read'</code>, <code>'write'</code> and <code>'admin'</code>. <code>rotateKey</code> replaces the secret in place: the key keeps its id, name, scopes and expiry, and the old secret stops working. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Create and rotate scoped API keys" Code="@SdkTypeScriptSnippets.S09" Id="sdk-typescript-code-09" />
+<p>Omit <code>scopes</code> for full access or pass <code>'read'</code>, <code>'write'</code> and <code>'admin'</code>. <code>rotateKey</code> keeps the key ID, name, scopes and expiry while issuing a new secret. See <DocsLink Href="/docs/auth-and-billing#scopes">Scopes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="pagination" Text="Pagination" />
-<p>Every list method has a <code>...Page</code> twin that takes <code>{ limit, cursor }</code> (<code>{ limit, before }</code> for webhook deliveries) and returns <code>{ items, nextCursor }</code>. The plain list methods return the first page as an array and accept the same options.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S10" Id="sdk-typescript-code-10" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Pages</th><th>Method</th></tr></thead><tbody><tr><td>Projects</td><td><code>ts.projects.listPage(options)</code></td></tr><tr><td>API keys</td><td><code>ts.projects.listKeysPage(projectId, options)</code></td></tr><tr><td>Databases</td><td><code>ts.projects.listDatabasesPage(projectId, options)</code></td></tr><tr><td>OAuth clients</td><td><code>ts.oauthClients.listPage(projectId, options)</code></td></tr><tr><td>Buckets</td><td><code>files.listBucketsPage(options)</code></td></tr><tr><td>Objects</td><td><code>files.listObjectsPage(bucket, { prefix, limit, cursor })</code> or <code>bucket.listPage(...)</code></td></tr><tr><td>Webhook deliveries</td><td><code>hooks.listDeliveriesPage(webhookId, { limit, before })</code></td></tr></tbody></table></div>
+<p>Every list method has a <code>...Page</code> twin accepting <code>{ limit, cursor }</code> (<code>{ limit, before }</code> for webhook deliveries) and returning <code>{ items, nextCursor }</code>:</p>
+<CodeSnippet Language="TypeScript" Title="Paginate list endpoints" Code="@SdkTypeScriptSnippets.S10" Id="sdk-typescript-code-10" />
+<ApiParameterTable Caption="Paginated list methods" Headers="@PagesMethodHeaders">
+    <tr><td>Projects</td><td><code>ts.projects.listPage(options)</code></td></tr>
+    <tr><td>API keys</td><td><code>ts.projects.listKeysPage(projectId, options)</code></td></tr>
+    <tr><td>Databases</td><td><code>ts.projects.listDatabasesPage(projectId, options)</code></td></tr>
+    <tr><td>OAuth clients</td><td><code>ts.oauthClients.listPage(projectId, options)</code></td></tr>
+    <tr><td>Buckets</td><td><code>files.listBucketsPage(options)</code></td></tr>
+    <tr><td>Objects</td><td><code>files.listObjectsPage(bucket, { prefix, limit, cursor })</code> or <code>bucket.listPage(...)</code></td></tr>
+    <tr><td>Webhook deliveries</td><td><code>hooks.listDeliveriesPage(webhookId, { limit, before })</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="team-members-and-audit-log" Text="Team members and audit log" />
-<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite a <code>'member'</code> or <code>'viewer'</code>. Only the owner can grant <code>'admin'</code>. Share the invitation link privately. The invitee accepts with their own session, then the inviter updates that user's role.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.Team" Id="sdk-typescript-code-team" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>ts.projects.listMembers(projectId)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr><tr><td><code>ts.projects.inviteMember(projectId, email, role)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr><tr><td><code>ts.projects.acceptInvite(token)</code></td><td><code>POST /projects/invites/accept</code></td></tr><tr><td><code>ts.projects.updateMemberRole(projectId, userId, role)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr><tr><td><code>ts.projects.removeMember(projectId, userId, { revokeCreated })</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr><tr><td><code>ts.projects.revokeInvite(projectId, inviteId)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr><tr><td><code>ts.projects.listAuditLogs(projectId, { action, limit, cursor })</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr></tbody></table></div>
-<p><code>ts.projects.removeMember</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default; <code>{ revokeCreated }</code> no longer changes anything, and the SDK does not send <code>keep</code> or decode the server's <code>revoked</code> and <code>kept</code> lists yet. The audit log needs the admin role or an <code>admin</code> scope key. A role below the route's requirement fails with code <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink> for the role rules and <DocsLink Href="/docs/auth-and-billing#audit-log">Audit log</DocsLink> for the recorded actions.</p>
-<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema collections" />
-<p>Describe collections once with <code>defineCollection</code> and the <code>field</code> builders. The definition drives both the <code>CreateCollectionRequest</code> and the TypeScript types for inserts, updates, filters, sorts and includes.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S11" Id="sdk-typescript-code-11" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Builder</th><th>Wire type</th><th>Constraint options</th></tr></thead><tbody><tr><td><code>field.text()</code></td><td><code>Text</code></td><td><code>minLength</code>, <code>maxLength</code>, <code>allowedValues</code></td></tr><tr><td><code>field.whole()</code></td><td><code>Whole</code></td><td><code>min</code>, <code>max</code></td></tr><tr><td><code>field.real()</code></td><td><code>Real</code></td><td><code>min</code>, <code>max</code></td></tr><tr><td><code>field.bool()</code></td><td><code>Bool</code></td><td></td></tr><tr><td><code>field.datetime()</code></td><td><code>DateTime</code></td><td></td></tr><tr><td><code>field.json()</code></td><td><code>Json</code></td><td></td></tr><tr><td><code>field.ref(collection)</code></td><td><code>Ref</code></td><td><code>onDelete</code>: <code>'restrict'</code>, <code>'cascade'</code> or <code>'setNull'</code></td></tr></tbody></table></div>
-<p>Every builder also accepts <code>required</code>, <code>unique</code>, <code>searchable</code> and <code>defaultValue</code> (a string). Modes are <code>'schemaless'</code>, <code>'schema'</code> and <code>'hybrid'</code>. Field names follow <code>^[a-z][a-z0-9_]{0,62}$</code>, so use snake_case such as <code>author_id</code>. <code>id</code>, <code>createdAt</code> and <code>updatedAt</code> are system fields on every document.</p>
-<p>Add a field to a live collection:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S12" Id="sdk-typescript-code-12" />
+<p>When email delivery is configured, <DocsLink Href="/docs/auth-and-billing#invites">verify your email before inviting someone</DocsLink>. Owners and admins can invite <code>'member'</code> or <code>'viewer'</code>; only the owner can grant <code>'admin'</code>.</p>
+<CodeSnippet Language="TypeScript" Title="Invite members, update roles and read audit logs" Code="@SdkTypeScriptSnippets.Team" Id="sdk-typescript-code-team" />
+<ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>ts.projects.listMembers(projectId)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
+    <tr><td><code>ts.projects.inviteMember(projectId, email, role)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>ts.projects.acceptInvite(token)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
+    <tr><td><code>ts.projects.updateMemberRole(projectId, userId, role)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>ts.projects.removeMember(projectId, userId, { revokeCreated })</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>ts.projects.revokeInvite(projectId, inviteId)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
+    <tr><td><code>ts.projects.listAuditLogs(projectId, { action, limit, cursor })</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
+</ApiParameterTable>
+<p><code>removeMember</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default. Audit logs require the admin role or an <code>admin</code> scope key, failing with <code>insufficient_role</code> otherwise. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink> and <DocsLink Href="/docs/auth-and-billing#audit-log">Audit log</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
+<p>Describe collections once with <code>defineCollection</code> and <code>field</code> builders to drive both the HTTP schema request and end-to-end TypeScript inference:</p>
+<CodeSnippet Language="TypeScript" Title="Define a typed collection schema" Code="@SdkTypeScriptSnippets.S11" Id="sdk-typescript-code-11" />
+<ApiParameterTable Caption="Field schema builders" Headers="@BuilderHeaders">
+    <tr><td><code>field.text()</code></td><td><code>Text</code></td><td><code>minLength</code>, <code>maxLength</code>, <code>allowedValues</code></td></tr>
+    <tr><td><code>field.whole()</code></td><td><code>Whole</code></td><td><code>min</code>, <code>max</code></td></tr>
+    <tr><td><code>field.real()</code></td><td><code>Real</code></td><td><code>min</code>, <code>max</code></td></tr>
+    <tr><td><code>field.bool()</code></td><td><code>Bool</code></td><td></td></tr>
+    <tr><td><code>field.datetime()</code></td><td><code>DateTime</code></td><td></td></tr>
+    <tr><td><code>field.json()</code></td><td><code>Json</code></td><td></td></tr>
+    <tr><td><code>field.ref(collection)</code></td><td><code>Ref</code></td><td><code>onDelete</code>: <code>'restrict'</code>, <code>'cascade'</code> or <code>'setNull'</code></td></tr>
+</ApiParameterTable>
+<p>Every builder accepts <code>required</code>, <code>unique</code>, <code>searchable</code> and <code>defaultValue</code>. Modes are <code>'schemaless'</code>, <code>'schema'</code> and <code>'hybrid'</code>. Field names follow <code>^[a-z][a-z0-9_]{0,62}$</code>; <code>id</code>, <code>createdAt</code> and <code>updatedAt</code> are system fields.</p>
+<CodeSnippet Language="TypeScript" Title="Add a field to a live collection" Code="@SdkTypeScriptSnippets.S12" Id="sdk-typescript-code-12" />
+
 <DocsHeadingAnchor Level="3" Id="schema-evolution" Text="Schema evolution" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S13" Id="sdk-typescript-code-13" />
-<p><code>dropField</code> and <code>dropRelation</code> return the updated <code>CollectionDefinition</code> and exist on both <code>db</code> (with a collection argument) and collection handles. <code>listIndexes</code> includes the implicit <code>{field}_unique</code> index behind every unique field, flagged <code>implicit: true</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink> for which fields can be dropped.</p>
+<CodeSnippet Language="TypeScript" Title="Drop fields, relations and list indexes" Code="@SdkTypeScriptSnippets.S13" Id="sdk-typescript-code-13" />
+<p><code>dropField</code> and <code>dropRelation</code> return the updated <code>CollectionDefinition</code> on both <code>db</code> and collection handles. <code>listIndexes</code> includes implicit <code>{field}_unique</code> indexes flagged <code>implicit: true</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
-<p><code>db.collection(definition)</code> returns a typed handle. <code>db.collection('name')</code> returns an untyped handle for collections you did not define in code.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S14" Id="sdk-typescript-code-14" />
+<p><code>db.collection(definition)</code> returns a typed handle; <code>db.collection('name')</code> returns an untyped handle:</p>
+<CodeSnippet Language="TypeScript" Title="Typed document CRUD and getMany" Code="@SdkTypeScriptSnippets.S14" Id="sdk-typescript-code-14" />
 <DocsHeadingAnchor Level="3" Id="read-savings" Text="Batching, caching and free reads" />
-<p>Concurrent <code>get()</code> calls on the same collection with compatible options share a request by default. Use <code>Promise.all</code> to start independent reads together. A missing document still returns its own 404 result. Set <code>readBatching: false</code> when creating a client to issue separate reads.</p>
-<p>Reads served from a warm CDN cache are free. The initial fill, token acquisition and subsequent misses can reach the origin. A bookmark bypasses the CDN. Inspect <code>ts.getReadDiagnostics().counts.cfCacheHits</code> for confirmed <code>CF-Cache-Status: HIT</code> responses. A missing header counts as unknown. <code>estimatedSavings.breakdown</code> separates CDN hits, local cache hits, batching and duplicate requests. These figures cover one client since creation or <code>ts.resetReadDiagnostics()</code>.</p>
-<p>The client estimates avoided requests by default. For a monetary estimate, supply <code>diagnostics: { costPerMillionRequestsCents: 65 }</code> on Enterprise. Use 75 only for paid Pro requests above the included allowance. Saving requests within a fixed allowance preserves capacity without reducing your monthly fee.</p>
-<p>Local caching is off by default. Set <code>readCache: true</code> for memory storage or <code>readCache: { storage: 'sessionStorage', ttlMs: 5000 }</code> to survive reloads in one browser tab. Persistent storage contains document data. Avoid it for sensitive records. External writes and access changes may take until expiry to appear. Use <code>revalidateOnHit: true</code> to check freshness, or <code>cache: 'no-store'</code> on an individual read to bypass storage. Clear saved reads with <code>await ts.clearReadCache()</code> before signing out.</p>
-<p>Use <code>getMany(ids, options)</code> for up to 500 document IDs in one query. Results follow the input order, including duplicates, with <code>null</code> for missing IDs. Select just the fields you need. The SDK sorts unique IDs for consistent cache keys and omits the total count.</p>
-<p><code>posts</code> is a <code>hybrid</code> collection, so <code>tags</code> is stored as JSON next to the typed fields. Every read returns <code>StoredDocument&lt;T&gt;</code>: <code>{ id, createdAt, updatedAt, data }</code>. <code>get(id, { include, select })</code> sends <code>?include=</code> and <code>?select=</code>, so <code>data</code> holds only the selected fields plus the included relations.</p>
+<p>Concurrent <code>get()</code> calls on the same collection with compatible options share a request by default; use <code>Promise.all</code> to start independent reads together. A missing document still returns its own 404 result. Set <code>readBatching: false</code> when creating a client to issue separate reads.</p>
+<p>Reads served from a warm CDN cache are free. The initial fill, token acquisition and subsequent misses can reach the origin, and a bookmark bypasses the CDN. Inspect <code>ts.getReadDiagnostics().counts.cfCacheHits</code> for confirmed <code>CF-Cache-Status: HIT</code> responses (a missing header counts as unknown). <code>estimatedSavings.breakdown</code> separates CDN hits, local cache hits, batching and duplicate requests since client creation or <code>ts.resetReadDiagnostics()</code>.</p>
+<p>The client estimates avoided requests by default. For a monetary estimate, supply <code>diagnostics: { costPerMillionRequestsCents: 65 }</code> on Enterprise or <code>75</code> only for paid Pro requests above the included allowance; saving requests within a fixed allowance preserves capacity without reducing your monthly fee.</p>
+<p>Local caching is off by default. Set <code>readCache: true</code> for memory storage or <code>readCache: { storage: 'sessionStorage', ttlMs: 5000 }</code> to survive reloads in one browser tab. Persistent storage contains document data — avoid it for sensitive records. Use <code>revalidateOnHit: true</code> to check freshness, <code>cache: 'no-store'</code> to bypass storage on an individual read, and clear saved reads with <code>await ts.clearReadCache()</code> before signing out.</p>
+<p><code>getMany(ids, options)</code> fetches up to <span class="tabular-nums">500</span> IDs in one query in input order with <code>null</code> for missing IDs. Every read returns <code>StoredDocument&lt;T&gt;</code> (<code>{ id, createdAt, updatedAt, data }</code>), and <code>get(id, { include, select })</code> projects fields and relations.</p>
+
 <DocsHeadingAnchor Level="3" Id="conditional-writes-and-unset" Text="Conditional writes and $unset" />
-<p>Pass the <code>updatedAt</code> you last read as <code>expectedUpdatedAt</code> to make an update, upsert or delete fail if someone else changed the document first. List fields in <code>unset</code> to remove them in the same patch.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S15" Id="sdk-typescript-code-15" />
-<p><code>expectedUpdatedAt</code> takes the ISO string or a <code>Date</code>. A mismatch fails with <code>412 precondition_failed</code> (category <code>conflict</code>). See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>.</p>
-<p>A patch may also carry its own <code>$unset</code> array. When both are present, <code>patch.$unset</code> and <code>unset</code> are merged and deduplicated into one list without mutating your objects. A <code>$unset</code> that is not an array, or an empty or whitespace-only field name, fails with <code>kind: 'invalid'</code> and code <code>validation_error</code> before any request is sent. A document or patch that is not a plain JSON object fails the same way with code <code>invalid_document</code>. <code>live.mutate.update</code> applies the same rules.</p>
+<p>Pass the last read <code>updatedAt</code> as <code>expectedUpdatedAt</code> (ISO string or <code>Date</code>) and list fields in <code>unset</code> to remove them atomically:</p>
+<CodeSnippet Language="TypeScript" Title="Optimistic concurrency and field removal" Code="@SdkTypeScriptSnippets.S15" Id="sdk-typescript-code-15" />
+<p>Mismatches fail with <span class="tabular-nums">412</span> <code>precondition_failed</code> (<code>conflict</code>). Both <code>patch.$unset</code> and <code>unset</code> are merged and deduplicated without mutating inputs; invalid objects fail locally with <code>invalid_document</code> or <code>validation_error</code>. See <DocsLink Href="/docs/data-model#optimistic-concurrency">Optimistic concurrency</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="bulk-inserts-updates-and-deletes" Text="Bulk inserts, updates and deletes" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S16" Id="sdk-typescript-code-16" />
-<p>All three run atomically and require the <code>write</code> scope on API keys. <code>bulkInsert</code> accepts 1–250 documents in one transaction. An empty array fails locally with <code>validation_error</code> (<code>documents must contain between 1 and 250 documents.</code>, the server's own answer) and sends no request; more than 250 fails locally the same way and is never split. <code>bulkUpdate</code> and <code>bulkDelete</code> take a callback, a <a href="#shorthand-filters">shorthand object</a> such as <code>{ published: false }</code>, or a canonical <code>FilterNode</code> and fail with <code>400 validation_error</code> if more than 1000 documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Atomic bulk insert, update and delete" Code="@SdkTypeScriptSnippets.S16" Id="sdk-typescript-code-16" />
+<p>All three run atomically and require the <code>write</code> scope. <code>bulkInsert</code> accepts <span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> documents and validates locally without splitting. <code>bulkUpdate</code> and <code>bulkDelete</code> accept callbacks, <a href="#shorthand-filters">shorthand objects</a> or canonical <code>FilterNode</code>s and fail with <span class="tabular-nums">400</span> <code>validation_error</code> if more than <span class="tabular-nums">1,000</span> documents match. See <DocsLink Href="/docs/data-model#bulk-updates-and-deletes">Bulk updates and deletes</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="schemaless-documents" Text="Schemaless documents" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S17" Id="sdk-typescript-code-17" />
-<p>An untyped handle's <code>create()</code> makes a <code>Schemaless</code> collection. JSON paths such as <code>meta.source</code> work in filters, sorts and indexes.</p>
+<CodeSnippet Language="TypeScript" Title="Schemaless document operations" Code="@SdkTypeScriptSnippets.S17" Id="sdk-typescript-code-17" />
+<p>An untyped handle's <code>create()</code> makes a <code>Schemaless</code> collection with dot-notation JSON paths like <code>meta.source</code> across filters, sorts and indexes.</p>
+
 <DocsHeadingAnchor Level="2" Id="queries" Text="Queries" />
 <DocsHeadingAnchor Level="3" Id="list-count-and-get" Text="List, count and get" />
-<p><code>list()</code> calls <code>GET .../documents</code> with everything in the query string:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S18" Id="sdk-typescript-code-18" />
-<div class="table-wrap"><table class="table"><thead><tr><th><code>list</code> option</th><th>Notes</th></tr></thead><tbody><tr><td><code>where</code></td><td>Shorthand object, canonical <code>FilterNode</code> or <code>(f) =&gt; ...</code> callback</td></tr><tr><td><code>sort</code></td><td><code>'-views'</code>, <code>['-views', 'title']</code> or <code>{ field, direction }</code> objects</td></tr><tr><td><code>include</code>, <code>select</code></td><td>Relation and field names</td></tr><tr><td><code>limit</code>, <code>offset</code>, <code>cursor</code>, <code>includeTotal</code></td><td>As in <DocsLink Href="/docs/querying#list-documents">Querying</DocsLink></td></tr></tbody></table></div>
-<p><code>count(where?)</code> resolves to a plain <code>number</code>. It runs a <code>Count</code> aggregate, so it works with every filter the aggregate route accepts.</p>
+<CodeSnippet Language="TypeScript" Title="List and count documents" Code="@SdkTypeScriptSnippets.S18" Id="sdk-typescript-code-18" />
+<ApiParameterTable Caption="list() options" Headers="@ListOptionHeaders">
+    <tr><td><code>where</code></td><td>Shorthand object, canonical <code>FilterNode</code> or <code>(f) =&gt; ...</code> callback</td></tr>
+    <tr><td><code>sort</code></td><td><code>'-views'</code>, <code>['-views', 'title']</code> or <code>{ field, direction }</code> objects</td></tr>
+    <tr><td><code>include</code>, <code>select</code></td><td>Relation and field names</td></tr>
+    <tr><td><code>limit</code>, <code>offset</code>, <code>cursor</code>, <code>includeTotal</code></td><td>As in <DocsLink Href="/docs/querying#list-documents">Querying</DocsLink></td></tr>
+</ApiParameterTable>
+<p><code>count(where?)</code> resolves to a plain <code>number</code> via a <code>Count</code> aggregate.</p>
+
 <DocsHeadingAnchor Level="3" Id="shorthand-filters" Text="Shorthand filters" />
-<p>Every <code>where</code> in the SDK, including <code>list</code>, <code>count</code>, <code>search</code>, bulk writes, the query builder and Live queries, accepts the same shorthand as the <DocsLink Href="/docs/querying#shorthand-filters">API</DocsLink>:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S19" Id="sdk-typescript-code-19" />
-<p>Operator keys are <code>eq</code>, <code>neq</code>, <code>gt</code>, <code>gte</code>, <code>lt</code>, <code>lte</code>, <code>in</code>, <code>notIn</code>, <code>contains</code>, <code>iContains</code>, <code>startsWith</code>, <code>endsWith</code>, <code>arrayContains</code>, <code>isNull</code>, <code>exists</code> and <code>relation</code>; logical keys are <code>$and</code>, <code>$or</code>, <code>$not</code> and <code>$relation</code>. For typed collections, field keys and operator values are checked against the definition. The <code>$</code>-prefixed operator spelling of the HTTP API, such as <code>{ $gte: 10 }</code>, also works on untyped handles. Dates become ISO strings. <code>compileShorthand(where)</code> returns the canonical <code>FilterNode</code> the SDK sends.</p>
+<p>Every <code>where</code> in the SDK accepts the same shorthand as the <DocsLink Href="/docs/querying#shorthand-filters">API</DocsLink>:</p>
+<CodeSnippet Language="TypeScript" Title="Typed shorthand filter objects" Code="@SdkTypeScriptSnippets.S19" Id="sdk-typescript-code-19" />
+<p>Operators: <code>eq</code>, <code>neq</code>, <code>gt</code>, <code>gte</code>, <code>lt</code>, <code>lte</code>, <code>in</code>, <code>notIn</code>, <code>contains</code>, <code>iContains</code>, <code>startsWith</code>, <code>endsWith</code>, <code>arrayContains</code>, <code>isNull</code>, <code>exists</code>, <code>relation</code>; logical keys: <code>$and</code>, <code>$or</code>, <code>$not</code>, <code>$relation</code>. Dates serialize to ISO strings; <code>compileShorthand(where)</code> returns the canonical <code>FilterNode</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="query-builder" Text="Query builder" />
-<p><code>query()</code> returns an immutable builder. Field names, operators and values are checked against the collection definition.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S20" Id="sdk-typescript-code-20" />
-<p>Pass a callback for compound filters. <code>f</code> exposes <code>eq</code>, <code>neq</code>, <code>gt</code>, <code>gte</code>, <code>lt</code>, <code>lte</code>, <code>in</code>, <code>notIn</code>, <code>contains</code>, <code>iContains</code>, <code>startsWith</code>, <code>endsWith</code>, <code>arrayContains</code>, <code>exists</code>, <code>isNull</code>, <code>isNotNull</code>, <code>and</code>, <code>or</code>, <code>not</code> and <code>relation</code>. <code>contains</code>, <code>startsWith</code> and <code>endsWith</code> are case-sensitive; use <code>iContains</code> to ignore case.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S21" Id="sdk-typescript-code-21" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S22" Id="sdk-typescript-code-22" />
-<p><code>run()</code> returns <code>{ items, total, limit, offset, nextCursor }</code>, where <code>nextCursor</code> is present only when another page exists. <code>first()</code> returns the first document or <code>null</code>; it sends <code>limit: 1</code> and <code>includeTotal: false</code>, so no count query runs. Use <code>runQuery(request)</code> to send a raw <code>QueryRequest</code> as documented in <DocsLink Href="/docs/querying">Querying</DocsLink>.</p>
+<p><code>query()</code> returns an immutable, schema-checked builder:</p>
+<CodeSnippet Language="TypeScript" Title="Fluent QueryBuilder" Code="@SdkTypeScriptSnippets.S20" Id="sdk-typescript-code-20" />
+<p>Pass a callback <code>(f) =&gt; ...</code> for compound filters (<code>contains</code>/<code>startsWith</code>/<code>endsWith</code> are case-sensitive; use <code>iContains</code> to ignore case):</p>
+<CodeSnippet Language="TypeScript" Title="Compound callback filters" Code="@SdkTypeScriptSnippets.S21" Id="sdk-typescript-code-21" />
+<CodeSnippet Language="TypeScript" Title="Run raw QueryRequest" Code="@SdkTypeScriptSnippets.S22" Id="sdk-typescript-code-22" />
+<p><code>run()</code> returns <code>{ items, total, limit, offset, nextCursor }</code>; <code>first()</code> sends <code>limit: 1</code> and <code>includeTotal: false</code>; <code>runQuery(request)</code> sends a raw <DocsLink Href="/docs/querying">QueryRequest</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="filter-shortcuts" Text="Filter shortcuts" />
-<p>Each comparison has a one-call shortcut on the builder. Successive calls combine with AND, and field names and values are typed from the collection definition:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.FilterShortcuts" Id="sdk-typescript-code-filter-shortcuts" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Shortcut</th><th>Same as</th></tr></thead><tbody><tr><td><code>whereEq(field, value)</code>, <code>whereNeq(field, value)</code></td><td><code>where(field, 'eq', value)</code>, <code>where(field, 'neq', value)</code>. <code>value</code> may be <code>null</code></td></tr><tr><td><code>whereGt</code>, <code>whereGte</code>, <code>whereLt</code>, <code>whereLte</code></td><td><code>where(field, 'gt' | 'gte' | 'lt' | 'lte', value)</code></td></tr><tr><td><code>whereIn(field, values)</code>, <code>whereNotIn(field, values)</code></td><td><code>where(field, 'in', values)</code>, <code>where(field, 'notIn', values)</code></td></tr><tr><td><code>whereContains</code>, <code>whereStartsWith</code>, <code>whereEndsWith</code></td><td><code>where(field, 'contains' | 'startsWith' | 'endsWith', text)</code>. Case-sensitive; use <code>where(field, 'iContains', text)</code> to ignore case</td></tr><tr><td><code>whereIsNull(field)</code>, <code>whereIsNotNull(field)</code></td><td><code>where(field, 'isNull')</code>, <code>where(field, 'isNull', false)</code></td></tr></tbody></table></div>
-<p><code>arrayContains</code>, <code>iContains</code> and <code>exists</code> have no shortcut; use <code>where(field, op, value)</code> or a <code>(f) =&gt; ...</code> callback.</p>
+<p>One-call typed builder shortcuts combine with AND:</p>
+<CodeSnippet Language="TypeScript" Title="Builder where* shortcuts" Code="@SdkTypeScriptSnippets.FilterShortcuts" Id="sdk-typescript-code-filter-shortcuts" />
+<ApiParameterTable Caption="QueryBuilder filter shortcuts" Headers="@ShortcutHeaders">
+    <tr><td><code>whereEq(field, value)</code>, <code>whereNeq(field, value)</code></td><td><code>where(field, 'eq' | 'neq', value)</code> (allows <code>null</code>)</td></tr>
+    <tr><td><code>whereGt</code>, <code>whereGte</code>, <code>whereLt</code>, <code>whereLte</code></td><td><code>where(field, 'gt' | 'gte' | 'lt' | 'lte', value)</code></td></tr>
+    <tr><td><code>whereIn(field, values)</code>, <code>whereNotIn(field, values)</code></td><td><code>where(field, 'in' | 'notIn', values)</code></td></tr>
+    <tr><td><code>whereContains</code>, <code>whereStartsWith</code>, <code>whereEndsWith</code></td><td>Case-sensitive text matching (use <code>where(field, 'iContains', text)</code> for case-insensitive)</td></tr>
+    <tr><td><code>whereIsNull(field)</code>, <code>whereIsNotNull(field)</code></td><td><code>where(field, 'isNull')</code> / <code>where(field, 'isNull', false)</code></td></tr>
+</ApiParameterTable>
+<p>Use <code>where(field, op, value)</code> or a callback for <code>arrayContains</code>, <code>iContains</code> and <code>exists</code>.</p>
+
 <DocsHeadingAnchor Level="3" Id="cursor-pagination" Text="Cursor pagination" />
-<p><code>cursor()</code> continues from the previous page's <code>nextCursor</code>, which is more stable than <code>offset</code> while documents are being written. <code>includeTotal(false)</code> skips the count query when you do not need <code>total</code>.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S23" Id="sdk-typescript-code-23" />
-<p>A cursor is only valid for the same filter and sort. See <DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>.</p>
+<p><code>cursor()</code> continues from <code>nextCursor</code> and <code>includeTotal(false)</code> skips the count query:</p>
+<CodeSnippet Language="TypeScript" Title="Manual cursor pagination" Code="@SdkTypeScriptSnippets.S23" Id="sdk-typescript-code-23" />
+<p>Keep filter and sort identical across pages (<DocsLink Href="/docs/querying#pagination">Pagination</DocsLink>).</p>
+
 <DocsHeadingAnchor Level="3" Id="streaming-pages" Text="Streaming pages" />
-<p><code>streamPages(options?)</code> runs that loop for you as an async generator. It yields one <code>SdkResult</code> per page, follows <code>nextCursor</code>, and stops after the last page, after yielding the first failure, or when the server repeats a cursor. <code>streamItems(options?)</code> flattens the pages into one <code>SdkResult</code> per document:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.StreamPages" Id="sdk-typescript-code-stream-pages" />
-<p>The first request uses the builder exactly as written; later requests drop <code>offset</code> and send the cursor instead. <code>options</code> is a <code>RequestOptions</code>, so its <code>signal</code> aborts the request in flight, and breaking out of the loop stops further requests. Add <code>includeTotal(false)</code> to skip the count query on every page.</p>
-<p><code>streamCursorPages(fetchPage, initialCursor?)</code> is the same loop for any list that returns <code>{ items, nextCursor }</code>, such as the <a href="#pagination"><code>...Page</code> methods</a>:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.StreamCursorPages" Id="sdk-typescript-code-stream-cursor-pages" />
+<p><code>streamPages(options?)</code> and <code>streamItems(options?)</code> walk cursors as async generators, stopping on completion, first error, abort signal or repeated cursor:</p>
+<CodeSnippet Language="TypeScript" Title="Stream pages and items" Code="@SdkTypeScriptSnippets.StreamPages" Id="sdk-typescript-code-stream-pages" />
+<p><code>streamCursorPages(fetchPage, initialCursor?)</code> applies the same loop to any <a href="#pagination"><code>...Page</code> method</a>:</p>
+<CodeSnippet Language="TypeScript" Title="Stream paginated management routes" Code="@SdkTypeScriptSnippets.StreamCursorPages" Id="sdk-typescript-code-stream-cursor-pages" />
+
 <DocsHeadingAnchor Level="2" Id="relationships" Text="Relationships" />
-<p>A <code>Ref</code> field such as <code>author_id</code> links to an existing document and exposes the <code>author</code> relation automatically. Add named relations to existing collections with <code>addRelation</code>:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S24" Id="sdk-typescript-code-24" />
-<p><code>RelationSpec</code> takes <code>targetCollection</code>, <code>localField</code>, <code>targetField</code> (default <code>id</code>) and <code>many</code> (default <code>false</code>). The same method exists on a collection handle as <code>postsCol.addRelation(name, spec)</code>.</p>
-<p>Include a reverse (<code>hasMany</code>) relation by naming the child collection, with nested filters, sorts and limits:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S25" Id="sdk-typescript-code-25" />
+<p><code>Ref</code> fields like <code>author_id</code> compile to SQLite foreign keys and expose relations automatically. Add named relations with <code>addRelation</code>:</p>
+<CodeSnippet Language="TypeScript" Title="Add a named relation" Code="@SdkTypeScriptSnippets.S24" Id="sdk-typescript-code-24" />
+<p>Include reverse (<code>hasMany</code>) relations with nested filters, sorts and limits:</p>
+<CodeSnippet Language="TypeScript" Title="Include nested relations" Code="@SdkTypeScriptSnippets.S25" Id="sdk-typescript-code-25" />
+
 <DocsHeadingAnchor Level="2" Id="aggregations-and-search" Text="Aggregations and search" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S26" Id="sdk-typescript-code-26" />
-<p>Rows are typed with the <code>groupBy</code> fields and metric aliases. <code>search(query, options)</code> runs BM25-ranked full-text search through <code>POST .../search</code>; <code>where</code>, <code>include</code>, <code>select</code>, <code>includeTotal</code>, <code>limit</code> (1 to 200, default 20) and <code>offset</code> are optional.</p>
+<CodeSnippet Language="TypeScript" Title="Typed aggregations and BM25 search" Code="@SdkTypeScriptSnippets.S26" Id="sdk-typescript-code-26" />
+<p>Rows are typed with <code>groupBy</code> fields and metric aliases. <code>search(query, options)</code> executes BM25-ranked FTS5 search via <code>POST .../search</code> (limit <span class="tabular-nums">1</span>–<span class="tabular-nums">200</span>, default <span class="tabular-nums">20</span>).</p>
+
 <DocsHeadingAnchor Level="2" Id="export-and-import" Text="Export and import" />
-<p><code>collection.export(options)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and resolves to <code>SdkResult&lt;string&gt;</code> with the whole download as text. <code>format</code> is <code>'ndjson'</code> (default) or <code>'json'</code>; <code>where</code>, <code>sort</code>, <code>select</code> and <code>limit</code> (1 to 50,000, default 10,000) match <code>list()</code>. Pair it with <code>bulkInsert()</code> (1 to 250 documents, atomic) to copy data between collections or environments.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.Export" Id="sdk-typescript-code-export" />
+<p><code>collection.export(options)</code> calls <DocsLink Href="/docs/querying#export"><code>GET .../export</code></DocsLink> and resolves to <code>SdkResult&lt;string&gt;</code> in <code>'ndjson'</code> (default) or <code>'json'</code> format (limit <span class="tabular-nums">1</span>–<span class="tabular-nums">50,000</span>, default <span class="tabular-nums">10,000</span>). Pair with <code>bulkInsert()</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">250</span> docs, atomic) to migrate collections:</p>
+<CodeSnippet Language="TypeScript" Title="Export and re-import documents" Code="@SdkTypeScriptSnippets.Export" Id="sdk-typescript-code-export" />
+
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S27" Id="sdk-typescript-code-27" />
-<p>All operations commit in one transaction or none do. A failure returns <code>ok: false</code> with the failing operation's error, such as <code>foreign_key_violation</code>.</p>
+<MethodSignatureCard Name="db.transaction(ops)"
+                     Signature="db.transaction(operations: TransactionOperation[]): Promise<SdkResult<TransactionResult>>"
+                     Returns="Promise<SdkResult<TransactionResult>>"
+                     Method="POST"
+                     Route="/databases/{database}/transactions"
+                     Scope="API key: write or session"
+                     Description="Commits creates, updates, upserts and deletes inside a single atomic SQLite transaction." />
+<CodeSnippet Language="TypeScript" Title="Atomic multi-document transaction" Code="@SdkTypeScriptSnippets.S27" Id="sdk-typescript-code-27" />
+<p>All operations commit in one SQLite transaction or roll back with the failing error such as <code>foreign_key_violation</code>.</p>
+
 <DocsHeadingAnchor Level="2" Id="live-queries" Text="Live queries" />
-<p><code>db.live()</code> opens one <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink> stream (<code>POST /databases/{database}/live</code>) and keeps the results of up to 16 queries, documents, searches and aggregates current in memory. The SDK applies every <code>put</code>, <code>chg</code>, <code>rm</code> and <code>mv</code> for you, verifies each query digest and reconnects with resume, so a reconnect transfers only what changed.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S28" Id="sdk-typescript-code-28" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Live query kind</th><th>Options</th></tr></thead><tbody><tr><td><code>query(collection, options | builder, { name })</code></td><td><code>list</code></td><td><code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code> (1 to 500, default 50), <code>total</code>, <code>name</code>. Or a <code>(q) =&gt; q...</code> builder callback; <code>offset</code> and cursors are rejected</td></tr><tr><td><code>doc(collection, id, options)</code></td><td><code>document</code></td><td><code>include</code>, <code>select</code>, <code>name</code></td></tr><tr><td><code>search(collection, text, options)</code></td><td><code>search</code></td><td><code>where</code>, <code>limit</code>, <code>include</code>, <code>select</code>, <code>name</code></td></tr><tr><td><code>aggregate(collection, options)</code></td><td><code>aggregate</code></td><td><code>where</code>, <code>groupBy</code>, <code>metrics</code>, <code>name</code></td></tr></tbody></table></div>
-<p><code>collection</code> is a name, a <code>defineCollection</code> definition or a collection handle; definitions and typed handles type the rows. <code>where</code> takes the same canonical, shorthand or callback filters as <a href="#shorthand-filters">queries</a>. <code>name</code> sets the stream alias; it defaults to a generated one.</p>
-<p>Adding or closing a handle reconnects the session after <code>debounceMs</code>, resuming every other query from its last digest. With <code>debounceMs: 0</code> the reconnect runs in the same microtask, so handles opened in one synchronous block still share one request. For a single query, <code>col.live(query?, options?)</code> opens a session that the handle owns: closing the handle closes the session.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S29" Id="sdk-typescript-code-29" />
+<MethodSignatureCard Name="db.live(options)"
+                     Signature="db.live(options?: LiveSessionOptions): LiveSession"
+                     Returns="LiveSession"
+                     Method="POST"
+                     Route="/databases/{database}/live"
+                     Scope="API key: read or session"
+                     Description="Multiplexes up to 16 live queries, documents, searches and aggregates over one SSE stream with digest verification and auto-resync." />
+<p><code>db.live()</code> opens one <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink> stream, applying every <code>put</code>, <code>chg</code>, <code>rm</code> and <code>mv</code> delta with digest verification and resume on reconnect:</p>
+<CodeSnippet Language="TypeScript" Title="Open a multiplexed LiveSession" Code="@SdkTypeScriptSnippets.S28" Id="sdk-typescript-code-28" />
+<ApiParameterTable Caption="LiveSession query constructors" Headers="@LiveMethodHeaders">
+    <tr><td><code>query(collection, options | builder, { name })</code></td><td><code>list</code></td><td><code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code> (<span class="tabular-nums">1</span>–<span class="tabular-nums">500</span>, default <span class="tabular-nums">50</span>), <code>total</code>, <code>name</code> (rejects <code>offset</code>/<code>cursor</code>)</td></tr>
+    <tr><td><code>doc(collection, id, options)</code></td><td><code>document</code></td><td><code>include</code>, <code>select</code>, <code>name</code></td></tr>
+    <tr><td><code>search(collection, text, options)</code></td><td><code>search</code></td><td><code>where</code>, <code>limit</code>, <code>include</code>, <code>select</code>, <code>name</code></td></tr>
+    <tr><td><code>aggregate(collection, options)</code></td><td><code>aggregate</code></td><td><code>where</code>, <code>groupBy</code>, <code>metrics</code>, <code>name</code></td></tr>
+</ApiParameterTable>
+<p>For a single query, <code>col.live(query?, options?)</code> opens a dedicated session owned by the handle:</p>
+<CodeSnippet Language="TypeScript" Title="Single-query col.live() handle" Code="@SdkTypeScriptSnippets.S29" Id="sdk-typescript-code-29" />
+
 <DocsHeadingAnchor Level="3" Id="handles-and-snapshots" Text="Handles and snapshots" />
-<p>Every method returns a <code>LiveQueryHandle</code>:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Purpose</th></tr></thead><tbody><tr><td><code>subscribe(listener)</code></td><td>Call <code>listener</code> after every change. Returns an unsubscribe function</td></tr><tr><td><code>get()</code></td><td>The current immutable <code>LiveSnapshot</code>. A new object after every change, so <code>===</code> detects changes</td></tr><tr><td><code>name</code>, <code>collection</code>, <code>kind</code>, <code>session</code>, <code>closed</code></td><td>The alias, collection, <code>query</code>, <code>doc</code>, <code>aggregate</code> or <code>search</code>, owning session, and whether it is closed</td></tr><tr><td><code>close()</code></td><td>Remove the query from the stream</td></tr></tbody></table></div>
-<div class="table-wrap"><table class="table"><thead><tr><th><code>LiveSnapshot</code> field</th><th>Meaning</th></tr></thead><tbody><tr><td><code>items</code></td><td>Rows in server order, as <code>{ id, createdAt, updatedAt, data, pending? }</code>. A document query has zero or one row</td></tr><tr><td><code>byId</code></td><td>The same rows in a <code>Map</code> keyed by id. Built on first access and cached per snapshot, so code that reads only <code>items</code> never pays for it</td></tr><tr><td><code>total</code></td><td>Total matches when <code>total</code> was requested, else <code>null</code></td></tr><tr><td><code>aggregateRows</code></td><td>Aggregate rows, typed with the <code>groupBy</code> fields and metric aliases. <code>null</code> for other kinds</td></tr><tr><td><code>status</code></td><td><code>connecting</code>, <code>live</code>, <code>reconnecting</code>, <code>error</code> or <code>closed</code></td></tr><tr><td><code>error</code></td><td>The <code>SdkError</code> for this query or the session, such as <code>limit_exceeded</code> or <code>collection_not_found</code></td></tr><tr><td><code>at</code></td><td>The position <code>{ e, n, s, vv }</code> this query's rows reflect: its own cut from the frame's <code>c</code> map when the server sent one, otherwise the frame watermark <code>w</code></td></tr><tr><td><code>pending</code></td><td><code>true</code> while an optimistic mutation is overlaid on the rows</td></tr></tbody></table></div>
-<p>The session itself exposes <code>status</code>, <code>error</code>, <code>watermark</code>, <code>closed</code>, <code>isClosed</code>, <code>size</code> (the number of open queries), <code>resync()</code>, <code>reconnect()</code> and <code>close()</code>. <code>resync()</code> reconnects at once and resumes every query from its last digest. In a browser the session also resyncs by itself when the network comes back (<code>online</code>) and when the tab becomes visible again (<code>visibilitychange</code>); pass <code>autoResync: false</code> to turn that off. On the server, where there is no <code>window</code>, no listeners are attached.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th><code>db.live(options)</code></th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>debounceMs</code></td><td><code>16</code></td><td>Wait before reconnecting after queries are added or closed. <code>0</code> reconnects in a microtask</td></tr><tr><td><code>autoResync</code></td><td><code>true</code></td><td>Resync on browser <code>online</code> and <code>visibilitychange</code> events</td></tr><tr><td><code>reconnectDelayMs</code></td><td><code>1000</code></td><td>Base reconnect backoff, doubled per attempt</td></tr><tr><td><code>maxReconnectDelayMs</code></td><td><code>30000</code></td><td>Backoff ceiling. A server <code>retry:</code> or <code>Retry-After</code> is honoured</td></tr><tr><td><code>maxReconnectAttempts</code></td><td>unlimited</td><td>Attempts before the session moves to <code>error</code></td></tr><tr><td><code>idleTimeoutMs</code></td><td><code>60000</code></td><td>Reconnect when nothing, not even a heartbeat, arrives for this long. <code>null</code> or <code>0</code> disables it</td></tr><tr><td><code>maxEventBytes</code></td><td><code>8388608</code> (<code>DEFAULT_MAX_EVENT_BYTES</code>)</td><td>Largest stream event the session accepts, sent to the server in the <code>POST /live</code> body. A query whose result does not fit gets an <code>event_too_large</code> error on its own handle instead of an oversized frame. Values below <code>65536</code> (<code>MIN_EVENT_BYTES</code>) put the session in <code>error</code> with <code>validation_error</code> without connecting</td></tr><tr><td><code>verifyDigests</code></td><td><code>true</code></td><td>Recompute each query digest and resynchronize on a mismatch</td></tr><tr><td><code>settleTimeoutMs</code></td><td><code>30000</code></td><td>Mark an optimistic mutation <code>stale</code> when the stream has not confirmed it by then</td></tr><tr><td><code>signal</code>, <code>headers</code></td><td></td><td>Abort to close the session; extra headers on the stream request</td></tr></tbody></table></div>
-<p>A revoked key or session (<code>revoked</code>) moves the session to <code>error</code>, and a deleted database or project or an exceeded quota (<code>closed</code>) moves it to <code>closed</code>; either way <code>error.code</code> is the server reason, such as <code>api_key_revoked</code> or <code>database_deleted</code>. <code>shutdown</code> reconnects. An <code>error</code> event for one query moves only that handle to <code>error</code>, with the server's <code>code</code>, <code>message</code> and <code>retryable</code> on <code>snapshot.error</code>: the session stays <code>live</code>, every other query keeps updating, the handle keeps its last rows, and the SDK does not reconnect. The handle returns to <code>live</code> when its query next applies a delta, which after <code>event_too_large</code> is a full reset once the result fits again. A stream-level <code>error</code> reconnects when it is retryable and ends the session otherwise. If a frame still exceeds <code>maxEventBytes</code>, for example from a server that predates per-query limits, the session shows <code>event_too_large</code> and reconnects with backoff; the error clears on the first frame applied on the next connection and returns if the stream overflows again. See <DocsLink Href="/docs/realtime#lifecycle-events">Lifecycle events</DocsLink>.</p>
+<ApiParameterTable Caption="LiveQueryHandle members" Headers="@MemberPurposeHeaders">
+    <tr><td><code>subscribe(listener)</code></td><td>Runs after every snapshot change and returns unsubscribe</td></tr>
+    <tr><td><code>get()</code></td><td>Immutable <code>LiveSnapshot</code> (referential equality detects changes)</td></tr>
+    <tr><td><code>name</code>, <code>collection</code>, <code>kind</code>, <code>session</code>, <code>closed</code></td><td>Handle alias, collection, kind, owning session and closed state</td></tr>
+    <tr><td><code>close()</code></td><td>Removes the query from the stream</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="LiveSnapshot fields" Headers="@SnapshotFieldHeaders">
+    <tr><td><code>items</code></td><td>Rows in server order: <code>{ id, createdAt, updatedAt, data, pending? }</code></td></tr>
+    <tr><td><code>byId</code></td><td>Lazily built <code>Map</code> keyed by document ID</td></tr>
+    <tr><td><code>total</code></td><td>Total matches when requested, else <code>null</code></td></tr>
+    <tr><td><code>aggregateRows</code></td><td>Typed aggregate rows, or <code>null</code> for non-aggregate handles</td></tr>
+    <tr><td><code>status</code></td><td><code>connecting</code>, <code>live</code>, <code>reconnecting</code>, <code>error</code> or <code>closed</code></td></tr>
+    <tr><td><code>error</code></td><td><code>SdkError</code> for this query or session</td></tr>
+    <tr><td><code>at</code></td><td>Per-query stream position <code>{ e, n, s, vv }</code></td></tr>
+    <tr><td><code>pending</code></td><td><code>true</code> while an optimistic mutation is overlaid</td></tr>
+</ApiParameterTable>
+<ApiParameterTable Caption="db.live() session options" Headers="@LiveOptionHeaders">
+    <tr><td><code>debounceMs</code></td><td class="tabular-nums">16</td><td>Wait before reconnecting after queries are added/closed (<code>0</code> uses a microtask)</td></tr>
+    <tr><td><code>autoResync</code></td><td><code>true</code></td><td>Resync on browser <code>online</code> and <code>visibilitychange</code> events</td></tr>
+    <tr><td><code>reconnectDelayMs</code> / <code>maxReconnectDelayMs</code></td><td class="tabular-nums">1000 / 30000</td><td>Exponential backoff bounds (honours server <code>retry:</code> / <code>Retry-After</code>)</td></tr>
+    <tr><td><code>maxReconnectAttempts</code></td><td>unlimited</td><td>Attempts before moving session to <code>error</code></td></tr>
+    <tr><td><code>idleTimeoutMs</code></td><td class="tabular-nums">60000</td><td>Reconnect when no bytes or heartbeats arrive (<code>0</code>/<code>null</code> disables)</td></tr>
+    <tr><td><code>maxEventBytes</code></td><td class="tabular-nums">8388608</td><td>Max event size (<code>DEFAULT_MAX_EVENT_BYTES</code>; min <span class="tabular-nums">65536</span> via <code>MIN_EVENT_BYTES</code>)</td></tr>
+    <tr><td><code>verifyDigests</code></td><td><code>true</code></td><td>Recompute query digests and resync on mismatch</td></tr>
+    <tr><td><code>settleTimeoutMs</code></td><td class="tabular-nums">30000</td><td>Mark unconfirmed optimistic writes <code>stale</code> after this duration</td></tr>
+    <tr><td><code>signal</code>, <code>headers</code></td><td></td><td>AbortSignal to close session; extra request headers</td></tr>
+</ApiParameterTable>
+<p>Per-query errors (such as <code>event_too_large</code>) move only that handle to <code>error</code> while keeping its last rows and leaving the session and every other query live; it returns to <code>live</code> on the next applied delta. See <DocsLink Href="/docs/realtime#lifecycle-events">Lifecycle events</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Optimistic mutations" />
-<p><code>live.mutate</code> writes through the normal document routes and overlays the change on every live query of that collection until the stream confirms it:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S30" Id="sdk-typescript-code-30" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Call</th><th>Request</th><th>Overlay</th></tr></thead><tbody><tr><td><code>insert(collection, data, { id, into, at })</code></td><td><code>POST .../documents</code> with a client ULID unless <code>id</code> is given</td><td>Added to the handles in <code>into</code> at <code>at</code> (<code>'start'</code>, <code>'end'</code> or a function returning an index), marked <code>pending: true</code></td></tr><tr><td><code>update(collection, id, patch, { unset })</code></td><td><code>PATCH .../documents/{id}</code> with <code>$unset</code></td><td>Patch merged into the row wherever it appears</td></tr><tr><td><code>delete(collection, id)</code></td><td><code>DELETE .../documents/{id}</code></td><td>Row hidden</td></tr></tbody></table></div>
-<p>Each call returns a <code>LiveMutation</code> with <code>id</code>, <code>kind</code>, <code>collection</code>, <code>status</code>, <code>bookmark</code> and two promises: <code>written</code> resolves with the HTTP result, <code>settled</code> once the stream has caught up. Each query has its own position: its cut in the frame's <code>c</code> map, or the frame watermark <code>w</code> when it has none, and a query in error or without a result yet keeps the position of the last delta it applied. The overlay on a query is dropped in the same render as the frame that moves that query's position past the write's <code>X-TerraScale-Bookmark</code>, never earlier, so a query in error keeps the overlay until it recovers with a delta that covers the write. The status moves <code>pending</code>, then <code>written</code>, then <code>settled</code> once every healthy query covers the bookmark; a query in error never holds <code>settled</code> open. Writes made through <code>mutate</code> send <code>X-TerraScale-Live-Stream</code> with the stream id of the session's current connection, so the server sends that stream a watermark at once and <code>settled</code> typically resolves in tens of milliseconds; no other request carries it. A failed write becomes <code>failed</code> and its overlay is rolled back. A write the stream has not confirmed after <code>settleTimeoutMs</code> becomes <code>stale</code>: its overlay is removed and the query is refreshed from the server, so the rows show what the server has. A write still in flight at that point is aborted and fails with a <code>timeout</code> error: inserts, updates and upserts are marked <code>outcomeUnknown</code> because they may still have been applied, and deletes are marked <code>retryable</code>. Writes to collections no live query watches settle as soon as they are written. Aggregates are never overlaid.</p>
-<p>The HTTP request behind a mutation, including reading its response body, runs under the client's <code>timeoutMs</code>, so a stalled write fails with <code>kind: 'timeout'</code> and rolls its overlay back instead of hanging in <code>pending</code>.</p>
+<p><code>live.mutate</code> writes through normal document routes while overlaying changes on matching live queries until confirmed:</p>
+<CodeSnippet Language="TypeScript" Title="Optimistic insert, update and delete" Code="@SdkTypeScriptSnippets.S30" Id="sdk-typescript-code-30" />
+<ApiParameterTable Caption="live.mutate methods" Headers="@MutateHeaders">
+    <tr><td><code>insert(collection, data, { id, into, at })</code></td><td><code>POST .../documents</code> with client ULID unless <code>id</code> is given</td><td>Inserted into handles in <code>into</code> at <code>'start'</code>, <code>'end'</code> or index fn</td></tr>
+    <tr><td><code>update(collection, id, patch, { unset })</code></td><td><code>PATCH .../documents/{id}</code> with <code>$unset</code></td><td>Patch merged into every matching row</td></tr>
+    <tr><td><code>delete(collection, id)</code></td><td><code>DELETE .../documents/{id}</code></td><td>Row hidden immediately</td></tr>
+</ApiParameterTable>
+<p>Each call returns a <code>LiveMutation</code> with <code>written</code> and <code>settled</code> promises, moving <code>pending</code> → <code>written</code> → <code>settled</code> (or <code>failed</code> with rollback / <code>stale</code> after <code>settleTimeoutMs</code>). Writes carry <code>X-TerraScale-Live-Stream</code> for fast confirmation in tens of milliseconds; aggregates are never overlaid.</p>
+
 <DocsHeadingAnchor Level="3" Id="live-query-cache" Text="Live query cache" />
-<p>A session carries at most 16 queries, and every component that opens its own handle would duplicate work. <code>createLiveCache(db, options?)</code> returns a <code>LiveQueryCache</code> that shares identical queries and spreads the rest over pooled sessions. It is framework-agnostic; the <a href="#react-and-nextjs">React hooks</a> use it underneath.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.LiveCache" Id="sdk-typescript-code-live-cache" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Member</th><th>Purpose</th></tr></thead><tbody><tr><td><code>acquireQuery(collection, options?)</code>, <code>acquireDoc(collection, id, options?)</code>, <code>acquireAggregate(collection, options)</code>, <code>acquireSearch(collection, text, options?)</code></td><td>Return a <code>CachedLiveSubscription</code> <code>{ key, handle, retain() }</code>. Calls with equal arguments, in any key order, get the same <code>key</code> and share one handle</td></tr><tr><td><code>retain()</code></td><td>Keep the handle open and get a <code>release()</code> function. Calling <code>release()</code> twice releases once</td></tr><tr><td><code>mutate</code></td><td>The <a href="#optimistic-mutations"><code>LiveMutations</code></a> API. A successful write also invalidates its collection</td></tr><tr><td><code>invalidateCollection(name)</code>, <code>onInvalidate(name, listener)</code></td><td>Notify, or listen for, writes to a collection. <code>onInvalidate</code> returns an unsubscribe function</td></tr><tr><td><code>resyncAll()</code>, <code>close()</code>, <code>isClosed</code>, <code>size</code></td><td>Resync every pooled session; close every handle and session</td></tr></tbody></table></div>
-<p>When the last <code>release()</code> runs, the handle stays open for <code>graceMs</code> (default <code>300</code>, <code>DEFAULT_LIVE_CACHE_GRACE_MS</code>) before it closes, so a React StrictMode unmount and remount, or a quick route change, reuses the same stream. <code>maxQueriesPerSession</code> (default <code>16</code>, <code>DEFAULT_MAX_QUERIES_PER_SESSION</code>) caps each pooled session, and every other <code>db.live()</code> option is passed through to the sessions. Idle sessions are closed, so no stream outlives its last handle. <code>canonicalKey(kind, collection, payload?)</code> builds the same keys if you need them yourself.</p>
+<p><code>createLiveCache(db, options?)</code> deduplicates identical queries and pools up to <code>maxQueriesPerSession</code> (default <span class="tabular-nums">16</span>) queries per session with a <span class="tabular-nums">300</span>ms <code>graceMs</code> window (ideal for React StrictMode remounts):</p>
+<CodeSnippet Language="TypeScript" Title="Share and pool live queries" Code="@SdkTypeScriptSnippets.LiveCache" Id="sdk-typescript-code-live-cache" />
+<ApiParameterTable Caption="LiveQueryCache members" Headers="@MemberPurposeHeaders">
+    <tr><td><code>acquireQuery</code>, <code>acquireDoc</code>, <code>acquireAggregate</code>, <code>acquireSearch</code></td><td>Return <code>CachedLiveSubscription</code> <code>{ key, handle, retain() }</code> shared by canonical key</td></tr>
+    <tr><td><code>retain()</code></td><td>Retains the handle and returns an idempotent <code>release()</code></td></tr>
+    <tr><td><code>mutate</code></td><td><a href="#optimistic-mutations"><code>LiveMutations</code></a> API that also invalidates collections on success</td></tr>
+    <tr><td><code>invalidateCollection(name)</code>, <code>onInvalidate(name, listener)</code></td><td>Notify or subscribe to collection writes</td></tr>
+    <tr><td><code>resyncAll()</code>, <code>close()</code>, <code>isClosed</code>, <code>size</code></td><td>Session management and inspection</td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="3" Id="signals-and-react" Text="Signals and React" />
-<p><code>@@terrascale/sdk/signals</code> is a small dependency-free signals library. <code>toSignal(handle)</code> turns any handle into a read-only signal of its snapshot:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S31" Id="sdk-typescript-code-31" />
-<p>It also exports <code>signal</code>, <code>batch</code>, <code>untrack</code> and <code>isSignal</code>. Signals expose <code>value</code>, <code>get()</code>, <code>peek()</code> and <code>subscribe()</code>; writable signals add <code>set()</code> and <code>update()</code>.</p>
-<p><code>@@terrascale/sdk/react</code> binds handles and signals to React with <code>useSyncExternalStore</code>, so components re-render only when the snapshot changes. These two low-level hooks take a handle you manage yourself; for most apps the <a href="#react-and-nextjs">high-level hooks</a> are simpler:</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.S32" Id="sdk-typescript-code-32" />
-<p>Both accept a selector and an optional equality function. The component then re-renders only when the selected value changes, compared with <code>Object.is</code> unless you pass <code>equals</code>:</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLowLevel" Id="sdk-typescript-code-react-low-level" />
+<p><code>@@terrascale/sdk/signals</code> exports <code>toSignal(handle)</code>, <code>signal</code>, <code>batch</code>, <code>untrack</code> and <code>isSignal</code>:</p>
+<CodeSnippet Language="TypeScript" Title="Turn a live handle into a reactive signal" Code="@SdkTypeScriptSnippets.S31" Id="sdk-typescript-code-31" />
+<p>Low-level <code>useSyncExternalStore</code> hooks in <code>@@terrascale/sdk/react</code> bind existing handles and signals directly (with optional selectors and custom equality):</p>
+<CodeSnippet Language="TSX" Title="Bind a handle with useLive and useSignal" Code="@SdkTypeScriptSnippets.S32" Id="sdk-typescript-code-32" />
+<CodeSnippet Language="TSX" Title="Derive values with selectors and equality" Code="@SdkTypeScriptSnippets.ReactLowLevel" Id="sdk-typescript-code-react-low-level" />
+
 <DocsHeadingAnchor Level="2" Id="react-and-nextjs" Text="React and Next.js" />
-<p><code>@@terrascale/sdk/react</code> works with React 18 and 19, React StrictMode, and the Next.js App Router. Every module of that entry starts with <code>'use client'</code>, and every hook renders the same output on the server and on the first client render, so server-rendered pages hydrate without mismatches.</p>
+<p><code>@@terrascale/sdk/react</code> supports React <span class="tabular-nums">18</span> and <span class="tabular-nums">19</span>, StrictMode and the Next.js App Router without hydration mismatches.</p>
+
 <DocsHeadingAnchor Level="3" Id="terrascale-provider" Text="TerraScaleProvider" />
-<p>Wrap the app once. A <code>TerraScaleClient</code> cannot cross the server-to-client boundary as a prop, so create it inside a <code>'use client'</code> component and pass only strings, such as the signed-in user's token, from the server:</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactProviders" Id="sdk-typescript-code-react-providers" />
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLayout" Id="sdk-typescript-code-react-layout" />
-<p>Put this layout in a route group such as <code>app/(signed-in)/layout.tsx</code> and keep the sign-in page outside the group, so a visitor without a <code>ts_token</code> cookie is sent to <code>/login</code> instead of creating a client with no token.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Prop</th><th>Purpose</th></tr></thead><tbody><tr><td><code>client</code></td><td>The <code>TerraScaleClient</code>. Create it once, for example in <code>useState(() =&gt; ...)</code>, never on every render</td></tr><tr><td><code>database</code></td><td>A <code>DatabaseClient</code>, or a database name resolved on <code>client</code>. A name uses the short routes, so it needs an API key; with a user token pass <code>client.db(projectId, 'main')</code></td></tr><tr><td><code>liveOptions</code></td><td>Options for the provider's <a href="#live-query-cache"><code>LiveQueryCache</code></a>: <code>graceMs</code>, <code>maxQueriesPerSession</code> and every <code>db.live()</code> option</td></tr><tr><td><code>cache</code></td><td>A <code>LiveQueryCache</code> you own. The provider then never closes it</td></tr></tbody></table></div>
-<p><code>useTerraScale()</code>, <code>useDatabase()</code> and <code>useLiveCache()</code> return the provider's client, database and cache, and throw a descriptive error outside a provider. Every hook below also accepts <code>database</code> and <code>cache</code> options to override the provider.</p>
-<p>Never send a project API key (<code>ts_key_...</code>) to the browser, and never give it a <code>NEXT_PUBLIC_</code> name. The browser gets only the signed-in TerraScale account's session token, and only when that account may see the project; the API key stays in server code.</p>
+<p>Create <code>TerraScaleClient</code> inside a <code>'use client'</code> provider and pass only serializable strings from Server Components:</p>
+<CodeSnippet Language="TSX" Title="Client TerraScaleProvider wrapper" Code="@SdkTypeScriptSnippets.ReactProviders" Id="sdk-typescript-code-react-providers" />
+<CodeSnippet Language="TSX" Title="Pass session token from a Next.js layout" Code="@SdkTypeScriptSnippets.ReactLayout" Id="sdk-typescript-code-react-layout" />
+<ApiParameterTable Caption="TerraScaleProvider props" Headers="@PropPurposeHeaders">
+    <tr><td><code>client</code></td><td><code>TerraScaleClient</code> created once (for example via <code>useState(() =&gt; ...)</code>)</td></tr>
+    <tr><td><code>database</code></td><td><code>DatabaseClient</code> or database name (use <code>client.db(projectId, 'main')</code> with a user session token)</td></tr>
+    <tr><td><code>liveOptions</code></td><td>Options passed to the provider's <a href="#live-query-cache"><code>LiveQueryCache</code></a></td></tr>
+    <tr><td><code>cache</code></td><td>External <code>LiveQueryCache</code> you own and manage</td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Keep API keys server-only:</strong> Never pass <code>ts_key_...</code> to the browser or expose it under a <code>NEXT_PUBLIC_</code> variable. Keep the layout inside an authenticated route group such as <code>app/(signed-in)/layout.tsx</code> and pass only the signed-in user's session token.</div>
+</div>
+<p><code>useTerraScale()</code>, <code>useDatabase()</code> and <code>useLiveCache()</code> access context values; every hook accepts <code>database</code> and <code>cache</code> overrides.</p>
+
 <DocsHeadingAnchor Level="3" Id="server-rendering-and-hydration" Text="Server rendering and hydration" />
-<p>Keep collection definitions and shared query options in a module without a directive, so server and client code import the same values:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.ReactSchema" Id="sdk-typescript-code-react-schema" />
-<p>Fetch the first page in a Server Component with the plain client. Documents are plain JSON, so they cross to the client as props:</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactServerPage" Id="sdk-typescript-code-react-server-page" />
-<p>Pass them to <code>useLiveQuery</code> as <code>initialData</code>. The server render and the first client render both show that data, so there is no loading flash and no hydration error; the live stream then takes over:</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLiveQuery" Id="sdk-typescript-code-react-live-query" />
-<p>Use the same filter, sort and limit on the server and in the hook, or the list changes once the stream connects. Rows are <code>{ id, createdAt, updatedAt, data, pending? }</code>, the same shape as <code>StoredDocument</code>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th><code>useLiveQuery(collection, query?, options?)</code></th><th>Meaning</th></tr></thead><tbody><tr><td><code>query</code></td><td>The <a href="#live-queries"><code>db.live().query()</code></a> options: <code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code>, <code>total</code>. Equal options in any key order share one stream</td></tr><tr><td><code>initialData</code></td><td>Rows to render until the first live snapshot arrives</td></tr><tr><td><code>keepPreviousData</code></td><td>Keep showing the previous rows while a changed query connects</td></tr><tr><td><code>enabled</code></td><td><code>false</code> pauses the query. Defaults to <code>true</code></td></tr><tr><td><code>select</code>, <code>equals</code></td><td>Derive a value from the snapshot; the result then has <code>data</code> instead of <code>items</code>, and re-renders only when <code>equals</code> (default <code>Object.is</code>) says it changed</td></tr><tr><td>Result</td><td><code>items</code>, <code>byId</code>, <code>total</code>, <code>status</code>, <code>error</code>, <code>isLoading</code>, <code>isLive</code>, <code>isPending</code> (an optimistic write is overlaid), <code>isStale</code>, <code>isPlaceholderData</code> (showing <code>initialData</code> or previous data), <code>snapshot</code> and <code>resync()</code></td></tr></tbody></table></div>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLiveQuerySelect" Id="sdk-typescript-code-react-live-query-select" />
+<p>Keep collection definitions in a shared module with no directive, fetch initial rows in a Server Component, and pass them as <code>initialData</code> to <code>useLiveQuery</code>:</p>
+<CodeSnippet Language="TypeScript" Title="Shared collection schema module" Code="@SdkTypeScriptSnippets.ReactSchema" Id="sdk-typescript-code-react-schema" />
+<CodeSnippet Language="TSX" Title="Prefetch in a Next.js Server Component" Code="@SdkTypeScriptSnippets.ReactServerPage" Id="sdk-typescript-code-react-server-page" />
+<CodeSnippet Language="TSX" Title="Hydrate useLiveQuery with initialData" Code="@SdkTypeScriptSnippets.ReactLiveQuery" Id="sdk-typescript-code-react-live-query" />
+<ApiParameterTable Caption="useLiveQuery options and result" Headers="@UseLiveQueryHeaders">
+    <tr><td><code>query</code></td><td><a href="#live-queries"><code>db.live().query()</code></a> options: <code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code>, <code>total</code></td></tr>
+    <tr><td><code>initialData</code></td><td>Server-rendered rows shown until the first live snapshot arrives</td></tr>
+    <tr><td><code>keepPreviousData</code></td><td>Keep showing previous rows while a changed query connects</td></tr>
+    <tr><td><code>enabled</code></td><td><code>false</code> pauses the subscription (defaults to <code>true</code>)</td></tr>
+    <tr><td><code>select</code>, <code>equals</code></td><td>Derive a value as <code>data</code> and re-render only when <code>equals</code> changes</td></tr>
+    <tr><td>Result</td><td><code>items</code>, <code>byId</code>, <code>total</code>, <code>status</code>, <code>error</code>, <code>isLoading</code>, <code>isLive</code>, <code>isPending</code>, <code>isStale</code>, <code>isPlaceholderData</code>, <code>snapshot</code>, <code>resync()</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="TSX" Title="Derive computed state with select" Code="@SdkTypeScriptSnippets.ReactLiveQuerySelect" Id="sdk-typescript-code-react-live-query-select" />
+
 <DocsHeadingAnchor Level="3" Id="live-documents-aggregates-and-search" Text="Live documents, aggregates and search" />
-<p><code>useLiveDoc(collection, id, options?)</code> follows one document. It returns <code>data</code> (the row or <code>null</code>), <code>status</code>, <code>error</code>, <code>isLoading</code>, <code>isLive</code>, <code>resync()</code>, and <code>update(patch, options?)</code> and <code>remove(options?)</code> bound to that id, which apply optimistically. An <code>id</code> of <code>null</code>, <code>undefined</code> or <code>''</code> pauses it. Here <code>select</code> is a field projection such as <code>['title']</code>, like <code>get(id, { select })</code>, not a selector function.</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLiveDoc" Id="sdk-typescript-code-react-live-doc" />
-<p><code>useLiveAggregate(collection, aggregate, options?)</code> returns <code>rows</code> typed with the <code>groupBy</code> fields and metric aliases, plus <code>status</code>, <code>isLoading</code>, <code>isLive</code> and <code>resync()</code>. It takes <code>initialData</code>, <code>keepPreviousData</code> and <code>enabled</code>.</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLiveAggregate" Id="sdk-typescript-code-react-live-aggregate" />
-<p><code>useLiveSearch(collection, text, options?)</code> runs a live BM25 search. It waits <code>debounceMs</code> (default <code>150</code>) after the last keystroke, pauses while the trimmed text is shorter than <code>minLength</code> (default <code>1</code>), keeps the previous hits while the next search connects, and returns the same result as <code>useLiveQuery</code>. It also takes <code>where</code>, <code>limit</code>, <code>include</code>, <code>select</code>, <code>initialData</code> and <code>enabled</code>.</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactLiveSearch" Id="sdk-typescript-code-react-live-search" />
+<p><code>useLiveDoc(collection, id, options?)</code> follows a single document with bound optimistic <code>update</code> and <code>remove</code> helpers (pauses when <code>id</code> is nullish or empty):</p>
+<CodeSnippet Language="TSX" Title="Live document with bound mutations" Code="@SdkTypeScriptSnippets.ReactLiveDoc" Id="sdk-typescript-code-react-live-doc" />
+<p><code>useLiveAggregate(collection, aggregate, options?)</code> returns typed aggregate <code>rows</code>:</p>
+<CodeSnippet Language="TSX" Title="Live aggregate hook" Code="@SdkTypeScriptSnippets.ReactLiveAggregate" Id="sdk-typescript-code-react-live-aggregate" />
+<p><code>useLiveSearch(collection, text, options?)</code> debounces BM25 search (default <span class="tabular-nums">150</span>ms, <code>minLength</code> <span class="tabular-nums">1</span>) while keeping previous hits during transitions:</p>
+<CodeSnippet Language="TSX" Title="Debounced live BM25 search" Code="@SdkTypeScriptSnippets.ReactLiveSearch" Id="sdk-typescript-code-react-live-search" />
+
 <DocsHeadingAnchor Level="3" Id="use-mutation" Text="Optimistic writes with useMutation" />
-<p><code>useMutation(collection, options?)</code> returns <code>insert(data, options?)</code>, <code>update(id, patch, options?)</code> and <code>remove(id, options?)</code>, each resolving to an <code>SdkResult</code>, plus <code>isPending</code>, <code>pendingCount</code>, <code>error</code> and <code>reset()</code>. Writes go through <a href="#optimistic-mutations"><code>mutate</code></a>, so every live query on that collection shows the change at once, marked <code>pending</code>, and rolls it back if the server rejects it. A successful write also refetches every <code>useQuery</code> on that collection. Pass <code>{ optimistic: false }</code> to write through the plain collection methods instead.</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactMutation" Id="sdk-typescript-code-react-mutation" />
+<p><code>useMutation(collection, options?)</code> returns <code>insert</code>, <code>update</code> and <code>remove</code> (resolving to <code>SdkResult</code>) plus <code>isPending</code>, <code>pendingCount</code>, <code>error</code> and <code>reset()</code>. Writes apply optimistically across live queries and refetch matching <code>useQuery</code> hooks (pass <code>{ optimistic: false }</code> to disable overlays):</p>
+<CodeSnippet Language="TSX" Title="Optimistic writes with useMutation" Code="@SdkTypeScriptSnippets.ReactMutation" Id="sdk-typescript-code-react-mutation" />
+
 <DocsHeadingAnchor Level="3" Id="use-query" Text="One-shot queries with useQuery" />
-<p><code>useQuery(collection, query?, options?)</code> runs a normal, non-live query with cursor pagination. Use it for lists that do not need to update by themselves, or that need more than 500 rows. <code>query</code> takes <code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code>, <code>offset</code>, <code>total</code> and <code>cursor</code>:</p>
-<CodeSnippet Language="TSX" Code="@SdkTypeScriptSnippets.ReactUseQuery" Id="sdk-typescript-code-react-use-query" />
-<p>It returns <code>items</code>, <code>total</code>, <code>hasNextPage</code>, <code>nextCursor</code>, <code>isLoading</code>, <code>isFetching</code>, <code>isFetchingNextPage</code>, <code>error</code>, <code>refetch()</code> and <code>fetchNextPage()</code>, which appends the next page. Options are <code>initialData</code>, <code>enabled</code>, <code>keepPreviousData</code>, <code>refetchOnFocus</code> and <code>refetchOnReconnect</code>. A changed query or an unmount aborts the request in flight.</p>
+<p><code>useQuery(collection, query?, options?)</code> runs non-live cursor-paginated queries returning <code>items</code>, <code>total</code>, <code>hasNextPage</code>, <code>nextCursor</code>, <code>isLoading</code>, <code>isFetching</code>, <code>isFetchingNextPage</code>, <code>error</code>, <code>refetch()</code> and <code>fetchNextPage()</code>:</p>
+<CodeSnippet Language="TSX" Title="Cursor-paginated one-shot query" Code="@SdkTypeScriptSnippets.ReactUseQuery" Id="sdk-typescript-code-react-use-query" />
+
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
-<p>For an audit feed of every insert, update and delete, rather than query results, <code>subscribe()</code> opens a raw change stream (<DocsLink Href="/docs/realtime#raw-change-streams">Raw change streams</DocsLink>) and yields typed change events. It is available at three levels:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Call</th><th>Stream</th><th>Resume</th></tr></thead><tbody><tr><td><code>collection.subscribe(options)</code></td><td>One collection</td><td><code>afterSeq</code>, <code>lastEventId</code></td></tr><tr><td><code>db.subscribe(options)</code></td><td>Every collection in the database</td><td><code>afterSeq</code>, <code>lastEventId</code></td></tr><tr><td><code>ts.projects.subscribe(projectId, options)</code></td><td>Every database in the project</td><td>Live only</td></tr></tbody></table></div>
-<p>The subscription reconnects with <code>Last-Event-ID</code> and exponential backoff capped at 30 seconds, honouring <code>retry:</code> and <code>Retry-After</code>. Transient failures on the first connect are retried too.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S33" Id="sdk-typescript-code-33" />
-<div class="table-wrap"><table class="table"><thead><tr><th>Option</th><th>Default</th><th>Purpose</th></tr></thead><tbody><tr><td><code>afterSeq</code></td><td></td><td>Replay changes after this sequence before streaming live. Not on the project stream</td></tr><tr><td><code>lastEventId</code></td><td></td><td>Resume from a previous <code>subscription.lastEventId</code>. Not on the project stream</td></tr><tr><td><code>events</code></td><td>all</td><td>Only these event types, such as <code>['insert', 'delete']</code></td></tr><tr><td><code>documentId</code></td><td></td><td>Only changes to this document</td></tr><tr><td><code>reconnect</code></td><td><code>true</code></td><td>Reconnect after a dropped stream</td></tr><tr><td><code>reconnectDelayMs</code></td><td><code>1000</code></td><td>Base backoff delay, doubled per attempt up to 30 s</td></tr><tr><td><code>maxReconnectAttempts</code></td><td>unlimited</td><td>Attempts before giving up</td></tr><tr><td><code>resync</code></td><td><code>true</code></td><td>Reopen the stream after an <code>overflow</code> event and yield the overflow as a resync signal; <code>false</code> ends the loop instead</td></tr><tr><td><code>maxEventBytes</code></td><td><code>8388608</code></td><td>Largest event the client accepts, sent as the <code>maxEventBytes</code> query value. A change that does not fit arrives without its document. Values below <code>65536</code> fail the subscription with <code>validation_error</code> before connecting</td></tr><tr><td><code>idleTimeoutMs</code></td><td><code>60000</code></td><td>Reconnect when nothing, not even a heartbeat, arrives for this long. <code>0</code> or <code>null</code> disables it</td></tr><tr><td><code>signal</code></td><td></td><td>Abort to close the stream. <code>subscription.close()</code> does the same</td></tr><tr><td><code>headers</code></td><td></td><td>Extra headers on the stream request</td></tr></tbody></table></div>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S34" Id="sdk-typescript-code-34" />
-<p>Each event has <code>eventId</code>, <code>eventType</code> (<code>insert</code>, <code>update</code>, <code>delete</code> or <code>overflow</code>), <code>database</code>, <code>collection</code>, <code>documentId</code>, <code>document</code> and <code>timestamp</code>. An event whose document would exceed <code>maxEventBytes</code> has no <code>document</code> and carries <code>documentOmitted: 'event_too_large'</code>; the stream continues, and you can read the document with <code>get(documentId)</code> if you need it. <code>eventId</code> is <code>&lt;event-id&gt;</code> in the <code>v0</code> format (or <code>{seq}:{hlc}</code>); <code>parseEventId</code> reads both. <code>hlc</code> is a string holding the exact 64-bit hybrid logical clock, parsed from the raw payload so no precision is lost.</p>
-<p>The server can also end or interrupt the stream:</p>
-<ul>
-    <li><code>overflow</code> means events may have been missed. By default the SDK reopens the stream from the current position and then yields the overflow as a change with <code>overflowReason</code>, so you can reload your state; later events are complete again. With <code>resync: false</code> the overflow is yielded and the loop ends.</li>
-    <li><code>shutdown</code> makes the SDK reconnect.</li>
-    <li><code>revoked</code> and <code>closed</code> end the loop and set <code>subscription.error</code> with the server's reason as <code>code</code>, such as <code>credentials_revoked</code> or <code>project_deleted</code>.</li>
-</ul>
-<p>Frames without a <code>data:</code> line, such as comments and heartbeats, are skipped. See <DocsLink Href="/docs/realtime">Realtime</DocsLink> for the wire format.</p>
+<p>For raw insert, update and delete feeds, <code>subscribe()</code> opens a <DocsLink Href="/docs/realtime#raw-change-streams">raw change stream</DocsLink> at three scopes with automatic <code>Last-Event-ID</code> resume:</p>
+<ApiParameterTable Caption="Change stream scopes" Headers="@StreamScopeHeaders">
+    <tr><td><code>collection.subscribe(options)</code></td><td>One collection</td><td><code>afterSeq</code>, <code>lastEventId</code></td></tr>
+    <tr><td><code>db.subscribe(options)</code></td><td>Every collection in the database</td><td><code>afterSeq</code>, <code>lastEventId</code></td></tr>
+    <tr><td><code>ts.projects.subscribe(projectId, options)</code></td><td>Every database in the project</td><td>Live only</td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="TypeScript" Title="Subscribe to collection change events" Code="@SdkTypeScriptSnippets.S33" Id="sdk-typescript-code-33" />
+<ApiParameterTable Caption="subscribe() options" Headers="@OptionHeaders">
+    <tr><td><code>afterSeq</code> / <code>lastEventId</code></td><td></td><td>Replay after sequence or resume event ID (not on project stream)</td></tr>
+    <tr><td><code>events</code></td><td>all</td><td>Filter event types such as <code>['insert', 'delete']</code></td></tr>
+    <tr><td><code>documentId</code></td><td></td><td>Filter changes to a single document</td></tr>
+    <tr><td><code>reconnect</code></td><td><code>true</code></td><td>Reconnect after dropped streams</td></tr>
+    <tr><td><code>reconnectDelayMs</code></td><td class="tabular-nums">1000</td><td>Base backoff doubled per attempt up to <span class="tabular-nums">30</span>s</td></tr>
+    <tr><td><code>maxReconnectAttempts</code></td><td>unlimited</td><td>Attempts before giving up</td></tr>
+    <tr><td><code>resync</code></td><td><code>true</code></td><td>Reopen after <code>overflow</code> and yield resync event (<code>false</code> ends loop)</td></tr>
+    <tr><td><code>maxEventBytes</code></td><td class="tabular-nums">8388608</td><td>Max event size (min <span class="tabular-nums">65536</span>; oversized events set <code>documentOmitted: 'event_too_large'</code>)</td></tr>
+    <tr><td><code>idleTimeoutMs</code></td><td class="tabular-nums">60000</td><td>Reconnect when idle (<code>0</code> or <code>null</code> disables)</td></tr>
+    <tr><td><code>signal</code>, <code>headers</code></td><td></td><td>AbortSignal to close stream; extra request headers</td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="TypeScript" Title="Subscribe at database and project scope" Code="@SdkTypeScriptSnippets.S34" Id="sdk-typescript-code-34" />
+<p>Events expose <code>eventId</code> (parsed via <code>parseEventId</code>), exact 64-bit string <code>hlc</code>, <code>eventType</code>, <code>database</code>, <code>collection</code>, <code>documentId</code>, <code>document</code> and <code>timestamp</code>. Server <code>shutdown</code> reconnects; <code>revoked</code> and <code>closed</code> end the loop with <code>subscription.error</code>. See <DocsLink Href="/docs/realtime">Realtime</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="files" Text="Files" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S35" Id="sdk-typescript-code-35" />
-<p><code>put</code> accepts <code>Uint8Array</code>, <code>ArrayBuffer</code>, <code>Blob</code>, <code>string</code> or <code>ReadableStream&lt;Uint8Array&gt;</code>. Downloads expose <code>body</code> as a stream plus <code>arrayBuffer()</code>, <code>bytes()</code>, <code>text()</code> and <code>blob()</code>, each returning an <code>SdkResult</code>. If you read <code>body</code> yourself and stop early, call <code>download.close()</code> so the connection and abort listener are released.</p>
+<CodeSnippet Language="TypeScript" Title="Upload, download and list bucket objects" Code="@SdkTypeScriptSnippets.S35" Id="sdk-typescript-code-35" />
+<p><code>put</code> accepts <code>Uint8Array</code>, <code>ArrayBuffer</code>, <code>Blob</code>, <code>string</code> or <code>ReadableStream&lt;Uint8Array&gt;</code>. Downloads expose <code>body</code> plus <code>arrayBuffer()</code>, <code>bytes()</code>, <code>text()</code> and <code>blob()</code>; call <code>download.close()</code> if you stop reading <code>body</code> early.</p>
+
 <DocsHeadingAnchor Level="3" Id="caching-ranges-and-head" Text="Caching, ranges and HEAD" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S36" Id="sdk-typescript-code-36" />
-<p>The delete sends the upload’s quoted SHA-256 as <code>If-Match</code>. If the content has changed in the serving region, the server keeps the current object and returns <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink>.</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Option</th><th>On</th><th>Effect</th></tr></thead><tbody><tr><td><code>ifNoneMatch: '*'</code></td><td><code>put</code></td><td>Create only. Fails with <code>412 precondition_failed</code> if the key exists</td></tr><tr><td><code>ifNoneMatch: etag</code></td><td><code>get</code>, <code>head</code></td><td>Returns <code>notModified: true</code> (HTTP 304, no body) when the ETag still matches</td></tr><tr><td><code>range</code></td><td><code>get</code></td><td><code>{ start, end? }</code>, <code>{ suffix }</code> or a raw <code>bytes=...</code> string. Returns <code>206</code> with <code>partial: true</code> and <code>contentRange</code></td></tr><tr><td><code>disposition: 'inline'</code></td><td><code>get</code></td><td>Ask for inline display. The server only honours it for safe media types</td></tr></tbody></table></div>
-<p><code>DownloadedObject</code> and <code>head()</code> results carry <code>status</code>, <code>notModified</code>, <code>etag</code>, <code>lastModified</code>, <code>contentType</code>, <code>contentLength</code> and <code>sha256</code>. See <DocsLink Href="/docs/files#download">Files</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Conditional uploads, byte ranges and HEAD" Code="@SdkTypeScriptSnippets.S36" Id="sdk-typescript-code-36" />
+<p>The delete sends the upload's quoted SHA-256 as <code>If-Match</code>, returning <DocsLink Href="/docs/files#delete"><code>412 precondition_failed</code></DocsLink> if modified:</p>
+<ApiParameterTable Caption="File request options" Headers="@FileOptionHeaders">
+    <tr><td><code>ifNoneMatch: '*'</code></td><td><code>put</code></td><td>Create only; fails with <span class="tabular-nums">412</span> <code>precondition_failed</code> if key exists</td></tr>
+    <tr><td><code>ifNoneMatch: etag</code></td><td><code>get</code>, <code>head</code></td><td>Returns <code>notModified: true</code> (HTTP <span class="tabular-nums">304</span>, no body) when ETag matches</td></tr>
+    <tr><td><code>range</code></td><td><code>get</code></td><td><code>{ start, end? }</code>, <code>{ suffix }</code> or <code>bytes=...</code> returning <span class="tabular-nums">206</span> with <code>partial: true</code></td></tr>
+    <tr><td><code>disposition: 'inline'</code></td><td><code>get</code></td><td>Requests inline display for safe media types</td></tr>
+</ApiParameterTable>
+<p><code>DownloadedObject</code> and <code>head()</code> carry <code>status</code>, <code>notModified</code>, <code>etag</code>, <code>lastModified</code>, <code>contentType</code>, <code>contentLength</code> and <code>sha256</code>. See <DocsLink Href="/docs/files#download">Files</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="backups-and-restore" Text="Backups and restore" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S37" Id="sdk-typescript-code-37" />
-<p>Backups are Zstd-compressed database snapshots with SHA-256 checksums. A restore replaces the live database in all selected regions. See <DocsLink Href="/docs/operations#backups-and-restore">Operations</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Create, download and restore backups" Code="@SdkTypeScriptSnippets.S37" Id="sdk-typescript-code-37" />
+<p>Backups are Zstd-compressed SQLite snapshots with SHA-256 checksums; restoring replaces the live database across all selected regions. See <DocsLink Href="/docs/operations#backups-and-restore">Operations</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S38" Id="sdk-typescript-code-38" />
-<p><code>tier</code> is <code>hot</code> or <code>cold</code>. Cold databases hydrate transparently on the next request; call <code>db.hydrate()</code> to warm one up ahead of traffic. It returns <code>{ databaseName, tier, hydrated, rawBytes }</code>, where <code>hydrated</code> is <code>false</code> if the database was already hot. <code>evict()</code> fails with <code>tiering_disabled</code> when cold storage is unavailable. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
+<CodeSnippet Language="TypeScript" Title="Evict to cold storage and hydrate" Code="@SdkTypeScriptSnippets.S38" Id="sdk-typescript-code-38" />
+<p><code>tier</code> is <code>hot</code> or <code>cold</code>. Cold databases hydrate transparently on the next request; <code>db.hydrate()</code> warms one ahead of traffic. Unavailable cold storage returns <code>tiering_disabled</code>. See <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />
-<p>Use a user session for account billing. Set <code>manageExistingSubscription</code> to <code>false</code> for a new checkout or <code>true</code> to manage an existing subscription in the portal. Redirect the user to the returned URL. When self-hosting, replace <code>https://terrascale.tech</code> in the return URLs with your TerraScale origin.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S39" Id="sdk-typescript-code-39" />
-<p><code>getAccountUsage()</code> (<code>GET /billing/usage</code>, session token only) sums every project you own: counts, database, backup and object bytes, and the limits of your effective plan. A request over a quota fails with <code>402 plan_limit_exceeded</code> (category <code>plan_limit_exceeded</code>). See <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
-<p>Check <code>requestAlertPercent</code> for the highest included usage threshold reached. Only Pro owners with a <code>requestBudget</code> quote can authorize extra spending via <code>ts.billing.setRequestBudget()</code>. Pass the quoted rate, current period, <code>planSlug: 'pro'</code> and an explicit <code>capCents</code>. Zero stops the budget. See <DocsLink Href="/docs/auth-and-billing#request-alerts">spending limits</DocsLink>.</p>
-<p>Account usage pools origin requests, rows and storage across owned projects. CDN cache hits are free. Realtime frames have their own counter. Row allowances are informational during rollout.</p>
-<p>Plans are <code>free</code> ($0), <code>hobby</code> ($3/mo), <code>pro</code> ($29/mo) and <code>enterprise</code> ($999/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink>.</p>
+<p>Use a user session for account billing. Set <code>manageExistingSubscription</code> to <code>false</code> for checkout or <code>true</code> for portal management and redirect to the returned URL:</p>
+<CodeSnippet Language="TypeScript" Title="Check usage and create checkout or portal URL" Code="@SdkTypeScriptSnippets.S39" Id="sdk-typescript-code-39" />
+<p><code>getAccountUsage()</code> sums owned projects against plan limits; over-quota calls fail with <span class="tabular-nums">402</span> <code>plan_limit_exceeded</code>. Check <code>requestAlertPercent</code> for the highest included usage threshold reached. Only Pro owners with a <code>requestBudget</code> quote can authorize extra spending via <code>ts.billing.setRequestBudget()</code> — pass the quoted rate, current period, <code>planSlug: 'pro'</code> and an explicit <code>capCents</code> (zero stops the budget; see <DocsLink Href="/docs/auth-and-billing#request-alerts">spending limits</DocsLink>). CDN cache hits are free and realtime frames have their own counter. Plans are <code>free</code> (<span class="tabular-nums">$0</span>), <code>hobby</code> (<span class="tabular-nums">$3</span>/mo), <code>pro</code> (<span class="tabular-nums">$29</span>/mo) and <code>enterprise</code> (<span class="tabular-nums">$999</span>/mo plus usage). Stripe automatically invoices authorized Pro requests at $0.75/M above 100M and Enterprise usage at $0.65/M from the first request plus $0.80/GiB-month. <DocsLink Href="/docs/auth-and-billing#automatic-usage">Billing timing</DocsLink>. See <DocsLink Href="/docs/auth-and-billing#plans">Auth &amp; Billing</DocsLink> and <DocsLink Href="/docs/auth-and-billing#quotas">Quotas</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="analytics" Text="Analytics" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S40" Id="sdk-typescript-code-40" />
-<p><code>range</code> is <code>'1h'</code> (default), <code>'24h'</code>, <code>'7d'</code> or <code>'30d'</code>. With an API key, omit <code>projectId</code> to use the short <code>/analytics</code>, <code>/metrics/summary</code> and <code>/usage</code> routes (<code>ts.analytics.getAnalytics({ range: '24h' })</code>, <code>ts.analytics.getMetricsSummary()</code>, <code>ts.billing.usage()</code>).</p>
+<CodeSnippet Language="TypeScript" Title="Fetch project analytics and metrics" Code="@SdkTypeScriptSnippets.S40" Id="sdk-typescript-code-40" />
+<p><code>range</code> is <code>'1h'</code> (default), <code>'24h'</code>, <code>'7d'</code> or <code>'30d'</code>. With an API key, omit <code>projectId</code> to use the short <code>/analytics</code>, <code>/metrics/summary</code> and <code>/usage</code> routes.</p>
+
 <DocsHeadingAnchor Level="2" Id="webhooks" Text="Webhooks" />
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S41" Id="sdk-typescript-code-41" />
-<p>Pass <code>ts.webhooks(projectId)</code> when authenticating with a user JWT. With an API key, <code>ts.webhooks()</code> infers the project via <code>/webhooks</code>:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S42" Id="sdk-typescript-code-42" />
-<p>The <code>whsec_...</code> secret is returned once by <code>create</code> and <code>rotateSecret</code>. After a rotation the old secret keeps signing alongside the new one until <code>previousSecretExpiresAt</code> (24 hours). <code>test</code> delivers a ping synchronously and returns the finished delivery. See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink> for event types, retries and errors.</p>
+<CodeSnippet Language="TypeScript" Title="Create, test and rotate webhooks" Code="@SdkTypeScriptSnippets.S41" Id="sdk-typescript-code-41" />
+<p>With an API key, <code>ts.webhooks()</code> infers the project via <code>/webhooks</code>:</p>
+<CodeSnippet Language="TypeScript" Title="Short webhook routes with an API key" Code="@SdkTypeScriptSnippets.S42" Id="sdk-typescript-code-42" />
+<p>The <code>whsec_...</code> secret is returned once by <code>create</code> and <code>rotateSecret</code>. After rotation, the old secret keeps signing for <span class="tabular-nums">24</span> hours (<code>previousSecretExpiresAt</code>). See <DocsLink Href="/docs/webhooks">Webhooks</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="3" Id="verify-signatures" Text="Verify signatures" />
-<p><code>verifyWebhookSignature</code> checks the <code>X-TerraScale-Signature</code> header with WebCrypto HMAC-SHA256, so it runs on Node.js 20+, Bun, Deno, Workers and browsers. It accepts headers with several <code>v1=</code> values, which the server sends during a secret rotation.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S43" Id="sdk-typescript-code-43" />
-<p>Pass the raw body (<code>string</code>, <code>Uint8Array</code> or <code>ArrayBuffer</code>), not re-serialized JSON. <code>toleranceSeconds</code> defaults to <code>DEFAULT_WEBHOOK_TOLERANCE_SECONDS</code> (300); <code>now</code> overrides the clock in tests. On success <code>data</code> holds the signed <code>timestamp</code> and the <code>signatureIndex</code> of the matching <code>v1</code> value. <code>parseWebhookSignature</code> exposes the parsed header, and <code>WEBHOOK_EVENT_HEADER</code> and <code>WEBHOOK_DELIVERY_HEADER</code> name the other delivery headers.</p>
+<MethodSignatureCard Name="verifyWebhookSignature"
+                     Signature="verifyWebhookSignature(secret: string, header: string | null, payload: string | Uint8Array | ArrayBuffer, options?: VerifyWebhookOptions): Promise<SdkResult<VerifiedWebhookSignature>>"
+                     Returns="Promise<SdkResult<VerifiedWebhookSignature>>"
+                     Description="WebCrypto HMAC-SHA256 verification running on Node.js 20+, Bun, Deno, Workers and browsers with multi-secret rotation support." />
+<CodeSnippet Language="TypeScript" Title="Verify webhook signatures with WebCrypto" Code="@SdkTypeScriptSnippets.S43" Id="sdk-typescript-code-43" />
+<p>Pass raw body bytes before JSON parsing. <code>toleranceSeconds</code> defaults to <code>DEFAULT_WEBHOOK_TOLERANCE_SECONDS</code> (<span class="tabular-nums">300</span>); <code>parseWebhookSignature</code>, <code>WEBHOOK_EVENT_HEADER</code> and <code>WEBHOOK_DELIVERY_HEADER</code> are exported as helpers.</p>
+
 <DocsHeadingAnchor Level="2" Id="oauth-clients-and-discovery" Text="OAuth clients and discovery" />
-<p>Register the client once. Follow the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and request <code>offline_access</code> for refresh tokens. After checking the callback state, exchange the returned <code>code</code> using the original PKCE <code>verifier</code>. The final revocation call ends the grant.</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S44" Id="sdk-typescript-code-44" />
-<p><code>ts.discovery</code> also offers <code>health()</code>, <code>ready()</code>, <code>regions()</code>, <code>openIdConfiguration()</code> and <code>jwks()</code>. <code>discovery.capabilities</code> reports which features are available. Older servers omit it.</p>
-<p>Manage a client and run the token flow:</p>
-<div class="table-wrap"><table class="table"><thead><tr><th>Method</th><th>Route</th></tr></thead><tbody><tr><td><code>ts.oauthClients.update(projectId, clientId, input)</code></td><td><code>PATCH /projects/{projectId}/oauth/clients/{clientId}</code></td></tr><tr><td><code>ts.oauthClients.rotateSecret(projectId, clientId)</code></td><td><code>POST .../oauth/clients/{clientId}/rotate-secret</code>. Confidential clients only</td></tr><tr><td><code>ts.oauthClients.listPage(projectId, { limit, cursor })</code></td><td><code>GET /projects/{projectId}/oauth/clients</code></td></tr><tr><td><code>ts.oauthClients.exchangeCode(input)</code></td><td><code>POST /oauth/token</code> with <code>grant_type=authorization_code</code></td></tr><tr><td><code>ts.oauthClients.refreshToken(input)</code></td><td><code>POST /oauth/token</code> with <code>grant_type=refresh_token</code></td></tr><tr><td><code>ts.oauthClients.revokeToken(input)</code></td><td><code>POST /oauth/revoke</code></td></tr><tr><td><code>ts.oauthClients.getUserInfo(accessToken?)</code></td><td><code>GET /oauth/userinfo</code></td></tr></tbody></table></div>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S45" Id="sdk-typescript-code-45" />
-<p>See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth</DocsLink> for the flow and which tokens revocation affects.</p>
+<p>Register the client once, run the <DocsLink Href="/docs/auth-and-billing#flow">authorization flow</DocsLink> with <code>openid</code> and <code>offline_access</code>, exchange the code with the PKCE verifier, and revoke the grant when finished:</p>
+<CodeSnippet Language="TypeScript" Title="Register OAuth client and inspect discovery" Code="@SdkTypeScriptSnippets.S44" Id="sdk-typescript-code-44" />
+<p><code>ts.discovery</code> also offers <code>health()</code>, <code>ready()</code>, <code>regions()</code>, <code>openIdConfiguration()</code> and <code>jwks()</code>.</p>
+<ApiParameterTable Caption="OAuthClients methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>ts.oauthClients.update(projectId, clientId, input)</code></td><td><code>PATCH /projects/{projectId}/oauth/clients/{clientId}</code></td></tr>
+    <tr><td><code>ts.oauthClients.rotateSecret(projectId, clientId)</code></td><td><code>POST .../oauth/clients/{clientId}/rotate-secret</code> (confidential clients only)</td></tr>
+    <tr><td><code>ts.oauthClients.listPage(projectId, { limit, cursor })</code></td><td><code>GET /projects/{projectId}/oauth/clients</code></td></tr>
+    <tr><td><code>ts.oauthClients.exchangeCode(input)</code></td><td><code>POST /oauth/token</code> (<code>grant_type=authorization_code</code>)</td></tr>
+    <tr><td><code>ts.oauthClients.refreshToken(input)</code></td><td><code>POST /oauth/token</code> (<code>grant_type=refresh_token</code>)</td></tr>
+    <tr><td><code>ts.oauthClients.revokeToken(input)</code></td><td><code>POST /oauth/revoke</code></td></tr>
+    <tr><td><code>ts.oauthClients.getUserInfo(accessToken?)</code></td><td><code>GET /oauth/userinfo</code></td></tr>
+</ApiParameterTable>
+<CodeSnippet Language="TypeScript" Title="Exchange, refresh and revoke OAuth tokens" Code="@SdkTypeScriptSnippets.S45" Id="sdk-typescript-code-45" />
+<p>See <DocsLink Href="/docs/auth-and-billing#oauth-oidc">OAuth</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="read-your-writes-bookmarks" Text="Read-your-writes bookmarks" />
-<p>Every database write returns <code>X-TerraScale-Bookmark</code>. The client keeps the newest bookmark it has seen (<code>ts.bookmark</code>) and sends it on later requests. The service waits for that write before answering, and reports <code>X-TerraScale-Bookmark-Status: reached</code> or <code>timeout</code>.</p>
-<p>Carry a bookmark to another client, such as one pinned to a different region:</p>
-<CodeSnippet Language="TypeScript" Code="@SdkTypeScriptSnippets.S46" Id="sdk-typescript-code-46" />
-<p>Reuse a client for the same API key. Identical concurrent eligible GETs with default options share one in-flight request and return independent data. The SDK uses the project URL for token reads, including when you call <code>ts.db("main")</code>.</p>
-<p>Use <code>whereIn</code> for related lookups, <code>select</code> for just the fields you display and <code>includeTotal(false)</code> when you only need a page. Index fields you filter and sort on frequently. Group compatible writes with <code>bulkInsert</code> or a transaction. Reuse a Live session to apply incremental changes instead of repeatedly fetching the entire list.</p>
-<p><code>ts.setBookmark(null)</code> clears it, and <code>forwardBookmarks: false</code> turns forwarding off. Any read carrying <code>X-TerraScale-Bookmark</code> bypasses the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>; reads without a bookmark automatically exchange and reuse the server's <code>v0.</code> edge read token (<code>X-TerraScale-Read-Token</code>) on eligible canonical <code>GET</code> routes (<code>documents</code>, <code>count</code> and <code>search</code>).</p>
-<p>When a region-scoped database answers through a wrong-region proxy with <code>X-TerraScale-Regions</code>, the client caches that hint for 5 minutes and pins subsequent calls for that database directly to <code>https://{region}.terrascale.tech</code> (or the matching entry in <code>regionUrls</code>), falling back to <code>url</code> automatically on network, timeout or <code>5xx</code> errors. See <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink>.</p>
-<p>Behind the TerraScale edge, a response to <code>POST</code>, <code>PUT</code>, <code>PATCH</code> or <code>DELETE</code> carries <code>X-TerraScale-Affinity: {region}.{expiry}</code>. The client keeps the newest value next to the bookmark, sends it unchanged as <code>X-TerraScale-Affinity</code> on every later request, including live and change streams, so reads that follow a write go to the region that has it, and drops it once the expiry (Unix seconds, client clock) has passed. A malformed value is ignored. Clients made with <code>withToken</code> or <code>withHeaders</code> start from their parent's value. A browser that cannot read the header, or a service without affinity support, simply stores nothing.</p>
-<p><code>BOOKMARK_HEADER</code>, <code>AFFINITY_HEADER</code>, <code>REGION_HEADER</code>, <code>FAILOVER_HEADER</code>, <code>LIVE_STREAM_HEADER</code>, <code>REQUEST_ID_HEADER</code> and <code>parseBookmark</code> are exported for custom transports.</p>
+<p>Every database write returns <code>X-TerraScale-Bookmark</code>, tracked in <code>ts.bookmark</code> and forwarded automatically so reads wait for recent writes (<code>X-TerraScale-Bookmark-Status: reached</code> or <code>timeout</code>):</p>
+<CodeSnippet Language="TypeScript" Title="Carry a bookmark across regions" Code="@SdkTypeScriptSnippets.S46" Id="sdk-typescript-code-46" />
+<p>Reuse one client per API key so identical concurrent eligible GETs coalesce into a single in-flight request. Clear bookmarks with <code>ts.setBookmark(null)</code> or disable forwarding with <code>forwardBookmarks: false</code>. Eligible canonical <code>GET</code> reads without a bookmark automatically cache and send <code>X-TerraScale-Read-Token</code> for the <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink>, while bookmarked reads bypass the edge cache.</p>
+<p>Region-scoped databases answering with <code>X-TerraScale-Regions</code> are pinned for <span class="tabular-nums">5</span> minutes to <code>https://{region}.terrascale.tech</code> (or <code>regionUrls</code>) with automatic fallback (<DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink>). Edge writes also return <code>X-TerraScale-Affinity: {region}.{expiry}</code>, forwarded across subsequent reads, writes and streams until expiry. Constants <code>BOOKMARK_HEADER</code>, <code>AFFINITY_HEADER</code>, <code>REGION_HEADER</code>, <code>FAILOVER_HEADER</code>, <code>LIVE_STREAM_HEADER</code>, <code>REQUEST_ID_HEADER</code> and <code>parseBookmark</code> are exported for custom transports.</p>
+
+<section class="docs-block" aria-label="Other SDKs and API reference">
+    <div class="docs-sdk-strip">
+        <DocsLink Href="/docs/sdk-dotnet" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>.NET SDK</strong>
+                <span>AOT-safe C# client &amp; union outcomes</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-go" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>Go SDK</strong>
+                <span>Zero-dep generics &amp; iter.Seq2</span>
+            </div>
+        </DocsLink>
+        <DocsLink Href="/docs/sdk-rust" Class="docs-sdk-card">
+            <img src="@StaticAssets["assets/language-icons/rust.svg"]" alt="" width="22" height="22" />
+            <div>
+                <strong>Rust SDK</strong>
+                <span>Panic-free async Tokio client</span>
+            </div>
+        </DocsLink>
+        <a href="@DashboardUrls.ApiDocs" class="docs-sdk-card">
+            <span aria-hidden="true">@UiIcons.Svg("BookOpen", 20)</span>
+            <div>
+                <strong>HTTP API reference</strong>
+                <span>Interactive OpenAPI endpoints</span>
+            </div>
+        </a>
+    </div>
+</section>
+
+@code {
+    private static readonly string[] ImportHeaders = ["Import", "Contents"];
+    private static readonly string[] OptionHeaders = ["Option", "Default", "Purpose"];
+    private static readonly string[] HelperReturnsHeaders = ["Helper", "Returns"];
+    private static readonly string[] MethodRouteHeaders = ["Method", "Route"];
+    private static readonly string[] PagesMethodHeaders = ["Pages", "Method"];
+    private static readonly string[] BuilderHeaders = ["Builder", "Wire type", "Constraint options"];
+    private static readonly string[] ListOptionHeaders = ["list() option", "Notes"];
+    private static readonly string[] ShortcutHeaders = ["Shortcut", "Same as"];
+    private static readonly string[] LiveMethodHeaders = ["Method", "Live query kind", "Options"];
+    private static readonly string[] MemberPurposeHeaders = ["Member", "Purpose"];
+    private static readonly string[] SnapshotFieldHeaders = ["LiveSnapshot field", "Meaning"];
+    private static readonly string[] LiveOptionHeaders = ["db.live() option", "Default", "Purpose"];
+    private static readonly string[] MutateHeaders = ["Call", "Request", "Overlay"];
+    private static readonly string[] PropPurposeHeaders = ["Prop", "Purpose"];
+    private static readonly string[] UseLiveQueryHeaders = ["useLiveQuery option", "Meaning"];
+    private static readonly string[] StreamScopeHeaders = ["Call", "Stream", "Resume"];
+    private static readonly string[] FileOptionHeaders = ["Option", "On", "Effect"];
+}

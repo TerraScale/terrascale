@@ -1,3 +1,5 @@
+using TerraScale.Ui.Runtime;
+
 namespace TerraScale.Landing.Pages.Landing.ViewModels;
 
 public static class LandingSnippets
@@ -11,38 +13,16 @@ public static class LandingSnippets
             new Uri(Environment.GetEnvironmentVariable("TS_URL") ?? "__TERRASCALE_URL__"),
             Environment.GetEnvironmentVariable("TS_KEY"));
 
-        Console.WriteLine(await client.Databases.CreateAsync("main") switch
-        {
-            DatabaseInfo database => $"created database {database.Name}",
-            ApiFailure { StatusCode: 409 } => "database main already exists",
-            ApiFailure => "The request could not be completed.",
-        });
-
         var db = client.Database("main");
 
-        CreateCollectionOutcome[] created =
-        [
-            await db.CreateCollectionAsync("customers", new CollectionSchemaBuilder()
-                .Schema()
-                .Text("full_name", required: true)
-                .Text("email_address", required: true, unique: true)),
-            await db.CreateCollectionAsync("orders", new CollectionSchemaBuilder()
-                .Hybrid()
-                .Ref("customer_id", "customers", OnDeleteAction.Cascade, required: true)
-                .Text("status", required: true)
-                .Real("total_amount", required: true)
-                .Relation("customer", "customers", "customer_id")),
-            await db.CreateCollectionAsync("events", new CollectionSchemaBuilder().Schemaless()),
-        ];
+        var schema = new CollectionSchemaBuilder()
+            .Hybrid()
+            .Ref("customer_id", "customers", OnDeleteAction.Cascade, required: true)
+            .Text("status", required: true)
+            .Real("total_amount", required: true)
+            .Relation("customer", "customers", "customer_id");
 
-        foreach (var outcome in created)
-        {
-            Console.WriteLine(outcome switch
-            {
-                CollectionDefinition collection => $"{collection.Name} ready ({collection.Mode})",
-                ApiFailure => "The request could not be completed.",
-            });
-        }
+        _ = await db.CreateCollectionAsync("orders", schema);
 
         var page = await db.Collection("orders").Query()
             .Where("status", "open")
@@ -55,7 +35,7 @@ public static class LandingSnippets
         Console.WriteLine(page switch
         {
             QueryResponse result => $"{result.Total} open orders over $100",
-            ApiFailure => "The request could not be completed.",
+            ApiFailure failure => $"{failure.Code}: {failure.Message}",
         });
 
         await using var live = db.Live();
@@ -80,20 +60,7 @@ public static class LandingSnippets
           apiKey: process.env.TS_KEY ?? null,
         });
 
-        const database = await client.databases.create("main");
-        if (!database.ok && database.error.status !== 409) {
-          throw new Error(`${database.error.code}: ${database.error.message}`);
-        }
         const db = client.db("main");
-
-        const customers = defineCollection({
-          name: "customers",
-          mode: "schema",
-          fields: {
-            full_name: f.text({ required: true }),
-            email_address: f.text({ required: true, unique: true }),
-          },
-        });
 
         const orders = defineCollection({
           name: "orders",
@@ -103,33 +70,14 @@ public static class LandingSnippets
             status: f.text({ required: true }),
             total_amount: f.real({ required: true }),
           },
-          relations: { customer: { targetCollection: "customers", localField: "customer_id" } },
+          relations: {
+            customer: { targetCollection: "customers", localField: "customer_id" },
+          },
         });
 
-        for (const definition of [customers, orders]) {
-          const result = await db.createCollection(definition);
-          if (!result.ok && result.error.status !== 409) {
-            throw new Error(`${definition.name}: ${result.error.code} ${result.error.message}`);
-          }
-        }
-
-        const people = await db.collection(customers).bulkInsert([
-          { id: "cus_91", full_name: "Ada Lovelace", email_address: "ada@example.com" },
-          { id: "cus_42", full_name: "Grace Hopper", email_address: "grace@example.com" },
-        ]);
-        if (!people.ok && people.error.status !== 409) {
-          throw new Error(`${people.error.code}: ${people.error.message}`);
-        }
+        await db.createCollection(orders);
 
         const col = db.collection(orders);
-        const seeded = await col.bulkInsert([
-          { customer_id: "cus_91", status: "open", total_amount: 249 },
-          { customer_id: "cus_42", status: "open", total_amount: 120 },
-        ]);
-        if (!seeded.ok) {
-          throw new Error(`${seeded.error.code}: ${seeded.error.message}`);
-        }
-
         const page = await col.query()
           .where({ status: "open", total_amount: { gte: 100 } })
           .include("customer")
@@ -155,60 +103,103 @@ public static class LandingSnippets
             "fmt"
             "os"
 
-            ts "github.com/TerraScale/terrascale/sdk/go"
+            terrascale "github.com/TerraScale/terrascale/sdk/go"
         )
+
+        type Order struct {
+            CustomerID  string  `json:"customer_id"`
+            Status      string  `json:"status"`
+            TotalAmount float64 `json:"total_amount"`
+        }
 
         func main() {
             ctx := context.Background()
-            client, _ := ts.NewClient(ts.ClientOptions{
+            client, err := terrascale.NewClient(terrascale.ClientOptions{
                 URL:    "__TERRASCALE_URL__",
-                APIKey: os.Getenv("TERRASCALE_API_KEY"),
+                APIKey: os.Getenv("TS_KEY"),
             })
+            if err != nil {
+                panic(err)
+            }
 
             db := client.DB("main")
-            orders := ts.CollectionOf[map[string]any](db, "orders")
+            def := terrascale.DefineCollection("orders", terrascale.ModeHybrid).
+                Field("customer_id", terrascale.Ref("customers").OnDelete(terrascale.OnDeleteCascade).Required()).
+                Field("status", terrascale.Text().Required()).
+                Field("total_amount", terrascale.Real().Required()).
+                Relation("customer", terrascale.RelationSpec{TargetCollection: "customers", LocalField: "customer_id"})
+
+            orders := terrascale.CollectionFromDef[Order](db, def)
+            _, _ = orders.Create(ctx)
 
             page, err := orders.Query().
-                WhereEq("status", "paid").
-                Where("total_amount", ts.OpGte, 100).
-                Include("customer").
-                SortDesc("created_at").
+                WhereEq("status", "open").
+                WhereGte("total_amount", 100).
+                Include("customer", nil).
+                Sort("total_amount", terrascale.Desc).
                 Limit(25).
-                Execute(ctx)
+                Run(ctx)
             if err != nil {
-                fmt.Println(ts.ErrorCode(err))
+                if sdkErr, ok := terrascale.AsSdkError(err); ok {
+                    fmt.Println(sdkErr.Code, sdkErr.Message)
+                }
                 return
             }
-            fmt.Printf("%d paid orders over $100\n", page.Total)
+
+            fmt.Printf("%d open orders over $100\n", page.Total)
         }
         """;
 
     private const string RustTemplate = """
-        use serde_json::Value;
-        use terrascale_sdk::{ClientOptions, Filter, TerraScaleClient};
+        use serde::{Deserialize, Serialize};
+        use terrascale_sdk::*;
+
+        #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+        struct Order {
+            customer_id: String,
+            status: String,
+            total_amount: f64,
+        }
 
         #[tokio::main]
         async fn main() -> Result<(), Box<dyn std::error::Error>> {
-            let client = TerraScaleClient::new(ClientOptions {
-                url: "__TERRASCALE_URL__".into(),
-                api_key: std::env::var("TERRASCALE_API_KEY").ok(),
-                ..ClientOptions::default()
-            })?;
+            let client = TerraScaleClient::new(
+                ClientOptions::new("__TERRASCALE_URL__")
+                    .api_key(std::env::var("TS_KEY")?),
+            )?;
 
             let db = client.db("main");
-            let orders = db.collection::<Value>("orders");
+            let schema = CollectionSchema::new("orders", CollectionMode::Hybrid)
+                .field("customer_id", FieldSpec::reference("customers").on_delete(OnDeleteAction::Cascade).required())
+                .field("status", FieldSpec::text().required())
+                .field("total_amount", FieldSpec::real().required())
+                .relation("customer", RelationSpec::new("customers", "customer_id"));
 
-            let page = orders
-                .query()
-                .filter(Filter::eq("status", "paid"))
-                .filter(Filter::gte("total_amount", 100))
-                .include("customer")
-                .sort_desc("created_at")
+            let _ = db.create_collection(&schema, None).await;
+
+            let orders = db.collection::<Order>("orders");
+            let page = orders.query()
+                .where_eq("status", "open")
+                .where_gte("total_amount", 100)
+                .include_relation("customer")
+                .sort("total_amount", SortDirection::Desc)
                 .limit(25)
-                .execute()
+                .run(None)
                 .await?;
 
-            println!("{} paid orders over $100", page.total);
+            println!("{} open orders over $100", page.total);
+
+            let session = db.live(LiveSessionOptions::default());
+            let mut board = session.query::<Order>("orders", LiveQueryOptions {
+                filter: Some(Filter::eq("status", "open")),
+                limit: Some(25),
+                ..LiveQueryOptions::default()
+            });
+
+            if let Some(snapshot) = board.changed().await {
+                println!("{} live open orders", snapshot.len());
+            }
+
             Ok(())
         }
         """;
@@ -220,6 +211,14 @@ public static class LandingSnippets
     public static string Go(Uri publicUri) => Render(GoTemplate, publicUri);
 
     public static string Rust(Uri publicUri) => Render(RustTemplate, publicUri);
+
+    public static IReadOnlyList<DocsCodeTab> AllTabs(Uri publicUri) =>
+    [
+        new(".NET", "C#", Dotnet(publicUri)),
+        new("TypeScript", "TypeScript", TypeScript(publicUri)),
+        new("Go", "Go", Go(publicUri)),
+        new("Rust", "Rust", Rust(publicUri)),
+    ];
 
     private static string Render(string template, Uri publicUri)
     {

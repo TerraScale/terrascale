@@ -10,17 +10,22 @@
     var action = pt
         ? signingOut ? "Sair" : registering ? "Criar conta" : "Entrar"
         : signingOut ? "Sign out" : registering ? "Create account" : "Sign in";
+    var passwordLabel = registering
+        ? (pt ? "Senha (12 a 256 caracteres)" : "Password (12–256 characters)")
+        : (pt ? "Senha" : "Password");
 }
 <!DOCTYPE html>
 <html lang="@Language">
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <title>@action · @AppName</title>
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="stylesheet" href="/apps.css" />
 </head>
-<body class="ts-app ts-account" data-accent="indigo">
+<body class="ts-app ts-account" data-accent="@(Accent ?? "blue")">
+    <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
     <main id="ts-content" class="ts-content">
         <header class="ts-header">
             <a class="ts-brand" href="/">@AppName</a>
@@ -53,8 +58,9 @@
                         <input class="ts-input" id="ts-email" name="email" type="email" value="@Email" autocomplete="username" required />
                     </div>
                     <div class="ts-field">
-                        <label for="ts-password">@(pt ? "Senha (12 a 256 caracteres)" : "Password (12–256 characters)")</label>
-                        <input class="ts-input" id="ts-password" name="password" type="password" minlength="12" maxlength="256"
+                        <label for="ts-password">@passwordLabel</label>
+                        <input class="ts-input" id="ts-password" name="password" type="password"
+                               minlength="@(registering ? "12" : null)" maxlength="256"
                                autocomplete="@(registering ? "new-password" : "current-password")" required />
                     </div>
                 }
@@ -92,4 +98,7 @@
 
     [Parameter]
     public string Email { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Accent { get; set; }
 }

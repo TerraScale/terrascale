@@ -6,17 +6,11 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 public static class DocsCatalog
 {
-    public const string GetStarted = "Get started";
-    public const string Database = "Database";
-    public const string Sdks = "SDKs";
-    public const string Platform = "Platform";
-    public const string Operate = "Operate";
-
     public static DocsPageEntry Overview { get; } = new(
         string.Empty,
         "Introduction",
-        GetStarted,
-        "TerraScale is a hosted document database. Create a database with one request, then query it from .NET, TypeScript, Go, Rust or plain HTTP.",
+        "Getting Started",
+        "Document database on SQLite with real foreign keys, live queries, webhooks, auth, files and billing on terrascale.tech.",
         typeof(DocsOverviewPage));
 
     public static IReadOnlyList<DocsPageEntry> All { get; } =
@@ -25,96 +19,86 @@ public static class DocsCatalog
         new(
             "quickstart",
             "Quickstart",
-            GetStarted,
-            "Create an API key, install an SDK and run one program that creates a database and a collection, inserts a document and queries it back.",
+            "Getting Started",
+            "Create a project and an API key, install an SDK for .NET, TypeScript, Go or Rust, then create, insert and query your first documents.",
             typeof(QuickstartPage)),
         new(
-            "http-api",
-            "HTTP walkthrough",
-            GetStarted,
-            "Use TerraScale with curl: register, create a project and key, create a database, insert and query documents, and keep a query live.",
-            typeof(HttpApiPage)),
-        new(
             "data-model",
-            "Data model",
-            Database,
-            "Projects, databases, collections and documents. Schema, Schemaless and Hybrid modes, field types, relationships, indexes and schema changes.",
+            "Data Model",
+            "Database Engine",
+            "Each project owns any number of databases, every database is its own SQLite file, and every collection inside it is a real SQLite table.",
             typeof(DataModelPage)),
         new(
             "querying",
             "Querying",
-            Database,
-            "Filters, sorting, projection, pagination, relations, aggregations, full-text search, bulk writes, export and transactions.",
+            "Database Engine",
+            "Every read, aggregation and search compiles to parameterized SQLite SQL with shorthand filters, cursor pagination, includes and FTS5 search.",
             typeof(QueryingPage)),
         new(
             "realtime",
             "Realtime",
-            Database,
-            "Live queries that stream result diffs over Server-Sent Events, raw change streams with cursors, and Datastar patterns.",
+            "Database Engine",
+            "Stream live reactive query diffs and resumable collection change feeds over Server-Sent Events with optimistic client updates.",
             typeof(RealtimePage)),
         new(
             "sdk-dotnet",
             ".NET SDK",
-            Sdks,
-            "TerraScale.Sdk: a typed, Native AOT compatible .NET 11 client that returns exhaustive union outcomes instead of exceptions.",
-            typeof(SdkDotnetPage),
-            ".NET"),
+            "SDKs",
+            "TerraScale.Sdk is the Native AOT-safe, trimmable .NET 11 client with exhaustive union outcomes, live queries and typed collections.",
+            typeof(SdkDotnetPage)),
         new(
             "sdk-typescript",
             "TypeScript SDK",
-            Sdks,
-            "@terrascale/sdk: a typed TypeScript client with zero dependencies for Node.js, Bun, Deno, Workers and browsers, plus React hooks.",
-            typeof(SdkTypeScriptPage),
-            "TypeScript"),
+            "SDKs",
+            "@terrascale/sdk is the zero-dependency TypeScript client for Node.js, Bun, Deno, Cloudflare Workers, React and Next.js.",
+            typeof(SdkTypeScriptPage)),
         new(
             "sdk-go",
             "Go SDK",
-            Sdks,
-            "The TerraScale Go client: standard library only, generics and iterators, errors as values, and live queries.",
-            typeof(SdkGoPage),
-            "Go"),
+            "SDKs",
+            "github.com/TerraScale/terrascale/sdk/go is the standard-library Go client with generics, streaming iterators and live queries.",
+            typeof(SdkGoPage)),
         new(
             "sdk-rust",
             "Rust SDK",
-            Sdks,
-            "terrascale-sdk: a typed, async, panic-free Rust client on Tokio that returns SdkResult from every fallible call.",
-            typeof(SdkRustPage),
-            "Rust"),
+            "SDKs",
+            "terrascale-sdk is the typed, async, panic-free Rust client for Tokio using reqwest with rustls and SdkResult<T> error handling.",
+            typeof(SdkRustPage)),
         new(
             "auth-and-billing",
-            "Auth and billing",
-            Platform,
-            "Sessions, scoped API keys, team members, audit log, OAuth and OIDC, feature gates and the Free, Pro and Scale plans.",
+            "Auth & Billing",
+            "Platform",
+            "Manage accounts, MFA, scoped API keys, OAuth/OIDC clients, team roles, audit logs and Stripe plans from one origin.",
             typeof(AuthAndBillingPage)),
+        new(
+            "apps",
+            "Apps",
+            "Platform",
+            "Build a C# app with a live page, a JSON API and private files. Run it locally, deploy a WebAssembly component and roll back a release.",
+            typeof(AppsPage)),
         new(
             "files",
             "Files",
-            Platform,
-            "Upload and download files in project buckets, verify checksums and manage object versions.",
+            "Platform",
+            "Upload and download files in project buckets, verify SHA-256 checksums, stream ranges and manage object versions.",
             typeof(FilesPage)),
         new(
             "webhooks",
             "Webhooks",
-            Platform,
-            "Signed JSON events for documents, collections, databases, files, backups and billing, with retries and signature checks.",
+            "Platform",
+            "Receive HMAC-SHA256 signed JSON events over HTTPS with automatic retries, delivery logs and zero-downtime secret rotation.",
             typeof(WebhooksPage)),
-        new(
-            "apps",
-            "Apps",
-            Platform,
-            "Build a C# app with a live page, a JSON API and private files, deploy it as a WebAssembly component and roll back a release.",
-            typeof(AppsPage)),
         new(
             "operations",
             "Operations",
-            Operate,
-            "Where hosted data is stored, storage tiering, snapshot backups and restore, and per-project analytics.",
+            "Platform",
+            "Manage hot and cold storage tiering, snapshot backups, restores and per-project usage analytics.",
             typeof(OperationsPage)),
         new(
             "architecture",
             "Architecture",
-            Operate,
-            "Choose regions for your databases, read recent changes across regions and connect your application to the service.",
+            "Architecture",
+            "Choose regions for your databases, enforce read-your-writes with causal bookmarks and accelerate reads through the edge Read CDN.",
             typeof(ArchitecturePage)),
     ];
 

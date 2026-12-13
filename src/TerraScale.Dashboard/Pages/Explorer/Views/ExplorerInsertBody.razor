@@ -1,4 +1,23 @@
-<textarea class="textarea mono" spellcheck="false" id="@State.InsertBodyId(ProjectId)" name="json" rows="9" required data-ignore-morph data-attr:readonly="@($"${State.InsertBusy(ProjectId)}")" aria-label="@($"JSON body for {State.Collection}")">@ExplorerSamples.For(Definition)</textarea>
+<div class="stack-sm" id="@State.InsertBodyId(ProjectId)" data-ignore-morph>
+    <JsonCodeEditor Name="json"
+                    Id="@InputId"
+                    Label="@($"JSON body · {StorageText.ModeLabel(Definition.Mode)}")"
+                    Value="@SampleJson"
+                    Rows="12"
+                    Required="true"
+                    Hint="@($"{ExplorerSamples.Hint(Definition)} Omit id to generate one. Tab indents at the start of a line. Shift+Tab leaves the editor.")" />
+    <div class="row">
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@FillSample">
+            @UiIcons.Svg("Refresh", 13)
+            <span>Load sample</span>
+        </button>
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@FillEmpty">
+            @UiIcons.Svg("Braces", 13)
+            <span>Empty object</span>
+        </button>
+    </div>
+</div>
+
 @code {
     [Parameter, EditorRequired]
     public string ProjectId { get; set; } = string.Empty;
@@ -8,4 +27,14 @@
 
     [Parameter, EditorRequired]
     public CollectionDefinition Definition { get; set; } = default!;
+
+    private string InputId => $"{State.InsertBodyId(ProjectId)}-input";
+
+    private string SampleJson => ExplorerSamples.For(Definition);
+
+    private string FillSample =>
+        $"const t = document.getElementById({DashboardJson.JsString(InputId)}); if (t) {{ t.value = {DashboardJson.JsString(SampleJson)}; t.dispatchEvent(new Event('input', {{ bubbles: true }})); t.focus(); }}";
+
+    private string FillEmpty =>
+        $"const t = document.getElementById({DashboardJson.JsString(InputId)}); if (t) {{ t.value = '{{\\n  \\n}}'; t.setSelectionRange(4, 4); t.dispatchEvent(new Event('input', {{ bubbles: true }})); t.focus(); }}";
 }

@@ -1,0 +1,124 @@
+<dialog id="@Id" class="ts-cmdk-dialog" aria-label="@AriaLabel">
+    <div class="ts-cmdk-shell">
+        <div class="ts-cmdk-search">
+            <span class="ts-cmdk-search-icon" aria-hidden="true">@UiIcons.Svg("Search", 16)</span>
+            <input type="search" class="ts-cmdk-input" id="@InputId" data-cmdk-input autofocus placeholder="@Placeholder"
+                   autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true"
+                   aria-controls="@ListId" aria-autocomplete="list" aria-label="@Placeholder" />
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-cmdk-close aria-label="Close command palette"><kbd class="ts-kbd">Esc</kbd></button>
+        </div>
+        <div id="@ListId" class="ts-cmdk-list" role="listbox" aria-label="Commands" data-cmdk-list>
+            @foreach (var group in GroupedItems)
+            {
+                <div class="ts-cmdk-group" data-cmdk-group role="group" aria-label="@group.Name">
+                    @if (group.Name is { Length: > 0 })
+                    {
+                        <div class="ts-cmdk-group-label">@group.Name</div>
+                    }
+                    @foreach (var item in group.Items)
+                    {
+                        var itemId = $"{Id}-item-{item.Id}";
+                        var searchText = SearchText(item);
+                        @if (item.Href is { Length: > 0 } href)
+                        {
+                            <a id="@itemId" class="ts-cmdk-item" href="@href" role="option" tabindex="-1" aria-selected="false"
+                               data-cmdk-item data-cmdk-search="@searchText" data-on:click="@item.OnClick">
+                                @if (item.Icon is { Length: > 0 })
+                                {
+                                    <span class="ts-cmdk-item-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
+                                }
+                                <span class="ts-cmdk-item-copy">
+                                    <span class="ts-cmdk-item-label">@item.Label</span>
+                                    @if (item.Description is { Length: > 0 })
+                                    {
+                                        <span class="ts-cmdk-item-desc">@item.Description</span>
+                                    }
+                                </span>
+                                @if (item.Shortcut is { Length: > 0 })
+                                {
+                                    <kbd class="ts-kbd">@item.Shortcut</kbd>
+                                }
+                            </a>
+                        }
+                        else
+                        {
+                            <button type="button" id="@itemId" class="ts-cmdk-item" role="option" tabindex="-1" aria-selected="false"
+                                    data-cmdk-item data-cmdk-search="@searchText" data-on:click="@item.OnClick">
+                                @if (item.Icon is { Length: > 0 })
+                                {
+                                    <span class="ts-cmdk-item-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
+                                }
+                                <span class="ts-cmdk-item-copy">
+                                    <span class="ts-cmdk-item-label">@item.Label</span>
+                                    @if (item.Description is { Length: > 0 })
+                                    {
+                                        <span class="ts-cmdk-item-desc">@item.Description</span>
+                                    }
+                                </span>
+                                @if (item.Shortcut is { Length: > 0 })
+                                {
+                                    <kbd class="ts-kbd">@item.Shortcut</kbd>
+                                }
+                            </button>
+                        }
+                    }
+                </div>
+            }
+        </div>
+        <div class="ts-cmdk-empty" id="@EmptyId" data-cmdk-empty role="status" hidden>@EmptyMessage</div>
+        <div class="ts-cmdk-help">
+            <span><kbd class="ts-kbd">↑</kbd> <kbd class="ts-kbd">↓</kbd> Navigate</span>
+            <span><kbd class="ts-kbd">Enter</kbd> Select</span>
+        </div>
+    </div>
+</dialog>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CommandPaletteItem> Items { get; set; } = [];
+
+    [Parameter]
+    public string Id { get; set; } = "ts-cmdk";
+
+    [Parameter]
+    public string Placeholder { get; set; } = "Jump to a page, project, or action…";
+
+    [Parameter]
+    public string EmptyMessage { get; set; } = "No matching commands.";
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Command palette";
+
+    private sealed record PaletteGroup(string? Name, List<CommandPaletteItem> Items);
+
+    private IReadOnlyList<PaletteGroup> GroupedItems { get; set; } = [];
+
+    private string InputId => $"{Id}-input";
+
+    private string ListId => $"{Id}-list";
+
+    private string EmptyId => $"{Id}-empty";
+
+    protected override void OnParametersSet()
+    {
+        var groups = new List<PaletteGroup>();
+        var lookup = new Dictionary<string, PaletteGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in Items)
+        {
+            var key = item.Group ?? string.Empty;
+            if (!lookup.TryGetValue(key, out var group))
+            {
+                group = new PaletteGroup(item.Group, []);
+                lookup[key] = group;
+                groups.Add(group);
+            }
+
+            group.Items.Add(item);
+        }
+
+        GroupedItems = groups;
+    }
+
+    private static string SearchText(CommandPaletteItem item) =>
+        DashboardFilter.Text(item.Label, item.Group, item.Description, item.Keywords);
+}

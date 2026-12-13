@@ -32,4 +32,30 @@ public sealed record KeysTabModel(
     public int ConfidentialCount => OAuthClients.Count(static client => !client.IsPublic);
 
     public int UsedApiKeysCount => ApiKeys.Count(static key => key.LastUsedAt is not null);
+
+    public int ActiveApiKeysCount(DateTimeOffset now) =>
+        ApiKeys.Count(key => key.ExpiresAt is null || key.ExpiresAt > now);
+
+    public int ExpiredApiKeysCount(DateTimeOffset now) =>
+        ApiKeys.Count(key => key.ExpiresAt is { } expires && expires <= now);
+
+    public int ExpiringSoonApiKeysCount(DateTimeOffset now) =>
+        ApiKeys.Count(key => key.ExpiresAt is { } expires && expires > now && expires <= now.AddDays(14));
+
+    public DateTimeOffset? LastUsedApiKeyAt
+    {
+        get
+        {
+            DateTimeOffset? latest = null;
+            foreach (var key in ApiKeys)
+            {
+                if (key.LastUsedAt is { } used && (latest is null || used > latest.Value))
+                {
+                    latest = used;
+                }
+            }
+
+            return latest;
+        }
+    }
 }

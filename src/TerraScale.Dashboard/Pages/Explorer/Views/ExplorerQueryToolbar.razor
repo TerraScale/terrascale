@@ -1,0 +1,211 @@
+<form class="stack-sm explorer-filter-bar"
+      id="explorer-query"
+      method="get"
+      data-show="$_explorerView === 'grid' || $_explorerView === 'cards' || $_explorerView === 'query'"
+      data-on:keydown="@RunQuery"
+      aria-keyshortcuts="Control+Enter Meta+Enter"
+      action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)"
+      data-signals="@FilterOpSignals"
+      data-indicator="@QueryBusy"
+      data-on:submit__prevent="@SubmitQuery">
+    <input type="hidden" name="projectId" value="@Model.ProjectId" />
+    <input type="hidden" name="db" value="@Model.State.Database" />
+    <input type="hidden" name="col" value="@Model.State.Collection" />
+    <input type="hidden" name="@ExplorerRoutes.FeedQuery" value="@(Model.State.Feed ? "1" : null)" />
+
+    <ActionToolbar Id="explorer-toolbar" AriaLabel="Query and view controls">
+        <LeftContent>
+            <div class="row">
+                <input class="ts-input input input-sm"
+                       type="search"
+                       name="q"
+                       maxlength="@ExplorerState.MaxSearchLength"
+                       value="@Model.State.Search"
+                       placeholder="Search documents…"
+                       aria-label="Full-text search" />
+                <input class="ts-input input input-sm mono"
+                       name="sort"
+                       value="@Model.State.Sort"
+                       placeholder="@ExplorerState.DefaultSort"
+                       list="explorer-sorts"
+                       aria-label="Sort order"
+                       title="Prefix a field path with - to sort descending." />
+                <select class="ts-select select input-sm" name="limit" aria-label="Rows per page" data-on:change="el.form.requestSubmit()">
+                    @foreach (var size in LimitOptions)
+                    {
+                        <option value="@size" selected="@(Model.State.Limit == size)">@size / page</option>
+                    }
+                </select>
+                <button type="button"
+                        class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
+                        data-show="$_explorerView !== 'query'"
+                        aria-controls="explorer-query-builder" aria-expanded="@(HasActiveFilter ? "true" : "false")"
+                        data-attr:aria-expanded="$_explorerFiltersOpen ? 'true' : 'false'"
+                        data-on:click="$_explorerFiltersOpen = !$_explorerFiltersOpen">
+                    @UiIcons.Svg("Filter", 13)
+                    <span>@(ActiveFilterCount > 0 ? $"Filters ({ActiveFilterCount})" : "Filters")</span>
+                </button>
+                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Play", 13) Run</SubmitButton>
+                @if (HasNonDefaultQuery)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@ResetUrl" data-on:click="@ResetClick">Clear filters</a>
+                }
+            </div>
+        </LeftContent>
+        <RightContent>
+            <div data-show="$_explorerView === 'grid' || $_explorerView === 'cards'">
+                <RangeSegmentedControl AriaLabel="Document view layout">
+                    <button type="button"
+                            class="ts-segmented-item"
+                            id="explorer-grid-tab"
+                            aria-pressed="true"
+                            data-attr:aria-pressed="$_explorerView === 'grid' ? 'true' : 'false'"
+                            data-on:click="$_explorerView = 'grid'">
+                        @UiIcons.Svg("Table", 13)
+                        <span>Table</span>
+                    </button>
+                    <button type="button"
+                            class="ts-segmented-item"
+                            id="explorer-cards-tab"
+                            aria-pressed="false"
+                            data-attr:aria-pressed="$_explorerView === 'cards' ? 'true' : 'false'"
+                            data-on:click="$_explorerView = 'cards'">
+                        @UiIcons.Svg("Code", 13)
+                        <span>Cards</span>
+                    </button>
+                </RangeSegmentedControl>
+            </div>
+        </RightContent>
+    </ActionToolbar>
+
+    <datalist id="explorer-sorts">
+        @foreach (var (value, label) in Model.State.SortOptionsFor(Definition))
+        {
+            <option value="@value">@label</option>
+        }
+    </datalist>
+
+    <datalist id="explorer-fields">
+        @foreach (var name in ExplorerRoutes.System)
+        {
+            <option value="@name">System field</option>
+        }
+        @foreach (var field in Definition.Fields)
+        {
+            <option value="@field.Name">@field.Type</option>
+        }
+    </datalist>
+
+    <datalist id="explorer-relations">
+        @foreach (var relation in Definition.Relations)
+        {
+            <option value="@relation.Name">@relation.Name → @relation.TargetCollection</option>
+        }
+    </datalist>
+
+    <div class="ts-section-flat stack-sm" id="explorer-query-builder" data-show="$_explorerFiltersOpen || $_explorerView === 'query'" style="@(HasActiveFilter ? null : "display: none")">
+        <div class="ts-filter-triple">
+            <label class="ts-field field">
+                <span class="ts-label field-label">Filter field</span>
+                <input class="ts-input input mono" name="field" value="@Model.State.FilterField" placeholder="@FieldHint(Definition)" list="explorer-fields" title="@FieldPaths.Rule" />
+            </label>
+            <label class="ts-field field">
+                <span class="ts-label field-label">Operator</span>
+                <select class="ts-select select" name="op" data-bind="@ExplorerRoutes.FilterOpSignal">
+                    @foreach (var (value, label) in ExplorerState.FilterOps)
+                    {
+                        <option value="@value" selected="@(value == Model.State.FilterOp)">@label</option>
+                    }
+                </select>
+            </label>
+            <label class="ts-field field" data-show="@($"!({NullOp})")" style="@(Model.State.IsNullOp ? "display: none" : null)">
+                <span class="ts-label field-label">Value</span>
+                <input class="ts-input input" name="value" value="@Model.State.FilterValue" placeholder="Match value" title="@ExplorerState.InSeparatorHint" disabled="@Model.State.IsNullOp" data-attr:disabled="@NullOp" />
+            </label>
+        </div>
+
+        <div class="form-grid-2">
+            <label class="ts-field field">
+                <span class="ts-label field-label">Include relations</span>
+                <input class="ts-input input" name="include" value="@Model.State.IncludeText" placeholder="@RelationHint(Definition)" list="explorer-relations" />
+            </label>
+            <div class="ts-field field">
+                <span class="ts-label field-label">Sample templates</span>
+                <div class="row">
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplySortTemplate("-createdAt")">Newest first</button>
+                    <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplySortTemplate("-updatedAt")">Recently updated</button>
+                    @foreach (var field in Definition.Fields.Take(2))
+                    {
+                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@ApplyFieldTemplate(field.Name)">Filter @field.Name</button>
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="row-between">
+            <span class="ts-hint field-hint">Prefix a sort path with <code>-</code> for descending order. Press Ctrl+Enter or ⌘+Enter to run.</span>
+            <div class="row">
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@ResetUrl" data-on:click="@ResetClick">Reset all</a>
+                <SubmitButton Busy="@QueryBusy" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Play", 13) Run query</SubmitButton>
+            </div>
+        </div>
+    </div>
+</form>
+
+@code {
+    private static readonly int[] StandardLimits = [25, 50, 100, 200];
+
+    [Parameter, EditorRequired]
+    public ExplorerModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public CollectionDefinition Definition { get; set; } = default!;
+
+    private IReadOnlyList<int> LimitOptions =>
+        StandardLimits.Contains(Model.State.Limit)
+            ? StandardLimits
+            : [.. StandardLimits.Append(Model.State.Limit).Order()];
+
+    private bool HasActiveFilter => Model.State.FilterField.Length > 0 || Model.State.Include.Count > 0;
+
+    private int ActiveFilterCount =>
+        (Model.State.FilterField.Length > 0 ? 1 : 0)
+        + (Model.State.Include.Count > 0 ? 1 : 0);
+
+    private bool HasNonDefaultQuery =>
+        Model.State.Search.Length > 0
+        || HasActiveFilter
+        || !string.Equals(Model.State.Sort, ExplorerState.DefaultSort, StringComparison.Ordinal)
+        || Model.State.Limit != ExplorerState.DefaultLimit
+        || Model.State.Offset > 0;
+
+    private string SubmitQuery =>
+        $"if ($_explorerView === 'query') {{ $_explorerView = 'grid'; $_explorerFiltersOpen = true; }} {ConsoleActions.Submit(Model.ActionUrl("query"))}";
+
+    private string QueryBusy => ExplorerRoutes.Busy(Model.ProjectId, "query");
+
+    private string FilterOpSignals => $"{{{ExplorerRoutes.FilterOpSignal}: {DashboardJson.JsString(Model.State.FilterOp)}}}";
+
+    private const string NullOp = $"${ExplorerRoutes.FilterOpSignal} === 'isNull' || ${ExplorerRoutes.FilterOpSignal} === 'isNotNull'";
+
+    private const string RunQuery =
+        "if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey) && !evt.isComposing) { evt.preventDefault(); if (!evt.repeat) el.requestSubmit(); }";
+
+    private string ResetUrl => ExplorerState.Initial(Model.State.Database, Model.State.Collection).PageUrl(Model.ProjectId);
+
+    private string ResetClick =>
+        $"if ({DashboardNav.PlainClick}) {{ $_explorerFiltersOpen = false; if ($_explorerView === 'query') $_explorerView = 'grid'; }} "
+        + DashboardNav.InTab(ExplorerState.Initial(Model.State.Database, Model.State.Collection).FragmentUrl(Model.ProjectId));
+
+    private static string ApplySortTemplate(string sort) =>
+        $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.sort.value = {DashboardJson.JsString(sort)}; $_explorerView = 'grid'; f.requestSubmit(); }}";
+
+    private static string ApplyFieldTemplate(string fieldName) =>
+        $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.field.value = {DashboardJson.JsString(fieldName)}; f.elements.value.focus(); }}";
+
+    private static string RelationHint(CollectionDefinition definition) =>
+        definition.Relations.Count > 0 ? string.Join(", ", definition.Relations.Select(static r => r.Name)) : "No relations defined";
+
+    private static string FieldHint(CollectionDefinition definition) =>
+        definition.Fields.Count > 0 ? definition.Fields[0].Name : "field_name";
+}

@@ -45,7 +45,36 @@ public sealed record BillingTabModel(
 
     public bool Suspended => !string.Equals(SubscribedSlug, EffectiveSlug, StringComparison.Ordinal);
 
+    public bool IsPastDue => BillingRoutes.IsPastDue(Status);
+
     public bool PaymentPending => Suspended && BillingRoutes.IsPaymentPending(Status);
+
+    public IReadOnlyList<BillingPlan> SelfServePlans =>
+        [.. Plans.Where(static plan => !string.Equals(plan.Slug, "enterprise", StringComparison.Ordinal))];
+
+    public BillingPlan? EnterprisePlan => PlanOf("enterprise");
+
+    public string? RecommendedSlug
+    {
+        get
+        {
+            if (HasLiveSubscription)
+            {
+                return null;
+            }
+
+            var currentPrice = PlanOf(SubscribedSlug)?.MonthlyPriceCents ?? 0L;
+            foreach (var plan in SelfServePlans)
+            {
+                if (plan.MonthlyPriceCents > currentPrice)
+                {
+                    return plan.Slug;
+                }
+            }
+
+            return null;
+        }
+    }
 
     public bool HasLiveSubscription => Subscription?.StripeSubscriptionId is { Length: > 0 };
 

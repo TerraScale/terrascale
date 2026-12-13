@@ -1,0 +1,57 @@
+<div class="ts-stack" id="database-danger" data-database="@Detail.Name">
+    <div class="ts-settings-list">
+        <SettingsSectionRow Title="Move database to cold storage"
+                            Description="Compress and offload this database to cold storage. The next data request hydrates it automatically."
+                            Id="database-danger-evict">
+            <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
+                <input type="hidden" name="db" value="@Detail.Name" />
+                <input type="hidden" name="@DatabasesRoutes.CollectionField" value="@Detail.Selected?.Name" />
+                <SubmitButton Busy="@Model.Busy("evict-danger", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
+            </form>
+        </SettingsSectionRow>
+
+        <SettingsSectionRow Title="Delete database"
+                            Description="@($"Permanently delete '{Detail.Name}', all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region. Applications lose access immediately.")"
+                            Tone="@DashboardTones.Danger"
+                            Id="database-danger-delete">
+            <button type="button" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm" data-on:click="@OpenDeleteModal">
+                @UiIcons.Svg("Trash", 14)
+                <span>Delete database</span>
+            </button>
+        </SettingsSectionRow>
+    </div>
+
+    <div data-on:click="@CloseModalHandler">
+        <ConfirmModal Id="@DeleteModalId"
+                      Title="@($"Delete database '{Detail.Name}'?")"
+                      Message="@($"Deleting '{Detail.Name}' permanently removes all {Detail.Collections.Count} collections, documents, and {Detail.Backups.Count} backups across every region. Applications will lose access immediately. This cannot be undone.")"
+                      ConfirmLabel="Delete database"
+                      CancelLabel="Cancel"
+                      Danger="true"
+                      ConfirmText="@Detail.Name"
+                      ConfirmPlaceholder="@Detail.Name"
+                      Action="@Model.ActionUrl("delete")"
+                      SubmitExpression="@DeleteSubmitExpression">
+            <input type="hidden" name="db" value="@Detail.Name" />
+        </ConfirmModal>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DatabaseDetail Detail { get; set; } = default!;
+
+    private string DeleteModalId => $"ts-delete-db-{Detail.Name}";
+
+    private string OpenDeleteModal =>
+        $"const d = document.getElementById({DashboardJson.JsString(DeleteModalId)}); if (d) {{ const i = d.querySelector('[data-confirm-input]'); if (i) {{ i.value = ''; i.dispatchEvent(new Event('input', {{ bubbles: true }})); }} d.showModal(); }}";
+
+    private string DeleteSubmitExpression =>
+        $"{ConsoleActions.Submit(Model.ActionUrl("delete"))}; el.closest('dialog')?.close()";
+
+    private const string CloseModalHandler =
+        "const d = evt.target.closest('dialog'); if (d && (evt.target.closest('[data-modal-close]') || evt.target === d)) d.close()";
+}

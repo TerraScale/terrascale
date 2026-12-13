@@ -1,18 +1,60 @@
-<div class="docs-code-group" data-signals="@InitialSignals">
-    <div class="docs-code-group-tabs" role="tablist">
-        @for (var i = 0; i < Tabs.Count; i++)
-        {
-            var index = i;
-            var tab = Tabs[i];
-            <button type="button" class="@(index == 0 ? "tab active" : "tab")" role="tab" aria-selected="@(index == 0 ? "true" : "false")" data-attr:aria-selected="@($"${SignalName} === {index} ? 'true' : 'false'")" data-class:active="@($"${SignalName} === {index}")" data-on:click="@($"${SignalName} = {index}")">@tab.Label</button>
-        }
+<div class="@RootClass" data-signals="@InitialSignals">
+    <div class="ts-code-header docs-code-group-head">
+        <div class="ts-code-tabs docs-code-group-tabs" role="tablist" aria-label="@AriaLabel">
+            @for (var i = 0; i < Tabs.Count; i++)
+            {
+                var index = i;
+                var tab = Tabs[i];
+                var tabId = $"{Id}-tab-{index}";
+                var panelId = $"{Id}-panel-{index}";
+                <button type="button"
+                        id="@tabId"
+                        class="@(index == 0 ? "ts-code-tab tab active is-active" : "ts-code-tab tab")"
+                        role="tab"
+                        aria-selected="@(index == 0 ? "true" : "false")"
+                        aria-controls="@panelId"
+                        tabindex="@(index == 0 ? "0" : "-1")"
+                        data-attr:aria-selected="@($"${SignalName} === {index} ? 'true' : 'false'")"
+                        data-attr:tabindex="@($"${SignalName} === {index} ? '0' : '-1'")"
+                        data-class:active="@($"${SignalName} === {index}")"
+                        data-class:is-active="@($"${SignalName} === {index}")"
+                        data-on:click="@($"${SignalName} = {index}")"
+                        data-on:keydown="@KeyNavExpression(index, Tabs.Count)">@tab.Label</button>
+            }
+        </div>
+        <div class="docs-code-group-actions">
+            @for (var i = 0; i < Tabs.Count; i++)
+            {
+                var index = i;
+                var tab = Tabs[i];
+                <span class="row ts-code-actions"
+                      data-show="@($"${SignalName} === {index}")"
+                      style="@(index == 0 ? null : "display: none")">
+                    @if (tab.Language is { Length: > 0 })
+                    {
+                        <span class="badge badge-muted mono">@tab.Language</span>
+                    }
+                    <button type="button"
+                            class="ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                            aria-label="@($"Copy {tab.Label} code")"
+                            data-on:click="@CopyExpressionFor(index)">Copy</button>
+                </span>
+            }
+        </div>
     </div>
     @for (var i = 0; i < Tabs.Count; i++)
     {
         var index = i;
         var tab = Tabs[i];
-        <div data-show="@($"${SignalName} === {index}")" style="@(index == 0 ? null : "display: none")">
-            <CodeSnippet Title="@tab.Label" Language="@tab.Language" Code="@tab.Code" Id="@($"{Id}-{index}")" />
+        var tabId = $"{Id}-tab-{index}";
+        var panelId = $"{Id}-panel-{index}";
+        <div id="@panelId"
+             class="docs-code-group-panel"
+             role="tabpanel"
+             aria-labelledby="@tabId"
+             data-show="@($"${SignalName} === {index}")"
+             style="@(index == 0 ? null : "display: none")">
+            <pre class="code-block" id="@($"{Id}-{index}")" data-language="@tab.Language"><code>@tab.Code</code></pre>
         </div>
     }
 </div>
@@ -24,7 +66,33 @@
     [Parameter, EditorRequired]
     public IReadOnlyList<DocsCodeTab> Tabs { get; set; } = [];
 
+    [Parameter]
+    public string AriaLabel { get; set; } = "Code examples";
+
+    [Parameter]
+    public string? Class { get; set; }
+
     private string SignalName => $"_cg_{Id.Replace('-', '_')}";
 
-    private string InitialSignals => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SignalName] = 0 });
+    private string InitialSignals =>
+        DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { [SignalName] = 0 });
+
+    private string RootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-code-block docs-code-group {Class}"
+            : "ts-code-block docs-code-group";
+
+    private string CopyExpressionFor(int index) =>
+        DashboardResponses.CopyText($"document.getElementById({DashboardJson.JsString($"{Id}-{index}")})");
+
+    private string KeyNavExpression(int index, int count)
+    {
+        var next = (index + 1) % count;
+        var prev = (index - 1 + count) % count;
+        var last = count - 1;
+        return $"evt.key === 'ArrowRight' ? (evt.preventDefault(), ${SignalName} = {next}, el.parentElement.children[{next}]?.focus()) : "
+            + $"evt.key === 'ArrowLeft' ? (evt.preventDefault(), ${SignalName} = {prev}, el.parentElement.children[{prev}]?.focus()) : "
+            + $"evt.key === 'Home' ? (evt.preventDefault(), ${SignalName} = 0, el.parentElement.children[0]?.focus()) : "
+            + $"evt.key === 'End' ? (evt.preventDefault(), ${SignalName} = {last}, el.parentElement.children[{last}]?.focus()) : null";
+    }
 }

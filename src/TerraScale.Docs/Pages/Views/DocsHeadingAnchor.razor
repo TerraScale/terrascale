@@ -2,15 +2,22 @@
 {
     <h2 id="@Id" class="docs-heading docs-heading-2">
         <span>@Text</span>
-        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Link to {Text}")">#</a>
+        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Copy link to {Text}")" data-docs-anchor>@UiIcons.Svg("Hash", 15)</a>
     </h2>
 }
-else
+else if (Level == 3)
 {
     <h3 id="@Id" class="docs-heading docs-heading-3">
         <span>@Text</span>
-        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Link to {Text}")">#</a>
+        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Copy link to {Text}")" data-docs-anchor>@UiIcons.Svg("Hash", 14)</a>
     </h3>
+}
+else
+{
+    <h4 id="@Id" class="docs-heading docs-heading-4">
+        <span>@Text</span>
+        <a class="docs-anchor" href="@($"#{Id}")" aria-label="@($"Copy link to {Text}")" data-docs-anchor>@UiIcons.Svg("Hash", 13)</a>
+    </h4>
 }
 
 @code {

@@ -1,38 +1,64 @@
-@inject DashboardAssets StaticAssets
-<DocumentShell Title="@PageTitle" BodyClass="auth-page">
+<DocumentShell Title="@PageTitle" Description="@ResolvedDescription" BodyClass="auth-page" HeadContent="@HeadContent">
     <ChildContent>
-        <main class="ts-auth-split">
-            <div class="ts-auth-hero">
-                <div class="ts-auth-hero-inner">
-                    <div class="ts-auth-hero-copy">
-                        <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) TerraScale regions</span>
-                        <h2 class="ts-auth-hero-title">Keep your data close to your users.</h2>
-                        <p class="ts-auth-hero-sub">Deploy your database in São Paulo, Frankfurt, or the San Francisco Bay Area.</p>
-                    </div>
-                    <RegionMap ShowCards="false" Bleed="true" AriaLabel="TerraScale global regions" />
-                </div>
-            </div>
-            <div class="ts-auth-column">
-                <div class="auth-card ts-auth-panel">
+        <a class="skip-link" href="#auth-main">Skip to form</a>
+        <div class="@ShellClass">
+            @if (ShowAside)
+            {
+                <aside class="ts-auth-aside ts-auth-hero" aria-label="TerraScale platform overview">
+                    @if (AsideContent is not null)
+                    {
+                        @AsideContent
+                    }
+                    else
+                    {
+                        <div class="ts-auth-hero-inner">
+                            <div class="ts-auth-hero-copy">
+                                <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) TerraScale regions</span>
+                                <p class="ts-auth-hero-title">Keep your data close to your users.</p>
+                                <p class="ts-auth-hero-sub">Deploy your database in S&atilde;o Paulo, Frankfurt, or the San Francisco Bay Area.</p>
+                            </div>
+                            <div class="ts-auth-map-wrap" inert>
+                                <RegionMap ShowCards="false" Bleed="true" AriaLabel="TerraScale global regions" />
+                            </div>
+                        </div>
+                    }
+                </aside>
+            }
+            <main id="auth-main" class="ts-auth-column">
+                <div class="ts-auth-card auth-card ts-auth-panel">
                     <div class="auth-head">
-                        <a class="auth-mark" href="/" aria-label="TerraScale home">
-                            <img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" width="36" height="40" />
-                        </a>
+                        <div class="ts-auth-brand">
+                            <BrandMark ShowWordmark="false" Href="/" Size="lg" AriaLabel="TerraScale home" Class="auth-mark" />
+                        </div>
                         <h1 class="auth-title">@Heading</h1>
                         @if (Subtitle is { Length: > 0 })
                         {
                             <p class="auth-sub">@Subtitle</p>
                         }
+                        @if (HeaderAction is not null)
+                        {
+                            <div class="ts-auth-header-action">@HeaderAction</div>
+                        }
                     </div>
                     @ChildContent
                 </div>
-            </div>
-        </main>
-        <AuthFooter />
+            </main>
+        </div>
+        @if (FooterContent is not null)
+        {
+            @FooterContent
+        }
+        else
+        {
+            <AuthFooter />
+        }
     </ChildContent>
 </DocumentShell>
 
 @code {
+    private const string DefaultDescription =
+        "TerraScale is a document database on SQLite with schema-full collections, relations, live queries, files and auth.";
+
     [Parameter, EditorRequired]
     public string PageTitle { get; set; } = "TerraScale";
 
@@ -43,5 +69,29 @@
     public string? Subtitle { get; set; }
 
     [Parameter]
+    public string? Description { get; set; }
+
+    [Parameter]
+    public bool ShowAside { get; set; } = true;
+
+    [Parameter]
+    public RenderFragment? AsideContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? HeaderAction { get; set; }
+
+    [Parameter]
+    public RenderFragment? FooterContent { get; set; }
+
+    [Parameter]
+    public RenderFragment? HeadContent { get; set; }
+
+    [Parameter]
     public RenderFragment? ChildContent { get; set; }
+
+    private string ResolvedDescription =>
+        Description is { Length: > 0 } ? Description : DefaultDescription;
+
+    private string ShellClass =>
+        ShowAside ? "ts-auth-shell ts-auth-split" : "ts-auth-shell ts-auth-focused";
 }

@@ -1,32 +1,37 @@
-<div class="modal-backdrop" id="team-remove-dialog" role="dialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-init="@OpenExpression" data-effect="@GuardContext" data-on:keydown__window="@KeyExpression">
-    <form class="modal" method="post" action="@Preview.RemoveUrl" data-on:submit__prevent="@SubmitExpression">
+<div class="ts-modal-backdrop modal-backdrop" id="team-remove-dialog" role="alertdialog" aria-modal="true" aria-labelledby="team-remove-title" aria-describedby="team-remove-message" data-user-id="@Preview.UserId" data-init="@OpenExpression" data-effect="@GuardContext" data-on:keydown__window="@KeyExpression">
+    <form class="ts-modal modal" method="post" action="@Preview.RemoveUrl" data-on:submit__prevent="@SubmitExpression">
         <input type="hidden" name="userId" value="@Preview.UserId" />
-        <div class="modal-header">
-            <strong id="team-remove-title">@(Preview.Self ? "Leave this project?" : $"Remove {Who}?")</strong>
-            <Badge Tone="@DashboardTones.Warn" Text="Cannot be undone" Dot="true" />
-        </div>
-        <div class="modal-body stack-sm" id="team-remove-message">
-            <span>@(Preview.Self ? "You lose" : $"{Who} loses") access to this project immediately. Databases, documents and files stay.</span>
-            <span>Project ID <span class="mono ts-break">@Preview.ProjectId</span></span>
+        <header class="modal-header">
+            <div class="ts-row">
+                <h2 class="card-title" id="team-remove-title">@(Preview.Self ? "Leave this project?" : $"Remove {Who}?")</h2>
+                <StatusPill Label="Cannot be undone" Tone="@DashboardTones.Danger" ShowDot="true" />
+            </div>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" aria-label="Close dialog" data-on:click="@DashboardDialog.Dismiss">
+                @UiIcons.Svg("X", 16)
+            </button>
+        </header>
+        <div class="modal-body ts-stack-sm" id="team-remove-message">
+            <p>@(Preview.Self ? "You lose" : $"{Who} loses") access to this project immediately. Databases, documents, and files stay intact.</p>
+            <p class="muted">Project ID <code class="mono ts-break">@Preview.ProjectId</code></p>
             @if (Preview.Revoked.Count > 0)
             {
-                <span>@(Preview.Self ? "Revoked because you created or last changed them:" : "Revoked because they created or last changed them:")</span>
+                <span class="ts-label">@(Preview.Self ? "Revoked credentials you created or last updated" : "Revoked credentials they created or last updated")</span>
                 <ul class="danger-list" id="team-remove-revoked">
                     @foreach (var entry in Preview.Revoked)
                     {
                         <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span> <span class="muted mono">@entry.Id</span></li>
                     }
                 </ul>
-                <span class="muted">API keys stop working, OAuth applications are deleted with every token they issued, webhooks are deleted with their delivery history, and pending invites stop working.</span>
+                <p class="ts-hint">API keys stop working, OAuth applications and their tokens are deleted, webhooks and delivery history are removed, and pending invites stop working.</p>
             }
             else
             {
-                <span class="muted" id="team-remove-revoked">Nothing @(Preview.Self ? "you" : "they") created here is revoked.</span>
+                <p class="muted" id="team-remove-revoked">Nothing @(Preview.Self ? "you" : "they") created here is revoked.</p>
             }
             @if (Preview.Kept.Count > 0)
             {
-                <span>Kept:</span>
-                <ul class="danger-list" id="team-remove-kept">
+                <span class="ts-label">Credentials kept active</span>
+                <ul class="ts-scope-list" id="team-remove-kept">
                     @foreach (var entry in Preview.Kept)
                     {
                         <li data-kind="@entry.Kind" data-id="@entry.Id"><strong>@TeamRoutes.CredentialKindLabel(entry.Kind)</strong> <span class="mono">@Label(entry)</span> <span class="muted mono">@entry.Id</span></li>
@@ -34,10 +39,10 @@
                 </ul>
             }
         </div>
-        <div class="modal-footer">
-            <button type="button" class="btn btn-ghost btn-sm" id="team-remove-cancel" data-on:click="@DashboardDialog.Dismiss">Cancel</button>
-            <button type="submit" class="btn btn-danger btn-sm">@(Preview.Self ? "Leave project" : "Remove member")</button>
-        </div>
+        <footer class="modal-footer">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="team-remove-cancel" data-on:click="@DashboardDialog.Dismiss">Cancel</button>
+            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">@(Preview.Self ? "Leave project" : "Remove member")</button>
+        </footer>
     </form>
 </div>
 

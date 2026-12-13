@@ -43,7 +43,7 @@ internal static class FeatureGatesViewModel
                 "Override removed", $"{tenantId} now inherits the default for {key}.");
         }
 
-        if (!bool.TryParse(form["enabled"], out var enabled))
+        if (!TryParseEnabled(form, out var enabled))
         {
             return new ConsoleInvalid("Choose a state", "Select Enabled or Disabled.");
         }
@@ -62,7 +62,7 @@ internal static class FeatureGatesViewModel
                 FeatureEvaluation { Source: "missing" } when operation != "create" =>
                     new ConsoleInvalid("Gate no longer exists", "Return to feature gates and refresh the list."),
                 FeatureEvaluation { Source: not "missing" } when operation == "create" =>
-                    new ConsoleInvalid("Key already in use", $"Open {key} to change its default or add a tenant override."),
+                    new ConsoleInvalid("Key already in use", $"Select {key} to change its default or add a tenant override."),
                 FeatureEvaluation => Applied(await client.SetDefaultAsync(key, enabled, cancellationToken),
                     operation == "create" ? "Gate created" : "Default updated", $"{key} is {state} by default.",
                     operation == "create" ? FeatureGatesModel.CreateForm : null),
@@ -71,6 +71,18 @@ internal static class FeatureGatesViewModel
         }
 
         return new ConsoleInvalid("Unknown change", "Reload feature gates and try again.");
+    }
+
+    private static bool TryParseEnabled(DashboardForm form, out bool enabled)
+    {
+        var values = form.All("enabled");
+        if (values.Count == 0)
+        {
+            enabled = false;
+            return false;
+        }
+
+        return bool.TryParse(values[^1], out enabled);
     }
 
     private static ConsoleCommandOutcome Applied(ChangeFeatureGateOutcome outcome, string title, string message, string? reset = null) =>

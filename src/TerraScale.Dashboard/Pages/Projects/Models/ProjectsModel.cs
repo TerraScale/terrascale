@@ -1,25 +1,211 @@
+using System.Collections.Frozen;
+using System.Globalization;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Projects.Models;
+
+public sealed record ProjectMetrics(int DatabaseCount, IReadOnlyList<string> Regions);
 
 public sealed record ProjectsModel(
     IReadOnlyList<ProjectInfo> Projects,
     string? ActiveProjectId,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
-    DashboardLiveEvent? LastEvent,
-    DashboardUser? User = null,
-    AccountSummary? Summary = null)
+    DashboardLiveEvent? LastEvent)
 {
+    public IReadOnlyDictionary<string, ProjectMetrics> Metrics { get; init; } =
+        FrozenDictionary<string, ProjectMetrics>.Empty;
+
+    public AccountSummary? Summary { get; init; }
+
+    public bool MetricsTruncated { get; init; }
+
     public ProjectInfo? Active => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 
     public string ActionUrl(string action) => ProjectsRoutes.ActionUrl(action, ActiveProjectId);
 
-    public bool Filterable => Projects.Count > 5;
+    public bool Filterable => Projects.Count > 1;
 
     public string CreateBusy => DashboardBusy.Signal(ActionUrl("create"));
 
     public string SeedBusy => DashboardBusy.Signal(ActionUrl("seed-starter"));
+
+    public int OwnedCount => Projects.Count(IsOwner);
+
+    public int SharedCount => Projects.Count - OwnedCount;
+
+    public int TotalDatabases => Metrics.Values.Sum(static item => item.DatabaseCount);
+
+    public bool HasDatabaseMetrics => Projects.Count == 0 || Metrics.Count > 0;
+
+    public string TotalDatabasesDisplay =>
+        !HasDatabaseMetrics
+            ? "—"
+            : MetricsTruncated
+                ? $"{DashboardFormat.Count(TotalDatabases)}+"
+                : DashboardFormat.Count(TotalDatabases);
+
+    public int DistinctRegionCount =>
+        Metrics.Values
+            .SelectMany(static item => item.Regions)
+            .Distinct(StringComparer.Ordinal)
+            .Count();
+
+    public string DatabaseMetaDisplay
+    {
+        get
+        {
+            if (Projects.Count == 0)
+            {
+                return "Create a project to provision databases";
+            }
+
+            if (!HasDatabaseMetrics)
+            {
+                return "Database metrics unavailable";
+            }
+
+            if (TotalDatabases == 0)
+            {
+                return "Seed starter demo or create a database";
+            }
+
+            var regionCount = DistinctRegionCount;
+            if (regionCount == 0)
+            {
+                return MetricsTruncated ? "Sampled from first 12 projects" : "Across your workspace";
+            }
+
+            var regionText = regionCount == 1 ? "1 region" : $"{DashboardFormat.Count(regionCount)} regions";
+            return MetricsTruncated ? $"Sampled across {regionText}" : $"Across {regionText}";
+        }
+    }
+
+    public string PlanNameDisplay =>
+        Summary is { PlanName.Length: > 0 } summary ? summary.PlanName : "Free";
+
+    public string PlanStatusLabel
+    {
+        get
+        {
+            if (Summary is null)
+            {
+                return "Active";
+            }
+
+            if (Summary.IsPastDue)
+            {
+                return "Past due";
+            }
+
+            if (Summary.CancelAtPeriodEnd)
+            {
+                return "Canceling";
+            }
+
+            return Summary.SubscriptionStatus.ToUpperInvariant() switch
+            {
+                "" or "ACTIVE" or "TRIALING" => "Active",
+                "CANCELED" => "Canceled",
+                "UNPAID" or "INCOMPLETE" or "INCOMPLETE_EXPIRED" => "Action needed",
+                _ => Summary.SubscriptionStatus,
+            };
+        }
+    }
+
+    public string PlanStatusTone
+    {
+        get
+        {
+            if (Summary is null)
+            {
+                return DashboardTones.Ok;
+            }
+
+            if (Summary.IsPastDue)
+            {
+                return DashboardTones.Danger;
+            }
+
+            if (Summary.CancelAtPeriodEnd)
+            {
+                return DashboardTones.Warn;
+            }
+
+            return Summary.SubscriptionStatus.ToUpperInvariant() switch
+            {
+                "" or "ACTIVE" or "TRIALING" => DashboardTones.Ok,
+                "CANCELED" => DashboardTones.Muted,
+                _ => DashboardTones.Warn,
+            };
+        }
+    }
+
+    public string PlanDetailDisplay
+    {
+        get
+        {
+            if (Summary is null)
+            {
+                return "Billing is shared across all projects";
+            }
+
+            if (Summary.IsPastDue)
+            {
+                return "Update payment method in billing";
+            }
+
+            if (Summary.CancelAtPeriodEnd && Summary.CurrentPeriodEnd is { } endsAt)
+            {
+                return $"Ends {endsAt.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
+            }
+
+            return "Shared across all workspace projects";
+        }
+    }
+
+    public string DatabaseSummaryOf(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        if (!Metrics.TryGetValue(project.Id, out var metric))
+        {
+            return "—";
+        }
+
+        return metric.DatabaseCount == 1
+            ? "1 database"
+            : $"{DashboardFormat.Count(metric.DatabaseCount)} databases";
+    }
+
+    public string RegionSummaryOf(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        if (!Metrics.TryGetValue(project.Id, out var metric))
+        {
+            return "—";
+        }
+
+        if (metric.Regions.Count == 0)
+        {
+            return metric.DatabaseCount == 0 ? "None yet" : "Default";
+        }
+
+        return string.Join(", ", metric.Regions);
+    }
+
+    public string FilterTextOf(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        var regions = Metrics.TryGetValue(project.Id, out var metric) && metric.Regions.Count > 0
+            ? string.Join(' ', metric.Regions)
+            : null;
+        return DashboardFilter.Text(
+            project.Name,
+            project.Id,
+            RoleOf(project),
+            project.IsPersonal ? "personal" : "team",
+            regions);
+    }
 
     public static bool IsOwner(ProjectInfo project)
     {
@@ -32,8 +218,6 @@ public sealed record ProjectsModel(
         ArgumentNullException.ThrowIfNull(project);
         return project.Role is { Length: > 0 } role ? role : "—";
     }
-
-    public int OwnedCount => Projects.Count(IsOwner);
 
     public static bool CanCreateDatabase(ProjectInfo project)
     {

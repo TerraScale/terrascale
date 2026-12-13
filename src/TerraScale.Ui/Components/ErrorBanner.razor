@@ -1,29 +1,24 @@
-@if (Error is { } error)
+@if (HasContent)
 {
-    <div class="alert alert-@error.Tone error-banner" role="alert" id="@Id" tabindex="@(FocusOnError ? "-1" : null)" autofocus="@FocusOnError">
-        <div class="stack-sm">
-            <strong>@error.Title</strong>
-            <span>@error.Message</span>
-        </div>
-        @if (RetryUrl is { Length: > 0 })
-        {
-            <a class="btn btn-secondary btn-sm" href="@RetryUrl">Retry</a>
-        }
-    </div>
-}
-else if (Message is { Length: > 0 })
-{
-    <div class="alert alert-@Tone error-banner" role="alert" id="@Id">
-        <div class="stack-sm">
-            @if (Title is { Length: > 0 })
+    <div class="@RootClass" role="alert" id="@Id" tabindex="@(FocusOnError ? "-1" : null)" autofocus="@FocusOnError">
+        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg(ResolvedIcon, 18)</span>
+        <div class="ts-callout-body stack-sm">
+            @if (ResolvedTitle is { Length: > 0 })
             {
-                <strong>@Title</strong>
+                <strong class="ts-callout-title">@ResolvedTitle</strong>
             }
-            <span>@Message</span>
+            @if (ResolvedMessage is { Length: > 0 })
+            {
+                <span class="ts-callout-message">@ResolvedMessage</span>
+            }
+            @if (ChildContent is not null)
+            {
+                @ChildContent
+            }
         </div>
         @if (RetryUrl is { Length: > 0 })
         {
-            <a class="btn btn-secondary btn-sm" href="@RetryUrl">Retry</a>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@RetryUrl">@RetryLabel</a>
         }
     </div>
 }
@@ -48,5 +43,47 @@ else if (Message is { Length: > 0 })
     public string? RetryUrl { get; set; }
 
     [Parameter]
+    public string RetryLabel { get; set; } = "Retry";
+
+    [Parameter]
+    public string? Icon { get; set; }
+
+    [Parameter]
     public string? Id { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool HasContent => Error is not null || Message is { Length: > 0 } || ChildContent is not null;
+
+    private string? ResolvedTitle => Error is { } error ? error.Title : Title;
+
+    private string? ResolvedMessage => Error is { } error ? error.Message : Message;
+
+    private string SafeTone => (Error is { } error ? error.Tone : Tone).ToLowerInvariant() switch
+    {
+        "ok" or "success" => DashboardTones.Ok,
+        "warn" or "warning" => DashboardTones.Warn,
+        "info" or "accent" => DashboardTones.Info,
+        _ => DashboardTones.Danger,
+    };
+
+    private string ResolvedIcon =>
+        Icon is { Length: > 0 }
+            ? Icon
+            : SafeTone switch
+            {
+                DashboardTones.Ok => "CheckCircle",
+                DashboardTones.Warn => "AlertTriangle",
+                DashboardTones.Info => "Info",
+                _ => "AlertCircle",
+            };
+
+    private string RootClass =>
+        Class is { Length: > 0 }
+            ? $"ts-callout ts-callout-{SafeTone} alert alert-{SafeTone} error-banner {Class}"
+            : $"ts-callout ts-callout-{SafeTone} alert alert-{SafeTone} error-banner";
 }

@@ -1,20 +1,52 @@
-<div class="modal-backdrop" id="projects-seed-report" role="dialog" aria-modal="true" aria-labelledby="projects-seed-title" aria-describedby="projects-seed-message" data-init="@OpenExpression" data-on:keydown__window="@KeyExpression">
-    <div class="modal">
+<div class="ts-modal-backdrop modal-backdrop"
+     id="projects-seed-report"
+     role="dialog"
+     aria-modal="true"
+     aria-labelledby="projects-seed-title"
+     aria-describedby="projects-seed-message"
+     data-init="@OpenExpression"
+     data-on:click="@BackdropExpression"
+     data-on:keydown__window="@KeyExpression">
+    <div class="ts-modal modal">
         <div class="modal-header">
-            <strong id="projects-seed-title">Starter demo ready in database '@Report.Database'</strong>
-            <Badge Tone="@DashboardTones.Ok" Text="Seeded" Dot="true" />
+            <h2 class="confirm-title" id="projects-seed-title">Starter demo ready in <span class="mono">@Report.Database</span></h2>
+            <StatusPill Label="Seeded" Tone="@DashboardTones.Ok" />
         </div>
-        <div class="modal-body stack-sm" id="projects-seed-message">
-            <span>Project ID <span class="mono ts-break">@ProjectId</span></span>
-            <span>Added @Report.Customers customers · @Report.Orders orders linked by customer_id → customers · @Report.Events schemaless events</span>
-            @if (Report.Created.Count > 0)
-            {
-                <span class="muted">Created: @string.Join(", ", Report.Created)</span>
-            }
+        <div class="modal-body stack" id="projects-seed-message">
+            <p class="muted">Sample relational and schemaless collections were added without overwriting existing rows.</p>
+            <KeyValueMetaRow AriaLabel="Starter demo summary">
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Project ID</dt>
+                    <dd style="margin: 0"><CopyPill Value="@ProjectId" Label="project id" /></dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Database</dt>
+                    <dd class="mono" style="margin: 0">@Report.Database</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Customers</dt>
+                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Count(Report.Customers)</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Orders</dt>
+                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Count(Report.Orders)</dd>
+                </div>
+                <div class="ts-kv-item">
+                    <dt class="stat-label">Events</dt>
+                    <dd class="tabular-nums" style="margin: 0">@DashboardFormat.Count(Report.Events)</dd>
+                </div>
+                @if (Report.Created.Count > 0)
+                {
+                    <div class="ts-kv-item">
+                        <dt class="stat-label">Created</dt>
+                        <dd class="mono" style="margin: 0">@string.Join(", ", Report.Created)</dd>
+                    </div>
+                }
+            </KeyValueMetaRow>
         </div>
         <div class="modal-footer">
-            <a class="btn btn-secondary btn-sm" href="@ExplorerUrl" data-on:click="@ExplorerExpression">Open orders with customer included</a>
-            <button type="button" class="btn btn-primary btn-sm" id="projects-seed-close" data-on:click="@DashboardDialog.Dismiss">Close</button>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="projects-seed-close" data-on:click="@DashboardDialog.Dismiss">Done</button>
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@ExplorerUrl" data-on:click="@ExplorerExpression">@UiIcons.Svg("Search", 14)<span>Inspect orders in Explorer</span></a>
         </div>
     </div>
 </div>
@@ -30,6 +62,9 @@
 
     private static readonly string KeyExpression =
         $"evt.key === 'Escape' && (evt.preventDefault(), el.querySelector('#projects-seed-close').click()); {DashboardDialog.TrapFocus}";
+
+    private static readonly string BackdropExpression =
+        "evt.target === el && el.querySelector('#projects-seed-close')?.click()";
 
     private static readonly string ExplorerExpression = $"{DashboardNav.Page}; if (evt.defaultPrevented) {{ {DashboardDialog.Dismiss}; }}";
 

@@ -1,3 +1,4 @@
+@using System.Globalization
 @using Microsoft.AspNetCore.Http.HttpResults
 
 @{
@@ -10,12 +11,14 @@
 <html lang="@(pt ? "pt-BR" : "en")">
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
     <title>@Title · @Page.Title</title>
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="stylesheet" href="/apps.css" />
 </head>
-<body class="ts-app" data-accent="@(Page.Accent ?? "indigo")">
+<body class="ts-app" data-accent="@(Page.Accent ?? "blue")">
+    <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
     <main id="ts-content" class="ts-content">
         @if (Page.Brand is { Length: > 0 })
         {
@@ -59,12 +62,14 @@
             }
             @foreach (var item in Items)
             {
-                <div class="ts-row">
-                    <a class="ts-link ts-tone-default" href="@($"{BaseUrl}&download={item.Id}")" download>
-                        @(pt ? "Baixar" : "Download") <bdi>@item.Name</bdi>
-                    </a>
-                    <span class="ts-badge ts-tone-muted">@item.Bytes B</span>
-                    <details>
+                <div class="ts-file-item">
+                    <div class="ts-file-item-row">
+                        <a class="ts-link ts-tone-default" href="@($"{BaseUrl}&download={item.Id}")" download>
+                            @(pt ? "Baixar" : "Download") <bdi>@item.Name</bdi>
+                        </a>
+                        <span class="ts-badge ts-tone-muted">@FormatBytes(item.Bytes)</span>
+                    </div>
+                    <details class="ts-file-delete">
                         <summary class="ts-link ts-tone-danger" aria-label="@($"{deleteLabel} {item.Name}")">@deleteLabel</summary>
                         <form class="ts-form" method="post" action="@($"{BaseUrl}&delete={item.Id}")">
                             <p>@(pt ? "Excluir permanentemente" : "Permanently delete") <bdi>@item.Name</bdi>?</p>
@@ -102,4 +107,19 @@
 
     [Parameter]
     public bool Submitted { get; set; }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return bytes.ToString(CultureInfo.InvariantCulture) + " B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return (bytes / 1024.0).ToString("0.0", CultureInfo.InvariantCulture) + " KB";
+        }
+
+        return (bytes / (1024.0 * 1024.0)).ToString("0.00", CultureInfo.InvariantCulture) + " MB";
+    }
 }

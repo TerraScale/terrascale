@@ -1,0 +1,85 @@
+<div class="ts-field ts-json-editor" data-json-editor>
+    <div class="ts-json-editor-head">
+        @if (Label is { Length: > 0 })
+        {
+            <label class="ts-label" for="@FieldId">@Label</label>
+        }
+        else
+        {
+            <label class="ts-label sr-only" for="@FieldId">JSON payload</label>
+        }
+        <div class="ts-json-editor-actions">
+            @if (!ReadOnly)
+            {
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                        data-json-format="@FieldId" aria-controls="@FieldId">
+                    @UiIcons.Svg("Braces", 14)
+                    <span>Format JSON</span>
+                </button>
+            }
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm ts-copy-btn copy-btn btn btn-ghost btn-sm"
+                    data-copy-target="@($"#{FieldId}")" aria-label="Copy JSON">
+                @UiIcons.Svg("Copy", 14)
+                <span data-copy-label>Copy</span>
+            </button>
+        </div>
+    </div>
+    <textarea class="ts-textarea ts-json-textarea mono" id="@FieldId" name="@Name" rows="@Rows"
+              placeholder="@Placeholder" required="@Required" readonly="@ReadOnly"
+              spellcheck="false" autocomplete="off" autocapitalize="off"
+              aria-invalid="@(Error is { Length: > 0 } ? "true" : null)"
+              aria-describedby="@DescribedBy">@Value</textarea>
+    <p class="ts-json-status ts-hint" id="@StatusId" data-json-status role="status"></p>
+    @if (Hint is { Length: > 0 })
+    {
+        <p class="ts-hint" id="@HintId">@Hint</p>
+    }
+    @if (Error is { Length: > 0 })
+    {
+        <p class="ts-field-error" id="@ErrorId" role="alert">@Error</p>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Id { get; set; }
+
+    [Parameter]
+    public string? Label { get; set; }
+
+    [Parameter]
+    public string? Value { get; set; }
+
+    [Parameter]
+    public int Rows { get; set; } = 10;
+
+    [Parameter]
+    public string? Placeholder { get; set; }
+
+    [Parameter]
+    public bool Required { get; set; }
+
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    [Parameter]
+    public string? Hint { get; set; }
+
+    [Parameter]
+    public string? Error { get; set; }
+
+    private string FieldId => Id is { Length: > 0 } ? Id : $"ts-json-{Name}";
+
+    private string HintId => $"{FieldId}-hint";
+
+    private string ErrorId => $"{FieldId}-error";
+
+    private string StatusId => $"{FieldId}-status";
+
+    private string DescribedBy => StatusId
+        + (Hint is { Length: > 0 } ? $" {HintId}" : string.Empty)
+        + (Error is { Length: > 0 } ? $" {ErrorId}" : string.Empty);
+}
