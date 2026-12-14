@@ -78,7 +78,6 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.ProjectsError), state.ProjectsError),
             (nameof(AppShell.Summary), state.Summary),
             (nameof(AppShell.PlatformOwner), state.PlatformOwner),
-            (nameof(AppShell.Section), DashboardUrls.Query(HttpContext, DashboardAuthSections.Query)),
             (nameof(AppShell.StreamUrl), DashboardTabs.FeedUrl(tab, state.ActiveProject?.Id, HttpContext.Request.Query))));
     }
 

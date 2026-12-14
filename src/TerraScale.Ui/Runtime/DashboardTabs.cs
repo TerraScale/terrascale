@@ -33,7 +33,6 @@ public static class DashboardTabs
     public const string NavigateQuery = "to";
     public const string NavigationQuery = "nav";
     public const string ProjectQuery = "projectId";
-    public const string AuthSectionSignal = "_authSection";
     public const string WorkspaceSection = "Workspace";
     public const string DataSection = "Data";
     public const string BuildSection = "Build";

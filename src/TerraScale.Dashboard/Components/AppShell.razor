@@ -36,22 +36,7 @@
                                     <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" title="@item.Label" aria-current="@(item.Key == Tab.Key ? "page" : null)" data-class:active="@DashboardNav.IsTab(item.Key)" data-attr:aria-current="@($"{DashboardNav.IsTab(item.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
                                         <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                                         <span class="nav-label">@item.Label</span>
-                                        @if (item.Key == DashboardAuthSections.Tab)
-                                        {
-                                            <span class="nav-chevron" aria-hidden="true" data-class:is-open="@DashboardNav.IsTab(item.Key)">@UiIcons.Svg("ChevronDown", 14)</span>
-                                        }
                                     </a>
-                                    @if (item.Key == DashboardAuthSections.Tab)
-                                    {
-                                        <div class="nav-sub" id="ts-nav-auth" role="group" aria-label="Auth sections" data-show="@DashboardNav.IsTab(item.Key)" style="@(Tab.Key == item.Key ? null : "display: none")">
-                                            @foreach (var sub in DashboardAuthSections.All)
-                                            {
-                                                <a class="@SubClass(sub)" href="@DashboardAuthSections.PageUrl(sub.Key, ActiveProjectId)" data-section="@sub.Key" aria-current="@(IsActiveSection(sub) ? "page" : null)" data-class:active="@SubActive(sub.Key)" data-attr:aria-current="@($"{SubActive(sub.Key)} ? 'page' : false")" data-attr:href="@DashboardNav.SectionHref(DashboardAuthSections.Tab, sub.Key)" data-on:click="@DashboardNav.Page">
-                                                    <span class="nav-label">@sub.Label</span>
-                                                </a>
-                                            }
-                                        </div>
-                                    }
                                 }
                             </div>
                         }
@@ -128,9 +113,6 @@
     public AccountSummary? Summary { get; set; }
 
     [Parameter]
-    public string Section { get; set; } = DashboardAuthSections.Overview;
-
-    [Parameter]
     public bool PlatformOwner { get; set; }
 
     private string Signals
@@ -148,20 +130,10 @@
                 [DashboardTabs.ProjectSignal] = ActiveProjectId ?? string.Empty,
                 [DashboardTabs.ProjectCountSignal] = Projects.Count,
                 [DashboardTabs.TabSignal] = Tab.Key,
-                [DashboardTabs.AuthSectionSignal] = ActiveSection,
             };
             return DashboardResponses.Signals(signals);
         }
     }
 
     private string NavClass(DashboardTab item) => item.Key == Tab.Key ? "nav-item active" : "nav-item";
-
-    private string ActiveSection => DashboardAuthSections.Normalize(Section);
-
-    private bool IsActiveSection(DashboardSubTab sub) => Tab.Key == DashboardAuthSections.Tab && sub.Key == ActiveSection;
-
-    private string SubClass(DashboardSubTab sub) => IsActiveSection(sub) ? "nav-sub-item active" : "nav-sub-item";
-
-    private static string SubActive(string section) =>
-        $"{DashboardNav.IsTab(DashboardAuthSections.Tab)} && ${DashboardTabs.AuthSectionSignal} === {DashboardJson.JsString(section)}";
 }
