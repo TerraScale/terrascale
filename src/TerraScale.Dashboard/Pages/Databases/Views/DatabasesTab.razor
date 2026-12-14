@@ -17,10 +17,6 @@
                 <p class="card-sub">Requests over the last 24 hours, storage and placement for every database in this project.</p>
             </div>
             <div class="ts-row">
-                @if (Model.Databases.Count > 3)
-                {
-                    <TableFilter Signal="@FilterSignal" TableId="databases-grid" Placeholder="Filter databases…" Label="Filter databases" />
-                }
                 <SlideOverForm Id="databases-create-slideover"
                                    Title="Create database"
                                    Description="Create an isolated database with collections, indexes, and multi-region placement."
@@ -72,71 +68,109 @@
         }
         else
         {
-            <div class="ts-db-grid" id="databases-grid" role="list" aria-label="Databases">
-                @foreach (var card in Model.Cards)
-                {
-                    var database = card.Info;
-                    var cold = card.Storage?.Tier == StorageTiers.Cold;
-                    <a class="ts-card ts-card-link ts-db-card" role="listitem" href="@Model.SelectUrl(database.Name)" data-database="@database.Name"
-                       data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow"
-                       data-on:click="@DashboardNav.Page">
-                        <div class="ts-db-card-head">
-                            <span class="ts-media">
-                                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 16)</span>
-                                <strong class="mono truncate">@database.Name</strong>
-                            </span>
-                            @if (card.Storage is { } storage)
+            <section class="ts-card ts-card-flush ts-db-table">
+                <div class="ts-db-filters" role="search" aria-label="Filter databases" data-signals__ifmissing="@DatabasesFilter.Signals">
+                    <div class="table-filter-field ts-table-filter-field">
+                        <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search by name…" autocomplete="off" spellcheck="false"
+                               aria-label="Search databases by name" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TextSignal"
+                               data-on:keydown="@DatabasesFilter.ClearOnEscape" data-ignore-morph />
+                    </div>
+                    @if (Tiers.Count > 0)
+                    {
+                        <select class="ts-select select" aria-label="Filter by storage tier" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TierSignal" data-ignore-morph>
+                            <option value="">All tiers</option>
+                            @foreach (var tier in Tiers)
                             {
-                                <StatusPill Label="@StorageText.Tier(storage.Tier)" Tone="@StorageText.TierTone(storage.Tier)" />
+                                <option value="@tier">@StorageText.Tier(tier)</option>
                             }
-                        </div>
-                        <div class="ts-db-card-chart">
-                            <div class="ts-db-card-figure">
-                                <strong class="stat-value tabular-nums">@DashboardFormat.Compact(card.Requests)</strong>
-                                <span class="muted">requests · 24h</span>
-                            </div>
-                            <DatabaseSparkline Values="@card.Series" Label="@($"Requests in the last 24 hours for {database.Name}")" />
-                        </div>
-                        <dl class="ts-db-card-stats">
-                            <div>
-                                <dt class="stat-label">Storage</dt>
-                                <dd class="mono">@(card.Bytes is { } bytes ? DashboardFormat.Bytes(bytes) : "—")@(cold ? " compressed" : string.Empty)</dd>
-                            </div>
-                            <div>
-                                <dt class="stat-label">Errors</dt>
-                                <dd class="@(card.ErrorRate > 0.05 ? "mono text-danger" : "mono")">@(card.Requests > 0 ? card.ErrorRate.ToString("0.#%", CultureInfo.InvariantCulture) : "—")</dd>
-                            </div>
-                            <div>
-                                <dt class="stat-label">Created</dt>
-                                <dd class="mono" title="@DashboardFormat.Date(database.CreatedAt)">@database.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</dd>
-                            </div>
-                        </dl>
-                        <div class="ts-db-card-foot">
-                            @if (database.Regions is { Count: > 0 } placed)
+                        </select>
+                    }
+                    @if (RegionCodes.Count > 1)
+                    {
+                        <select class="ts-select select" aria-label="Filter by region" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.RegionSignal" data-ignore-morph>
+                            <option value="">All regions</option>
+                            @foreach (var regionCode in RegionCodes)
                             {
-                                <span class="ts-db-regions">
-                                    @for (var i = 0; i < placed.Count; i++)
+                                var meta = RegionCatalog.Resolve(regionCode);
+                                <option value="@regionCode">@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</option>
+                            }
+                        </select>
+                    }
+                    <select class="ts-select select" aria-label="Filter by activity" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.ActivitySignal" data-ignore-morph>
+                        <option value="">Any activity</option>
+                        <option value="@DatabasesFilter.Active">Active in 24h</option>
+                        <option value="@DatabasesFilter.Idle">Idle in 24h</option>
+                        <option value="@DatabasesFilter.Errors">With errors</option>
+                    </select>
+                    <span class="ts-db-filters-meta" style="display: none" data-show="@DatabasesFilter.Any">
+                        <span class="muted tabular-nums" role="status" data-text="@DatabasesFilter.Count"></span>
+                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="@DatabasesFilter.Clear">Clear filters</button>
+                    </span>
+                </div>
+                <DataTable TItem="DatabaseCard" Items="@Model.Cards" Id="databases-table" Flush="true" Caption="Databases">
+                    <Header>
+                        <th scope="col">Database</th>
+                        <th scope="col">Operations · 24h</th>
+                        <th scope="col" class="ts-num">Errors</th>
+                        <th scope="col" class="ts-num">Storage</th>
+                        <th scope="col">Regions</th>
+                        <th scope="col">Created</th>
+                        <th scope="col"><span class="sr-only">Open</span></th>
+                    </Header>
+                    <Row Context="card">
+                        @{
+                            var database = card.Info;
+                            var cold = card.Storage?.Tier == StorageTiers.Cold;
+                        }
+                        <tr class="ts-db-row" data-database="@database.Name" data-filter-text="@DashboardFilter.Text(database.Name)" data-tier="@card.Storage?.Tier" data-regions="@DatabasesFilter.RegionCodes(database)" data-activity="@DatabasesFilter.Activity(card)" data-show="@DatabasesFilter.Show">
+                            <td>
+                                <span class="ts-media">
+                                    <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 16)</span>
+                                    <a class="row-link ts-db-row-link" href="@Model.SelectUrl(database.Name)" data-on:click="@DashboardNav.Page"><strong class="mono">@database.Name</strong></a>
+                                    @if (card.Storage is { } storage)
                                     {
-                                        var meta = RegionCatalog.Resolve(placed[i]);
-                                        <span class="ts-region-chip" title="@($"{meta.Name}, {meta.Country}{(i == 0 ? " · primary" : string.Empty)}")">
-                                            @if (meta.FlagPath is { Length: > 0 } flag)
-                                            {
-                                                <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
-                                            }
-                                            @meta.Code.ToUpperInvariant()
-                                        </span>
+                                        <StatusPill Label="@StorageText.Tier(storage.Tier)" Tone="@StorageText.TierTone(storage.Tier)" />
                                     }
                                 </span>
-                            }
-                            else
-                            {
-                                <span class="muted">Plan default region</span>
-                            }
-                            <span class="ts-db-card-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span>
-                        </div>
-                    </a>
-                }
-            </div>
+                            </td>
+                            <td>
+                                <span class="ts-db-ops">
+                                    <strong class="mono tabular-nums">@DashboardFormat.Compact(card.Requests)</strong>
+                                    <DatabaseSparkline Values="@card.Series" Label="@($"Operations in the last 24 hours for {database.Name}")" />
+                                </span>
+                            </td>
+                            <td class="@(card.ErrorRate > 0.05 ? "ts-num mono text-danger" : "ts-num mono")">@(card.Requests > 0 ? card.ErrorRate.ToString("0.#%", CultureInfo.InvariantCulture) : "—")</td>
+                            <td class="ts-num mono ts-nowrap">@(card.Bytes is { } bytes ? DashboardFormat.Bytes(bytes) : "—")@(cold ? " compressed" : string.Empty)</td>
+                            <td>
+                                @if (database.Regions is { Count: > 0 } placed)
+                                {
+                                    <span class="ts-db-regions">
+                                        @for (var i = 0; i < placed.Count; i++)
+                                        {
+                                            var meta = RegionCatalog.Resolve(placed[i]);
+                                            <span class="ts-region-chip" title="@($"{meta.Name}, {meta.Country}{(i == 0 ? " · primary" : string.Empty)}")">
+                                                @if (meta.FlagPath is { Length: > 0 } flag)
+                                                {
+                                                    <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
+                                                }
+                                                @meta.Code.ToUpperInvariant()
+                                            </span>
+                                        }
+                                    </span>
+                                }
+                                else
+                                {
+                                    <span class="muted">Plan default</span>
+                                }
+                            </td>
+                            <td class="mono muted ts-nowrap" title="@DashboardFormat.Date(database.CreatedAt)">@database.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</td>
+                            <td class="ts-db-row-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</td>
+                        </tr>
+                    </Row>
+                </DataTable>
+                <p class="ts-db-filters-empty muted" style="display: none" role="status" data-show="@DatabasesFilter.NoMatches">No databases match these filters.</p>
+            </section>
         }
     }
 </div>
@@ -145,9 +179,11 @@
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 
-    private const string FilterSignal = "_databasesFilter";
+    private IReadOnlyList<string> Tiers =>
+        Model.Cards.Select(static card => card.Storage?.Tier).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
-    private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
+    private IReadOnlyList<string> RegionCodes =>
+        Model.Databases.SelectMany(static database => database.Regions ?? []).Select(static region => region.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
 
     private IReadOnlyList<RegionMap.RegionMapItem> CreateRegionItems =>
         Model.Regions.Select(static region => new RegionMap.RegionMapItem(region.Region, false)).ToArray();
