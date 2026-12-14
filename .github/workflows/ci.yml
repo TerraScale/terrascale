@@ -28,16 +28,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          global-json-file: global.json
-
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
@@ -56,12 +46,6 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          global-json-file: global.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 24
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.4.5'
@@ -69,9 +53,14 @@ jobs:
       - name: Build isolated Release binaries and run critical E2E
         run: |
           set -euo pipefail
+          (cd sdk/ts && bun install --frozen-lockfile && bun run build) &
+          sdk_pid=$!
+          (cd e2e && bun install --frozen-lockfile) &
+          e2e_pid=$!
           dotnet build TerraScale.slnx -c Release -warnaserror -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
-          (cd sdk/ts && bun install --frozen-lockfile && bun run build)
-          (cd e2e && bun install --frozen-lockfile && bun run e2e)
+          wait "$sdk_pid"
+          wait "$e2e_pid"
+          (cd e2e && bun run e2e)
 
   sdks:
     runs-on: ubuntu-24.04
@@ -132,11 +121,6 @@ jobs:
     outputs:
       digest: ${{ steps.prove.outputs.digest }}
       reused: ${{ steps.published.outputs.cache-hit }}
-    services:
-      registry:
-        image: registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
-        ports:
-          - 5000:5000
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -145,7 +129,7 @@ jobs:
         id: inputs
         run: |
           set -euo pipefail
-          tree=$(git ls-tree HEAD -- src sdk/dotnet Directory.Build.props Directory.Packages.props global.json NuGet.config TerraScale.slnx BannedSymbols.txt .editorconfig Dockerfile scripts/prepare-image.sh .github/workflows/ci.yml .github/scripts/CompileCache.targets .github/actions/compile-cache | sha256sum | cut -d ' ' -f 1)
+          tree=$(git ls-tree HEAD -- src sdk/dotnet Directory.Build.props Directory.Packages.props global.json NuGet.config TerraScale.slnx BannedSymbols.txt .editorconfig Dockerfile scripts/prepare-image.sh .github/workflows/ci.yml .github/scripts/CompileCache.targets .github/scripts/ReadyToRunCache.cs .github/scripts/publish-arm64.sh .github/actions/compile-cache | sha256sum | cut -d ' ' -f 1)
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
 
       - name: Cache exact ARM64 publish output
@@ -155,34 +139,28 @@ jobs:
           key: terrascale-linux-arm64-${{ steps.inputs.outputs.tree }}
           path: ${{ runner.temp }}/publish
 
-      - name: Setup .NET
-        if: steps.published.outputs.cache-hit != 'true'
-        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          global-json-file: global.json
-
       - uses: ./.github/actions/compile-cache
         if: steps.published.outputs.cache-hit != 'true'
 
-      - name: Publish on native ARM64
-        if: steps.published.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r linux-arm64 --self-contained false -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -p:IncludeSourceRevisionInInformationalVersion=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets" -o "$RUNNER_TEMP/publish"
-
-      - name: Validate runtime files
+      - name: Prepare native ARM64 runtime, builder and registry
         env:
           CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
         run: |
           set -euo pipefail
+          docker run --detach --publish 127.0.0.1:5000:5000 registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469 &
+          registry_pid=$!
+          docker buildx create --name terrascale --driver docker-container --bootstrap &
+          builder_pid=$!
+          if [[ "$CACHE_HIT" != true ]]; then
+            bash .github/scripts/publish-arm64.sh
+          fi
           mkdir "$RUNNER_TEMP/runtime"
           cp -a "$RUNNER_TEMP/publish" "$RUNNER_TEMP/runtime/out"
           bash scripts/prepare-image.sh "$RUNNER_TEMP/runtime"
           echo "ARM64 publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
           du -sh "$RUNNER_TEMP/runtime/"{deps,out} >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+          wait "$registry_pid"
+          wait "$builder_pid"
 
       - name: Set up ORAS
         uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
@@ -193,6 +171,7 @@ jobs:
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
+          builder: terrascale
           context: ${{ runner.temp }}/runtime
           file: ./Dockerfile
           build-args: |

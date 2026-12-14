@@ -4,10 +4,22 @@ runs:
   using: composite
   steps:
     - shell: bash
+      id: sdk
+      run: |
+        set -euo pipefail
+        if version=$(dotnet --version 2>/dev/null) && [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "Using installed SDK $version selected by global.json"
+          echo "installed=true" >> "$GITHUB_OUTPUT"
+        fi
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+      if: steps.sdk.outputs.installed != 'true'
+      with:
+        global-json-file: global.json
+    - shell: bash
       id: inputs
       env:
         PACKAGE_KEY: nuget-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'NuGet.config', 'Directory.*.props', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'tools/TerraScale.Cli/*.csproj') }}
-        RECIPE: ${{ hashFiles('.github/scripts/CompileCache.targets', '.github/actions/compile-cache/action.yml', '.github/workflows/ci.yml', 'scripts/verify.sh', 'global.json', 'Directory.*.props', 'Directory.*.targets', 'NuGet.config', 'TerraScale.slnx', '.editorconfig', 'BannedSymbols.txt', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'tools/TerraScale.Cli/*.csproj', 'src/**/*.targets', 'src/**/*.props', 'sdk/dotnet/**/*.targets', 'sdk/dotnet/**/*.props') }}
+        RECIPE: ${{ hashFiles('.github/scripts/CompileCache.targets', '.github/scripts/ReadyToRunCache.cs', '.github/scripts/publish-arm64.sh', '.github/actions/compile-cache/action.yml', '.github/workflows/ci.yml', 'scripts/verify.sh', 'global.json', 'Directory.*.props', 'Directory.*.targets', 'NuGet.config', 'TerraScale.slnx', '.editorconfig', 'BannedSymbols.txt', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'tools/TerraScale.Cli/*.csproj', 'src/**/*.targets', 'src/**/*.props', 'sdk/dotnet/**/*.targets', 'sdk/dotnet/**/*.props') }}
       run: |
         set -euo pipefail
         sdk=$(dotnet --version)

@@ -12,7 +12,7 @@
     <ItemGroup>
       <_CacheInputs Include="$(MSBuildProjectFullPath);$(ProjectAssetsFile);$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)../../Directory.*.props;$(MSBuildThisFileDirectory)../../.editorconfig;$(MSBuildThisFileDirectory)../../BannedSymbols.txt" />
       <_CacheInputs Include="@(Compile);@(AdditionalFiles);@(RazorComponent);@(RazorGenerate);@(_CoreCompileResourceInputs);@(EmbeddedFiles);@(EditorConfigFiles);@(CustomAdditionalCompileInputs)" />
-      <_CacheInputs Include="@(ReferencePath);@(ReferencePathWithRefAssemblies);@(Analyzer);@(_ResolvedProjectReferencePaths)" />
+      <_CacheInputs Include="@(ReferencePathWithRefAssemblies);@(Analyzer)" />
       <_CacheOutputs Include="@(IntermediateAssembly)" Slot="assembly" />
       <_CacheOutputs Include="@(IntermediateRefAssembly)" Slot="reference" />
       <_CacheOutputs Include="@(_DebugSymbolsIntermediatePath)" Slot="symbols" />
@@ -52,5 +52,23 @@
       <_SavedSignature>$(_InputsHash)|@(_SavedHashes->'%(FileHash)', '|')</_SavedSignature>
     </PropertyGroup>
     <WriteLinesToFile File="$(_CacheDir)/manifest" Overwrite="true" Lines="$(_SavedSignature)" />
+  </Target>
+
+  <Target Name="RestoreCIReadyToRun" BeforeTargets="_CreateR2RImages" Condition="'$(TS_COMPILE_CACHE)' != '' and '$(NativeCacheTool)' != '' and '$(RuntimeIdentifier)' == 'linux-arm64' and '$(PublishReadyToRunComposite)' != 'true' and '$(PublishReadyToRunEmitSymbols)' != 'true' and '@(_ReadyToRunPgoFiles)' == '' and '@(_ReadyToRunCompileList)' != ''">
+    <PropertyGroup>
+      <_NativeInputs>$(IntermediateOutputPath)ci-native.inputs</_NativeInputs>
+    </PropertyGroup>
+    <GetFileHash Files="@(Crossgen2Tool);$(MSBuildThisFileDirectory)ReadyToRunCache.cs;$(MSBuildThisFileFullPath)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_NativeTools" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_NativeRecipe>$(NETCoreSdkVersion)|$(RuntimeIdentifier)|@(ResolvedCrossgen2Pack->'%(NuGetPackageVersion)', '|')|@(_NativeTools->'%(FileHash)', '|')|$(PublishReadyToRunContainerFormat)|$([MSBuild]::Escape('$(PublishReadyToRunCrossgen2ExtraArgs)'))</_NativeRecipe>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_NativeInputs)" Overwrite="true" Lines="$(_NativeRecipe);@(_ReadyToRunAssembliesToReference->'%(FullPath)');@(_ReadyToRunCompileList->'%(FullPath)|%(OutputR2RImage)')" />
+    <Exec Command="dotnet &quot;$(NativeCacheTool)&quot; restore &quot;$(TS_COMPILE_CACHE)&quot; &quot;$(_NativeInputs)&quot;" />
+  </Target>
+
+  <Target Name="SaveCIReadyToRun" AfterTargets="_CreateR2RImages" Condition="'$(_NativeInputs)' != '' and '@(_ReadyToRunCompilationFailures)' == ''">
+    <Exec Command="dotnet &quot;$(NativeCacheTool)&quot; save &quot;$(TS_COMPILE_CACHE)&quot; &quot;$(_NativeInputs)&quot;" />
   </Target>
 </Project>
