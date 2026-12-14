@@ -101,7 +101,15 @@ public sealed partial class PlatformMigrator : IAsyncDisposable
 
         try
         {
-            Directory.CreateDirectory(_options.RunDirectory);
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(_options.RunDirectory);
+            }
+            else
+            {
+                Directory.CreateDirectory(_options.RunDirectory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+
             _lock = new FileStream(Path.Combine(_options.RunDirectory, LockFile), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             return null;
         }

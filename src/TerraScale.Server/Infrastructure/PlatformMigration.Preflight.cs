@@ -50,7 +50,9 @@ public sealed partial class PlatformMigrator
             Inventory current when current.Checks.All(static check => check.Passed)
                 && current.Collections.All(static collection => collection.CrossStoreFields.All(static field => field.Orphans == 0))
                 => Commit("plan", journal, $"Planned at source seq {current.LastSeq}.", current.Checks, current.Collections),
-            Inventory current => Report("plan", journal, [.. current.Checks, Fail("orphans", "Some ownership references point to missing documents.")], current.Collections),
+            Inventory current when current.Collections.Any(static collection => collection.CrossStoreFields.Any(static field => field.Orphans != 0))
+                => Report("plan", journal, [.. current.Checks, Fail("orphans", "Some ownership references point to missing documents.")], current.Collections),
+            Inventory current => Report("plan", journal, current.Checks, current.Collections),
             StepFailure failure => new MigrationFailed("plan", failure.Detail),
         };
     }
@@ -83,6 +85,11 @@ public sealed partial class PlatformMigrator
                 "source_position",
                 $"last seq {current.LastSeq}, max hlc {current.MaxHlc}, restore epoch {current.RestoreEpoch}, peers "
                 + string.Join(", ", current.PeerCursors.Select(static peer => $"{peer.PeerNode}@{peer.LastSeq}"))));
+        if (await SourceEpochCheckAsync(engine, databaseKey, cancellationToken) is { } epochCheck)
+        {
+            checks.Add(epochCheck);
+        }
+
         checks.Add(await CaptureCheckAsync(engine, databaseKey, lastSeq, cancellationToken));
 
         var listed = await ListCollectionsAsync(engine, databaseKey, cancellationToken);
@@ -257,11 +264,35 @@ public sealed partial class PlatformMigrator
     private static async ValueTask<MigrationCheck> BacklogCheckAsync(DocumentEngine engine, CancellationToken cancellationToken) =>
         await engine.GetReplicationBacklogAsync(cancellationToken) switch
         {
-            ReplicationBacklog backlog => Pass(
+            ReplicationBacklog { Parked: 0, DeadLetters: 0, PendingDatabaseDeletes: 0 } backlog => Pass(
                 "replication_backlog",
-                $"parked {backlog.Parked}, dead letters {backlog.DeadLetters}, pending database deletes {backlog.PendingDatabaseDeletes}"),
+                $"parked {Count(backlog.Parked)}, dead letters {Count(backlog.DeadLetters)}, pending database deletes {Count(backlog.PendingDatabaseDeletes)}"),
+            ReplicationBacklog backlog => Fail(
+                "replication_backlog",
+                $"parked {Count(backlog.Parked)}, dead letters {Count(backlog.DeadLetters)}, pending database deletes {Count(backlog.PendingDatabaseDeletes)}; "
+                + "drain parked changes, resolve dead letters and finish database deletes first."),
             StorageFailure failure => Fail("replication_backlog", failure.Detail),
         };
+
+    private async ValueTask<MigrationCheck?> SourceEpochCheckAsync(DocumentEngine engine, string databaseKey, CancellationToken cancellationToken)
+    {
+        if (_options.ExpectedSystemEpoch is not { } expected)
+        {
+            return null;
+        }
+
+        if (expected < 0 || expected > long.MaxValue - 2)
+        {
+            return Fail("source_epoch", $"The expected restore epoch {Count(expected)} is out of range.");
+        }
+
+        var (current, failure) = Split(await engine.GetRestoreEpochAsync(databaseKey, cancellationToken));
+        return failure is not null
+            ? Fail("source_epoch", $"{databaseKey}: {failure}")
+            : current == expected
+                ? Pass("source_epoch", $"{databaseKey} is at the expected restore epoch {Count(expected)}.")
+                : Fail("source_epoch", $"{databaseKey} is at restore epoch {Count(current)}, not the expected {Count(expected)}.");
+    }
 
     private async ValueTask<MigrationCheck> CaptureCheckAsync(DocumentEngine engine, string databaseKey, long lastSeq, CancellationToken cancellationToken) =>
         await ReadFeedAsync(engine, databaseKey, lastSeq, cancellationToken) switch

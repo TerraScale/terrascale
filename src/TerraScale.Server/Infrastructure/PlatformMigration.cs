@@ -128,7 +128,8 @@ public sealed record PlatformMigrationOptions(
     string RunDirectory,
     string Node,
     int BatchSize,
-    TimeSpan QuietWindow)
+    TimeSpan QuietWindow,
+    long? ExpectedSystemEpoch = null)
 {
     public const int DefaultBatchSize = 200;
 

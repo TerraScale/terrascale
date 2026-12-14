@@ -17,6 +17,16 @@ public sealed partial class PlatformMigrator
 
     private async ValueTask<MigrationOutcome> RollbackCoreAsync(MigrationJournal journal, CutoverRecord cutover, CancellationToken cancellationToken)
     {
+        if (RollbackEpochProblem(cutover) is { } recorded)
+        {
+            return Report("rollback", journal, [Fail("system_epoch", recorded)]);
+        }
+
+        if (await RunningEpochCheckAsync(cutover, cancellationToken) is { Passed: false } running)
+        {
+            return Report("rollback", journal, [running]);
+        }
+
         var authPresent = await IsPresentAsync(PlatformMigrationLayout.AuthDb, cancellationToken);
         var dashboardPresent = await IsPresentAsync(PlatformMigrationLayout.DashboardDb, cancellationToken);
         string[] quietStores =
@@ -146,19 +156,28 @@ public sealed partial class PlatformMigrator
             return new MigrationFailed("rollback", legacyFailure ?? "The rollback snapshot could not be taken.");
         }
 
-        var epoch = await Live.GetRestoreEpochAsync(PlatformMigrationLayout.SystemDb, cancellationToken);
-        var (currentEpoch, epochFailure) = Split(epoch);
-        if (epochFailure is not null)
+        if (await RunningEpochCheckAsync(cutover, cancellationToken) is { Passed: false } beforeRestore)
         {
-            return new MigrationFailed("rollback", epochFailure);
+            return Report("rollback", journal, [.. checks, beforeRestore], comparisons: comparisons);
         }
 
-        var restored = await RestoreSnapshotAsync(Live, PlatformMigrationLayout.SystemDb, legacy, currentEpoch + 1, cancellationToken);
+        var targetEpoch = cutover.SystemRestoreEpoch + 1;
+        if (legacy.RestoreEpoch >= targetEpoch)
+        {
+            return Report("rollback", journal, [.. checks, Fail("system_epoch",
+                $"the rollback snapshot is at restore epoch {Count(legacy.RestoreEpoch)}, so installing it would skip past epoch {Count(targetEpoch)}")], comparisons: comparisons);
+        }
+
+        var restored = await RestoreSnapshotAsync(Live, PlatformMigrationLayout.SystemDb, legacy, targetEpoch, cancellationToken);
         var (restoreEpoch, restoreFailure) = Split(restored);
         if (restoreFailure is not null)
         {
             return new MigrationFailed("rollback", restoreFailure);
         }
+
+        checks.Add(restoreEpoch == targetEpoch
+            ? Pass("system_epoch", $"{PlatformMigrationLayout.SystemDb} restored at epoch {Count(restoreEpoch)}")
+            : Fail("system_epoch", $"{PlatformMigrationLayout.SystemDb} restored at epoch {Count(restoreEpoch)}, not {Count(targetEpoch)}"));
 
         var installed = await CompareDatabaseAsync(RollbackStage, Live, PlatformMigrationLayout.SystemDb, cancellationToken);
         var (installedComparisons, installedFailure) = Split(installed);
@@ -187,6 +206,48 @@ public sealed partial class PlatformMigrator
         };
         var archived = string.Join(", ", archives.Values.Select(static archive => archive.File));
         return Commit("rollback", done, $"Rolled back to the legacy layout with post-cutover changes replayed; split stores archived as {archived}.", checks, comparisons: [.. comparisons, .. installedComparisons]);
+    }
+
+    private string? RollbackEpochProblem(CutoverRecord cutover)
+    {
+        var legacyEpoch = cutover.LegacyBase.RestoreEpoch;
+        if (_options.ExpectedSystemEpoch is { } expected)
+        {
+            if (expected < 0 || expected > long.MaxValue - 2)
+            {
+                return $"The expected restore epoch {Count(expected)} is out of range.";
+            }
+
+            if (legacyEpoch != expected)
+            {
+                return $"The cutover recorded legacy restore epoch {Count(legacyEpoch)}, not the expected {Count(expected)}.";
+            }
+
+            if (cutover.SystemRestoreEpoch != expected + 1)
+            {
+                return $"The cutover recorded system restore epoch {Count(cutover.SystemRestoreEpoch)}, not {Count(expected + 1)}.";
+            }
+
+            return null;
+        }
+
+        return cutover.SystemRestoreEpoch <= legacyEpoch || cutover.SystemRestoreEpoch > long.MaxValue - 1
+            ? $"The cutover recorded system restore epoch {Count(cutover.SystemRestoreEpoch)}, which does not follow legacy epoch {Count(legacyEpoch)}."
+            : null;
+    }
+
+    private async ValueTask<MigrationCheck> RunningEpochCheckAsync(CutoverRecord cutover, CancellationToken cancellationToken)
+    {
+        var legacyEpoch = cutover.LegacyBase.RestoreEpoch;
+        var (current, failure) = Split(await Live.GetRestoreEpochAsync(PlatformMigrationLayout.SystemDb, cancellationToken));
+        if (failure is not null)
+        {
+            return Fail("running_epoch", $"{PlatformMigrationLayout.SystemDb}: {failure}");
+        }
+
+        return current == legacyEpoch || current == cutover.SystemRestoreEpoch
+            ? Pass("running_epoch", $"{PlatformMigrationLayout.SystemDb} is at restore epoch {Count(current)} ({(current == legacyEpoch ? "legacy" : "split")})")
+            : Fail("running_epoch", $"{PlatformMigrationLayout.SystemDb} is at restore epoch {Count(current)}, neither legacy {Count(legacyEpoch)} nor split {Count(cutover.SystemRestoreEpoch)}.");
     }
 
     private async ValueTask<bool> IsPresentAsync(string databaseKey, CancellationToken cancellationToken) =>

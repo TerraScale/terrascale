@@ -42,6 +42,11 @@ public sealed partial class PlatformMigrator
             return Report("cutover", journal, [Fail("quiet_window", noisy)]);
         }
 
+        if (await SourceEpochCheckAsync(Live, PlatformMigrationLayout.SystemDb, cancellationToken) is { Passed: false } sourceEpoch)
+        {
+            return Report("cutover", journal, [sourceEpoch]);
+        }
+
         var verifiedSeq = journal.Verified!.SourceSeq;
         var seq = await LastSeqAsync(Live, PlatformMigrationLayout.SystemDb, cancellationToken);
         var moved = seq switch
@@ -90,6 +95,11 @@ public sealed partial class PlatformMigrator
         if (epochFailure is not null)
         {
             return new MigrationFailed("cutover", epochFailure);
+        }
+
+        if (CutoverEpochProblem(currentEpoch, exports[0], exports[2]) is { } epochProblem)
+        {
+            return Report("cutover", journal, [Fail("source_epoch", epochProblem)]);
         }
 
         var pending = journal with { Cutover = new CutoverRecord(exports[0], exports[1], exports[2], 0, 0, currentEpoch + 1, _time.GetUtcNow()) };
@@ -143,6 +153,13 @@ public sealed partial class PlatformMigrator
                 ? Pass("baselines", $"{PlatformMigrationLayout.AuthDb} seq {Count(authBaseline)}, {PlatformMigrationLayout.SystemDb} seq {Count(systemBaseline)}, epoch {Count(restoreEpoch)}")
                 : Fail("baselines", baselineFailure),
         };
+        if (_options.ExpectedSystemEpoch is { } expectedEpoch)
+        {
+            checks.Add(restoreEpoch == expectedEpoch + 1
+                ? Pass("system_epoch", $"{PlatformMigrationLayout.SystemDb} moved from restore epoch {Count(expectedEpoch)} to {Count(restoreEpoch)}")
+                : Fail("system_epoch", $"{PlatformMigrationLayout.SystemDb} is at restore epoch {Count(restoreEpoch)}, not {Count(expectedEpoch + 1)}; run rollback"));
+        }
+
         checks.AddRange(await SplitLayoutChecksAsync(Live, cancellationToken));
         var comparisons = new List<CollectionComparison>();
         foreach (var databaseKey in (string[])[PlatformMigrationLayout.AuthDb, PlatformMigrationLayout.SystemDb])
@@ -158,6 +175,23 @@ public sealed partial class PlatformMigrator
 
         checks.Add(Pass("next", $"release the fence and start the server with {PlatformSplitVariable}=true, or run rollback"));
         return Commit("cutover", done, "Cutover installed the split layout.", checks, comparisons: comparisons);
+    }
+
+    private string? CutoverEpochProblem(long currentEpoch, SnapshotRecord legacyBase, SnapshotRecord stagedSystem)
+    {
+        if (_options.ExpectedSystemEpoch is not { } expected)
+        {
+            return null;
+        }
+
+        if (currentEpoch != expected || legacyBase.RestoreEpoch != expected)
+        {
+            return $"{PlatformMigrationLayout.SystemDb} is at restore epoch {Count(currentEpoch)} (legacy base snapshot {Count(legacyBase.RestoreEpoch)}), not the expected {Count(expected)}.";
+        }
+
+        return stagedSystem.RestoreEpoch > expected
+            ? $"The staged system snapshot is at restore epoch {Count(stagedSystem.RestoreEpoch)}, so installing it would skip past epoch {Count(expected + 1)}."
+            : null;
     }
 
     public async ValueTask<MigrationOutcome> LayoutAsync(CancellationToken cancellationToken)
