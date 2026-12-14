@@ -9,6 +9,8 @@ public sealed class HybridLogicalClock(TimeProvider timeProvider)
     private long _lastPhysicalMs;
     private long _lastLogical;
 
+    public static long PhysicalMs(long hlc) => hlc >> LogicalBits;
+
     public long Next() => Next(timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
 
     public long Next(long nowMs)

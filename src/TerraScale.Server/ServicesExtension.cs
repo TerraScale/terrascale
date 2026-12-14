@@ -349,6 +349,9 @@ public static class ServicesExtension
             services.AddSingleton(OpLogCompactionConfig.Load());
             services.AddSingleton<OpLogCompactionReport>();
             services.AddSingleton<ReplicationCoordinator>();
+            services.AddSingleton<ReplicationLatencyTracker>();
+            services.AddSingleton<IServerInitializer>(static sp => sp.GetRequiredService<ReplicationLatencyTracker>());
+            services.AddHostedService<ReplicationHeartbeatWorker>();
             services.AddHostedService<ReplicationBackgroundService>();
             services.AddHostedService<ReplicationBacklogWorker>();
             services.AddHostedService<OpLogCompactionWorker>();

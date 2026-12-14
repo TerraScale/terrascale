@@ -14,7 +14,12 @@ public sealed record RegionPeer(
     string Region,
     string Name,
     string Url,
-    string Status);
+    string Status)
+{
+    public ReplicationLag? Replication { get; init; }
+}
+
+public sealed record ReplicationLag(double P50Ms, double P95Ms, double LastMs, int Samples, int WindowSeconds);
 
 public sealed record OidcConfig(
     string Issuer,

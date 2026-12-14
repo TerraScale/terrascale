@@ -71,7 +71,8 @@ public static class PlatformIdentity
         "db_storage_state",
         "webhooks",
         "webhook_deliveries",
-        "mail_outbox");
+        "mail_outbox",
+        Features.Replication.ReplicationLatencyTracker.Collection);
 
     public static bool IsPlatformProject(string projectId) =>
         string.Equals(projectId, ProjectId, StringComparison.Ordinal);

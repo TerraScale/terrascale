@@ -33,6 +33,7 @@
 
 <DocsHeadingAnchor Level="2" Id="multi-region-replication" Text="Multi-region replication" />
 <p>Changes written in one selected region replicate asynchronously to the database's other selected regions. Keep one base URL (<code>https://terrascale.tech</code>); wrong-region requests proxy transparently and SDKs pin directly to healthy regional endpoints.</p>
+<p>Each region reports how long changes from every other region take to become readable there over the last five minutes: see the <code>replication</code> field of <code>GET /regions</code> and the Replication table on <a href="https://status.terrascale.tech/">status.terrascale.tech</a>.</p>
 
 <div class="docs-diagram" tabindex="0" role="region" aria-label="Scrollable diagram">
     <svg viewBox="0 0 720 154" width="100%" role="img" aria-label="Multi-region replication and read-your-writes bookmark flow across gru, fra, and sjc regions">

@@ -686,5 +686,15 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const fraStatus = expectJson(await new HttpClient(str(n2.internalUrl, "fra-1 internal")).get("/internal/replication/status", { headers: peerAuth }), 200, "fra-1 replication status");
     const fraKeys = arr(fraStatus["databases"], "fra status.databases").map((entry, i) => str(obj(entry, `db[${i}]`)["databaseKey"], "databaseKey"));
     ok(!fraKeys.includes(dbKey), "fra-1 replication status never includes gru_only");
+
+    for (const [client, from, to] of [[h2, "gru", "fra-1"], [h1, "fra", "gru-1"]] as const) {
+      const listed = await client.get("/regions");
+      expectStatus(listed, 200, `GET /regions on ${to}`);
+      const regions = arr(listed.body, `${to} regions`).map((entry, i) => obj(entry, `${to} region[${i}]`));
+      const peer = regions.find((entry) => entry["region"] === from);
+      const lag = obj(peer?.["replication"], `${to} replication lag from ${from}`);
+      ok(num(lag["samples"], "samples") >= 1, `${to} measured replication heartbeats from ${from}`);
+      ok(num(lag["p95Ms"], "p95Ms") >= num(lag["p50Ms"], "p50Ms"), `${to} reports p95 at or above p50 for ${from}`);
+    }
   });
 }
