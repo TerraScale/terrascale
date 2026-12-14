@@ -82,7 +82,7 @@ public sealed record OverviewModel(
         ? $"Documents {DashboardFormat.Bytes(traffic.HotDbBytes + traffic.ColdDbBytes)} · Files {DashboardFormat.Bytes(traffic.BlobBytes)}"
         : "Storage unavailable";
 
-    public string AnalyticsUrl => DashboardTabs.PageUrl("analytics", ProjectId);
+    public string MetricsUrl => DashboardTabs.PageUrl(DashboardTabs.MetricsKey, ProjectId);
 
     public string TeamAuditUrl => $"{DashboardTabs.PageUrl("team", ProjectId)}&section=audit#team-audit";
 

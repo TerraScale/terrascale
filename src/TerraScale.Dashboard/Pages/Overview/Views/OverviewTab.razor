@@ -98,7 +98,7 @@
                     <h3 class="card-title" id="overview-traffic-heading">Last 24 hours</h3>
                     <p class="card-sub">Requests served for this project across every region.</p>
                 </div>
-                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.AnalyticsUrl" data-on:click="@DashboardNav.Page">View analytics @UiIcons.Svg("ArrowRight", 13)</a>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.MetricsUrl" data-on:click="@DashboardNav.Page">View metrics @UiIcons.Svg("ArrowRight", 13)</a>
             </header>
             @if (Model.TrafficError is { } trafficError)
             {
