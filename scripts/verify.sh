@@ -315,6 +315,11 @@ if ((run_sdks)) && [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2
 fi
 
 if ((run_dotnet)) && [[ -f e2e/package.json ]]; then
+  if ((!run_sdks)) && [[ -f sdk/ts/package.json ]]; then
+    step "sdk/ts build for e2e"
+    bun_install sdk/ts
+    (cd sdk/ts && bun run build)
+  fi
   step "e2e typecheck"
   bun_install e2e
   (cd e2e && bun run typecheck)
