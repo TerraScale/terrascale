@@ -1,41 +1,34 @@
 @inject PlatformLoginPage PlatformPage
-<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="Start free with a personal project." Branding="@Platform.Branding" ShowAside="true">
-    <HeaderAction>
-        <p class="auth-switch">Already have an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Sign in</a></p>
-    </HeaderAction>
-    <ChildContent>
-        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" DividerText="or" />
-        <form class="ts-stack stack" method="post" action="@DashboardUrls.Register" data-signals="{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
-            <ErrorBanner Error="@Model.Error" FocusOnError="true" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <FormField Label="Name" For="register-name">
-                <input id="register-name" class="ts-input input" type="text" name="name" maxlength="120" pattern=".*\S.*" title="Enter your name" value="@Model.Name" autocomplete="name" placeholder="Your full name" required autofocus="@(Model.Error is null && !Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
-            </FormField>
-            <FormField Label="Email address" For="register-email">
-                <input id="register-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
-                <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
-            </FormField>
-            <FormField Label="Password" For="register-password" Hint="@PasswordPolicy.Hint">
-                <div class="password-control">
-                    <input id="register-password" class="ts-input input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" data-on:input="$_remaining = el.value.length ? Math.max(0, el.minLength - el.value.length) : 0" aria-describedby="register-password-hint register-length" name="password" autocomplete="new-password" minlength="@PasswordPolicy.MinLength" maxlength="@PasswordPolicy.MaxLength" required />
-                    <button type="button" class="password-toggle" aria-controls="register-password" aria-label="Show password" data-attr:aria-label="$_showPw ? 'Hide password' : 'Show password'" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
-                        <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
-                        <span data-show="$_showPw" style="display: none">@UiIcons.Svg("EyeOff", 16)</span>
-                    </button>
-                </div>
-                <p class="ts-hint" id="register-length" role="status" data-show="$_remaining > 0" style="display: none" data-text="$_remaining === 1 ? 'One more character needed' : $_remaining + ' more characters needed'"></p>
-            </FormField>
-            <SubmitButton Busy="_busy" BusyLabel="Creating account…" Variant="primary" Size="lg" Block="true">Continue</SubmitButton>
-            <p class="auth-legal">By creating an account you agree to the <a href="@DashboardUrls.Terms">Terms of Service</a> and <a href="@DashboardUrls.Privacy">Privacy Policy</a>.</p>
-        </form>
-    </ChildContent>
-</AuthLayout>
+<HostedAuthPage Mode="@HostedAuthPage.RegisterMode"
+                AppName="TerraScale"
+                Branding="@Platform.Branding"
+                Methods="@Platform.Methods"
+                Hosted="false"
+                Routes="@Routes"
+                AskName="true"
+                PasswordMinLength="@PasswordPolicy.MinLength"
+                PasswordHint="@PasswordPolicy.Hint"
+                LegalLinks="@((DashboardUrls.Terms, DashboardUrls.Privacy))"
+                Email="@(Model.Email ?? string.Empty)"
+                Name="@(Model.Name ?? string.Empty)"
+                HasAlert="@(Model.Error is not null)">
+    <Alerts>
+        <ErrorBanner Error="@Model.Error" FocusOnError="true" />
+    </Alerts>
+</HostedAuthPage>
 
 @code {
     [Parameter, EditorRequired]
     public RegisterPageModel Model { get; set; } = default!;
 
     private PlatformLogin Platform { get; set; } = PlatformLogin.Default;
+
+    private HostedAuthRoutes Routes => new(DashboardUrls.Register, DashboardUrls.WithNext(DashboardUrls.Login, Model.Next), "/")
+    {
+        Next = Model.Next,
+        Google = Model.Options.GoogleEnabled ? DashboardUrls.SocialStart("google", Model.Next) : null,
+        GitHub = Model.Options.GitHubEnabled ? DashboardUrls.SocialStart("github", Model.Next) : null,
+    };
 
     protected override async Task OnInitializedAsync() => Platform = await PlatformPage.GetAsync(CancellationToken.None);
 }

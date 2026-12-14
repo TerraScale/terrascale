@@ -56,6 +56,7 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             (nameof(WorkspaceMain.ActiveProjectId), navigation.State.ActiveProject?.Id),
             (nameof(WorkspaceMain.ProjectsError), navigation.State.ProjectsError),
             (nameof(WorkspaceMain.Summary), navigation.State.Summary),
+            (nameof(WorkspaceMain.PlatformOwner), navigation.State.PlatformOwner),
             (nameof(WorkspaceMain.StreamUrl), navigation.StreamUrl));
         return DatastarResults.Stream(async (writer, ct) =>
         {

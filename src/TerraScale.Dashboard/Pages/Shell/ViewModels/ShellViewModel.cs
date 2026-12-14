@@ -53,10 +53,11 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         var listedTask = PagedListing.ProjectsAsync(client, cancellationToken);
         var summaryTask = client.Auth.GetSummaryAsync(cancellationToken);
         await Task.WhenAll(listedTask, summaryTask);
-        var (projects, error) = ProjectsOf(await listedTask);
+        var listed = await listedTask;
+        var (projects, error) = ProjectsOf(listed);
         var summary = SummaryOf(await summaryTask);
         var active = Select(projects, requestedProjectId, rememberedProjectId);
-        return new ShellState(projects, error, summary, active);
+        return new ShellState(projects, error, summary, active) { PlatformOwner = OwnsPlatform(listed) };
     }
 
     public static AccountSummary? SummaryOf(GetAccountSummaryOutcome outcome) => outcome switch
@@ -69,6 +70,12 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
     {
         IReadOnlyList<ProjectInfo> items => ([.. items.Where(static project => !project.IsPlatform)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
+    };
+
+    public static bool OwnsPlatform(PagedListingOutcome<ProjectInfo> outcome) => outcome switch
+    {
+        IReadOnlyList<ProjectInfo> items => items.Any(static project => project.IsPlatform && project.Role == ProjectRoles.Owner),
+        ApiFailure => false,
     };
 
     public static ProjectInfo? Select(IReadOnlyList<ProjectInfo> projects, string requested, string? remembered)

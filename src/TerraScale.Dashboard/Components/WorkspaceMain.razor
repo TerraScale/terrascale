@@ -44,7 +44,7 @@
             <ThemeToggle Variant="icon" Compact="true" />
             @if (User is { } user)
             {
-                <UserMenu User="@user" Summary="@Summary" ActiveProjectId="@ActiveProjectId" Placement="@UserMenu.TopbarPlacement" />
+                <UserMenu User="@user" Summary="@Summary" ActiveProjectId="@ActiveProjectId" PlatformOwner="@PlatformOwner" Placement="@UserMenu.TopbarPlacement" />
             }
         </div>
     </header>
@@ -154,6 +154,9 @@
     [Parameter]
     public string? PageWidth { get; set; }
 
+    [Parameter]
+    public bool PlatformOwner { get; set; }
+
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 
     private IReadOnlyList<CommandPaletteItem> CommandItems
@@ -161,7 +164,7 @@
         get
         {
             List<CommandPaletteItem> items = [];
-            foreach (var item in DashboardTabs.All.Where(tab => tab.Key != "health"))
+            foreach (var item in DashboardTabs.All.Where(tab => tab.Key != "health" && (PlatformOwner || tab.Key != DashboardTabs.ConsoleSignInKey)))
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"tab-{item.Key}",

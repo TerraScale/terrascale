@@ -88,11 +88,18 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
   await step("console login runs on the platform project's hosted sign-in settings", async () => {
     const page = `${project}/auth/page`;
     const heading = `Welcome back e2e ${randomUUID().slice(0, 8)}`;
+    const cookie = `ts_session=${token}`;
+    ok((await http.get("/app/billing", { headers: { cookie } })).text.includes("/app/signin"), "the platform owner can open Console sign-in");
+    const tab = await http.get("/app/_/tabs/signin", { headers: { cookie, "datastar-request": "true" } });
+    ok(tab.text.includes("Console sign-in") && tab.text.includes('name="heading"'), "Console sign-in renders the platform login page editor");
+    const saved = await http.form("/app/_/signin/login-page/save?section=page", { heading, accent: "blue", theme: "dark", layout: "centered" }, { headers: { cookie, origin: http.baseUrl, "datastar-request": "true" } });
+    ok(saved.text.includes("Login page saved"), `console save: ${saved.text.slice(0, 300)}`);
     const current = expectJson(await http.get(page), 200, "GET platform login page");
-    const branding = { ...obj(current["branding"], "platform branding"), heading };
+    equal(obj(current["branding"], "platform branding")["heading"], heading, "console saved the platform heading");
     const methods = { ...obj(current["methods"], "platform methods"), emailCode: false };
-    equal(expectJson(await http.send("PUT", page, { token, json: { branding, methods } }), 200, "PUT platform login page")["customized"], true, "customized");
-    ok((await http.get("/login")).text.includes(heading), "console /login renders the platform heading");
+    equal(expectJson(await http.send("PUT", page, { token, json: { branding: current["branding"], methods } }), 200, "PUT platform login page")["customized"], true, "customized");
+    const login = (await http.get("/login")).text;
+    ok(login.includes(heading) && login.includes('id="auth-email"') && !login.includes('id="auth-with-code"'), "console /login is the hosted page with the saved heading and methods");
     equal(expectJson(await http.post("/auth/login/code", { email: PLATFORM_OWNER_EMAIL }), 403, "disabled email code")["code"], "sign_in_method_disabled", "email code blocked");
     const session = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
@@ -172,6 +179,10 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const outsiderToken = str(outsider["token"], "outsider token");
     const denied = await http.get(`${system}/collections`, { token: outsiderToken });
     ok(denied.status === 404 || denied.status === 403, `outsider system collections: expected 404 or 403 but got ${denied.status}`);
+    const outsiderCookie = `ts_session=${outsiderToken}`;
+    ok(!(await http.get("/app/billing", { headers: { cookie: outsiderCookie } })).text.includes("/app/signin"), "outsiders do not see Console sign-in");
+    const hijack = await http.form("/app/_/signin/login-page/save?section=page", { heading: "Hijacked", accent: "blue", theme: "dark", layout: "centered" }, { headers: { cookie: outsiderCookie, origin: http.baseUrl, "datastar-request": "true" } });
+    ok(!hijack.text.includes("Login page saved") && !(await http.get("/login")).text.includes("Hijacked"), "outsiders cannot change the console sign-in page");
 
     expectStatus(await http.post(`${project}/keys`, { name: "dogfood-admin-key", scopes: ["read", "write", "admin"] }, { token }), 403, "platform keys forbidden");
     expectStatus(await http.post(`${project}/members/invite`, { email: outsiderEmail, role: "admin" }, { token }), 403, "platform invites forbidden");

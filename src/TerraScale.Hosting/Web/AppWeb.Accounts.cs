@@ -1,7 +1,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using TerraScale.Endpoints.Razor;
-using TerraScale.Ui.Components.Apps;
+using TerraScale.Ui.Components;
 using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Hosting;
@@ -114,15 +114,20 @@ public sealed partial class AppWeb
             (_, not null) => "We couldn’t complete your request. Please try again.",
             _ => null,
         };
-        await RazorResults.Page<AppAccount>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        var suffix = language == "pt-BR" ? "&lang=pt-BR" : "";
+        var page = Uri.EscapeDataString(url);
+        var other = mode == HostedAuthPage.RegisterMode ? HostedAuthPage.LoginMode : HostedAuthPage.RegisterMode;
+        var routes = new HostedAuthRoutes($"/_auth/{mode}?page={page}{suffix}", $"/_auth/{other}?page={page}{suffix}", url);
+        await RazorResults.Page<HostedAuthPage>(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
-            [nameof(AppAccount.AppName)] = key.Name,
-            [nameof(AppAccount.Mode)] = mode,
-            [nameof(AppAccount.Email)] = email,
-            [nameof(AppAccount.PageUrl)] = url,
-            [nameof(AppAccount.Error)] = message,
-            [nameof(AppAccount.Language)] = language,
-            [nameof(AppAccount.Branding)] = brand,
+            [nameof(HostedAuthPage.AppName)] = key.Name,
+            [nameof(HostedAuthPage.Mode)] = mode,
+            [nameof(HostedAuthPage.Email)] = email,
+            [nameof(HostedAuthPage.Routes)] = routes,
+            [nameof(HostedAuthPage.Error)] = message,
+            [nameof(HostedAuthPage.Language)] = language,
+            [nameof(HostedAuthPage.Branding)] = brand,
+            [nameof(HostedAuthPage.Methods)] = AuthMethods.Customer,
         }, error?.Status ?? StatusCodes.Status200OK).ExecuteAsync(context);
     }
 

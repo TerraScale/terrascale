@@ -1,5 +1,47 @@
-<div class="ts-page-readable stack-lg auth-tab" data-tab="auth" data-project="@Model.ProjectId" data-section="@Model.Section.Key">
-    @if (Model.Section.Key == AuthSections.Features && Model.Gates is { } gates)
+<div class="ts-page-readable stack-lg auth-tab" data-tab="@Model.TabKey" data-project="@(Model.FormProjectId ?? string.Empty)" data-section="@Model.Section.Key">
+    @if (Model.Console)
+    {
+        <SectionHeader Id="auth-header" Eyebrow="Account" Title="Console sign-in" Description="The TerraScale sign-in page at /login. It is the same hosted page your app users get, run on TerraScale’s own platform project.">
+            <Actions>
+                <StatusPill Label="@(Model.Page is { Customized: true } ? "Customized" : "Default")"
+                            Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
+                            ShowDot="false" />
+            </Actions>
+        </SectionHeader>
+        <nav class="ts-segmented auth-console-nav" aria-label="Console sign-in settings">
+            @foreach (var key in ConsoleSections)
+            {
+                var section = AuthSections.Find(key);
+                <a class="ts-segmented-item" href="@Model.Link(key)" aria-current="@(key == Model.Section.Key ? "page" : null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg(section.Icon, 14) <span>@section.Label</span></a>
+            }
+        </nav>
+        @if (Model.PageError is { Code: ApiErrorCodes.ProjectNotFound })
+        {
+            <div class="ts-callout ts-callout-info" role="note">
+                <span>Only the platform owner can change the console sign-in page. Sign in with the account set as the platform owner on this server.</span>
+            </div>
+        }
+        else
+        {
+            @if (Model.PageError is { } consoleError)
+            {
+                <ErrorBanner Error="@consoleError" RetryUrl="@Model.Link(Model.Section.Key)" />
+            }
+            @switch (Model.Section.Key)
+            {
+                case AuthSections.Social:
+                    <AuthMethodsSection Model="@Model" Social="true" />
+                    break;
+                case AuthSections.LoginPage:
+                    <AuthLoginPageSection Model="@Model" />
+                    break;
+                default:
+                    <AuthMethodsSection Model="@Model" Social="false" />
+                    break;
+            }
+        }
+    }
+    else if (Model.Section.Key == AuthSections.Features && Model.Gates is { } gates)
     {
         <FeatureGatesTab Model="@gates" />
     }
@@ -50,6 +92,8 @@
 </div>
 
 @code {
+    internal static readonly string[] ConsoleSections = [AuthSections.LoginPage, AuthSections.Methods, AuthSections.Social];
+
     [Parameter, EditorRequired]
     public AuthTabModel Model { get; set; } = default!;
 }

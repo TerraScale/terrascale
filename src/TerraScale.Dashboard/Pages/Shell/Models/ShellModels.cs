@@ -11,7 +11,10 @@ public sealed record ShellState(
     IReadOnlyList<ProjectInfo> Projects,
     DashboardError? ProjectsError,
     AccountSummary? Summary,
-    ProjectInfo? ActiveProject);
+    ProjectInfo? ActiveProject)
+{
+    public bool PlatformOwner { get; init; }
+}
 
 public sealed record ShellNavigationModel(
     DashboardTab Tab,

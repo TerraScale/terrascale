@@ -4,7 +4,7 @@ using TerraScale.Dashboard.Pages.Auth.ViewModels;
 using TerraScale.Dashboard.Runtime;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Razor;
-using TerraScale.Ui.Components.Apps;
+using TerraScale.Ui.Components;
 
 namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
@@ -34,20 +34,36 @@ public sealed class AuthPreviewEndpoint(DashboardSession session) : EndpointWith
         };
     }
 
+    private bool Console => DashboardUrls.Query(HttpContext, AuthTabModel.PreviewConsoleQuery) == "1";
+
     private string AppName()
     {
+        if (Console)
+        {
+            return "TerraScale";
+        }
+
         var name = DashboardUrls.Query(HttpContext, AuthTabModel.PreviewAppNameQuery).Trim();
         return name.Length is > 0 and <= AuthBranding.MaxBrandName && !name.Any(char.IsControl) ? name : "Your app";
     }
 
-    private RazorComponentResult<AppAccount> Render()
+    private AuthMethods Methods()
+    {
+        var keys = DashboardUrls.Query(HttpContext, AuthTabModel.PreviewMethodsQuery)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return AuthMethods.FromKeys(keys);
+    }
+
+    private RazorComponentResult<HostedAuthPage> Render()
     {
         var branding = AuthTabViewModel.BrandingFrom(HttpContext.Request.Query);
-        return RazorResults.Page<AppAccount>(DashboardResponses.Parameters(
-            (nameof(AppAccount.AppName), AppName()),
-            (nameof(AppAccount.PageUrl), "/"),
-            (nameof(AppAccount.Mode), "login"),
-            (nameof(AppAccount.Branding), branding),
-            (nameof(AppAccount.Preview), true)));
+        return RazorResults.Page<HostedAuthPage>(DashboardResponses.Parameters(
+            (nameof(HostedAuthPage.AppName), AppName()),
+            (nameof(HostedAuthPage.Mode), HostedAuthPage.LoginMode),
+            (nameof(HostedAuthPage.Branding), branding),
+            (nameof(HostedAuthPage.Methods), Methods()),
+            (nameof(HostedAuthPage.Routes), HostedAuthRoutes.Preview),
+            (nameof(HostedAuthPage.Hosted), !Console),
+            (nameof(HostedAuthPage.Preview), true)));
     }
 }

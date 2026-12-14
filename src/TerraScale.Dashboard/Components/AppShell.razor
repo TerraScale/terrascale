@@ -77,12 +77,12 @@
                             }
                         </nav>
                     </details>
-                    <UserMenu User="@User" Summary="@Summary" ActiveProjectId="@ActiveProjectId" Placement="@UserMenu.SidebarPlacement" />
+                    <UserMenu User="@User" Summary="@Summary" ActiveProjectId="@ActiveProjectId" PlatformOwner="@PlatformOwner" Placement="@UserMenu.SidebarPlacement" />
                 </div>
             </div>
         </aside>
         <div class="ts-route-progress" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
-        <WorkspaceMain User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" StreamUrl="@StreamUrl" />
+        <WorkspaceMain User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" />
     </div>
     <Toast />
     <ConfirmModal />
@@ -129,6 +129,9 @@
 
     [Parameter]
     public string Section { get; set; } = DashboardAuthSections.Overview;
+
+    [Parameter]
+    public bool PlatformOwner { get; set; }
 
     private string Signals
     {

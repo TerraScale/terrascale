@@ -44,7 +44,7 @@
 
   async function runLogin(btn) {
     var statusEl = document.getElementById('passkey-login-status');
-    var emailInput = document.getElementById('login-email');
+    var emailInput = document.getElementById('login-email') || document.getElementById('auth-email');
     var email = emailInput ? emailInput.value.trim() : '';
     var next = btn.getAttribute('data-next') || '/app';
     btn.disabled = true;

@@ -7,8 +7,16 @@
 }
 <div class="auth-designer">
     <form class="ts-card ts-stack auth-designer-form" id="@AuthTabModel.LoginPageForm" method="post" action="@SaveUrl" data-indicator="@Model.Busy("login-page")" data-on:submit__prevent="@ConsoleActions.Submit(SaveUrl)" data-on:input__debounce.400ms="@PreviewExpression" aria-labelledby="auth-brand-heading">
-        <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@Model.ProjectId" />
+        @if (Model.FormProjectId is { } formProjectId)
+        {
+            <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@formProjectId" />
+        }
         <input type="hidden" name="@AuthTabModel.PreviewAppNameQuery" value="@Model.SampleAppName" />
+        <input type="hidden" name="@AuthTabModel.PreviewMethodsQuery" value="@Model.PreviewMethods" />
+        @if (Model.Console)
+        {
+            <input type="hidden" name="@AuthTabModel.PreviewConsoleQuery" value="1" />
+        }
         <fieldset class="ts-stack auth-fieldset" disabled="@(!Model.CanEdit)">
             <legend class="card-title" id="auth-brand-heading">Brand</legend>
             <FormField Label="Name" For="auth-brand-name" Hint="@($"Shown when there is no logo. Leave empty to use the app name, like {Model.SampleAppName}.")">
@@ -77,9 +85,16 @@
         <header class="ts-card-header">
             <div class="stack-xs">
                 <h2 class="card-title" id="auth-preview-heading">Preview</h2>
-                <p class="card-sub">Updates as you type. Nothing changes for your users until you save.</p>
+                <p class="card-sub">@(Model.Console ? "Updates as you type. The console sign-in page changes only when you save." : "Updates as you type. Nothing changes for your users until you save.")</p>
             </div>
-            @if (Model.Apps.Count > 0)
+            @if (Model.Console)
+            {
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardUrls.Login" target="_blank" rel="noopener">
+                    <span>Open live page</span>
+                    @UiIcons.Svg("ArrowUpRight", 13)
+                </a>
+            }
+            else if (Model.Apps.Count > 0)
             {
                 <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@AuthTabModel.SignInUrl(Model.Apps[0])" target="_blank" rel="noopener">
                     <span>Open live page</span>

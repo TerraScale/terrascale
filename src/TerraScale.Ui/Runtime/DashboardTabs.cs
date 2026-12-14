@@ -41,6 +41,7 @@ public static class DashboardTabs
     public const string ObserveSection = "Observe";
     public const string AccountSection = "Account";
     public const string MetricsKey = "metrics";
+    public const string ConsoleSignInKey = "signin";
 
     private static readonly FrozenDictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -65,6 +66,7 @@ public static class DashboardTabs
         new("health", "Service status", ObserveSection, "Activity", "Current service availability and last check.", false, InNav: false),
         new("billing", "Billing & Usage", AccountSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
         new("account", "Account", AccountSection, "UserRound", "Profile, security, sessions and account deletion.", false, Live: false, InNav: false),
+        new(ConsoleSignInKey, "Console sign-in", AccountSection, "LockKeyhole", "Sign-in methods and branding for the TerraScale console sign-in page.", false, Live: false, InNav: false),
     ];
 
     public static DashboardTab Default => All[0];

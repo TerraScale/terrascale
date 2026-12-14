@@ -16,9 +16,18 @@ public sealed record AuthTabModel(
     public const string PreviewFrame = "auth-login-preview";
     public const string PreviewRoute = "/app/_/auth/preview";
     public const string PreviewAppNameQuery = "appName";
+    public const string PreviewMethodsQuery = "methods";
+    public const string PreviewConsoleQuery = "console";
+    public const string ConsoleTab = DashboardTabs.ConsoleSignInKey;
     public const int PreviewViewportWidth = 1100;
 
     public IReadOnlyList<HostedAppInfo> Apps { get; init; } = [];
+
+    public bool Console { get; init; }
+
+    public string TabKey => Console ? ConsoleTab : AuthSections.Tab;
+
+    public string? FormProjectId => Console ? null : ProjectId;
 
     public DashboardError? AppsError { get; init; }
 
@@ -47,21 +56,30 @@ public sealed record AuthTabModel(
 
     public bool IsAvailable(string method) => Available.Contains(method, StringComparer.Ordinal);
 
-    public string SampleAppName => Apps.Count > 0 ? Apps[0].Name : ProjectName;
+    public string SampleAppName => Console ? "TerraScale" : Apps.Count > 0 ? Apps[0].Name : ProjectName;
 
-    public string Link(string section) => AuthSections.Page(ProjectId, section);
+    public string Link(string section) =>
+        Console ? ConsoleLink(section) : AuthSections.Page(ProjectId, section);
 
-    public string Action(string action) => AuthSections.ActionUrl(action, ProjectId, Section.Key);
+    public string Action(string action) =>
+        Console ? ConsoleActions.Url(ConsoleTab, action, null, (AuthSections.Query, Section.Key)) : AuthSections.ActionUrl(action, ProjectId, Section.Key);
 
-    public string Busy(string action) => DashboardBusy.Signal(AuthSections.Tab, ProjectId, Section.Key, action);
+    public string Busy(string action) => DashboardBusy.Signal(TabKey, FormProjectId ?? TabKey, Section.Key, action);
+
+    public static string ConsoleLink(string section) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(ConsoleTab, null), (AuthSections.Query, section));
+
+    public string PreviewMethods => string.Join(',', Methods.EnabledKeys());
 
     public string PreviewUrl(AuthBranding branding)
     {
         ArgumentNullException.ThrowIfNull(branding);
         return WorkspaceExpressions.WithQuery(
             PreviewRoute,
-            (DashboardTabs.ProjectQuery, ProjectId),
+            (DashboardTabs.ProjectQuery, FormProjectId),
             (PreviewAppNameQuery, SampleAppName),
+            (PreviewMethodsQuery, PreviewMethods),
+            (PreviewConsoleQuery, Console ? "1" : null),
             ("brandName", branding.BrandName),
             ("logoUrl", branding.LogoUrl),
             ("accent", branding.Accent),

@@ -33,7 +33,7 @@
                         }
                         else if (!available)
                         {
-                            <Badge Tone="@DashboardTones.Muted" Text="Not available for app accounts yet" />
+                            <Badge Tone="@DashboardTones.Muted" Text="@(Model.Console ? "Not configured on this server" : "Not available for app accounts yet")" />
                         }
                     </div>
                     <span class="muted">@AuthMethods.Describe(key)</span>
