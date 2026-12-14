@@ -332,6 +332,7 @@ public sealed partial class StripeAdapter(ServerConfig config, TimeProvider time
         var options = new PortalSessionCreateOptions
         {
             Customer = customerId,
+            Configuration = config.Stripe.PortalConfigurationId,
             ReturnUrl = returnUrl,
         };
         var service = new PortalSessionService(client);
