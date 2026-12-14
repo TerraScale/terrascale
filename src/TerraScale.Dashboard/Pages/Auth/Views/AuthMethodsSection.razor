@@ -1,0 +1,89 @@
+@{
+    var keys = Social ? AuthMethods.Social : AuthMethods.All.Where(static key => !AuthMethods.Social.Contains(key)).ToList();
+    var editable = Model.CanEdit && keys.Any(key => key != AuthMethods.PasswordKey && Model.IsAvailable(key));
+}
+@if (!Model.CanManage)
+{
+    <AdminRoleNotice Id="auth-methods-admin-only" What="Sign-in methods" />
+}
+<form class="ts-card ts-card-flush" id="@AuthTabModel.MethodsForm" method="post" action="@SaveUrl" data-indicator="@Model.Busy("methods")" data-on:submit__prevent="@ConsoleActions.Submit(SaveUrl)" aria-labelledby="auth-methods-heading">
+    <header class="ts-card-header">
+        <div class="stack-xs">
+            <h2 class="card-title" id="auth-methods-heading">@(Social ? "Providers" : "Methods")</h2>
+            <p class="card-sub">@(Social ? "Show a button for each provider on the hosted sign-in page." : "Choose which ways to sign in appear on the hosted sign-in page.")</p>
+        </div>
+    </header>
+    @foreach (var method in Model.Methods.EnabledKeys().Where(key => !keys.Contains(key)))
+    {
+        <input type="hidden" name="methods" value="@method" />
+    }
+    <ul class="auth-method-list" role="list">
+        @foreach (var key in keys)
+        {
+            var available = Model.IsAvailable(key);
+            var locked = key == AuthMethods.PasswordKey;
+            <li class="auth-method-row">
+                <span class="auth-method-icon" aria-hidden="true">@UiIcons.Svg(AuthMethods.Icon(key), 16)</span>
+                <div class="stack-xs auth-method-copy">
+                    <div class="ts-row">
+                        <strong>@AuthMethods.Label(key)</strong>
+                        @if (locked)
+                        {
+                            <Badge Tone="@DashboardTones.Muted" Text="Always on" />
+                        }
+                        else if (!available)
+                        {
+                            <Badge Tone="@DashboardTones.Muted" Text="Not available for app accounts yet" />
+                        }
+                    </div>
+                    <span class="muted">@AuthMethods.Describe(key)</span>
+                </div>
+                @if (locked)
+                {
+                    <input type="hidden" name="methods" value="@key" />
+                    <SwitchControl Name="methodsLocked" Id="@($"auth-method-{key}")" Label="Enabled" Checked="true" Disabled="true" />
+                }
+                else
+                {
+                    <SwitchControl Name="methods"
+                                   Id="@($"auth-method-{key}")"
+                                   Label="@(Model.Methods.Enabled(key) && available ? "Enabled" : "Off")"
+                                   Checked="@(Model.Methods.Enabled(key) && available)"
+                                   Disabled="@(!available || !Model.CanEdit)"
+                                   Value="@key"
+                                   OnChangeExpression="el.setAttribute('aria-checked', el.checked ? 'true' : 'false')" />
+                }
+            </li>
+        }
+    </ul>
+    @if (editable)
+    {
+        <footer class="ts-card-footer">
+            <SubmitButton Busy="@Model.Busy("methods")" Icon="Check" BusyLabel="Saving…">Save sign-in methods</SubmitButton>
+        </footer>
+    }
+</form>
+
+@if (!keys.Any(key => key != AuthMethods.PasswordKey && Model.IsAvailable(key)))
+{
+    <div class="ts-callout ts-callout-info" role="note">
+        @if (Social)
+        {
+            <span>App accounts sign in with email and password today. To let people use an account they already have, register an <a href="@Model.Link(AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth app</a> and use Sign in with TerraScale.</span>
+        }
+        else
+        {
+            <span>App accounts sign in with email and password. Email codes, sign-in links and passkeys are not available for app accounts yet.</span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public AuthTabModel Model { get; set; } = default!;
+
+    [Parameter]
+    public bool Social { get; set; }
+
+    private string SaveUrl => Model.Action("methods/save");
+}

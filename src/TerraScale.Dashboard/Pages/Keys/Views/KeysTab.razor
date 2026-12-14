@@ -1,9 +1,10 @@
+@using TerraScale.Dashboard.Pages.Auth.Models
 @inject DashboardOptions Options
 @inject TimeProvider Clock
 <div class="ts-page-standard ts-stack-lg" data-tab="keys" data-project="@Model.ProjectId">
     @if (Model.NeedsAdminRole)
     {
-        <AdminRoleNotice Id="keys-admin-only" What="API keys and OAuth applications" />
+        <AdminRoleNotice Id="keys-admin-only" What="API keys" />
         <QuickConnectPanel ProjectId="@Model.ProjectId" />
     }
     else
@@ -14,7 +15,7 @@
         var expiringSoonCount = Model.ExpiringSoonApiKeysCount(now);
         var lastUsedAt = Model.LastUsedApiKeyAt;
 
-        <SectionHeader Title="API keys &amp; OAuth" Eyebrow="Project access" Description="Issue scoped API keys for SDKs and MCP clients, or register Sign in with TerraScale OAuth applications." Id="keys-header">
+        <SectionHeader Title="API keys" Eyebrow="Project access" Description="Issue scoped API keys for SDKs, the REST API and MCP clients. Register Sign in with TerraScale applications under Auth, OAuth apps." Id="keys-header">
             <Actions>
                 <SlideOverForm Id="@KeysRoutes.ApiKeyFormId"
                                Title="Create API key"
@@ -59,7 +60,7 @@
 
         <SubTabBar AriaLabel="Security sections">
             <a class="ts-subtab is-active" href="#keys-api" aria-current="location">API keys <span class="badge badge-muted mono">@DashboardFormat.Count(Model.ApiKeys.Count)</span></a>
-            <a class="ts-subtab" href="#keys-oauth">OAuth applications <span class="badge badge-muted mono">@DashboardFormat.Count(Model.OAuthClients.Count)</span></a>
+            <a class="ts-subtab" href="@AuthSections.Page(Model.ProjectId, AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth apps @UiIcons.Svg("ArrowUpRight", 13)</a>
             <a class="ts-subtab" href="#keys-connect">SDK &amp; MCP connect</a>
         </SubTabBar>
 
@@ -78,11 +79,6 @@
                 <span class="stat-label">@UiIcons.Svg("Activity", 14) Last used</span>
                 <strong class="stat-value">@(lastUsedAt is { } recent ? DashboardFormat.Date(recent) : "Never")</strong>
                 <span class="stat-sub">@($"{DashboardFormat.Count(Model.UsedApiKeysCount)} used · {Model.LiveLabel}")</span>
-            </div>
-            <div class="ts-metric-item" id="keys-stat-oauth">
-                <span class="stat-label">@UiIcons.Svg("ShieldCheck", 14) OAuth applications</span>
-                <strong class="stat-value">@DashboardFormat.Count(Model.OAuthClients.Count)</strong>
-                <span class="stat-sub">@($"{DashboardFormat.Count(Model.ConfidentialCount)} confidential")</span>
             </div>
         </MetricSummaryBar>
 
@@ -197,147 +193,6 @@
             </DataTable>
         </section>
 
-        <section class="ts-card ts-card-flush" id="keys-oauth">
-            <div class="ts-card-header">
-                <SectionHeader Level="3" Title="OAuth applications" Description="Clients live in the TerraScale auth store and work on /oauth/authorize immediately. Confidential clients receive a one-time ts_cs_ secret." />
-                <div class="ts-row">
-                    @if (Model.OAuthClients.Count > 0)
-                    {
-                        <TableFilter Signal="@OAuthFilter" TableId="keys-oauth-table" Placeholder="Filter applications…" Label="Filter OAuth applications" />
-                    }
-                    <SlideOverForm Id="@KeysRoutes.OAuthFormId"
-                                   Title="Register OAuth application"
-                                   Description="Register a client for Sign in with TerraScale."
-                                   TriggerLabel="Register OAuth app"
-                                   TriggerIcon="Plus"
-                                   TriggerClass="ts-btn ts-btn-secondary btn btn-secondary"
-                                   Action="@Model.CreateOAuthUrl"
-                                   SubmitLabel="Create OAuth application"
-                                   SubmitExpression="@ConsoleActions.Submit(Model.CreateOAuthUrl)">
-                        <FormField Label="Application name" For="keys-oauth-name" Required="true">
-                            <input id="keys-oauth-name" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxNameLength" placeholder="Customer portal" autocomplete="off" required />
-                        </FormField>
-                        <ScopePillGroup Name="clientType"
-                                        Legend="Client type"
-                                        Id="keys-oauth-client-type"
-                                        Options="@KeysRoutes.OAuthClientTypeOptions"
-                                        SelectedValues="@KeysRoutes.DefaultOAuthClientType"
-                                        SingleSelect="true" />
-                        <FormField Label="Redirect URIs" For="keys-oauth-redirects" Required="true" Hint="One per line or comma separated. Must match the redirect_uri sent to /oauth/authorize exactly.">
-                            <textarea id="keys-oauth-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;app.example.com/auth/callback" required></textarea>
-                        </FormField>
-                        <ScopePillGroup Name="scopes"
-                                        Legend="Scopes"
-                                        Id="keys-oauth-scopes"
-                                        Options="@KeysRoutes.OAuthScopePillOptions"
-                                        SelectedValues="@KeysRoutes.OAuthScopeOptions" />
-                    </SlideOverForm>
-                </div>
-            </div>
-            @if (Model.OAuthError is not null)
-            {
-                <div class="ts-card-body">
-                    <ErrorBanner Error="@Model.OAuthError" />
-                </div>
-            }
-            <DataTable TItem="OAuthClientInfo"
-                       Items="@Model.OAuthClients"
-                       Id="keys-oauth-table"
-                       Flush="true"
-                       Caption="OAuth applications"
-                       EmptyTitle="No OAuth applications"
-                       EmptyMessage="Register an application to let users sign in with TerraScale."
-                       EmptyIcon="ShieldCheck">
-                <EmptyActions>
-                    <button type="button" class="ts-btn ts-btn-secondary btn btn-secondary" data-slideover-open="@KeysRoutes.OAuthFormId" aria-haspopup="dialog" aria-controls="@KeysRoutes.OAuthFormId">
-                        @UiIcons.Svg("Plus", 16)
-                        <span>Register OAuth app</span>
-                    </button>
-                </EmptyActions>
-                <Header>
-                    <th>Application</th>
-                    <th>Client ID &amp; scopes</th>
-                    <th>Redirect URIs</th>
-                    <th><span class="sr-only">Actions</span></th>
-                </Header>
-                <Row Context="client">
-                    <tr id="@($"oauth-client-{Model.ProjectId}-{client.ClientId}")"
-                        data-client-id="@client.ClientId"
-                        data-filter-text="@DashboardFilter.Text(client.Name, client.ClientId, client.Scopes, string.Join(' ', client.RedirectUris))"
-                        data-show="@OAuthFilterShow">
-                        <td>
-                            <div class="ts-stack-xs">
-                                <div class="ts-row">
-                                    <strong class="ts-break">@client.Name</strong>
-                                    <Badge Tone="@(client.IsPublic ? DashboardTones.Info : DashboardTones.Accent)" Text="@(client.IsPublic ? "Public" : "Confidential")" />
-                                </div>
-                                <span class="muted">Created @DashboardFormat.Date(client.CreatedAt)</span>
-                            </div>
-                        </td>
-                        <td>
-                            <div class="ts-stack-xs">
-                                <CopyPill Value="@client.ClientId" Label="@($"client ID for {client.Name}")" />
-                                <div class="ts-idp-events">
-                                    @foreach (var scope in client.Scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                                    {
-                                        <Badge Tone="@DashboardTones.Muted" Mono="true" Text="@scope" />
-                                    }
-                                </div>
-                            </div>
-                        </td>
-                        <td class="ts-url-col">
-                            <div class="ts-stack-xs">
-                                @foreach (var uri in client.RedirectUris)
-                                {
-                                    <span class="mono ts-break">@uri</span>
-                                }
-                            </div>
-                        </td>
-                        <td class="ts-nowrap">
-                            <div class="ts-row-actions">
-                                <button type="button"
-                                        class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
-                                        data-slideover-open="@($"keys-edit-{client.ClientId}")"
-                                        aria-haspopup="dialog"
-                                        aria-controls="@($"keys-edit-{client.ClientId}")"
-                                        aria-label="@($"Edit OAuth application {client.Name}")">
-                                    Edit
-                                </button>
-                                @if (!client.IsPublic)
-                                {
-                                    <form method="post" action="@Model.RotateOAuthUrl" data-indicator="@Model.Busy("rotate-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.RotateOAuthUrl, $"A new client secret is issued for '{client.Name}' and the current secret stops working immediately.", "Rotate the client secret?", "Rotate secret", danger: false)">
-                                        <input type="hidden" name="clientId" value="@client.ClientId" />
-                                        <SubmitButton Busy="@Model.Busy("rotate-oauth", client.ClientId)" Variant="ghost" Size="sm" AriaLabel="@($"Rotate client secret for {client.Name}")">Rotate secret</SubmitButton>
-                                    </form>
-                                }
-                                <form method="post" action="@Model.DeleteOAuthUrl" data-indicator="@Model.Busy("delete-oauth", client.ClientId)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.DeleteOAuthUrl, $"'{client.Name}' is deleted and every token it issued stops working.", "Delete this OAuth application?", "Delete application")">
-                                    <input type="hidden" name="clientId" value="@client.ClientId" />
-                                    <SubmitButton Busy="@Model.Busy("delete-oauth", client.ClientId)" Variant="danger" Size="sm" AriaLabel="@($"Delete OAuth application {client.Name}")">Delete</SubmitButton>
-                                </form>
-                            </div>
-                        </td>
-                    </tr>
-                </Row>
-            </DataTable>
-            @foreach (var client in Model.OAuthClients)
-            {
-                <SlideOverForm Id="@($"keys-edit-{client.ClientId}")"
-                               Title="@($"Edit {client.Name}")"
-                               Description="Update the application display name or allowed callback URIs."
-                               Action="@Model.UpdateOAuthUrl"
-                               SubmitLabel="Save changes"
-                               SubmitExpression="@ConsoleActions.Submit(Model.UpdateOAuthUrl)">
-                    <input type="hidden" name="clientId" value="@client.ClientId" />
-                    <FormField Label="Application name" For="@($"keys-edit-name-{client.ClientId}")" Required="true">
-                        <input id="@($"keys-edit-name-{client.ClientId}")" class="ts-input input" name="name" maxlength="@KeysRoutes.MaxNameLength" value="@client.Name" required />
-                    </FormField>
-                    <FormField Label="Redirect URIs" For="@($"keys-edit-uris-{client.ClientId}")" Required="true" Hint="One redirect URI per line.">
-                        <textarea id="@($"keys-edit-uris-{client.ClientId}")" class="ts-textarea textarea mono" name="redirectUris" rows="4" required>@string.Join("\n", client.RedirectUris)</textarea>
-                    </FormField>
-                </SlideOverForm>
-            }
-        </section>
-
         <div class="ts-stack-lg" id="keys-connect">
             <QuickConnectPanel ProjectId="@Model.ProjectId" />
             <section class="ts-card ts-stack" id="keys-mcp">
@@ -350,7 +205,6 @@
 
 @code {
     private const string KeysFilter = "_keysFilter";
-    private const string OAuthFilter = "_keysOAuthFilter";
 
     private const string ApplyPreset =
         "const picker = el.closest('[data-scope-picker]'); const scopes = el.dataset.scopes.split(' '); "
@@ -365,13 +219,9 @@
         + "const hint = el.querySelector('[data-admin-hint]'); if (hint) { hint.hidden = !selected.includes('admin'); }";
 
     private static readonly string KeysFilterShow = DashboardFilter.Show(KeysFilter);
-    private static readonly string OAuthFilterShow = DashboardFilter.Show(OAuthFilter);
 
     [Parameter, EditorRequired]
     public KeysTabModel Model { get; set; } = default!;
-
-    [Parameter]
-    public bool OAuth { get; set; }
 
     private static string AccessTierLabel(ApiKeyInfo key)
     {

@@ -67,7 +67,7 @@ public static class KeysRoutes
         ("365", "1 year"),
     ];
 
-    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "api_keys", "oauth_clients", "projects" };
+    private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "api_keys", "projects" };
 
     public static bool Relevant(DashboardLiveEvent live)
     {

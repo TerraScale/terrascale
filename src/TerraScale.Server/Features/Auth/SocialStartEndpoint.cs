@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
-public sealed class SocialStartEndpoint(AuthStore authStore, SocialAuthAdapter social, RequestAuth auth) : EndpointWithoutRequest<IResult>
+public sealed class SocialStartEndpoint(AuthPageStore pages, AuthStore authStore, SocialAuthAdapter social, RequestAuth auth) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -23,6 +24,12 @@ public sealed class SocialStartEndpoint(AuthStore authStore, SocialAuthAdapter s
     {
         AuthHttp.NoStore(HttpContext);
         var provider = AuthHttp.RouteValue(HttpContext, "provider");
+        if (AuthMethods.Social.Contains(provider, StringComparer.Ordinal)
+            && await pages.PlatformMethodBlockedAsync(provider, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         var returnUrl = AuthHttp.QueryValue(HttpContext, "returnUrl") ?? AuthHttp.QueryValue(HttpContext, "next");
         if (returnUrl is not null && !AuthHttp.IsSafeReturnUrl(returnUrl))
         {

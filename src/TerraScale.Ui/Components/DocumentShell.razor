@@ -5,15 +5,22 @@
         || string.Equals(BodyClass, "site-page", StringComparison.Ordinal);
 }
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-radius="sharp">
+<html lang="@Lang" data-theme="@Theme" data-default-theme="@Theme" data-radius="sharp">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#090a0c" />
+    <meta name="theme-color" content="@(Theme == "light" ? "#f5f5f4" : "#090a0c")" />
     <title>@Title</title>
     <meta name="description" content="@Description" />
-    <link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
+    @if (IconUrl is { Length: > 0 })
+    {
+        <link rel="icon" href="@IconUrl" />
+    }
+    else
+    {
+        <link rel="icon" type="image/svg+xml" href="@StaticAssets["assets/logo.svg"]" />
+    }
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     @foreach (var sheet in IncludeCoreStyles ? CoreStylesheets : TokenStylesheets)
@@ -24,6 +31,8 @@
     {
         <link rel="stylesheet" href="@StaticAssets["site.css"]" />
     }
+    @if (Scripts)
+    {
     <script>
     (function () {
       const system = window.matchMedia('(prefers-color-scheme: dark)');
@@ -31,7 +40,8 @@
       function savedTheme() {
         let saved;
         try { saved = localStorage.getItem(key); } catch {}
-        return saved === 'light' || saved === 'system' ? saved : 'dark';
+        const fallback = document.documentElement.dataset.defaultTheme === 'light' ? 'light' : 'dark';
+        return saved === 'light' || saved === 'system' || saved === 'dark' ? saved : fallback;
       }
       let choice = savedTheme();
       function resolvedTheme() {
@@ -106,9 +116,10 @@
         <script src="@StaticAssets["assets/region-map.js"]" defer></script>
     }
     <script type="module" src="@StaticAssets[DashboardAssets.Datastar]"></script>
+    }
     @HeadContent
 </head>
-<body class="@BodyClass">
+<body class="@BodyClass" data-accent="@(Accent is { Length: > 0 } and not "blue" ? Accent : null)">
     @ChildContent
 </body>
 </html>
@@ -120,6 +131,21 @@
 
     [Parameter]
     public string Title { get; set; } = "TerraScale";
+
+    [Parameter]
+    public string Lang { get; set; } = "en";
+
+    [Parameter]
+    public string Theme { get; set; } = "dark";
+
+    [Parameter]
+    public string? Accent { get; set; }
+
+    [Parameter]
+    public string? IconUrl { get; set; }
+
+    [Parameter]
+    public bool Scripts { get; set; } = true;
 
     [Parameter]
     public string Description { get; set; } = "TerraScale is a document database with schema-full collections, relations, live queries, files and auth.";

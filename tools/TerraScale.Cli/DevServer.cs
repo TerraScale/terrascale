@@ -2,6 +2,7 @@ using System.Diagnostics;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Engine;
 using TerraScale.Hosting;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Cli;
 
@@ -29,6 +30,7 @@ internal static class DevServer
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.Services.AddRazorComponents();
         builder.Services.AddScoped<RazorFragmentRenderer>();
+        builder.Services.AddSingleton<DashboardAssets>();
         builder.Services.AddSingleton(sp => new DocumentEngine(data.FullName, sp.GetRequiredService<TimeProvider>()));
         builder.Services.AddSingleton(new LocalAppFiles(Path.Combine(data.FullName, "files")).Bind());
         builder.Services.AddSingleton(AppMerchantDirectory.Local);
@@ -48,6 +50,7 @@ internal static class DevServer
 
         var apps = app.Services.GetRequiredService<AppService>();
         var web = app.Services.GetRequiredService<AppWeb>();
+        var assets = app.Services.GetRequiredService<DashboardAssets>();
         var initial = await ReloadAsync(apps, key, directory, ct);
         if (!initial && (!watch || !await AvailableAsync(apps, key, ct)))
         {
@@ -60,7 +63,7 @@ internal static class DevServer
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
             }
-            else if (AppWeb.IsAsset(context.Request))
+            else if (AppWeb.IsAsset(context.Request, assets))
             {
                 await next(context);
             }

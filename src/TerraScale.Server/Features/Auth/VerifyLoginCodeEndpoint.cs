@@ -1,10 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
 public sealed class VerifyLoginCodeEndpoint(
+    AuthPageStore pages,
     AuthStore authStore,
     SystemStore systemStore,
     MfaStore mfaStore,
@@ -30,6 +32,11 @@ public sealed class VerifyLoginCodeEndpoint(
     public override async ValueTask<IResult> HandleAsync(VerifyLoginCodeRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (await pages.PlatformMethodBlockedAsync(AuthMethods.EmailCodeKey, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         if (AccountRules.NormalizeEmail(request.Email) is { } email
             && limiter.Acquire($"login-code-verify:{email}", VerifyLimitPerMinute) is RateLimitExceeded denied)
         {

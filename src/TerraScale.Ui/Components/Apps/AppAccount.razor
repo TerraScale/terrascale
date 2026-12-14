@@ -1,84 +1,78 @@
 @using Microsoft.AspNetCore.Http.HttpResults
 
 @{
-    var returnUrl = PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? PageUrl : "/";
+    var returnUrl = Preview ? "#" : PageUrl is ['/', ..] && RedirectHttpResult.IsLocalUrl(PageUrl) ? PageUrl : "/";
     var encodedPage = Uri.EscapeDataString(returnUrl);
     var registering = Mode == "register";
     var signingOut = Mode == "logout";
     var pt = Language == "pt-BR";
     var suffix = pt ? "&lang=pt-BR" : "";
+    var name = Brand.NameOr(AppName);
     var action = pt
         ? signingOut ? "Sair" : registering ? "Criar conta" : "Entrar"
         : signingOut ? "Sign out" : registering ? "Create account" : "Sign in";
+    var heading = registering || signingOut ? action : Brand.HeadingOr(action);
+    var subtitle = signingOut
+        ? null
+        : !registering && Brand.Subtitle.Length > 0
+            ? Brand.Subtitle
+            : registering
+                ? (pt ? $"Crie sua conta em {name}." : $"Create your {name} account.")
+                : (pt ? $"Use sua conta em {name}." : $"Use your {name} account.");
     var passwordLabel = registering
         ? (pt ? "Senha (12 a 256 caracteres)" : "Password (12–256 characters)")
         : (pt ? "Senha" : "Password");
 }
-<!DOCTYPE html>
-<html lang="@Language">
-<head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
-    <title>@action · @AppName</title>
-    <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
-    <link rel="stylesheet" href="/apps.css" />
-</head>
-<body class="ts-app ts-account" data-accent="@(Accent ?? "blue")">
-    <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
-    <main id="ts-content" class="ts-content">
-        <header class="ts-header">
-            <a class="ts-brand" href="/">@AppName</a>
-        </header>
-        <div class="ts-intro">
-            <h1 id="ts-account-title">@action</h1>
+<AuthLayout PageTitle="@($"{action} · {name}")"
+            Heading="@heading"
+            Subtitle="@subtitle"
+            Branding="@Brand"
+            Hosted="true"
+            Lang="@Language"
+            HomeUrl="@returnUrl"
+            FallbackName="@AppName">
+    <HeaderAction>
+        @if (registering)
+        {
+            <p class="auth-switch">@(pt ? "Já tem conta?" : "Already have an account?") <a href="@(Preview ? "#" : $"/_auth/login?page={encodedPage}{suffix}")">@(pt ? "Entrar" : "Sign in")</a></p>
+        }
+        else if (!signingOut)
+        {
+            <p class="auth-switch">@(pt ? "Primeira vez aqui?" : $"New to {name}?") <a href="@(Preview ? "#" : $"/_auth/register?page={encodedPage}{suffix}")">@(pt ? "Criar conta" : "Create an account")</a></p>
+        }
+    </HeaderAction>
+    <ChildContent>
+        <form class="ts-stack stack" method="@(Preview ? null : "post")" action="@(Preview ? null : $"/_auth/{Mode}?page={encodedPage}{suffix}")" aria-labelledby="auth-title">
+            @if (Error is { Length: > 0 })
+            {
+                <div class="ts-callout ts-callout-danger alert alert-danger" role="alert">@Error</div>
+            }
             @if (signingOut)
             {
-                <p>@(pt ? "Você entrou como" : "You’re signed in as") <bdi>@Email</bdi>.</p>
-            }
-            else if (registering)
-            {
-                <p>@(pt ? $"Crie sua conta em {AppName}." : $"Create a customer account for {AppName}.")</p>
+                <p class="auth-sub">@(pt ? "Você entrou como" : "You’re signed in as") <bdi>@Email</bdi>.</p>
             }
             else
             {
-                <p>@(pt ? $"Use sua conta em {AppName}." : $"Use your {AppName} customer account.")</p>
-            }
-        </div>
-        <div class="ts-card ts-tone-default">
-            @if (Error is { Length: > 0 })
-            {
-                <p class="ts-notice ts-tone-danger" role="alert">@Error</p>
-            }
-            <form class="ts-form" method="post" action="@($"/_auth/{Mode}?page={encodedPage}{suffix}")" aria-labelledby="ts-account-title">
-                @if (!signingOut)
-                {
-                    <div class="ts-field">
-                        <label for="ts-email">@(pt ? "E-mail" : "Email address")</label>
-                        <input class="ts-input" id="ts-email" name="email" type="email" value="@Email" autocomplete="username" required />
-                    </div>
-                    <div class="ts-field">
-                        <label for="ts-password">@passwordLabel</label>
-                        <input class="ts-input" id="ts-password" name="password" type="password"
+                <FormField Label="@(pt ? "E-mail" : "Email address")" For="ts-email">
+                    <span class="auth-input-icon">
+                        @UiIcons.Svg("Mail", 17)
+                        <input class="ts-input input" id="ts-email" name="email" type="email" value="@Email" maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required />
+                    </span>
+                </FormField>
+                <FormField Label="@passwordLabel" For="ts-password">
+                    <span class="auth-input-icon">
+                        @UiIcons.Svg("LockKeyhole", 17)
+                        <input class="ts-input input" id="ts-password" name="password" type="password"
                                minlength="@(registering ? "12" : null)" maxlength="256"
                                autocomplete="@(registering ? "new-password" : "current-password")" required />
-                    </div>
-                }
-                <button class="ts-button ts-tone-primary" type="submit">@action</button>
-            </form>
-            @if (registering)
-            {
-                <p>@(pt ? "Já tem conta?" : "Already have an account?") <a class="ts-link ts-tone-default" href="@($"/_auth/login?page={encodedPage}{suffix}")">@(pt ? "Entrar" : "Sign in")</a></p>
+                    </span>
+                </FormField>
             }
-            else if (!signingOut)
-            {
-                <p>@(pt ? "Primeira vez aqui?" : $"New to {AppName}?") <a class="ts-link ts-tone-default" href="@($"/_auth/register?page={encodedPage}{suffix}")">@(pt ? "Criar conta" : "Create an account")</a></p>
-            }
-        </div>
-        <a class="ts-link ts-tone-default" href="@returnUrl">@(pt ? $"Voltar para {AppName}" : $"Return to {AppName}")</a>
-    </main>
-</body>
-</html>
+            <button class="ts-btn ts-btn-primary ts-btn-lg btn btn-primary btn-lg btn-block" type="@(Preview ? "button" : "submit")">@action</button>
+        </form>
+        <p class="auth-footer"><a href="@returnUrl">@(pt ? $"Voltar para {name}" : $"Return to {name}")</a></p>
+    </ChildContent>
+</AuthLayout>
 
 @code {
     [Parameter]
@@ -100,5 +94,10 @@
     public string Email { get; set; } = string.Empty;
 
     [Parameter]
-    public string? Accent { get; set; }
+    public AuthBranding? Branding { get; set; }
+
+    [Parameter]
+    public bool Preview { get; set; }
+
+    private AuthBranding Brand => Branding ?? AuthBranding.Customer;
 }

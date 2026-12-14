@@ -1,15 +1,15 @@
-@if (Options.GoogleEnabled || Options.GitHubEnabled)
+@if (Google || GitHub)
 {
-    var providerCount = (Options.GoogleEnabled ? 1 : 0) + (Options.GitHubEnabled ? 1 : 0);
+    var providerCount = (Google ? 1 : 0) + (GitHub ? 1 : 0);
     <SocialAuthGroup Columns="@providerCount" AriaLabel="Continue with an existing account" Class="auth-providers">
-        @if (Options.GoogleEnabled)
+        @if (Google)
         {
             <a class="ts-btn ts-btn-secondary ts-btn-lg btn btn-secondary btn-lg" href="@DashboardUrls.SocialStart("google", Next)" aria-label="Continue with Google">
                 <SocialProviderIcon Provider="google" />
                 <span>@(providerCount == 1 ? "Continue with Google" : "Google")</span>
             </a>
         }
-        @if (Options.GitHubEnabled)
+        @if (GitHub)
         {
             <a class="ts-btn ts-btn-secondary ts-btn-lg btn btn-secondary btn-lg" href="@DashboardUrls.SocialStart("github", Next)" aria-label="Continue with GitHub">
                 <SocialProviderIcon Provider="github" />
@@ -25,8 +25,15 @@
     public DashboardOptions Options { get; set; } = default!;
 
     [Parameter]
+    public AuthMethods Methods { get; set; } = AuthMethods.Platform;
+
+    [Parameter]
     public string Next { get; set; } = DashboardUrls.AppHome;
 
     [Parameter]
     public string DividerText { get; set; } = "Or continue with email";
+
+    private bool Google => Options.GoogleEnabled && Methods.Google;
+
+    private bool GitHub => Options.GitHubEnabled && Methods.GitHub;
 }

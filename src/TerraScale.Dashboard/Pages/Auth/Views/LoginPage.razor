@@ -1,10 +1,11 @@
 @inject DashboardAssets StaticAssets
-<AuthLayout PageTitle="Sign in · TerraScale" Heading="Sign in to TerraScale" ShowAside="true">
+@inject PlatformLoginPage PlatformPage
+<AuthLayout PageTitle="Sign in · TerraScale" Heading="@Platform.Branding.HeadingOr(AuthBranding.Platform.Heading)" Branding="@Platform.Branding" UseBrandSubtitle="true" ShowAside="true">
     <HeaderAction>
         <p class="auth-switch">New here? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
     </HeaderAction>
     <ChildContent>
-        <SocialButtons Options="@Model.Options" Next="@Model.Next" />
+        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" />
         <form class="ts-stack stack" method="post" action="@DashboardUrls.Login" data-signals="{_emailError: false, _busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             @if (Model.SessionEnded && Model.Error is null)
@@ -15,7 +16,7 @@
             <FormField Label="Email" For="login-email">
                 <span class="auth-input-icon">
                     @UiIcons.Svg("Mail", 17)
-                    <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username webauthn" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && string.IsNullOrEmpty(Model.Email) && !Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
+                    <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username webauthn" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && string.IsNullOrEmpty(Model.Email) && !(Model.Options.GoogleEnabled && Platform.Methods.Google) && !(Model.Options.GitHubEnabled && Platform.Methods.GitHub))" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
                 </span>
                 <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
             </FormField>
@@ -35,26 +36,38 @@
             </FormField>
             <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true" Icon="ArrowRight">Sign in</SubmitButton>
         </form>
+        @if (Passwordless)
+        {
         <DividerLabel Text="Sign in without a password" />
         <form class="auth-alt-actions" method="post" action="@DashboardUrls.LoginCode">
             <input type="hidden" name="step" value="prepare" />
             <input type="hidden" name="next" value="@Model.Next" />
             <input type="hidden" name="email" value="@Model.Email" />
+            @if (Platform.Methods.EmailCode)
+            {
             <button type="submit" data-on:click="@CarryEmail" id="login-with-code" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" formaction="@DashboardUrls.LoginCode">
                 @UiIcons.Svg("Mail", 16)
                 <span>Email code</span>
             </button>
+            }
+            @if (Platform.Methods.MagicLink)
+            {
             <button type="submit" data-on:click="@CarryEmail" id="login-with-magic" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" formaction="@DashboardUrls.LoginMagic">
                 @UiIcons.Svg("Link", 16)
                 <span>Sign-in link</span>
             </button>
+            }
+            @if (Platform.Methods.Passkey)
+            {
             <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary btn btn-secondary btn-block" aria-describedby="passkey-hint" data-passkey-login data-next="@Model.Next" hidden>
                 @UiIcons.Svg("KeyRound", 16)
                 <span>Passkey</span>
             </button>
             <p id="passkey-hint" class="ts-hint field-hint">If your passkey isn’t listed, enter your email above and try again.</p>
             <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
+            }
         </form>
+        }
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
     </ChildContent>
 </AuthLayout>
@@ -66,4 +79,10 @@
 
     [Parameter, EditorRequired]
     public LoginPageModel Model { get; set; } = default!;
+
+    private PlatformLogin Platform { get; set; } = PlatformLogin.Default;
+
+    private bool Passwordless => Platform.Methods.EmailCode || Platform.Methods.MagicLink || Platform.Methods.Passkey;
+
+    protected override async Task OnInitializedAsync() => Platform = await PlatformPage.GetAsync(CancellationToken.None);
 }

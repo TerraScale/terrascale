@@ -1,0 +1,55 @@
+<div class="ts-page-readable stack-lg auth-tab" data-tab="auth" data-project="@Model.ProjectId" data-section="@Model.Section.Key">
+    @if (Model.Section.Key == AuthSections.Features && Model.Gates is { } gates)
+    {
+        <FeatureGatesTab Model="@gates" />
+    }
+    else
+    {
+        <SectionHeader Id="auth-header" Eyebrow="Auth" Title="@Model.Section.Label" Description="@Model.Section.Description">
+            <Actions>
+                @if (Model.Section.Key is AuthSections.Overview or AuthSections.LoginPage)
+                {
+                    <StatusPill Label="@(Model.Page is { Customized: true } ? "Custom login page" : "Default login page")"
+                                Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
+                                ShowDot="false" />
+                }
+            </Actions>
+        </SectionHeader>
+        @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.Audit))
+        {
+            <ErrorBanner Error="@pageError" RetryUrl="@Model.Link(Model.Section.Key)" />
+        }
+        @switch (Model.Section.Key)
+        {
+            case AuthSections.Overview:
+                <AuthOverview Model="@Model" />
+                break;
+            case AuthSections.Methods:
+                <AuthMethodsSection Model="@Model" Social="false" />
+                break;
+            case AuthSections.Social:
+                <AuthMethodsSection Model="@Model" Social="true" />
+                break;
+            case AuthSections.LoginPage:
+                <AuthLoginPageSection Model="@Model" />
+                break;
+            case AuthSections.OAuth:
+                @if (Model.OAuth is { } oauth)
+                {
+                    <OAuthAppsPanel Model="@oauth" />
+                }
+                break;
+            case AuthSections.Sessions:
+                <AuthSessionsSection Model="@Model" />
+                break;
+            case AuthSections.Audit:
+                <AuthAuditSection Model="@Model" Entries="@Model.Audit" />
+                break;
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public AuthTabModel Model { get; set; } = default!;
+}

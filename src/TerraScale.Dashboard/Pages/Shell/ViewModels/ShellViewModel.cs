@@ -27,6 +27,8 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
             [DashboardTabs.LiveSignal] = false,
             [DashboardLiveFeed.PausedSignal] = false,
             [DashboardTabs.FailedSignal] = false,
+            [DashboardTabs.AuthSectionSignal] = DashboardAuthSections.Normalize(
+                target.Query.TryGetValue(DashboardAuthSections.Query, out var section) && section.Count > 0 ? section[0] : null),
         };
         if (needsProject)
         {

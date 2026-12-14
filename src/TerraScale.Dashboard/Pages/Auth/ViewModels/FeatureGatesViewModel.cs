@@ -32,7 +32,7 @@ internal static class FeatureGatesViewModel
         {
             return await client.DeleteAsync(key, cancellationToken) switch
             {
-                FeatureGateChanged => new ConsoleRedirected(DashboardTabs.PageUrl(FeatureGatesModel.Tab, client.ProjectId)),
+                FeatureGateChanged => new ConsoleRedirected(AuthSections.Page(client.ProjectId, AuthSections.Features)),
                 ApiFailure failure => new ConsoleApiFailed(failure),
             };
         }

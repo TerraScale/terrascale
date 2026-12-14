@@ -1,9 +1,10 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth.Passkeys;
 
-public sealed class PasskeyLoginOptionsEndpoint(PasskeyStore passkeys) : Endpoint<PasskeyLoginOptionsRequest, IResult>
+public sealed class PasskeyLoginOptionsEndpoint(AuthPageStore pages, PasskeyStore passkeys) : Endpoint<PasskeyLoginOptionsRequest, IResult>
 {
     public override void Configure()
     {
@@ -19,6 +20,11 @@ public sealed class PasskeyLoginOptionsEndpoint(PasskeyStore passkeys) : Endpoin
     public override async ValueTask<IResult> HandleAsync(PasskeyLoginOptionsRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (await pages.PlatformMethodBlockedAsync(AuthMethods.PasskeyKey, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         var outcome = await passkeys.CreateLoginOptionsAsync(request.Email, cancellationToken);
         return outcome switch
         {

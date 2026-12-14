@@ -25,7 +25,7 @@ internal static class KeysRenderer
         var model = await viewModel.LoadAsync(scope.Client, projectId, trigger, cancellationToken);
         await scope.PatchTabAsync<KeysTab>(
             writer,
-            DashboardResponses.Parameters((nameof(KeysTab.Model), model), (nameof(KeysTab.OAuth), view["section"] == "oauth")),
+            DashboardResponses.Parameters((nameof(KeysTab.Model), model)),
             cancellationToken);
     }
 }

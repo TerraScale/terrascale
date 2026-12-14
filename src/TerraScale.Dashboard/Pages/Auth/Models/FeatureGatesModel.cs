@@ -22,12 +22,11 @@ public sealed record FeatureGatesModel(
 
     public string Filter { get; } = DashboardBusy.Signal("feature-filter", ProjectId, SelectedKey);
 
-    public string ChangeUrl => ConsoleActions.Url(Tab, Action, ProjectId, (Selection, SelectedKey));
+    public string ChangeUrl => ConsoleActions.Url(Tab, Action, ProjectId, (AuthSections.Query, AuthSections.Features), (Selection, SelectedKey));
 
-    public string Page(string? key = null) => WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Tab, ProjectId), (Selection, key));
+    public string Page(string? key = null) => AuthSections.Page(ProjectId, AuthSections.Features, (Selection, key));
 
-    public string Navigate(string? key = null) =>
-        DashboardNav.InTab(WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Tab, ProjectId), (Selection, key)));
+    public string Navigate(string? key = null) => AuthSections.Navigate(ProjectId, AuthSections.Features, (Selection, key));
 
     public string Busy(string action, string? tenantId = null) => DashboardBusy.Signal(Tab, ProjectId, SelectedKey, action, tenantId);
 

@@ -1,8 +1,10 @@
 using System.Globalization;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Hosting;
 
@@ -41,6 +43,7 @@ internal static class AppHostRegistration
 
         services.AddSingleton(AppMerchantPayments.Configure(origins, local));
         services.AddApplicationHosting(new HostingDatabase(SystemStore.SystemDb, true), origins);
+        services.AddSingleton<ResolveAuthBranding>(static provider => provider.GetRequiredService<AuthPageStore>().BrandingAsync);
         services.AddSingleton<ResolveAppDatabase>(static provider =>
         {
             var store = provider.GetRequiredService<SystemStore>();
@@ -99,7 +102,7 @@ internal static class AppHostRegistration
                 context.Response.StatusCode = 404;
                 return;
             }
-            if (AppWeb.IsAsset(request))
+            if (AppWeb.IsAsset(request, context.RequestServices.GetRequiredService<DashboardAssets>()))
             {
                 await next(context);
                 return;

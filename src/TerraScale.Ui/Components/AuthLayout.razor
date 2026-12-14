@@ -1,10 +1,11 @@
-<DocumentShell Title="@PageTitle" Description="@ResolvedDescription" BodyClass="auth-page" HeadContent="@HeadContent">
+@inject IServiceProvider Services
+<DocumentShell Title="@PageTitle" Description="@ResolvedDescription" BodyClass="auth-page" HeadContent="@HeadContent" Lang="@Lang" Theme="@Brand.Theme" Accent="@Brand.Accent" IconUrl="@(Hosted && Brand.HasLogo ? Brand.LogoUrl : null)" Scripts="@(!Hosted)">
     <ChildContent>
-        <a class="skip-link" href="#auth-main">Skip to form</a>
+        <a class="skip-link" href="#auth-main">@(Lang == "pt-BR" ? "Pular para o formulário" : "Skip to form")</a>
         <div class="@ShellClass">
-            @if (ShowAside)
+            @if (ShowAside && Brand.Split)
             {
-                <aside class="ts-auth-aside ts-auth-hero" aria-label="TerraScale platform overview">
+                <aside class="ts-auth-aside ts-auth-hero" aria-label="@($"{BrandName} overview")">
                     @if (AsideContent is not null)
                     {
                         @AsideContent
@@ -13,13 +14,25 @@
                     {
                         <div class="ts-auth-hero-inner">
                             <div class="ts-auth-hero-copy">
-                                <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) TerraScale regions</span>
-                                <p class="ts-auth-hero-title">Keep your data close to your users.</p>
-                                <p class="ts-auth-hero-sub">Deploy your database in S&atilde;o Paulo, Frankfurt, or the San Francisco Bay Area.</p>
+                                @if (!Hosted)
+                                {
+                                    <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) TerraScale regions</span>
+                                }
+                                @if (Brand.AsideTitle.Length > 0)
+                                {
+                                    <p class="ts-auth-hero-title">@Brand.AsideTitle</p>
+                                }
+                                @if (Brand.AsideBody.Length > 0)
+                                {
+                                    <p class="ts-auth-hero-sub">@Brand.AsideBody</p>
+                                }
                             </div>
-                            <div class="ts-auth-map-wrap" inert>
-                                <RegionMap ShowCards="false" Bleed="true" AriaLabel="TerraScale global regions" />
-                            </div>
+                            @if (!Hosted)
+                            {
+                                <div class="ts-auth-map-wrap" inert>
+                                    <RegionMap ShowCards="false" Bleed="true" AriaLabel="TerraScale global regions" />
+                                </div>
+                            }
                         </div>
                     }
                 </aside>
@@ -27,13 +40,26 @@
             <main id="auth-main" class="ts-auth-column">
                 <div class="ts-auth-card auth-card ts-auth-panel">
                     <div class="auth-head">
-                        <div class="ts-auth-brand">
-                            <BrandMark ShowWordmark="false" Href="/" Size="lg" AriaLabel="TerraScale home" Class="auth-mark" />
-                        </div>
-                        <h1 class="auth-title">@Heading</h1>
-                        @if (Subtitle is { Length: > 0 })
+                        @if (Brand.HasLogo)
                         {
-                            <p class="auth-sub">@Subtitle</p>
+                            <a class="ts-auth-brand" href="@HomeUrl" aria-label="@($"{BrandName} home")">
+                                <img class="ts-auth-logo" src="@Brand.LogoUrl" alt="@BrandName" referrerpolicy="no-referrer" />
+                            </a>
+                        }
+                        else if (Hosted)
+                        {
+                            <a class="ts-auth-wordmark" href="@HomeUrl">@BrandName</a>
+                        }
+                        else
+                        {
+                            <div class="ts-auth-brand">
+                                <BrandMark ShowWordmark="false" Href="/" Size="lg" AriaLabel="TerraScale home" Class="auth-mark" />
+                            </div>
+                        }
+                        <h1 class="auth-title" id="auth-title">@Heading</h1>
+                        @if (ResolvedSubtitle is { Length: > 0 } subtitle)
+                        {
+                            <p class="auth-sub">@subtitle</p>
                         }
                         @if (HeaderAction is not null)
                         {
@@ -48,6 +74,25 @@
         {
             @FooterContent
         }
+        else if (Hosted)
+        {
+            <footer class="auth-foot">
+                <span class="ts-auth-secured">@UiIcons.Svg("ShieldCheck", 15) @(Lang == "pt-BR" ? "Protegido por" : "Secured by") <a href="@DashboardUrls.Docs" rel="noopener">TerraScale</a></span>
+                @if (Brand.TermsUrl.Length > 0 || Brand.PrivacyUrl.Length > 0)
+                {
+                    <nav class="auth-foot-links" aria-label="@(Lang == "pt-BR" ? "Políticas" : "Policies")">
+                        @if (Brand.TermsUrl.Length > 0)
+                        {
+                            <a href="@Brand.TermsUrl" rel="noopener noreferrer">@(Lang == "pt-BR" ? "Termos" : "Terms")</a>
+                        }
+                        @if (Brand.PrivacyUrl.Length > 0)
+                        {
+                            <a href="@Brand.PrivacyUrl" rel="noopener noreferrer">@(Lang == "pt-BR" ? "Privacidade" : "Privacy")</a>
+                        }
+                    </nav>
+                }
+            </footer>
+        }
         else
         {
             <AuthFooter />
@@ -58,6 +103,8 @@
 @code {
     private const string DefaultDescription =
         "TerraScale is a document database with schema-full collections, relations, live queries, files and auth.";
+
+    private AuthBranding? loaded;
 
     [Parameter, EditorRequired]
     public string PageTitle { get; set; } = "TerraScale";
@@ -75,6 +122,24 @@
     public bool ShowAside { get; set; } = true;
 
     [Parameter]
+    public AuthBranding? Branding { get; set; }
+
+    [Parameter]
+    public bool Hosted { get; set; }
+
+    [Parameter]
+    public bool UseBrandSubtitle { get; set; }
+
+    [Parameter]
+    public string Lang { get; set; } = "en";
+
+    [Parameter]
+    public string HomeUrl { get; set; } = "/";
+
+    [Parameter]
+    public string FallbackName { get; set; } = "TerraScale";
+
+    [Parameter]
     public RenderFragment? AsideContent { get; set; }
 
     [Parameter]
@@ -89,9 +154,24 @@
     [Parameter]
     public RenderFragment? ChildContent { get; set; }
 
+    private AuthBranding Brand => Branding ?? loaded ?? (Hosted ? AuthBranding.Customer : AuthBranding.Platform);
+
+    private string BrandName => Brand.NameOr(FallbackName);
+
+    private string? ResolvedSubtitle =>
+        Subtitle is { Length: > 0 } ? Subtitle : UseBrandSubtitle && Brand.Subtitle.Length > 0 ? Brand.Subtitle : null;
+
     private string ResolvedDescription =>
-        Description is { Length: > 0 } ? Description : DefaultDescription;
+        Description is { Length: > 0 } ? Description : Hosted ? $"Sign in to {BrandName}." : DefaultDescription;
 
     private string ShellClass =>
-        ShowAside ? "ts-auth-shell ts-auth-split" : "ts-auth-shell ts-auth-focused";
+        ShowAside && Brand.Split ? "ts-auth-shell ts-auth-split" : "ts-auth-shell ts-auth-focused";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Branding is null && !Hosted && Services.GetService(typeof(PlatformLoginPage)) is PlatformLoginPage page)
+        {
+            loaded = (await page.GetAsync(CancellationToken.None)).Branding;
+        }
+    }
 }

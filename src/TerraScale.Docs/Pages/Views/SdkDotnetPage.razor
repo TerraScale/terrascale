@@ -184,6 +184,15 @@
 </ApiParameterTable>
 <p><code>Projects.RemoveMemberAsync</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default (<code>revokeCreated</code> no longer changes behavior, and the SDK does not send <code>keep</code> yet). <code>RemovedMemberResponse.Revoked</code> and <code>Kept</code> report each <code>MemberCredentialEntry(Kind, Id, Name)</code>; <code>Projects.PreviewRemoveMemberAsync</code> previews the same lists without removing anyone. Audit logs require the admin role or an <code>admin</code> scope key, returning <code>ApiErrorCodes.InsufficientRole</code> otherwise. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink> and <DocsLink Href="/docs/auth-and-billing#audit-log">Audit log</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="3" Id="hosted-sign-in-page" Text="Hosted sign-in page" />
+<p><code>Auth.LoginPage(projectId)</code> reads and changes the branding and sign-in methods that every app in the project shows at <code>/_auth/login</code> and <code>/_auth/register</code>. <code>GetAsync</code> works without a token; <code>UpdateAsync</code> and <code>ResetAsync</code> need an owner or admin session. Email and password must stay enabled, and <code>AvailableMethods</code> lists what the project can turn on. See <DocsLink Href="/docs/auth-and-billing#hosted-sign-in-page">Hosted sign-in page</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Brand the hosted sign-in page" Code="@SdkDotnetSnippets.LoginPage" Id="sdk-dotnet-code-login-page" />
+<ApiParameterTable Caption="Hosted sign-in page methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>Auth.LoginPage(projectId).GetAsync()</code></td><td><code>GET /projects/{projectId}/auth/page</code></td></tr>
+    <tr><td><code>Auth.LoginPage(projectId).UpdateAsync(branding, methods)</code></td><td><code>PUT /projects/{projectId}/auth/page</code></td></tr>
+    <tr><td><code>Auth.LoginPage(projectId).ResetAsync()</code></td><td><code>DELETE /projects/{projectId}/auth/page</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
 <p><code>CollectionSchemaBuilder</code> builds a <code>CreateCollectionRequest</code> with typed fields, constraints, indexes and relations:</p>
 <CodeSnippet Language="C#" Title="Define a schema-full collection" Code="@SdkDotnetSnippets.S13" Id="sdk-dotnet-code-13" />

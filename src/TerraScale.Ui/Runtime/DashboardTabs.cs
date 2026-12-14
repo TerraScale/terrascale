@@ -4,6 +4,43 @@ namespace TerraScale.Ui.Runtime;
 
 public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped, bool Live = true, bool InNav = true);
 
+public sealed record DashboardSubTab(string Key, string Label, string Icon, string Group);
+
+public static class DashboardAuthSections
+{
+    public const string Tab = "auth";
+    public const string Query = "section";
+    public const string Overview = "overview";
+    public const string Methods = "methods";
+    public const string Social = "social";
+    public const string LoginPage = "login-page";
+    public const string OAuth = "oauth";
+    public const string Sessions = "sessions";
+    public const string Features = "features";
+    public const string Audit = "audit";
+
+    public static IReadOnlyList<DashboardSubTab> All { get; } =
+    [
+        new(Overview, "Overview", "Layers", "Overview"),
+        new(Methods, "Sign-in methods", "KeyRound", "Authentication"),
+        new(Social, "Social connections", "Globe", "Authentication"),
+        new(LoginPage, "Login page", "Sliders", "Authentication"),
+        new(OAuth, "OAuth apps", "Shield", "Access"),
+        new(Sessions, "Sessions & security", "Lock", "Access"),
+        new(Features, "Feature gates", "Zap", "Controls"),
+        new(Audit, "Audit log", "FileText", "Controls"),
+    ];
+
+    public static string Normalize(string? section) =>
+        section is { Length: > 0 } known && All.Any(item => string.Equals(item.Key, known, StringComparison.Ordinal)) ? known : Overview;
+
+    public static string PageUrl(string section, string? projectId)
+    {
+        var url = DashboardTabs.PageUrl(Tab, projectId);
+        return section == Overview ? url : $"{url}{(url.Contains('?', StringComparison.Ordinal) ? '&' : '?')}{Query}={Uri.EscapeDataString(section)}";
+    }
+}
+
 public static class DashboardTabs
 {
     public const string DefaultKey = "overview";
@@ -32,8 +69,12 @@ public static class DashboardTabs
     public const string NavigateQuery = "to";
     public const string NavigationQuery = "nav";
     public const string ProjectQuery = "projectId";
+    public const string AuthSectionSignal = "_authSection";
     public const string WorkspaceSection = "Workspace";
-    public const string PlatformSection = "Platform";
+    public const string DataSection = "Data";
+    public const string BuildSection = "Build";
+    public const string AccessSection = "Access";
+    public const string ObserveSection = "Observe";
     public const string AccountSection = "Account";
     public const string MetricsKey = "metrics";
 
@@ -42,21 +83,23 @@ public static class DashboardTabs
         ["analytics"] = MetricsKey,
     }.ToFrozenDictionary(StringComparer.Ordinal);
 
+    public static IReadOnlyList<string> Sections { get; } = [WorkspaceSection, DataSection, BuildSection, AccessSection, ObserveSection, AccountSection];
+
     public static IReadOnlyList<DashboardTab> All { get; } =
     [
         new(DefaultKey, "Overview", WorkspaceSection, "LayoutDashboard", "Traffic, resources, recent activity and connection details for the selected project.", false, Live: false),
         new(ProjectsKey, "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false, InNav: false),
-        new("databases", "Databases", WorkspaceSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
-        new("explorer", "Document Explorer", WorkspaceSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
-        new("apps", "Apps", WorkspaceSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
-        new("files", "Files", WorkspaceSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
-        new("keys", "API Keys & OAuth", WorkspaceSection, "KeyRound", "Project API keys and OAuth applications.", true),
-        new("auth", "Auth", WorkspaceSection, "ShieldCheck", "API keys, OAuth, members, invites, audit and feature gates.", true, Live: false),
-        new(Team, "Team & Audit", WorkspaceSection, "Users", "Project members, roles, invites and the audit log.", true),
-        new("billing", "Billing & Usage", PlatformSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
-        new(MetricsKey, "Metrics", PlatformSection, "LineChart", "Request volume, latency and error rates per project.", true),
-        new("webhooks", "Webhooks", PlatformSection, "RadioTower", "Signed event deliveries to your endpoints.", true),
-        new("health", "Service status", PlatformSection, "Activity", "Current service availability and last check.", false, InNav: false),
+        new("databases", "Databases", DataSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
+        new("explorer", "Document Explorer", DataSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
+        new("files", "Files", DataSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
+        new("apps", "Apps", BuildSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
+        new("webhooks", "Webhooks", BuildSection, "RadioTower", "Signed event deliveries to your endpoints.", true),
+        new(DashboardAuthSections.Tab, "Auth", AccessSection, "ShieldCheck", "Sign-in methods, hosted login page, OAuth apps, sessions, feature gates and audit.", true),
+        new("keys", "API keys", AccessSection, "KeyRound", "Project API keys for SDKs and MCP clients.", true),
+        new(Team, "Team & Audit", AccessSection, "Users", "Project members, roles, invites and the audit log.", true),
+        new(MetricsKey, "Metrics", ObserveSection, "LineChart", "Request volume, latency and error rates per project.", true),
+        new("health", "Service status", ObserveSection, "Activity", "Current service availability and last check.", false, InNav: false),
+        new("billing", "Billing & Usage", AccountSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
         new("account", "Account", AccountSection, "UserRound", "Profile, security, sessions and account deletion.", false, Live: false, InNav: false),
     ];
 

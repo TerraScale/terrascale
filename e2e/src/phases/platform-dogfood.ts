@@ -11,7 +11,7 @@ const projectId = "00000000000000000000000001";
 const databaseId = "00000000000000000000000002";
 const project = `/projects/${projectId}`;
 const system = `${project}/databases/system`;
-const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans", "auth_features"];
+const coreCollections = ["users", "sessions", "projects", "databases", "api_keys", "api_key_ledger", "mail_outbox", "audit_logs", "plans", "auth_features", "auth_pages"];
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -83,6 +83,25 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.delete(gate, { token }), 204, "restore normal provisioning");
     expectStatus(await http.delete(customerGate, customer), 204, "remove customer gate");
     equal(expectJson(await http.get(`${customerGate}?tenantId=org%3A1`, read), 200, "removed override")["source"], "missing", "no stale override");
+  });
+
+  await step("console login runs on the platform project's hosted sign-in settings", async () => {
+    const page = `${project}/auth/page`;
+    const heading = `Welcome back e2e ${randomUUID().slice(0, 8)}`;
+    const current = expectJson(await http.get(page), 200, "GET platform login page");
+    const branding = { ...obj(current["branding"], "platform branding"), heading };
+    const methods = { ...obj(current["methods"], "platform methods"), emailCode: false };
+    equal(expectJson(await http.send("PUT", page, { token, json: { branding, methods } }), 200, "PUT platform login page")["customized"], true, "customized");
+    ok((await http.get("/login")).text.includes(heading), "console /login renders the platform heading");
+    equal(expectJson(await http.post("/auth/login/code", { email: PLATFORM_OWNER_EMAIL }), 403, "disabled email code")["code"], "sign_in_method_disabled", "email code blocked");
+    const session = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    const customerPage = `/projects/${a.id}/auth/page`;
+    const customer = expectJson(await http.get(customerPage), 200, "GET customer login page");
+    const customerMethods = { ...obj(customer["methods"], "customer methods"), emailCode: true };
+    equal(expectJson(await http.send("PUT", customerPage, { token: session.token, json: { branding: customer["branding"], methods: customerMethods } }), 400, "customer email code")["code"], "validation_error", "customer methods are password only");
+    expectStatus(await http.delete(page, { token }), 200, "reset platform login page");
+    ok(!(await http.get("/login")).text.includes(heading), "reset restores the default heading");
   });
 
   await step("a paid invoice queues one fiscal review and replay preserves its status", async () => {

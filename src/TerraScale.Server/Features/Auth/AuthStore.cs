@@ -101,6 +101,7 @@ public sealed partial class AuthStore(
         CreateCollectionRequest[] collections =
         [
             FeatureGateStore.Definition(),
+            AuthPageStore.Definition(),
             new(
                 SigningKeysCol,
                 CollectionMode.Schema,

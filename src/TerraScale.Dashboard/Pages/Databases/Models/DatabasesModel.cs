@@ -60,6 +60,7 @@ public sealed record DatabasesModel(
         "api_key_ledger",
         "auth_ledger",
         "auth_features",
+        "auth_pages",
         "databases",
         "buckets",
         "objects",

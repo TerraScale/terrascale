@@ -1,0 +1,122 @@
+@{
+    var brand = Model.Branding;
+}
+@if (!Model.CanManage)
+{
+    <AdminRoleNotice Id="auth-login-page-admin-only" What="The hosted login page" />
+}
+<div class="auth-designer">
+    <form class="ts-card ts-stack auth-designer-form" id="@AuthTabModel.LoginPageForm" method="post" action="@SaveUrl" data-indicator="@Model.Busy("login-page")" data-on:submit__prevent="@ConsoleActions.Submit(SaveUrl)" data-on:input__debounce.400ms="@PreviewExpression" aria-labelledby="auth-brand-heading">
+        <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@Model.ProjectId" />
+        <input type="hidden" name="@AuthTabModel.PreviewAppNameQuery" value="@Model.SampleAppName" />
+        <fieldset class="ts-stack auth-fieldset" disabled="@(!Model.CanEdit)">
+            <legend class="card-title" id="auth-brand-heading">Brand</legend>
+            <FormField Label="Name" For="auth-brand-name" Hint="@($"Shown when there is no logo. Leave empty to use the app name, like {Model.SampleAppName}.")">
+                <input id="auth-brand-name" class="ts-input input" name="brandName" value="@brand.BrandName" maxlength="@AuthBranding.MaxBrandName" placeholder="@Model.SampleAppName" autocomplete="off" />
+            </FormField>
+            <FormField Label="Logo URL" For="auth-logo-url" Hint="An https:// image, shown up to 180 × 48 pixels. It is also used as the tab icon.">
+                <input id="auth-logo-url" class="ts-input input mono" name="logoUrl" type="url" value="@brand.LogoUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/logo.svg" pattern="https://.*" autocomplete="off" spellcheck="false" />
+            </FormField>
+            <div class="auth-field-row">
+                <FormField Label="Accent" For="auth-accent">
+                    <select id="auth-accent" class="ts-select select" name="accent">
+                        @foreach (var accent in AuthBranding.Accents)
+                        {
+                            <option value="@accent" selected="@(accent == brand.Accent)">@Title(accent)</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="Theme" For="auth-theme">
+                    <select id="auth-theme" class="ts-select select" name="theme">
+                        @foreach (var theme in AuthBranding.Themes)
+                        {
+                            <option value="@theme" selected="@(theme == brand.Theme)">@Title(theme)</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="Layout" For="auth-layout">
+                    <select id="auth-layout" class="ts-select select" name="layout">
+                        <option value="@AuthBranding.CenteredLayout" selected="@(brand.Layout == AuthBranding.CenteredLayout)">Centered</option>
+                        <option value="@AuthBranding.SplitLayout" selected="@(brand.Layout == AuthBranding.SplitLayout)">Side panel</option>
+                    </select>
+                </FormField>
+            </div>
+        </fieldset>
+        <fieldset class="ts-stack auth-fieldset" disabled="@(!Model.CanEdit)">
+            <legend class="card-title">Text</legend>
+            <FormField Label="Sign-in heading" For="auth-heading" Hint="Leave empty for “Sign in”.">
+                <input id="auth-heading" class="ts-input input" name="heading" value="@brand.Heading" maxlength="@AuthBranding.MaxHeading" placeholder="Sign in" autocomplete="off" />
+            </FormField>
+            <FormField Label="Sign-in subtitle" For="auth-subtitle">
+                <input id="auth-subtitle" class="ts-input input" name="subtitle" value="@brand.Subtitle" maxlength="@AuthBranding.MaxSubtitle" placeholder="@($"Use your {Model.SampleAppName} account.")" autocomplete="off" />
+            </FormField>
+            <FormField Label="Side panel title" For="auth-aside-title" Hint="Shown with the side panel layout.">
+                <input id="auth-aside-title" class="ts-input input" name="asideTitle" value="@brand.AsideTitle" maxlength="@AuthBranding.MaxAsideTitle" autocomplete="off" />
+            </FormField>
+            <FormField Label="Side panel text" For="auth-aside-body">
+                <input id="auth-aside-body" class="ts-input input" name="asideBody" value="@brand.AsideBody" maxlength="@AuthBranding.MaxAsideBody" autocomplete="off" />
+            </FormField>
+        </fieldset>
+        <fieldset class="ts-stack auth-fieldset" disabled="@(!Model.CanEdit)">
+            <legend class="card-title">Policies</legend>
+            <FormField Label="Terms URL" For="auth-terms-url">
+                <input id="auth-terms-url" class="ts-input input mono" name="termsUrl" type="url" value="@brand.TermsUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/terms" pattern="https://.*" autocomplete="off" spellcheck="false" />
+            </FormField>
+            <FormField Label="Privacy URL" For="auth-privacy-url">
+                <input id="auth-privacy-url" class="ts-input input mono" name="privacyUrl" type="url" value="@brand.PrivacyUrl" maxlength="@AuthBranding.MaxUrl" placeholder="https://example.com/privacy" pattern="https://.*" autocomplete="off" spellcheck="false" />
+            </FormField>
+        </fieldset>
+        @if (Model.CanEdit)
+        {
+            <div class="ts-row">
+                <SubmitButton Busy="@Model.Busy("login-page")" Icon="Check" BusyLabel="Saving…">Save login page</SubmitButton>
+            </div>
+        }
+    </form>
+    <section class="ts-card ts-card-flush auth-preview" aria-labelledby="auth-preview-heading">
+        <header class="ts-card-header">
+            <div class="stack-xs">
+                <h2 class="card-title" id="auth-preview-heading">Preview</h2>
+                <p class="card-sub">Updates as you type. Nothing changes for your users until you save.</p>
+            </div>
+            @if (Model.Apps.Count > 0)
+            {
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@AuthTabModel.SignInUrl(Model.Apps[0])" target="_blank" rel="noopener">
+                    <span>Open live page</span>
+                    @UiIcons.Svg("ArrowUpRight", 13)
+                </a>
+            }
+        </header>
+        <div class="auth-preview-viewport" data-init="@PreviewScale" data-on:resize__window__debounce.100ms="@PreviewScale">
+            <iframe id="@AuthTabModel.PreviewFrame" class="auth-preview-frame" title="Hosted sign-in page preview" src="@Model.PreviewUrl(brand)" loading="lazy" referrerpolicy="same-origin" tabindex="-1"></iframe>
+        </div>
+    </section>
+</div>
+
+@if (Model.CanEdit && Model.Page is { Customized: true })
+{
+    <section class="ts-section-flat" aria-labelledby="auth-reset-section">
+        <SettingsSectionRow Id="auth-reset-section" Title="Reset to defaults" Description="Remove the saved branding and sign-in methods. The hosted page goes back to the default look right away.">
+            <form method="post" action="@ResetUrl" data-indicator="@Model.Busy("login-page-reset")" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(ResetUrl, "Your saved name, logo, colors, text and sign-in methods are removed.", "Reset the login page?", "Reset")">
+                <SubmitButton Busy="@Model.Busy("login-page-reset")" Variant="danger" Size="sm">Reset login page</SubmitButton>
+            </form>
+        </SettingsSectionRow>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public AuthTabModel Model { get; set; } = default!;
+
+    private string SaveUrl => Model.Action("login-page/save");
+
+    private string ResetUrl => Model.Action("login-page/reset");
+
+    private static string PreviewExpression =>
+        $"document.getElementById({DashboardJson.JsString(AuthTabModel.PreviewFrame)}).src = {DashboardJson.JsString(AuthTabModel.PreviewRoute + "?")} + new URLSearchParams(new FormData(el))";
+
+    private static string PreviewScale =>
+        $"el.style.setProperty('--auth-preview-scale', String(el.clientWidth / {AuthTabModel.PreviewViewportWidth}))";
+
+    private static string Title(string value) => value.Length == 0 ? value : char.ToUpperInvariant(value[0]) + value[1..];
+}

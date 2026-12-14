@@ -1,0 +1,62 @@
+<section class="ts-card ts-card-flush" aria-labelledby="auth-sessions-heading">
+    <header class="ts-card-header">
+        <div class="stack-xs">
+            <h2 class="card-title" id="auth-sessions-heading">App account sessions</h2>
+            <p class="card-sub">How the hosted sign-in page keeps people signed in to your apps.</p>
+        </div>
+    </header>
+    <dl class="auth-facts">
+        @foreach (var (label, value) in Sessions)
+        {
+            <div class="auth-fact">
+                <dt>@label</dt>
+                <dd>@value</dd>
+            </div>
+        }
+    </dl>
+</section>
+
+<section class="ts-card ts-card-flush" aria-labelledby="auth-passwords-heading">
+    <header class="ts-card-header">
+        <div class="stack-xs">
+            <h2 class="card-title" id="auth-passwords-heading">Passwords and sign-in protection</h2>
+            <p class="card-sub">Applied to every app account in this project.</p>
+        </div>
+    </header>
+    <dl class="auth-facts">
+        @foreach (var (label, value) in Passwords)
+        {
+            <div class="auth-fact">
+                <dt>@label</dt>
+                <dd>@value</dd>
+            </div>
+        }
+    </dl>
+</section>
+
+<section class="ts-section-flat" aria-labelledby="auth-your-security">
+    <SettingsSectionRow Id="auth-your-security" Title="Your TerraScale account" Description="Two-factor authentication, passkeys, recovery codes and your own active sessions are managed in Account settings.">
+        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("account", Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Account settings</a>
+    </SettingsSectionRow>
+</section>
+
+@code {
+    private static readonly (string Label, string Value)[] Sessions =
+    [
+        ("Session length", "7 days from sign-in"),
+        ("Sessions per account", "Up to 5. Signing in again replaces the oldest session."),
+        ("Cookie", "__Host-ts-app, HttpOnly, Secure, SameSite=Lax, scoped to the app's own host"),
+        ("Sign out", "/_auth/logout ends the current session"),
+    ];
+
+    private static readonly (string Label, string Value)[] Passwords =
+    [
+        ("Password rules", "12 to 256 characters. Passwords containing the email, repeated characters or simple sequences are rejected."),
+        ("Storage", "Hashed with Argon2id"),
+        ("Rate limiting", "Sign-in and registration attempts are limited per client"),
+        ("Account scope", "Each app keeps its own accounts. The same email can sign up to two apps separately."),
+    ];
+
+    [Parameter, EditorRequired]
+    public AuthTabModel Model { get; set; } = default!;
+}

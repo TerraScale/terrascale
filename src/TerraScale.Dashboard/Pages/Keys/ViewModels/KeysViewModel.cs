@@ -12,12 +12,8 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
-        var keysTask = PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken);
-        var clientsTask = PagedListing.OAuthClientsAsync(sdk, projectId, cancellationToken);
-        await Task.WhenAll(keysTask, clientsTask);
-        var (keys, keysError) = KeysOf(await keysTask);
-        var (clients, clientsError) = ClientsOf(await clientsTask);
-        return new KeysTabModel(projectId, keys, keysError, clients, clientsError, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
+        var (keys, keysError) = KeysOf(await PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken));
+        return new KeysTabModel(projectId, keys, keysError, [], null, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
     }
 
     public async ValueTask<ConsoleCommandOutcome> CreateApiKeyAsync(
@@ -273,12 +269,6 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
     private static (IReadOnlyList<ApiKeyInfo> Items, DashboardError? Error) KeysOf(PagedListingOutcome<ApiKeyInfo> outcome) => outcome switch
     {
         IReadOnlyList<ApiKeyInfo> items => ([.. items.OrderByDescending(static key => key.CreatedAt)], null),
-        ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
-    };
-
-    private static (IReadOnlyList<OAuthClientInfo> Items, DashboardError? Error) ClientsOf(PagedListingOutcome<OAuthClientInfo> outcome) => outcome switch
-    {
-        IReadOnlyList<OAuthClientInfo> items => ([.. items.OrderByDescending(static client => client.CreatedAt)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
     };
 }

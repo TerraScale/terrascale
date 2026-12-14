@@ -21,16 +21,6 @@ public sealed record KeysTabModel(
 
     public string RotateApiKeyUrl => KeysRoutes.ActionUrl("api-keys/rotate", ProjectId);
 
-    public string UpdateOAuthUrl => KeysRoutes.ActionUrl("oauth/update", ProjectId);
-
-    public string RotateOAuthUrl => KeysRoutes.ActionUrl("oauth/rotate-secret", ProjectId);
-
-    public string CreateOAuthUrl => KeysRoutes.ActionUrl("oauth/create", ProjectId);
-
-    public string DeleteOAuthUrl => KeysRoutes.ActionUrl("oauth/delete", ProjectId);
-
-    public int ConfidentialCount => OAuthClients.Count(static client => !client.IsPublic);
-
     public int UsedApiKeysCount => ApiKeys.Count(static key => key.LastUsedAt is not null);
 
     public int ActiveApiKeysCount(DateTimeOffset now) =>

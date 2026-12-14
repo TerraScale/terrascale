@@ -2934,6 +2934,110 @@
     color: var(--ts-muted);
   }
 
+  body[data-accent="indigo"] {
+    --ts-accent: #7c83ff;
+    --ts-accent-hover: #959bff;
+    --ts-accent-fill: #4f46e5;
+    --ts-accent-fill-hover: #4338ca;
+    --ts-accent-soft: rgb(124 131 255 / 0.16);
+    --ts-link: #a5abff;
+  }
+
+  :root[data-theme="light"] body[data-accent="indigo"] {
+    --ts-accent: #4f46e5;
+    --ts-accent-hover: #4338ca;
+    --ts-accent-fill: #4f46e5;
+    --ts-accent-fill-hover: #4338ca;
+    --ts-accent-soft: rgb(79 70 229 / 0.10);
+    --ts-link: #4338ca;
+  }
+
+  body[data-accent="teal"] {
+    --ts-accent: #2dd4bf;
+    --ts-accent-hover: #5eead4;
+    --ts-accent-fill: #0d9488;
+    --ts-accent-fill-hover: #0f766e;
+    --ts-accent-soft: rgb(45 212 191 / 0.14);
+    --ts-link: #5eead4;
+  }
+
+  :root[data-theme="light"] body[data-accent="teal"] {
+    --ts-accent: #0f766e;
+    --ts-accent-hover: #115e59;
+    --ts-accent-fill: #0d9488;
+    --ts-accent-fill-hover: #0f766e;
+    --ts-accent-soft: rgb(13 148 136 / 0.10);
+    --ts-link: #0f766e;
+  }
+
+  body[data-accent="amber"] {
+    --ts-accent: #fbbf24;
+    --ts-accent-hover: #fcd34d;
+    --ts-accent-fill: #d97706;
+    --ts-accent-fill-hover: #b45309;
+    --ts-accent-soft: rgb(251 191 36 / 0.14);
+    --ts-link: #fcd34d;
+  }
+
+  :root[data-theme="light"] body[data-accent="amber"] {
+    --ts-accent: #b45309;
+    --ts-accent-hover: #92400e;
+    --ts-accent-fill: #b45309;
+    --ts-accent-fill-hover: #92400e;
+    --ts-accent-soft: rgb(180 83 9 / 0.10);
+    --ts-link: #92400e;
+  }
+
+  body[data-accent="rose"] {
+    --ts-accent: #fb7185;
+    --ts-accent-hover: #fda4af;
+    --ts-accent-fill: #e11d48;
+    --ts-accent-fill-hover: #be123c;
+    --ts-accent-soft: rgb(251 113 133 / 0.14);
+    --ts-link: #fda4af;
+  }
+
+  :root[data-theme="light"] body[data-accent="rose"] {
+    --ts-accent: #e11d48;
+    --ts-accent-hover: #be123c;
+    --ts-accent-fill: #e11d48;
+    --ts-accent-fill-hover: #be123c;
+    --ts-accent-soft: rgb(225 29 72 / 0.10);
+    --ts-link: #be123c;
+  }
+
+  .ts-auth-logo {
+    display: block;
+    justify-self: center;
+    max-width: 180px;
+    max-height: 48px;
+    margin-bottom: 4px;
+    object-fit: contain;
+  }
+
+  .ts-auth-wordmark {
+    justify-self: center;
+    margin-bottom: 4px;
+    color: var(--ts-ink);
+    font-size: 1.125rem;
+    font-weight: var(--ts-w-medium);
+    letter-spacing: -0.02em;
+  }
+
+  .ts-auth-secured {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 40px;
+    color: var(--ts-muted);
+  }
+
+  .ts-auth-secured a {
+    color: var(--ts-ink);
+    font-weight: var(--ts-w-medium);
+    text-decoration: none;
+  }
+
   .ts-auth-shell {
     display: flex;
     flex-direction: column;

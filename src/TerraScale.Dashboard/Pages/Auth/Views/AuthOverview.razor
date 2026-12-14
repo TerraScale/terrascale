@@ -1,0 +1,73 @@
+<section class="ts-card ts-card-flush" aria-labelledby="auth-where-heading">
+    <header class="ts-card-header">
+        <div class="stack-xs">
+            <h2 class="card-title" id="auth-where-heading">Where people sign in</h2>
+            <p class="card-sub">Every app in this project serves the hosted sign-in page at <span class="mono">/_auth/login</span> and <span class="mono">/_auth/register</span>.</p>
+        </div>
+        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Link(AuthSections.LoginPage)" data-on:click="@DashboardNav.Page">
+            @UiIcons.Svg("Sliders", 14)
+            <span>Customize login page</span>
+        </a>
+    </header>
+    @if (Model.AppsError is { } appsError)
+    {
+        <ErrorBanner Error="@appsError" RetryUrl="@Model.Link(Model.Section.Key)" />
+    }
+    else if (Model.Apps.Count == 0)
+    {
+        <EmptyState Title="No hosted apps yet" Message="Deploy an app to get a sign-in page for its users. Its accounts use the branding and sign-in methods set here." Icon="Rocket" Compact="true">
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("apps", Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Apps</a>
+        </EmptyState>
+    }
+    else
+    {
+        <ul class="auth-app-list" role="list">
+            @foreach (var app in Model.Apps)
+            {
+                <li class="auth-app-row">
+                    <div class="stack-xs">
+                        <strong>@app.Name</strong>
+                        <CopyPill Value="@AuthTabModel.SignInUrl(app)" Label="@($"sign-in URL for {app.Name}")" />
+                    </div>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@AuthTabModel.SignInUrl(app)" target="_blank" rel="noopener">
+                        <span>Open</span>
+                        @UiIcons.Svg("ArrowUpRight", 13)
+                    </a>
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+<div class="auth-grid">
+    <a class="ts-card auth-card-link" href="@Model.Link(AuthSections.Methods)" data-on:click="@DashboardNav.Page">
+        <span class="stat-label">@UiIcons.Svg("KeyRound", 14) Sign-in methods</span>
+        <strong class="auth-card-value">@Model.Methods.EnabledKeys().Count enabled</strong>
+        <span class="muted">@string.Join(", ", Model.Methods.EnabledKeys().Select(AuthMethods.Label))</span>
+    </a>
+    <a class="ts-card auth-card-link" href="@Model.Link(AuthSections.LoginPage)" data-on:click="@DashboardNav.Page">
+        <span class="stat-label">@UiIcons.Svg("Sliders", 14) Login page</span>
+        <strong class="auth-card-value">@(Model.Page is { Customized: true } ? "Customized" : "Default")</strong>
+        <span class="muted">@(Model.Page?.UpdatedAt is { } updated ? $"Updated {DashboardFormat.Date(updated)}" : "Add your name, logo and colors")</span>
+    </a>
+    <a class="ts-card auth-card-link" href="@Model.Link(AuthSections.OAuth)" data-on:click="@DashboardNav.Page">
+        <span class="stat-label">@UiIcons.Svg("Shield", 14) OAuth apps</span>
+        <strong class="auth-card-value">@Model.CountOrState(Model.OAuthCount)</strong>
+        <span class="muted">Sign in with TerraScale clients</span>
+    </a>
+    <a class="ts-card auth-card-link" href="@Model.Link(AuthSections.Features)" data-on:click="@DashboardNav.Page">
+        <span class="stat-label">@UiIcons.Svg("Zap", 14) Feature gates</span>
+        <strong class="auth-card-value">@Model.CountOrState(Model.GateCount)</strong>
+        <span class="muted">Per-tenant rollouts</span>
+    </a>
+</div>
+
+@if (Model.CanManage)
+{
+    <AuthAuditSection Model="@Model" Entries="@Model.Audit" Compact="true" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public AuthTabModel Model { get; set; } = default!;
+}

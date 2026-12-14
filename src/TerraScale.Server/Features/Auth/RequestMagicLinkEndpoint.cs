@@ -5,6 +5,7 @@ using TerraScale.Ui.Runtime;
 namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class RequestMagicLinkEndpoint(
+    AuthPageStore pages,
     AuthStore authStore,
     AuthEmailService emails,
     LocalRateLimiter limiter,
@@ -34,6 +35,11 @@ public sealed partial class RequestMagicLinkEndpoint(
     public override async ValueTask<IResult> HandleAsync(MagicLinkRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (await pages.PlatformMethodBlockedAsync(AuthMethods.MagicLinkKey, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         if (AccountRules.NormalizeEmail(request.Email) is { } email
             && emails.IsEnabled
             && limiter.Acquire($"magic-link:{email}", PerEmailLimitPerMinute) is RateLimitAllowed

@@ -108,7 +108,7 @@
 <p>Sign-in routes (<code>/auth/login</code>, <code>/auth/register</code>, <code>/auth/social/&#42;</code>, <code>/oauth/authorize</code>, <code>/oauth/consent</code>, <code>/oauth/token</code>) are rate limited. Excess requests return <code>429 rate_limited</code> with <code>Retry-After</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="feature-gates" Text="Feature gates" />
-<p>Use <strong>Auth</strong> in the dashboard to roll out a feature to one tenant before enabling it for everyone in a project. Create a gate called <code>exports</code> with the default off, then enable it for <code>org_42</code>. Remove the override to restore the project default; deleting the gate removes all its overrides.</p>
+<p>Use <strong>Auth → Feature gates</strong> in the dashboard to roll out a feature to one tenant before enabling it for everyone in a project. Create a gate called <code>exports</code> with the default off, then enable it for <code>org_42</code>. Remove the override to restore the project default; deleting the gate removes all its overrides.</p>
 <p>In your backend, verify the signed-in user's membership, derive the tenant ID from that membership, and use a project <code>read</code> key on your server to evaluate the gate before running the operation. A feature decision does not grant permission to access tenant data: allow the operation only after authorization and a successful decision with <code>enabled: true</code>.</p>
 <CodeSnippet Title="Evaluate a tenant feature gate with a read API key" Language="Shell" Code="@AuthAndBillingSnippets.Features" Id="auth-feature-example" />
 <p>All paths below start with <code>/projects/{projectId}/auth/features</code>. Owners and admins use a session to manage gates; a viewer or higher, or a key with the <code>read</code> scope, can evaluate one gate.</p>
@@ -119,6 +119,27 @@
     <tr><td><code>DELETE /exports?tenantId=org_42</code></td><td>Remove one override. Omit the query to delete the entire gate</td></tr>
 </ApiParameterTable>
 <p>Successful writes return <code>204</code>. Keys and tenant IDs are case-sensitive, start with an ASCII letter or digit, and allow dots, underscores and hyphens (keys up to 64 characters; tenant IDs also allow colons and up to 128 characters — use opaque IDs without personal information). Each project supports 500 defaults and overrides combined. Changes replicate across regions, so another region can briefly return an earlier decision.</p>
+
+<DocsHeadingAnchor Level="2" Id="hosted-sign-in-page" Text="Hosted sign-in page" />
+<p>Every hosted app gets a sign-in page at <code>/_auth/login</code> and a sign-up page at <code>/_auth/register</code> on its own host. Customize the brand, logo, colors, layout and copy in <strong>Auth → Login page</strong>, or through the API below. TerraScale's own console sign-in at <code>terrascale.tech/login</code> is rendered from the same page with the TerraScale platform project's settings.</p>
+<p>All paths below are <code>/projects/{projectId}/auth/page</code>. <code>GET</code> is public, so a custom sign-in screen can render the same choices. Owners and admins use a session to change or reset the page.</p>
+<ApiParameterTable Caption="Hosted sign-in page routes" Headers="@RequestEffectHeaders">
+    <tr><td><code>GET</code></td><td>Returns <code>projectId</code>, <code>customized</code>, <code>branding</code>, <code>methods</code>, <code>availableMethods</code> and <code>updatedAt</code>. Projects without saved settings return the defaults with <code>customized: false</code></td></tr>
+    <tr><td><code>PUT</code></td><td>Replace the page with <code>{ "branding": {...}, "methods": {...} }</code> and return the saved settings</td></tr>
+    <tr><td><code>DELETE</code></td><td>Remove saved settings so the page uses the defaults again</td></tr>
+</ApiParameterTable>
+<CodeSnippet Title="Response: hosted sign-in page settings" Language="JSON" Code="@AuthAndBillingSnippets.LoginPageJson" Id="auth-login-page-json" />
+<ApiParameterTable Caption="Branding fields" Headers="@FieldRuleHeaders">
+    <tr><td><code>brandName</code></td><td>Up to 60 characters. Empty uses the app name</td></tr>
+    <tr><td><code>logoUrl</code></td><td>Empty or an absolute <code>https://</code> URL, shown above the heading</td></tr>
+    <tr><td><code>accent</code></td><td><code>blue</code>, <code>indigo</code>, <code>teal</code>, <code>amber</code> or <code>rose</code></td></tr>
+    <tr><td><code>theme</code></td><td><code>dark</code> or <code>light</code></td></tr>
+    <tr><td><code>layout</code></td><td><code>centered</code>, or <code>split</code> to show a side panel with <code>asideTitle</code> (up to 80 characters) and <code>asideBody</code> (up to 280 characters)</td></tr>
+    <tr><td><code>heading</code>, <code>subtitle</code></td><td>Sign-in heading (up to 80 characters) and subtitle (up to 160 characters). Empty uses the default copy</td></tr>
+    <tr><td><code>termsUrl</code>, <code>privacyUrl</code></td><td>Empty or absolute <code>https://</code> URLs, linked in the page footer</td></tr>
+</ApiParameterTable>
+<p><code>methods</code> holds <code>password</code>, <code>emailCode</code>, <code>magicLink</code>, <code>passkey</code>, <code>google</code> and <code>gitHub</code>. <code>password</code> must stay <code>true</code> so every account keeps a recovery path. App accounts currently sign in with email and password only: <code>availableMethods</code> lists what the project can turn on, and enabling anything else returns <code>400 validation_error</code>.</p>
+<CodeSnippet Title="Customize the hosted sign-in page with the .NET SDK" Language="C#" Code="@AuthAndBillingSnippets.LoginPageDotnet" Id="auth-login-page-dotnet" />
 
 <DocsHeadingAnchor Level="2" Id="projects" Text="Projects" />
 <ApiParameterTable Caption="Project management routes" Headers="@MethodRouteBodyResponseHeaders">
@@ -343,6 +364,8 @@
     private static readonly string[] MethodRouteBodyResponseHeaders = ["Method", "Route", "Body", "Response"];
     private static readonly string[] StepUpHeaders = ["Account type", "Requirement", "Error codes"];
     private static readonly string[] RequestEffectHeaders = ["Request", "Effect"];
+
+    private static readonly string[] FieldRuleHeaders = ["Field", "Rules"];
     private static readonly string[] QueryDefaultNotesHeaders = ["Query", "Default", "Notes"];
     private static readonly string[] ScopeAllowsHeaders = ["Scope", "Allows"];
     private static readonly string[] RoleAllowsHeaders = ["Role", "Allows"];

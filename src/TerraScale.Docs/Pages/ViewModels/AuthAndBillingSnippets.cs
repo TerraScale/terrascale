@@ -7,6 +7,57 @@ internal static class AuthAndBillingSnippets
           "https://terrascale.tech/projects/$PROJECT_ID/auth/features/exports?tenantId=org_42"
         """;
 
+    public const string LoginPageJson = """
+        {
+          "projectId": "01JF...",
+          "customized": true,
+          "branding": {
+            "brandName": "Practice Club",
+            "logoUrl": "https://cdn.example.com/logo.svg",
+            "accent": "teal",
+            "theme": "dark",
+            "layout": "split",
+            "heading": "Welcome back",
+            "subtitle": "Sign in to book your next session.",
+            "asideTitle": "Train with your club",
+            "asideBody": "Schedules, payments and results in one place.",
+            "termsUrl": "https://example.com/terms",
+            "privacyUrl": "https://example.com/privacy"
+          },
+          "methods": { "password": true, "emailCode": false, "magicLink": false, "passkey": false, "google": false, "gitHub": false },
+          "availableMethods": ["password"],
+          "updatedAt": "2026-12-13T10:00:00+00:00"
+        }
+        """;
+
+    public const string LoginPageDotnet = """
+        var page = client.Auth.LoginPage(projectId);
+
+        var saved = await page.UpdateAsync(
+            new LoginPageBranding(
+                BrandName: "Practice Club",
+                LogoUrl: "https://cdn.example.com/logo.svg",
+                Accent: "teal",
+                Theme: "dark",
+                Layout: "split",
+                Heading: "Welcome back",
+                Subtitle: "Sign in to book your next session.",
+                AsideTitle: "Train with your club",
+                AsideBody: "Schedules, payments and results in one place.",
+                TermsUrl: "https://example.com/terms",
+                PrivacyUrl: "https://example.com/privacy"),
+            new LoginPageMethods(Password: true, EmailCode: false, MagicLink: false, Passkey: false, Google: false, GitHub: false));
+
+        Console.WriteLine(saved switch
+        {
+            LoginPageSettings settings => $"Customized: {settings.Customized}",
+            ApiFailure failure => failure.Message,
+        });
+
+        var current = await page.GetAsync();
+        var reset = await page.ResetAsync();
+        """;
+
     public const string S01 = """
         { "email": "ada@example.com", "password": "correct-horse-battery", "name": "Ada" }
         """;

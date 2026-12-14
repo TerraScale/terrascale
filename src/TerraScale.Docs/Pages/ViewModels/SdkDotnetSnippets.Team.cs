@@ -134,4 +134,35 @@ internal static partial class SdkDotnetSnippets
             ApiFailure failure => failure.Message,
         });
         """;
+
+    public const string LoginPage = """
+        var loginPage = session.Auth.LoginPage(newProjectId);
+        var current = await loginPage.GetAsync() switch
+        {
+            LoginPageSettings settings => settings,
+            ApiFailure failure => Report<LoginPageSettings>(failure),
+        };
+        if (current is null) return;
+
+        var branding = current.Branding with
+        {
+            BrandName = "Acme Notes",
+            Accent = "teal",
+            Theme = "light",
+            Layout = "split",
+            Heading = "Welcome back",
+            AsideTitle = "Your notes, everywhere.",
+        };
+        Console.WriteLine(await loginPage.UpdateAsync(branding, current.Methods) switch
+        {
+            LoginPageSettings saved => $"customized={saved.Customized} methods={string.Join(',', saved.AvailableMethods)}",
+            ApiFailure failure => failure.Message,
+        });
+
+        Console.WriteLine(await loginPage.ResetAsync() switch
+        {
+            LoginPageSettings reset => $"customized={reset.Customized}",
+            ApiFailure failure => failure.Message,
+        });
+        """;
 }

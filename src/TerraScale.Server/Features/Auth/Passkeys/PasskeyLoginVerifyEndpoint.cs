@@ -1,10 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth.Passkeys;
 
 public sealed class PasskeyLoginVerifyEndpoint(
+    AuthPageStore pages,
     PasskeyStore passkeys,
     SystemStore systemStore,
     MfaStore mfaStore,
@@ -26,6 +28,11 @@ public sealed class PasskeyLoginVerifyEndpoint(
     public override async ValueTask<IResult> HandleAsync(PasskeyLoginVerifyRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (await pages.PlatformMethodBlockedAsync(AuthMethods.PasskeyKey, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         var outcome = await passkeys.CompleteLoginAsync(request, cancellationToken);
         return outcome switch
         {

@@ -1,10 +1,12 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Auth.Mfa;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
 public sealed class VerifyMagicLinkEndpoint(
+    AuthPageStore pages,
     AuthStore authStore,
     SystemStore systemStore,
     MfaStore mfaStore,
@@ -27,6 +29,11 @@ public sealed class VerifyMagicLinkEndpoint(
     public override async ValueTask<IResult> HandleAsync(VerifyMagicLinkRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (await pages.PlatformMethodBlockedAsync(AuthMethods.MagicLinkKey, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         var outcome = await authStore.ConsumeMagicLinkAsync(request.Token, cancellationToken);
         return outcome switch
         {

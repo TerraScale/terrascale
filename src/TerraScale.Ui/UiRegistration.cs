@@ -30,6 +30,7 @@ public static class UiRegistration
             services.TryAddSingleton<DashboardSdkFactory>();
             services.TryAddSingleton<DashboardSession>();
             services.TryAddSingleton<DashboardAssets>();
+            services.TryAddSingleton<PlatformLoginPage>();
             return services;
         }
     }

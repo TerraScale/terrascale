@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Ui.Components.Apps;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Hosting;
 
@@ -25,6 +26,8 @@ public sealed partial class AppWeb
             url = "/";
         }
 
+        context.Response.Headers.ContentSecurityPolicy =
+            "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' https:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'";
         var app = await apps.GetAsync(key, ct);
         await (app switch
         {
@@ -96,9 +99,10 @@ public sealed partial class AppWeb
         });
     }
 
-    private static Task RenderAccountAsync(
+    private async Task RenderAccountAsync(
         HttpContext context, AppKey key, string mode, string url, string email, HostingError? error = null)
     {
+        var brand = branding is null ? AuthBranding.Customer : await branding(key.ProjectId, context.RequestAborted);
         var language = context.Request.Query["lang"] == "pt-BR" ? "pt-BR" : "en";
         var message = (language, error?.Status) switch
         {
@@ -110,7 +114,7 @@ public sealed partial class AppWeb
             (_, not null) => "We couldn’t complete your request. Please try again.",
             _ => null,
         };
-        return RazorResults.Page<AppAccount>(new Dictionary<string, object?>(StringComparer.Ordinal)
+        await RazorResults.Page<AppAccount>(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             [nameof(AppAccount.AppName)] = key.Name,
             [nameof(AppAccount.Mode)] = mode,
@@ -118,6 +122,7 @@ public sealed partial class AppWeb
             [nameof(AppAccount.PageUrl)] = url,
             [nameof(AppAccount.Error)] = message,
             [nameof(AppAccount.Language)] = language,
+            [nameof(AppAccount.Branding)] = brand,
         }, error?.Status ?? StatusCodes.Status200OK).ExecuteAsync(context);
     }
 

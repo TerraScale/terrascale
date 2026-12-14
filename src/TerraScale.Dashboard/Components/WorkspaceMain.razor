@@ -85,7 +85,7 @@
 </main>
 
 @code {
-    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords)
+    internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords, string? Section = null)
     {
         public bool AvailableTo(ProjectInfo? project) =>
             Tab == "projects" || project is { IsPlatform: false }
@@ -93,9 +93,10 @@
             && (project.Role is ProjectRoles.Owner or ProjectRoles.Admin
                 || (project.Role == ProjectRoles.Member && Tab is "databases" or "files" or "explorer"));
 
-        public string Url(string? projectId) => DashboardTabs.PageUrl(Tab, projectId) + Anchor;
+        public string Url(string? projectId) =>
+            (Section is { } section ? DashboardAuthSections.PageUrl(section, projectId) : DashboardTabs.PageUrl(Tab, projectId)) + Anchor;
 
-        public string NavHref => $"{DashboardNav.NavHref(Tab)} + '{Anchor}'";
+        public string NavHref => $"{(Section is { } section ? DashboardNav.SectionHref(Tab, section) : DashboardNav.NavHref(Tab))} + '{Anchor}'";
     }
 
     internal static IReadOnlyList<CreateAction> CreateActions { get; } =
@@ -105,9 +106,10 @@
         new("explorer", "#explorer-insert-drawer", "Braces", "Insert document", "new create json row"),
         new("files", "#files-create", "FolderOpen", "New bucket", "create storage bucket upload file object storage"),
         new("keys", "#keys-api-form", "KeyRound", "New API key", "create api key token secret"),
-        new("keys", "#keys-oauth-form", "ShieldCheck", "New OAuth application", "register create client"),
+        new(DashboardAuthSections.Tab, "#keys-oauth-form", "ShieldCheck", "New OAuth application", "register create client oauth", DashboardAuthSections.OAuth),
+        new(DashboardAuthSections.Tab, "#login-page-form", "Sliders", "Customize login page", "hosted sign in page branding logo theme", DashboardAuthSections.LoginPage),
         new("apps", "#create-app-drawer", "Rocket", "Deploy app", "new create upload wasm"),
-        new("auth", "#feature-create-section", "ShieldCheck", "New feature gate", "create flag rollout"),
+        new(DashboardAuthSections.Tab, "#feature-create-section", "Zap", "New feature gate", "create flag rollout", DashboardAuthSections.Features),
         new("team", "#team-invite-drawer", "UserPlus", "Invite teammate", "add member invite user email"),
         new("webhooks", "#webhooks-create", "RadioTower", "New webhook", "add webhook endpoint deliveries event"),
         new("projects", "#projects-create", "FolderKanban", "New project", "create project"),
@@ -153,12 +155,24 @@
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"tab-{item.Key}",
-                    Label: item.Key == "auth" ? "Auth · Feature gates" : item.Label,
+                    Label: item.Label,
                     Href: DashboardTabs.PageUrl(item.Key, ActiveProjectId),
                     Group: item.Section,
                     Description: item.Description,
                     Icon: item.Icon,
                     Keywords: $"{item.Section} {item.Key}",
+                    OnClick: DashboardNav.Page));
+            }
+
+            foreach (var section in DashboardAuthSections.All.Where(static section => section.Key != DashboardAuthSections.Overview))
+            {
+                items.Add(new CommandPaletteItem(
+                    Id: $"auth-{section.Key}",
+                    Label: $"Auth · {section.Label}",
+                    Href: DashboardAuthSections.PageUrl(section.Key, ActiveProjectId),
+                    Group: DashboardTabs.AccessSection,
+                    Icon: section.Icon,
+                    Keywords: $"auth {section.Group} {section.Key}",
                     OnClick: DashboardNav.Page));
             }
 

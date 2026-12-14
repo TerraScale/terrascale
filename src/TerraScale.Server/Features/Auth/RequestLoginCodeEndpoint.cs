@@ -1,9 +1,11 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class RequestLoginCodeEndpoint(
+    AuthPageStore pages,
     AuthStore authStore,
     AuthEmailService emails,
     LocalRateLimiter limiter,
@@ -33,6 +35,11 @@ public sealed partial class RequestLoginCodeEndpoint(
     public override async ValueTask<IResult> HandleAsync(LoginCodeRequest request, CancellationToken cancellationToken)
     {
         AuthHttp.NoStore(HttpContext);
+        if (await pages.PlatformMethodBlockedAsync(AuthMethods.EmailCodeKey, cancellationToken) is { } blocked)
+        {
+            return blocked;
+        }
+
         if (AccountRules.NormalizeEmail(request.Email) is { } email
             && emails.IsEnabled
             && limiter.Acquire($"login-code:{email}", PerEmailLimitPerMinute) is RateLimitAllowed

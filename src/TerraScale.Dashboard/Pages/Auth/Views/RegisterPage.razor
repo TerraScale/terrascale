@@ -1,4 +1,5 @@
-<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="Start with a free personal project." ShowAside="true">
+@inject PlatformLoginPage PlatformPage
+<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="Start with a free personal project." Branding="@Platform.Branding" ShowAside="true">
     <HeaderAction>
         <p class="auth-switch">Already have an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Sign in</a></p>
     </HeaderAction>
@@ -15,7 +16,7 @@
         </div>
     </AsideContent>
     <ChildContent>
-        <SocialButtons Options="@Model.Options" Next="@Model.Next" />
+        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" />
         <form class="ts-stack stack" method="post" action="@DashboardUrls.Register" data-signals="{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             <input type="hidden" name="next" value="@Model.Next" />
@@ -45,4 +46,8 @@
 @code {
     [Parameter, EditorRequired]
     public RegisterPageModel Model { get; set; } = default!;
+
+    private PlatformLogin Platform { get; set; } = PlatformLogin.Default;
+
+    protected override async Task OnInitializedAsync() => Platform = await PlatformPage.GetAsync(CancellationToken.None);
 }

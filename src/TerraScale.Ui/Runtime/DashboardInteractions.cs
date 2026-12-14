@@ -37,6 +37,9 @@ public static class DashboardNav
     public static string NavHref(string tabKey) =>
         $"{DashboardJson.JsString($"/app/{Uri.EscapeDataString(tabKey)}")} + (${DashboardTabs.ProjectSignal} ? '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent(${DashboardTabs.ProjectSignal}) : '')";
 
+    public static string SectionHref(string tabKey, string section) =>
+        $"{DashboardJson.JsString($"/app/{Uri.EscapeDataString(tabKey)}?{DashboardAuthSections.Query}={Uri.EscapeDataString(section)}")} + (${DashboardTabs.ProjectSignal} ? '&{DashboardTabs.ProjectQuery}=' + encodeURIComponent(${DashboardTabs.ProjectSignal}) : '')";
+
     public static string IsTab(string tabKey) => $"${DashboardTabs.TabSignal} === {DashboardJson.JsString(tabKey)}";
 
     private static string NavigateTo(string targetExpression) =>

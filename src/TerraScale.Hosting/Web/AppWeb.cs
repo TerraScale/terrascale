@@ -2,16 +2,35 @@ using Microsoft.AspNetCore.Http;
 using TerraScale.Endpoints.Datastar;
 using TerraScale.Endpoints.Razor;
 using TerraScale.Ui.Components.Apps;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Hosting;
 
-public sealed partial class AppWeb(AppService apps, AppChanges changes, AppIdentity identity, TimeProvider time, AppFiles files, AppPayments payments)
+public delegate ValueTask<AuthBranding> ResolveAuthBranding(string projectId, CancellationToken ct);
+
+public sealed partial class AppWeb(
+    AppService apps,
+    AppChanges changes,
+    AppIdentity identity,
+    TimeProvider time,
+    AppFiles files,
+    AppPayments payments,
+    ResolveAuthBranding? branding = null)
 {
-    public static bool IsAsset(HttpRequest request)
+    private static readonly string[] AuthStylesheets = ["tokens.css", "core.css", "app.css", "components.css"];
+
+    public static bool IsAsset(HttpRequest request, DashboardAssets assets)
     {
         ArgumentNullException.ThrowIfNull(request);
-        return (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
-            && request.Path.Value is "/apps.css" or "/fonts/Geist-Variable.woff2" or "/vendor/datastar/datastar.js";
+        ArgumentNullException.ThrowIfNull(assets);
+        if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method))
+        {
+            return false;
+        }
+
+        var path = request.Path.Value;
+        return path is "/apps.css" or "/fonts/Geist-Variable.woff2" or "/fonts/GeistMono-Variable.woff2" or "/vendor/datastar/datastar.js"
+            || AuthStylesheets.Any(sheet => string.Equals(path, assets.Url(sheet), StringComparison.Ordinal));
     }
 
     public async Task HandleAsync(HttpContext context, AppKey key)

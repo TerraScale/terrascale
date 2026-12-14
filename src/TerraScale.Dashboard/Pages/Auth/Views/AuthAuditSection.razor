@@ -1,0 +1,67 @@
+@if (!Model.CanManage)
+{
+    <AdminRoleNotice Id="auth-audit-admin-only" What="The auth audit log" />
+}
+else
+{
+    <section class="ts-card ts-card-flush" id="auth-audit" aria-labelledby="auth-audit-heading">
+        <header class="ts-card-header">
+            <div class="ts-stack-xs">
+                <h2 class="card-title" id="auth-audit-heading">@(Compact ? "Recent auth changes" : "Auth changes")</h2>
+                <p class="card-sub">Login page, OAuth app and feature gate changes, newest first.</p>
+            </div>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@(Compact ? Model.Link(AuthSections.Audit) : DashboardTabs.PageUrl(DashboardTabs.Team, Model.ProjectId))" data-on:click="@DashboardNav.Page">
+                <span>@(Compact ? "View all" : "Full project audit log")</span>
+                @UiIcons.Svg("ChevronRight", 13)
+            </a>
+        </header>
+        @if (Model.AuditError is { } error)
+        {
+            <div class="ts-card-body">
+                <ErrorBanner Error="@error" />
+            </div>
+        }
+        <DataTable TItem="AuditLogEntry" Items="@Entries" Id="auth-audit-table" Flush="true" Caption="Auth audit log" EmptyTitle="No auth changes yet" EmptyMessage="Saving the login page, changing sign-in methods, registering OAuth apps and setting feature gates appear here." EmptyIcon="Activity">
+            <Header>
+                <th>Time</th>
+                <th>Action</th>
+                <th>Actor</th>
+                <th>Target</th>
+            </Header>
+            <Row Context="entry">
+                <tr data-audit-id="@entry.Id" data-action="@entry.Action">
+                    <td class="muted ts-nowrap tabular-nums" data-label="Time">@DashboardFormat.Date(entry.CreatedAt)</td>
+                    <td data-label="Action"><Badge Tone="@Tone(entry.Action)" Mono="true" Text="@entry.Action" /></td>
+                    <td data-label="Actor">
+                        <div class="ts-stack-xs">
+                            <span>@entry.ActorLabel</span>
+                            <span class="muted mono">@entry.ActorType</span>
+                        </div>
+                    </td>
+                    <td data-label="Target">
+                        <div class="ts-stack-xs">
+                            <span class="mono ts-break">@entry.TargetId</span>
+                            <span class="muted mono">@entry.TargetType</span>
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public AuthTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<AuditLogEntry> Entries { get; set; } = [];
+
+    [Parameter]
+    public bool Compact { get; set; }
+
+    private static string Tone(string action) =>
+        action.EndsWith(".deleted", StringComparison.Ordinal) || action.EndsWith(".reset", StringComparison.Ordinal)
+            ? DashboardTones.Danger
+            : action.EndsWith(".created", StringComparison.Ordinal) ? DashboardTones.Ok : DashboardTones.Info;
+}
