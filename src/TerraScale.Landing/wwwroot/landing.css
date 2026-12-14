@@ -1115,11 +1115,13 @@ a.ts-status-pill:hover{border-color:var(--edge);color:var(--ink)}
 #pricing .pl-range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 2px var(--sky)}
 #pricing .pl-range:focus-visible::-moz-range-thumb{box-shadow:0 0 0 2px var(--sky)}
 #pricing .pl-out{grid-column:8/-1;position:sticky;top:calc(var(--nav) + 32px);display:grid;gap:28px;padding:32px;border:1px solid var(--line);border-radius:18px;background:radial-gradient(120% 70% at 0% 0%,rgb(74 125 255 / .09),transparent 60%),var(--alt);box-shadow:inset 0 1px 0 rgb(255 255 255 / .05)}
-#pricing .pl-seg{position:relative;display:grid;grid-template-columns:1.6fr repeat(4,1fr);padding:4px;border:1px solid var(--line);border-radius:999px;background:var(--bg)}
+#pricing .pl-seg{position:relative;display:grid;grid-template-columns:max-content repeat(3,minmax(0,1fr)) max-content;padding:4px;border:1px solid var(--line);border-radius:999px;background:var(--bg)}
 #pricing .pl-seg button{position:relative;z-index:1;min-height:40px;padding:0 10px;border-radius:999px;font-size:14px;color:var(--muted);white-space:nowrap;transition:color 150ms var(--e-out)}
+#pricing .pl-seg button:first-of-type,#pricing .pl-seg button:last-of-type{padding:0 18px}
 #pricing .pl-seg button:hover{color:var(--ink)}
+#pricing .pl-seg button:focus-visible{outline-offset:-2px}
 #pricing .pl-seg button[aria-checked=true]{color:var(--ink)}
-#pricing .pl-seg i{position:absolute;top:4px;bottom:4px;left:0;border-radius:999px;background:linear-gradient(180deg,#1e212b,var(--raised));box-shadow:inset 0 0 0 1px var(--edge),0 4px 14px -6px rgb(74 125 255 / .55);transition:transform var(--d2) var(--e-settle)}
+#pricing .pl-seg i{position:absolute;top:4px;bottom:4px;left:0;border-radius:999px;background:var(--raised);box-shadow:inset 0 0 0 1px var(--edge);transition:transform var(--d2) var(--e-settle),width var(--d2) var(--e-settle)}
 #pricing .pl-bill{display:grid;gap:6px}
 #pricing .pl-bill span{font-size:14px;color:var(--muted)}
 #pricing .pl-bill strong{display:flex;align-items:baseline;gap:14px;min-height:76px;font-size:clamp(52px,5vw,72px);line-height:1;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
@@ -1183,7 +1185,6 @@ a.ts-status-pill:hover{border-color:var(--edge);color:var(--ink)}
   #pricing .pl-intro{grid-column:span 6}
   #pricing .pl-out{grid-column:7/-1;padding:28px}
   #pricing .pl-fields{grid-template-columns:minmax(0,1fr)}
-  #pricing .pl-seg{grid-template-columns:repeat(5,auto)}
 }
 @media (max-width:1023px){
   #pricing{min-height:0}
