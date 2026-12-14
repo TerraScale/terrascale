@@ -14,13 +14,15 @@ public readonly record struct ReadyStopping;
 
 public readonly record struct ReadyInitialSync;
 
+public readonly record struct ReadyWarming;
+
 public readonly record struct ReadySystemUnavailable(string Reason);
 
 public readonly record struct ReadyDiskLow(long AvailableBytes, long RequiredBytes);
 
 public readonly record struct ReadyIssuerConflict;
 
-public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadyInitialSync, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict);
+public readonly union ReadyResult(ReadyOk, ReadyStopping, ReadyInitialSync, ReadyWarming, ReadySystemUnavailable, ReadyDiskLow, ReadyIssuerConflict);
 
 public readonly record struct DiskSpace(long AvailableBytes, long TotalBytes);
 
@@ -31,6 +33,7 @@ public sealed partial class ReadinessProbe(
     ILogger<ReadinessProbe> logger,
     TimeProvider timeProvider,
     AuthLedger authLedger,
+    StartupWarmup warmup,
     ObjectStoreHealthProbe? objectStorage = null,
     ReplicationCoordinator? replication = null)
 {
@@ -60,6 +63,11 @@ public sealed partial class ReadinessProbe(
         if (replication is { InitialSyncComplete: false })
         {
             return new ReadyInitialSync();
+        }
+
+        if (!warmup.Complete)
+        {
+            return new ReadyWarming();
         }
 
         if (!File.Exists(engine.ResolveDatabasePath(SystemStore.SystemDb)))

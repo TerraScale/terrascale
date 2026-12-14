@@ -22,6 +22,11 @@ public sealed class LandingHealthCache(DashboardSdkFactory sdk, TimeProvider tim
         }
 
         var fresh = await ServiceStatus.CheckAsync(sdk.Anonymous(context), timeProvider, cancellationToken);
+        if (!fresh.Available)
+        {
+            return fresh;
+        }
+
         lock (gate)
         {
             if (snapshot is not { } current || current.CheckedAt < fresh.CheckedAt)

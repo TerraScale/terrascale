@@ -32,6 +32,7 @@ public sealed class ReadyEndpoint(ReadinessProbe probe) : EndpointWithoutRequest
                 statusCode: StatusCodes.Status200OK),
             ReadyStopping => Unavailable(),
             ReadyInitialSync => Unavailable(),
+            ReadyWarming => Unavailable(),
             ReadySystemUnavailable => Unavailable(),
             ReadyDiskLow => Unavailable(),
             ReadyIssuerConflict => Unavailable(),

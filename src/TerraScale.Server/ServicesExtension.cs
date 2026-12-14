@@ -150,6 +150,8 @@ public static class ServicesExtension
             services.AddServerInitializer<ReadCacheDependencies>();
             services.AddSingleton<DatabaseAccess>();
             services.TryAddSingleton<DiscoverySnapshotCache>();
+            services.AddSingleton<StartupWarmup>();
+            services.AddHostedService(static sp => sp.GetRequiredService<StartupWarmup>());
             services.AddSingleton(sp => new ReadinessProbe(
                 sp.GetRequiredService<ServerConfig>(),
                 sp.GetRequiredService<DocumentEngine>(),
@@ -157,6 +159,7 @@ public static class ServicesExtension
                 sp.GetRequiredService<ILogger<ReadinessProbe>>(),
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<AuthLedger>(),
+                sp.GetRequiredService<StartupWarmup>(),
                 sp.GetService<ObjectStoreHealthProbe>(),
                 sp.GetService<ReplicationCoordinator>()));
             return services;
