@@ -28,6 +28,8 @@
     <PackageVersion Include="Microsoft.IdentityModel.Tokens" Version="8.23.0" />
     <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
     <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
+    <PackageVersion Include="OpenIddict.Core" Version="7.10.1" />
+    <PackageVersion Include="OpenIddict.Server.AspNetCore" Version="7.10.1" />
   </ItemGroup>
   <ItemGroup Label="Local Emulation">
     <PackageVersion Include="Aspire.Hosting.AppHost" Version="17.0.0" />

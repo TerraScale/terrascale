@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Auth.Mfa;
+using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Features.Auth.Passkeys;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects.Audit;
@@ -9,6 +10,7 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class AuthCleanupWorker(
     AuthStore authStore,
+    OAuthGrantStore oauthGrants,
     MfaStore mfaStore,
     PasskeyStore passkeyStore,
     AuthFailures authFailures,
@@ -41,6 +43,25 @@ public sealed partial class AuthCleanupWorker(
         }
     }
 
+    private async ValueTask PruneOAuthGrantsAsync(CancellationToken cancellationToken)
+    {
+        var now = timeProvider.GetUtcNow();
+        var tokens = await oauthGrants.PruneTokensAsync(now, cancellationToken);
+        var authorizations = await oauthGrants.PruneAuthorizationsAsync(now, cancellationToken);
+        switch ((tokens, authorizations))
+        {
+            case (long tokenCount, long authorizationCount):
+                LogOAuthPruned(logger, tokenCount, authorizationCount);
+                break;
+            case (SystemStorageError failure, _):
+                LogPruneFailed(logger, failure.Message);
+                break;
+            case (_, SystemStorageError failure):
+                LogPruneFailed(logger, failure.Message);
+                break;
+        }
+    }
+
     public async ValueTask RunOnceAsync(CancellationToken cancellationToken)
     {
         try
@@ -49,12 +70,14 @@ public sealed partial class AuthCleanupWorker(
             switch (pruned)
             {
                 case AuthCleanupReport report:
-                    LogPruned(logger, report.Sessions, report.AuthCodes, report.SocialStates, report.ConsumedConsents, report.RefreshTokens, report.MailTokens, report.LedgerRows);
+                    LogPruned(logger, report.Sessions, report.SocialStates, report.ConsumedConsents, report.MailTokens, report.LedgerRows);
                     break;
                 case SystemStorageError failure:
                     LogPruneFailed(logger, failure.Message);
                     break;
             }
+
+            await PruneOAuthGrantsAsync(cancellationToken);
 
             var challenges = await mfaStore.PruneExpiredChallengesAsync(cancellationToken);
             switch (challenges)
@@ -99,8 +122,11 @@ public sealed partial class AuthCleanupWorker(
 
     [LoggerMessage(
         Level = LogLevel.Information,
-        Message = "Auth cleanup pruned {Sessions} sessions, {AuthCodes} auth codes, {SocialStates} social states, {ConsumedConsents} consents, {RefreshTokens} refresh tokens, {MailTokens} email tokens, {LedgerRows} auth ledger rows")]
-    private static partial void LogPruned(ILogger logger, int sessions, int authCodes, int socialStates, int consumedConsents, int refreshTokens, int mailTokens, int ledgerRows);
+        Message = "Auth cleanup pruned {Sessions} sessions, {SocialStates} social states, {ConsumedConsents} consents, {MailTokens} email tokens, {LedgerRows} auth ledger rows")]
+    private static partial void LogPruned(ILogger logger, int sessions, int socialStates, int consumedConsents, int mailTokens, int ledgerRows);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Tokens} OAuth tokens and {Authorizations} OAuth authorizations")]
+    private static partial void LogOAuthPruned(ILogger logger, long tokens, long authorizations);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Auth cleanup pruned {Challenges} expired MFA challenges")]
     private static partial void LogChallengesPruned(ILogger logger, int challenges);

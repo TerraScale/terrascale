@@ -203,7 +203,7 @@ public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timePro
                 || PathIs(path, "/auth/reset-password")
                 || PathIs(path, "/oauth/token")
                 || PathIs(path, "/oauth/revoke")
-                || PathIs(path, "/oauth/consent")
+                || PathIs(path, "/oauth/authorize")
                 || path.StartsWith("/auth/mfa/", StringComparison.OrdinalIgnoreCase))
             {
                 return new AuthRateLimit();

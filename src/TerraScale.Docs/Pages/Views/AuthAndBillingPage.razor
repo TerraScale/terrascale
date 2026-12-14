@@ -247,8 +247,8 @@
 <ApiParameterTable Caption="OAuth and OIDC endpoints" Headers="@OAuthEndpointHeaders">
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/.well-known/openid-configuration</code></td><td>Issuer metadata</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/.well-known/jwks.json</code></td><td>Public keys for ID token verification</td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/oauth/authorize</code></td><td>Starts the Authorization Code flow</td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /> <Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/consent</code></td><td>Consent screen and the user's <code>approve</code> or <code>deny</code> decision</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /> <Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/authorize</code></td><td>Starts the Authorization Code flow. The consent screen posts the user's <code>approve</code> or <code>deny</code> decision back here</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/oauth/consent</code></td><td>Consent screen</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/token</code></td><td><code>authorization_code</code> and <code>refresh_token</code> grants</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/oauth/userinfo</code></td><td>Claims for an access token. Without <code>openid</code> scope returns <code>403 insufficient_scope</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/oauth/revoke</code></td><td>RFC 7009 token revocation</td></tr>
@@ -272,11 +272,11 @@
     <li>On approval the user returns to <code>redirect_uri</code> with <code>code</code> and <code>state</code>. On denial, with <code>error=access_denied</code>.</li>
     <li>Exchange the code at <code>/oauth/token</code> with <code>grant_type=authorization_code</code>, <code>code</code>, <code>redirect_uri</code>, <code>client_id</code> and <code>code_verifier</code>.</li>
     <li>Verify the ID token signature against <code>jwks_uri</code> and check <code>iss</code>, <code>aud</code> and <code>exp</code>.</li>
-    <li>Refresh with <code>grant_type=refresh_token</code> when you requested <code>offline_access</code>.</li>
+    <li>Refresh with <code>grant_type=refresh_token</code> when you requested <code>offline_access</code>. Each refresh returns a new refresh token; reusing a spent one revokes the whole grant.</li>
 </ol>
 
 <DocsHeadingAnchor Level="3" Id="revoke-tokens" Text="Revoke tokens" />
-<p><code>POST /oauth/revoke</code> takes <code>token</code>, optional <code>token_type_hint</code> (<code>access_token</code> or <code>refresh_token</code>) and the client's credentials, as a form or JSON body. Refresh tokens (<code>ts_rt_...</code>) are revoked immediately. Access tokens are short-lived JWTs and are not tracked, so revoking one returns success and the token stays valid until it expires. The response is always <code>{ "revoked": true }</code> for a valid client, including for unknown tokens, as RFC 7009 requires.</p>
+<p><code>POST /oauth/revoke</code> takes <code>token</code>, optional <code>token_type_hint</code> (<code>access_token</code> or <code>refresh_token</code>) and the client's credentials, as a form or JSON body. Revoking an access token or a refresh token revokes the whole grant it came from: every token issued under that consent stops working and the user must sign in again. Third parties that verify access tokens offline against <code>jwks_uri</code> keep accepting them until they expire. The response is always <code>{ "revoked": true }</code> for a valid client, including for unknown tokens, as RFC 7009 requires.</p>
 <CodeSnippet Title="Revoke an OAuth token" Language="Shell" Code="@AuthAndBillingSnippets.S08" Id="auth-and-billing-code-08" />
 
 <DocsHeadingAnchor Level="2" Id="billing" Text="Billing" />

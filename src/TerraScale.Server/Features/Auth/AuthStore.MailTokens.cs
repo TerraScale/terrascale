@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
@@ -37,6 +38,7 @@ public sealed partial class AuthStore
     private static readonly MailTokenInvalid InvalidMailToken = new("This link is invalid, expired or was already used.");
 
     private readonly HashSet<string> _mailTokensInFlight = new(StringComparer.Ordinal);
+    private readonly Lock _inFlightGate = new();
 
     private readonly record struct MailTokenCommitted(bool WasUnverified);
 
@@ -372,4 +374,25 @@ public sealed partial class AuthStore
             SystemStorageError s => s,
         };
     }
+
+    private bool TryClaim(HashSet<string> inFlight, string key)
+    {
+        lock (_inFlightGate)
+        {
+            return inFlight.Add(key);
+        }
+    }
+
+    private void Release(HashSet<string> inFlight, string key)
+    {
+        lock (_inFlightGate)
+        {
+            inFlight.Remove(key);
+        }
+    }
+
+    private DateTimeOffset ParseExpiry(StoredDocument doc) =>
+        DateTimeOffset.TryParse(GetOptionalString(doc, "expires_at"), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expiresAt)
+            ? expiresAt
+            : timeProvider.GetUtcNow();
 }

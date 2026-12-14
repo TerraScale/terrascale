@@ -34,8 +34,8 @@
     <div class="ts-stack-sm stack-sm" data-signals="{_busyApprove: false, _busyDeny: false}" data-on:pageshow__window="evt.persisted && ($_busyApprove = false, $_busyDeny = false)">
         @if (Model.RedirectHost is not null)
         {
-            <form method="post" action="/oauth/consent" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyApprove = true; el.submit()">
-                <input type="hidden" name="request" value="@Model.View.RequestToken" />
+            <form method="post" action="/oauth/authorize" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyApprove = true; el.submit()">
+                <input type="hidden" name="consent" value="@Model.View.RequestToken" />
                 <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
                 <input type="hidden" name="decision" value="approve" />
                 <SubmitButton Busy="_busyApprove" DisabledWhen="$_busyDeny" BusyLabel="Authorizing…" Variant="primary" Size="lg" Block="true" Icon="Check">Authorize application</SubmitButton>
@@ -45,8 +45,8 @@
         {
             <SubmitButton Variant="primary" Size="lg" Block="true" Icon="Check" Disabled="true">Authorize application</SubmitButton>
         }
-        <form method="post" action="/oauth/consent" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyDeny = true; el.submit()">
-            <input type="hidden" name="request" value="@Model.View.RequestToken" />
+        <form method="post" action="/oauth/authorize" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyDeny = true; el.submit()">
+            <input type="hidden" name="consent" value="@Model.View.RequestToken" />
             <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
             <input type="hidden" name="decision" value="deny" />
             <SubmitButton Busy="_busyDeny" DisabledWhen="$_busyApprove" BusyLabel="Denying…" Variant="secondary" Size="lg" Block="true">Deny access</SubmitButton>

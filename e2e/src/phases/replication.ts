@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { checkOAuthRevocation, oauthLogin } from "./oauth.ts";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -342,37 +343,22 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const redirectUri = "https://app.example.com/callback";
     const created = expectJson(await h1.post(`${projectBase}/oauth/clients`, { name: "repl-app", redirectUris: [redirectUri] }, { token }), 201, "create OAuth client on gru-1");
     const clientId = str(obj(created["client"], "created.client")["clientId"], "client.clientId");
-    const session = { token, headers: { cookie: `ts_session=${token}` }, redirect: "manual" as const };
-    const login = async (): Promise<string> => {
-      const verifier = randomBytes(32).toString("base64url");
-      const challenge = createHash("sha256").update(verifier).digest("base64url");
-      const query = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirectUri, scope: "openid offline_access", state: "s", code_challenge: challenge, code_challenge_method: "S256" });
-      const authorize = await h1.get(`/oauth/authorize?${query.toString()}`, session);
-      equal(authorize.status, 302, "authorize redirects to consent");
-      const consentPath = str(authorize.headers.get("location"), "consent location");
-      const page = await h1.get(consentPath, session);
-      const request = new URL(consentPath, n1.url).searchParams.get("request") ?? "";
-      const csrf = /name="csrf_token" value="([^"]+)"/.exec(page.text)?.[1] ?? "";
-      ok(request.length > 0 && csrf.length > 0, "consent page carries request and csrf token");
-      const decided = await h1.form("/oauth/consent", { request, csrf_token: csrf, decision: "approve" }, session);
-      equal(decided.status, 302, "consent approve redirects with code");
-      const code = new URL(str(decided.headers.get("location"), "code location")).searchParams.get("code") ?? "";
-      const issued = expectJson(await h1.form("/oauth/token", { grant_type: "authorization_code", code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier }), 200, "exchange code on gru-1");
-      return str(issued["refresh_token"], "refresh_token");
-    };
+    const login = oauthLogin(h1, n1.url, token, clientId, redirectUri);
     const refresh = (http: HttpClient, refreshToken: string, scope?: string): Promise<HttpResponse> =>
       http.form("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, ...(scope === undefined ? {} : { scope }) });
     const probe = async (http: HttpClient, refreshToken: string): Promise<string> => {
-      const body = obj((await refresh(http, refreshToken, "unsupported_probe_scope")).body, "probe body");
-      return body["error"] === "invalid_scope" ? "held" : String(body["error_description"]);
+      const body = obj((await refresh(http, refreshToken, "email")).body, "probe body");
+      return body["error_description"] === "The specified 'scope' is invalid." ? "held" : String(body["error_description"]);
     };
     const held = (http: HttpClient, name: string, refreshToken: string): Promise<void> =>
       eventually(`${name} holds the refresh token`, 10_000, async () => equal(await probe(http, refreshToken), "held", `${name} holds the token unconsumed`), 50);
-    const original = await login();
+    const { refresh: original } = await login();
     await held(h2, "fra-1", original);
     await setPeers("[]", 0);
     let lineages: string[];
     try {
+      const isolated = await login();
+      expectJson(await h2.get("/oauth/userinfo", { token: isolated.access }), 200, "userinfo before grant replication");
       const first = await refresh(h1, original);
       const second = await refresh(h2, original);
       equal([first.status, second.status], [200, 200], "both split nodes accept the same refresh token");
@@ -383,7 +369,7 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const surviving = str(lineages[1], "fra-1 lineage");
     for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
       await eventually(`${name} revokes the family`, 10_000, async () => {
-        equal(await probe(http, surviving), "Refresh token was revoked.", `${name} denies the reused family`);
+        equal(await probe(http, surviving), "The authorization associated with the refresh token is no longer valid.", `${name} denies the reused family`);
       }, 50);
     }
     for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
@@ -391,9 +377,9 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
         equal((await refresh(http, candidate)).status, 400, `${name} rejects a token from the reused family`);
       }
     }
-    const fresh = await login();
+    const { refresh: fresh } = await login();
     await held(h2, "fra-1", fresh);
-    expectJson(await refresh(h2, fresh), 200, "a new sign-in refreshes on fra-1");
+    await checkOAuthRevocation(h2, clientId, fresh);
   });
 
   await step("an OAuth client secret rotated on gru-1 stays the only one accepted after a rename on fra-1", async () => {

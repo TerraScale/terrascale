@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -15,7 +16,7 @@ public readonly record struct OAuthClientDeleted(string ClientId);
 
 public readonly record struct OAuthClientIsPublic(string ClientId);
 
-public readonly record struct OAuthClientGrants(IReadOnlyList<string> CodeIds, IReadOnlyList<string> RefreshTokenIds);
+public readonly record struct OAuthClientGrants(IReadOnlyList<string> AuthorizationIds, IReadOnlyList<string> TokenIds);
 
 public readonly union OAuthClientGrantsOutcome(OAuthClientGrants, SystemStorageError);
 
@@ -250,7 +251,7 @@ public sealed partial class AuthStore
         var removed = await RemoveAsync(OAuthClientsCol, doc.Id, cancellationToken);
         return removed switch
         {
-            DocumentDeleted => await PurgeClientGrantsAsync(clientId, cancellationToken) switch
+            DocumentDeleted => await PurgeClientGrantsAsync(doc.Id, clientId, cancellationToken) switch
             {
                 OAuthClientDeleted => true,
                 OAuthClientNotFound => true,
@@ -261,47 +262,33 @@ public sealed partial class AuthStore
         };
     }
 
-    public async ValueTask<OAuthClientGrantsOutcome> ListClientGrantsAsync(string clientId, CancellationToken cancellationToken)
+    public async ValueTask<OAuthClientGrantsOutcome> ListClientGrantsAsync(string applicationId, CancellationToken cancellationToken)
     {
-        var codes = await ListGrantIdsAsync(OAuthCodesCol, clientId, cancellationToken);
-        if (codes is SystemStorageError codeFailure)
+        var authorizations = await ListGrantIdsAsync(OAuthGrantStore.AuthorizationsCol, applicationId, cancellationToken);
+        if (authorizations is SystemStorageError authorizationFailure)
         {
-            return codeFailure;
+            return authorizationFailure;
         }
 
-        var tokens = await ListGrantIdsAsync(RefreshTokensCol, clientId, cancellationToken);
+        var tokens = await ListGrantIdsAsync(OAuthGrantStore.TokensCol, applicationId, cancellationToken);
         return tokens switch
         {
-            IReadOnlyList<string> refresh => new OAuthClientGrants(codes is IReadOnlyList<string> codeIds ? codeIds : [], refresh),
+            IReadOnlyList<string> tokenIds => new OAuthClientGrants(authorizations is IReadOnlyList<string> authorizationIds ? authorizationIds : [], tokenIds),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<IdListOutcome> ListGrantIdsAsync(string collection, string clientId, CancellationToken cancellationToken)
+    private async ValueTask<IdListOutcome> ListGrantIdsAsync(string collection, string applicationId, CancellationToken cancellationToken)
     {
-        var filter = Eq("client_id", clientId);
-        var ids = new List<string>();
-        for (var page = 0; page < MaxClientPurgePages; page++)
+        var filter = Eq(OAuthGrantStore.ApplicationIdField, applicationId);
+        var found = await FindManyAsync(collection,
+            new QueryRequest(Where: filter, Select: ["id"], Limit: DocumentEngine.MaxTransactionOperations, IncludeTotal: false),
+            cancellationToken);
+        return found switch
         {
-            var found = await FindManyAsync(collection, new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Select: ["id"], Limit: ClientPurgePageSize, Offset: ids.Count, IncludeTotal: false), cancellationToken);
-            if (found is SystemStorageError failure)
-            {
-                return failure;
-            }
-
-            var batch = found is IReadOnlyList<StoredDocument> docs ? docs : [];
-            foreach (var doc in batch)
-            {
-                ids.Add(doc.Id);
-            }
-
-            if (batch.Count < ClientPurgePageSize)
-            {
-                break;
-            }
-        }
-
-        return ids.ToArray();
+            IReadOnlyList<StoredDocument> docs => docs.Select(static doc => doc.Id).ToArray(),
+            SystemStorageError failure => failure,
+        };
     }
 
     public async ValueTask<OAuthClientLookupOutcome> GetOAuthClientByClientIdAsync(string clientId, CancellationToken cancellationToken)
@@ -312,6 +299,19 @@ public sealed partial class AuthStore
             StoredDocument doc => await UnlessDeniedAsync(new OAuthClientRecord(ToClientInfo(doc), GetString(doc, "client_secret_hash")), cancellationToken),
             NoMatchingDocument => new OAuthClientNotFound(clientId),
             SystemStorageError s => s,
+        };
+    }
+
+    public async ValueTask<OAuthClientLookupOutcome> GetOAuthClientByIdAsync(string id, CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(AuthDb, OAuthClientsCol, id, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => await UnlessDeniedAsync(new OAuthClientRecord(ToClientInfo(doc), GetString(doc, "client_secret_hash")), cancellationToken),
+            DocumentNotFound => new OAuthClientNotFound(id),
+            EngineValidationFailure => new OAuthClientNotFound(id),
+            CollectionNotFound nf => new SystemStorageError($"Collection '{nf.Name}' not found."),
+            StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
@@ -485,25 +485,18 @@ public sealed partial class AuthStore
         var removed = await RemoveAsync(OAuthClientsCol, client.Id, cancellationToken);
         return removed switch
         {
-            DocumentDeleted => await PurgeClientGrantsAsync(client.ClientId, cancellationToken),
-            DocumentNotFound => await PurgeClientGrantsAsync(client.ClientId, cancellationToken),
+            DocumentDeleted => await PurgeClientGrantsAsync(client.Id, client.ClientId, cancellationToken),
+            DocumentNotFound => await PurgeClientGrantsAsync(client.Id, client.ClientId, cancellationToken),
             SystemStorageError s => s,
         };
     }
 
-    private async ValueTask<OAuthClientDeleteOutcome> PurgeClientGrantsAsync(string clientId, CancellationToken cancellationToken)
+    private async ValueTask<OAuthClientDeleteOutcome> PurgeClientGrantsAsync(string applicationId, string clientId, CancellationToken cancellationToken)
     {
-        var codes = await PurgeByFilterAsync(OAuthCodesCol, Eq("client_id", clientId), cancellationToken);
-        if (codes is SystemStorageError codeFailure)
+        return await oauthGrants.DeleteApplicationGrantsAsync(applicationId, cancellationToken) switch
         {
-            return codeFailure;
-        }
-
-        var tokens = await PurgeByFilterAsync(RefreshTokensCol, Eq("client_id", clientId), cancellationToken);
-        return tokens switch
-        {
-            int => new OAuthClientDeleted(clientId),
-            SystemStorageError s => s,
+            long => new OAuthClientDeleted(clientId),
+            SystemStorageError failure => failure,
         };
     }
 

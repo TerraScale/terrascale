@@ -47,6 +47,8 @@ public static class PlatformMigrationLayout
         "auth_failures",
         "signing_keys",
         "oauth_clients",
+        "oauth_authorizations",
+        "oauth_tokens",
         "oauth_codes",
         "oauth_refresh_tokens",
         "social_accounts",

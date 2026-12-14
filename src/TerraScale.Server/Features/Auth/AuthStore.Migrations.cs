@@ -6,29 +6,15 @@ namespace TerraScale.Server.Features.Auth;
 
 public sealed partial class AuthStore
 {
-    private const string FamilyIdIndex = "family_id_idx";
-    private const string ParentTokenIndex = "parent_token_idx";
-    private const string CodeFamilyIndex = "code_family_idx";
-
     private async ValueTask<AuthInitializeOutcome> MigrateAsync(CancellationToken cancellationToken)
     {
         string?[] failures =
         [
             await EnsureFieldAsync(SocialStatesCol, new FieldDefinition(ExpectedUserIdField, FieldType.Text), cancellationToken),
-            await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(FamilyIdField, FieldType.Text), cancellationToken),
-            await EnsureIndexAsync(RefreshTokensCol, new CreateIndexRequest(FamilyIdIndex, [FamilyIdField]), cancellationToken),
-            await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(ParentTokenIdField, FieldType.Text), cancellationToken),
-            await EnsureIndexAsync(RefreshTokensCol, new CreateIndexRequest(ParentTokenIndex, [ParentTokenIdField], Unique: true), cancellationToken),
-            await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(FamilyIdField, FieldType.Text), cancellationToken),
-            await EnsureIndexAsync(OAuthCodesCol, new CreateIndexRequest(CodeFamilyIndex, [FamilyIdField]), cancellationToken),
             await EnsureFieldAsync(OAuthClientsCol, new FieldDefinition(CredentialAttribution.Field, FieldType.Text), cancellationToken),
             await EnsureFieldAsync(OAuthClientsCol, new FieldDefinition(CredentialAuthor.UserField, FieldType.Text), cancellationToken),
             await EnsureFieldAsync(OAuthClientsCol, new FieldDefinition(CredentialAuthor.GrantField, FieldType.Text), cancellationToken),
             await EnsureFieldAsync(OAuthClientsCol, new FieldDefinition(CredentialAuthor.ActorField, FieldType.Text), cancellationToken),
-            await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(IssuedHlcField, FieldType.Whole), cancellationToken),
-            await EnsureFieldAsync(OAuthCodesCol, new FieldDefinition(CredentialFingerprintField, FieldType.Text), cancellationToken),
-            await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(FamilyHlcField, FieldType.Whole), cancellationToken),
-            await EnsureFieldAsync(RefreshTokensCol, new FieldDefinition(CredentialFingerprintField, FieldType.Text), cancellationToken),
         ];
         return failures.OfType<string>().FirstOrDefault() is { } failure
             ? new AuthInitializeFailed(nameof(AuthStore), failure)

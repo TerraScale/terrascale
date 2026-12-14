@@ -16,6 +16,7 @@ using TerraScale.Landing;
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Auth.Mfa;
+using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.DashboardPreferences;
@@ -278,9 +279,8 @@ public static class ServicesExtension
             return services;
         }
 
-        public IServiceCollection AddTerraScaleAuth()
+        public IServiceCollection AddTerraScaleAuth(ServerConfig config)
         {
-            services.AddSingleton(AuthHardeningConfig.FromEnvironment());
             services.AddSingleton<RequestAuth>();
             services.AddServerInitializer<AuthStore>();
             services.AddSingleton<InternalOAuthHelper>();
@@ -300,6 +300,7 @@ public static class ServicesExtension
             services.AddServerInitializer<MemberRemovalSweeper>();
             services.AddHostedService(static sp => sp.GetRequiredService<MemberRemovalSweeper>());
             services.AddServerInitializer<OidcKeyService>();
+            services.AddTerraScaleOAuthServer(config);
             services.AddSingleton<PlatformBootstrap>();
             services.AddHostedService(static sp => sp.GetRequiredService<PlatformBootstrap>());
             services.AddSingleton<SocialAuthAdapter>();
@@ -550,6 +551,22 @@ public static class ServicesExtension
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();
             app.UseMiddleware<ThresholdCompressionMiddleware>();
+            app.Use(async (context, next) =>
+            {
+                if (HttpMethods.IsPost(context.Request.Method) && context.Request.Path == "/oauth/consent")
+                {
+                    context.Response.Redirect("/oauth/authorize", permanent: false, preserveMethod: true);
+                    return;
+                }
+
+                if (context.Request.Path.StartsWithSegments("/oauth"))
+                {
+                    await context.RequestServices.GetRequiredService<OidcKeyService>().ReloadIfStaleAsync(context.RequestAborted);
+                }
+
+                await next(context);
+            });
+            app.UseAuthentication();
             return app;
         }
     }

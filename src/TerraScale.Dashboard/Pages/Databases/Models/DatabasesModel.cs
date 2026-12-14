@@ -125,6 +125,8 @@ public sealed partial record DatabasesModel(
         "oauth_clients",
         "oauth_codes",
         "oauth_refresh_tokens",
+        "oauth_authorizations",
+        "oauth_tokens",
         "social_accounts",
         "social_states",
         "oauth_consumed_consents",

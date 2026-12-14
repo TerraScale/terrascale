@@ -1,6 +1,7 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Webhooks;
@@ -387,21 +388,21 @@ public sealed class MemberCredentialOffboarding(
 
             operations.Add(ledger.DenyClient(client.ClientId));
             operations.Add(new TransactionOperation(TransactionOpKind.Delete, AuthStore.OAuthClientsCol, client.Id));
-            var grants = await authStore.ListClientGrantsAsync(client.ClientId, cancellationToken);
+            var grants = await authStore.ListClientGrantsAsync(client.Id, cancellationToken);
             if (grants is SystemStorageError grantFailure)
             {
                 return grantFailure;
             }
 
             var grantList = grants is OAuthClientGrants listed ? listed : new OAuthClientGrants([], []);
-            foreach (var codeId in grantList.CodeIds)
+            foreach (var tokenId in grantList.TokenIds)
             {
-                operations.Add(new TransactionOperation(TransactionOpKind.Delete, AuthStore.OAuthCodesCol, codeId));
+                operations.Add(new TransactionOperation(TransactionOpKind.Delete, OAuthGrantStore.TokensCol, tokenId));
             }
 
-            foreach (var tokenId in grantList.RefreshTokenIds)
+            foreach (var authorizationId in grantList.AuthorizationIds)
             {
-                operations.Add(new TransactionOperation(TransactionOpKind.Delete, AuthStore.RefreshTokensCol, tokenId));
+                operations.Add(new TransactionOperation(TransactionOpKind.Delete, OAuthGrantStore.AuthorizationsCol, authorizationId));
             }
         }
 

@@ -1,7 +1,11 @@
 using System.Globalization;
 using System.Security.Cryptography;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using OpenIddict.Abstractions;
+using OpenIddict.Server;
+using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Auth;
@@ -10,13 +14,13 @@ public readonly record struct ValidatedOidcToken(string Subject, string ClientId
 
 public readonly record struct InvalidOidcToken(string Reason);
 
-public readonly record struct OAuthGrantOrigin(string FamilyKey, long FamilyHlc, string? CredentialFingerprint);
-
 public readonly union ValidateJwtOutcome(ValidatedOidcToken, InvalidOidcToken, SystemStorageError);
 
 public sealed class OidcKeyService(
     AuthStore authStore,
+    OAuthGrantStore grants,
     AuthLedger ledger,
+    IOptionsMonitorCache<OpenIddictServerOptions> serverOptions,
     CryptoService crypto,
     ServerConfig config,
     TimeProvider timeProvider) : IDisposable, IServerInitializer
@@ -31,13 +35,9 @@ public sealed class OidcKeyService(
         };
     public const string Algorithm = SecurityAlgorithms.RsaSha256;
     public const string AccessTokenType = "at+jwt";
-    public const string IdTokenType = "JWT";
 
     private const int RsaKeySize = 2048;
-    private const string FamilyClaim = "fid";
-    private const string FamilyHlcClaim = "fhlc";
-    private const string CredentialClaim = "cfp";
-    private const string TokenIdClaim = "jti";
+    private const string AuthorizationIdClaim = OpenIddictConstants.Claims.Private.AuthorizationId;
 
     private static readonly TimeSpan AllowedClockSkew = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan KeyReloadInterval = TimeSpan.FromSeconds(30);
@@ -76,56 +76,26 @@ public sealed class OidcKeyService(
         return new JwksResponse(CurrentKeys().Select(key => key.Jwk).ToArray());
     }
 
-    public async ValueTask<string> CreateAccessTokenAsync(
-        UserInfo user,
-        string clientId,
-        string scope,
-        OAuthGrantOrigin origin,
-        CancellationToken cancellationToken)
-    {
-        await ReloadIfStaleAsync(cancellationToken);
-        var now = timeProvider.GetUtcNow();
-        var tokenId = crypto.GenerateUrlSafeToken(16);
-        var claims = new Dictionary<string, object>(StringComparer.Ordinal)
-        {
-            ["sub"] = user.Id,
-            ["scope"] = scope,
-            ["client_id"] = clientId,
-            [TokenIdClaim] = tokenId,
-            [FamilyClaim] = origin.FamilyKey,
-            [FamilyHlcClaim] = origin.FamilyHlc.ToString(CultureInfo.InvariantCulture),
-            [CredentialClaim] = ledger.BindCredential(tokenId, origin.CredentialFingerprint),
-        };
+    public IReadOnlyList<SecurityKey> SigningKeys() => [.. CurrentKeys().Select(static key => (SecurityKey)key.SecurityKey)];
 
-        AddScopedClaims(claims, user, scope);
-        return Sign(config.Oidc.Issuer, now, now.Add(config.Oidc.AccessTokenLifetime), AccessTokenType, claims);
+    public IEnumerable<SecurityKey> ResolveSigningKeys(string? kid)
+    {
+        var keys = CurrentKeys();
+        return [.. keys.Where(key => string.Equals(key.Jwk.Kid, kid, StringComparison.Ordinal)).Concat(keys.Where(key => !string.Equals(key.Jwk.Kid, kid, StringComparison.Ordinal))).Select(static key => (SecurityKey)key.SecurityKey)];
     }
 
-    public async ValueTask<string> CreateIdTokenAsync(UserInfo user, string clientId, string scope, string? nonce, CancellationToken cancellationToken)
-    {
-        await ReloadIfStaleAsync(cancellationToken);
-        var now = timeProvider.GetUtcNow();
-        var claims = new Dictionary<string, object>(StringComparer.Ordinal)
-        {
-            ["sub"] = user.Id,
-        };
-        AddScopedClaims(claims, user, scope);
-        if (nonce is { Length: > 0 })
-        {
-            claims["nonce"] = nonce;
-        }
-
-        return Sign(clientId, now, now.Add(config.Oidc.AccessTokenLifetime), IdTokenType, claims);
-    }
-
-    public async ValueTask<ValidateJwtOutcome> ValidateAccessTokenAsync(string token, CancellationToken cancellationToken)
+    public async ValueTask RefreshTokenKeysAsync(string token, CancellationToken cancellationToken)
     {
         await ReloadIfStaleAsync(cancellationToken);
         if (TryReadKeyId(token) is { } kid && !HasKey(kid))
         {
             await ReloadForUnknownKidAsync(cancellationToken);
         }
+    }
 
+    public async ValueTask<ValidateJwtOutcome> ValidateAccessTokenAsync(string token, CancellationToken cancellationToken)
+    {
+        await RefreshTokenKeysAsync(token, cancellationToken);
         var parameters = new TokenValidationParameters
         {
             ValidIssuer = config.Oidc.Issuer,
@@ -165,40 +135,43 @@ public sealed class OidcKeyService(
             return new InvalidOidcToken("Access token is missing required claims.");
         }
 
-        var family = result.Claims.TryGetValue(FamilyClaim, out var familyClaim) && familyClaim is string { Length: > 0 } familyKey ? familyKey : null;
-        var grantHlc = result.Claims.TryGetValue(FamilyHlcClaim, out var hlcClaim)
-            && hlcClaim is string hlcText
-            && long.TryParse(hlcText, NumberStyles.None, CultureInfo.InvariantCulture, out var familyHlc)
-            ? familyHlc
-            : new DateTimeOffset(DateTime.SpecifyKind(result.SecurityToken.ValidFrom, DateTimeKind.Utc)).ToUnixTimeMilliseconds() << 16;
-        GrantCredential credential = result.Claims.TryGetValue(CredentialClaim, out var credentialClaim) && credentialClaim is string { Length: > 0 } bound
-            && result.Claims.TryGetValue(TokenIdClaim, out var tokenIdClaim) && tokenIdClaim is string { Length: > 0 } tokenId
-            ? new BoundGrantFingerprint(tokenId, bound)
-            : new NoGrantCredential();
-        var denied = await ledger.IsGrantDeniedAsync(family, clientId, subject, grantHlc, credential, cancellationToken);
-        return denied switch
+        var tokenClaims = (IReadOnlyDictionary<string, object>)result.Claims;
+        var authorizationId = tokenClaims.GetValueOrDefault(AuthorizationIdClaim) as string;
+        if (authorizationId is { Length: > 0 })
         {
-            bool revoked when revoked => new InvalidOidcToken("Access token was revoked."),
+            var authorization = await grants.FindAuthorizationAsync(authorizationId, cancellationToken);
+            if (authorization is not OAuthGrantMissing)
+            {
+                return authorization switch
+                {
+                    OAuthAuthorization found when found.Status == OpenIddictConstants.Statuses.Valid
+                        && string.Equals(found.Subject, subject, StringComparison.Ordinal)
+                        && string.Equals(found.ClientId, clientId, StringComparison.Ordinal) => new ValidatedOidcToken(subject, clientId, scope, authorizationId),
+                    OAuthAuthorization or OAuthGrantMissing => new InvalidOidcToken("Access token was revoked."),
+                    SystemStorageError failure => failure,
+                };
+            }
+        }
+
+        if (tokenClaims.GetValueOrDefault("fid") is not string { Length: > 0 } family
+            || (authorizationId is not null && authorizationId != family)
+            || tokenClaims.GetValueOrDefault("fhlc") is not string stamp
+            || !long.TryParse(stamp, NumberStyles.None, CultureInfo.InvariantCulture, out var hlc)
+            || tokenClaims.GetValueOrDefault("cfp") is not string { Length: > 0 } bound
+            || tokenClaims.GetValueOrDefault(authorizationId is null ? "jti" : "ts_binding") is not string { Length: > 0 } binding)
+        {
+            return new InvalidOidcToken("Access token is not bound to an authorization.");
+        }
+
+        return await ledger.IsGrantDeniedAsync(family, clientId, subject, hlc, new BoundGrantFingerprint(binding, bound), cancellationToken) switch
+        {
+            bool denied when denied => new InvalidOidcToken("Access token was revoked."),
             bool => new ValidatedOidcToken(subject, clientId, scope, family),
             SystemStorageError failure => failure,
         };
     }
 
-    public static void AddScopedClaims(Dictionary<string, object> claims, UserInfo user, string scope)
-    {
-        ArgumentNullException.ThrowIfNull(claims);
-        if (OAuthScopes.Includes(scope, OAuthScopes.Email))
-        {
-            claims["email"] = user.Email;
-            claims["email_verified"] = user.EmailVerified;
-        }
-        if (OAuthScopes.Includes(scope, OAuthScopes.Profile))
-        {
-            claims["name"] = user.Name;
-        }
-    }
-
-    private async ValueTask ReloadIfStaleAsync(CancellationToken cancellationToken)
+    internal async ValueTask ReloadIfStaleAsync(CancellationToken cancellationToken)
     {
         bool stale;
         lock (_gate)
@@ -246,10 +219,11 @@ public sealed class OidcKeyService(
             lock (_gate)
             {
                 var now = timeProvider.GetUtcNow();
-                if (merged is { Length: > 0 })
+                if (merged is { Length: > 0 } && !_keys.SequenceEqual(merged))
                 {
                     RetireDroppedKeys(_keys, merged, now);
                     _keys = merged;
+                    serverOptions.TryRemove(Options.DefaultName);
                 }
 
                 DisposeExpiredRetiredKeys(now);
@@ -356,28 +330,6 @@ public sealed class OidcKeyService(
         {
             return null;
         }
-    }
-
-    private string Sign(
-        string audience,
-        DateTimeOffset issuedAt,
-        DateTimeOffset expires,
-        string tokenType,
-        Dictionary<string, object> claims)
-    {
-        var signingKey = CurrentKeys()[0];
-        var descriptor = new SecurityTokenDescriptor
-        {
-            Issuer = config.Oidc.Issuer,
-            Audience = audience,
-            IssuedAt = issuedAt.UtcDateTime,
-            NotBefore = issuedAt.UtcDateTime,
-            Expires = expires.UtcDateTime,
-            TokenType = tokenType,
-            SigningCredentials = new SigningCredentials(signingKey.SecurityKey, Algorithm),
-            Claims = claims,
-        };
-        return _handler.CreateToken(descriptor);
     }
 
     private bool IsWithinLifetime(DateTime? notBefore, DateTime? expires)

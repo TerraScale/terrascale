@@ -24,6 +24,8 @@
     <PackageReference Include="ZstdSharp.Port" />
     <PackageReference Include="Microsoft.IdentityModel.Tokens" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+    <PackageReference Include="OpenIddict.Core" />
+    <PackageReference Include="OpenIddict.Server.AspNetCore" />
     <PackageReference Include="Stripe.net" />
     <PackageReference Include="Sentry.AspNetCore" />
     <PackageReference Include="RazorSlices" />
