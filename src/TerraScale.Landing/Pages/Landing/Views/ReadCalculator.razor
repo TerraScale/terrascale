@@ -3,28 +3,47 @@
         <h3>Estimate your month. Cached repeats cost nothing.</h3>
         <p>The first read that fills a local cache counts once. Every identical read served from that cache in the same region is free.</p>
         <div class="pl-fields">
-            <div class="pl-field"><label for="pl-reads">Total eligible reads</label><input class="pl-num" id="pl-reads" type="number" name="reads" min="0" max="1000000000000" value="10000" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Total eligible reads" data-for="pl-reads" /></div>
-            <div class="pl-field"><label for="pl-queries">Distinct queries</label><input class="pl-num" id="pl-queries" type="number" name="queries" min="1" max="1000000000000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Distinct queries" data-for="pl-queries" /></div>
-            <div class="pl-field"><label for="pl-locations">CDN locations per query</label><input class="pl-num" id="pl-locations" type="number" name="locations" min="1" max="1000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="CDN locations per query" data-for="pl-locations" /></div>
-            <div class="pl-field"><label for="pl-fills">Fills per query per location</label><input class="pl-num" id="pl-fills" type="number" name="fills" min="0" max="1000000000000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Fills per query per location" data-for="pl-fills" /></div>
-            <div class="pl-field"><label for="pl-other">Other database operations</label><input class="pl-num" id="pl-other" type="number" name="other" min="0" max="1000000000000" value="0" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Other database operations" data-for="pl-other" /></div>
-            <div class="pl-field"><label for="pl-storage">Storage in GiB</label><input class="pl-num" id="pl-storage" type="number" name="storage" min="0" max="1000000" step="0.01" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Storage in GiB" data-for="pl-storage" /></div>
+            @foreach (var field in Fields)
+            {
+                var id = "pl-" + field.Name;
+                var tip = id + "-tip";
+                <div class="pl-field">
+                    <div class="pl-lab">
+                        <label for="@id">@field.Label</label>
+                        <span class="pl-help">
+                            <button type="button" class="pl-tip" aria-label="Explain @field.Label" aria-describedby="@tip" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.2v.1" /></svg></button>
+                            <span class="pl-tipbox" role="tooltip" id="@tip">@field.Tip</span>
+                        </span>
+                    </div>
+                    <span class="pl-word" data-word="@field.Name" aria-hidden="true"></span>
+                    <input class="pl-num" id="@id" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" name="@field.Name" min="@field.Min" max="@field.Max" step="@field.Step" value="@field.Value" aria-describedby="@tip" required />
+                    <input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="@field.Label" data-for="@id" />
+                </div>
+            }
         </div>
-        <p class="pl-fine">Use 0 fills if every eligible read hits a warm cache. Count refills after writes, expiry or eviction. Enter writes, reads that acquire a token and bookmark reads under Other database operations. Count a bulk request once. Exclude non-database tasks. <a href="@DashboardUrls.FreeReads">How reads count</a></p>
+        <p class="pl-fine">Type full numbers or shorthand such as 25k, 2.5m or 1t. Each <span class="pl-fine-icon" aria-hidden="true">i</span> explains what to count. <a href="@DashboardUrls.FreeReads">How reads count</a></p>
     </div>
     <div class="pl-out">
         <div class="pl-seg" role="radiogroup" aria-label="Plan for the estimate">
             <i aria-hidden="true"></i>
-            <button type="button" role="radio" aria-checked="true" data-pick="">Lowest price</button>
             @foreach (var plan in Plans)
             {
                 <button type="button" role="radio" aria-checked="false" data-pick="@plan.Slug" data-base="@plan.MonthlyPriceCents" data-bytes="@plan.Limits.MaxStorageBytes" data-included="@plan.Limits.MaxMonthlyRequests" data-rate="@plan.PerMillionRequestsCents" data-storage="@plan.PerGiBMonthCents">@plan.Name</button>
             }
         </div>
-        <div aria-live="polite" aria-atomic="true" class="pl-bill">
-            <span>Estimated monthly bill</span>
-            <strong><output data-result="bill">—</output><em data-result="plan"></em></strong>
-            <p class="pl-detail" data-result="detail"></p>
+        <div class="pl-bill">
+            <div class="pl-head">
+                <span>Estimated monthly bill</span>
+                <span class="pl-help">
+                    <button type="button" class="pl-tip" aria-label="Explain the estimate" aria-describedby="pl-bill-tip" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.2v.1" /></svg></button>
+                    <span class="pl-tipbox" role="tooltip" id="pl-bill-tip">As you change the numbers, the calculator selects the cheapest plan that fits your operations and storage. Pick another plan to compare it. Changing a number selects the best plan again.</span>
+                </span>
+            </div>
+            <div class="pl-live" aria-live="polite" aria-atomic="true">
+                <strong><output data-result="bill">—</output><em data-result="plan"></em><small class="pl-badge" data-result="mode" hidden>Best plan</small></strong>
+                <p class="pl-detail" data-result="detail"></p>
+            </div>
+            <button type="button" class="pl-switch" hidden></button>
         </div>
         <div class="pl-meter">
             <div class="pl-gauge" role="img" aria-label="Share of reads answered by the edge cache">
@@ -37,9 +56,14 @@
                 <div class="pl-g-read"><output data-result="share">0%</output><span>free repeat reads</span></div>
             </div>
             <dl class="pl-legend">
-                <div class="pl-key-miss"><dt>Reads that reach origin</dt><dd data-result="misses">1</dd></div>
-                <div class="pl-key-hits"><dt>Free repeat reads</dt><dd data-result="hits">9,999</dd></div>
-                <div><dt>Total database operations</dt><dd data-result="total">1</dd></div>
+                @foreach (var row in Legend)
+                {
+                    var tip = "pl-" + row.Key + "-tip";
+                    <div class="@row.Class">
+                        <dt>@row.Label<span class="pl-help"><button type="button" class="pl-tip" aria-label="Explain @row.Label" aria-describedby="@tip" aria-expanded="false"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v3.6M8 5.2v.1" /></svg></button><span class="pl-tipbox" role="tooltip" id="@tip">@row.Tip</span></span></dt>
+                        <dd data-result="@row.Key">@row.Value</dd>
+                    </div>
+                }
             </dl>
         </div>
         <div class="pl-use" hidden>
@@ -54,4 +78,25 @@
 @code {
     [Parameter, EditorRequired]
     public required IReadOnlyList<BillingPlan> Plans { get; set; }
+
+    private sealed record Field(string Name, string Label, string Value, string Min, string Max, string Step, string Tip);
+
+    private sealed record LegendRow(string Key, string Class, string Label, string Value, string Tip);
+
+    private static readonly Field[] Fields =
+    [
+        new("reads", "Total eligible reads", "10,000", "0", "1000000000000", "1", "Document, list, count and search reads that use a read token and can be answered from the CDN. Leave out writes, token requests and bookmark reads."),
+        new("queries", "Distinct queries", "1", "1", "1000000000000", "1", "How many different reads your app makes. Identical requests with the same path and query string share one cache entry."),
+        new("locations", "CDN locations per query", "1", "1", "1000", "1", "How many CDN locations serve each query. Visitors far apart usually reach different locations, and each location fills its own cache."),
+        new("fills", "Fills per query per location", "1", "0", "1000000000000", "1", "How often each location reaches the database for a query this month. Start at 1 and add 1 for each refill after a write, expiry or eviction. Use 0 if the cache is already warm."),
+        new("other", "Other database operations", "0", "0", "1000000000000", "1", "Writes, reads that acquire a read token, bookmark reads and anything else that skips the cache. A bulk request counts once. Leave out non-database tasks."),
+        new("storage", "Storage in GiB", "1", "0", "1000000", "0.01", "Average data stored across the month. Each plan includes a fixed amount of storage. Enterprise bills every GiB-month."),
+    ];
+
+    private static readonly LegendRow[] Legend =
+    [
+        new("misses", "pl-key-miss", "Reads that reach origin", "1", "Reads that fill a CDN cache: distinct queries × locations × fills, up to your total reads. Each one counts as a database operation."),
+        new("hits", "pl-key-hits", "Free repeat reads", "9,999", "Reads answered by a warm CDN cache. They cost nothing and never use your allowance."),
+        new("total", "", "Total database operations", "1", "Reads that reach origin plus other database operations. This is what counts toward your plan's monthly allowance."),
+    ];
 }
