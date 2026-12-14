@@ -1,0 +1,33 @@
+@inject DashboardAssets StaticAssets
+<section id="regions" aria-labelledby="r-title">
+    <div class="wrap">
+        <div class="grid head">
+            <h2 id="r-title">Read your own writes across regions</h2>
+            <p>Each write returns a bookmark in the <code>X-TerraScale-Bookmark</code> header. Send it with the next read in any region, and that replica waits until it has your write. Drag the order to another region to read it back there.</p>
+        </div>
+        <div class="frame app-frame rw" data-rw>
+            <div class="bar"><span class="mark"><i class="indicator"></i>Read after a write</span><code>orders / <span data-rw-order>ord_48221</span></code></div>
+            <div class="rw-stage">
+                <div class="rw-grid" role="group" aria-label="Regions">
+                    <article class="rw-card" data-rw-region="gru" data-state="source">
+                        <header class="rw-top"><img src="@StaticAssets["assets/flags/br.svg"]" alt="" /><h3>São Paulo</h3><code>GRU</code></header>
+                        <svg class="rw-map" aria-hidden="true" preserveAspectRatio="xMidYMid slice"></svg>
+                        <div class="rw-body" aria-live="polite"></div>
+                    </article>
+                    <article class="rw-card" data-rw-region="sjc" data-state="idle">
+                        <header class="rw-top"><img src="@StaticAssets["assets/flags/us.svg"]" alt="" /><h3>Bay Area</h3><code>SJC</code></header>
+                        <svg class="rw-map" aria-hidden="true" preserveAspectRatio="xMidYMid slice"></svg>
+                        <div class="rw-body" aria-live="polite"></div>
+                    </article>
+                    <article class="rw-card" data-rw-region="fra" data-state="read">
+                        <header class="rw-top"><img src="@StaticAssets["assets/flags/de.svg"]" alt="" /><h3>Frankfurt</h3><code>FRA</code></header>
+                        <svg class="rw-map" aria-hidden="true" preserveAspectRatio="xMidYMid slice"></svg>
+                        <div class="rw-body" aria-live="polite"></div>
+                    </article>
+                </div>
+                <svg class="rw-flight" aria-hidden="true"><path class="rw-trail"/></svg>
+            </div>
+            <div class="rw-code"><span class="rw-lang">TypeScript</span><code data-rw-code></code><button type="button" class="rw-copy" data-rw-copy>Copy</button></div>
+        </div>
+    </div>
+</section>

@@ -1,0 +1,14 @@
+<section id="cache" aria-labelledby="cache-title">
+    <div class="wrap">
+        <div class="grid head">
+            <h2 id="cache-title">Cached reads and idle databases</h2>
+            <p>Repeat GET queries carry short-lived read tokens. When the edge cache answers, the read is free and uses no quota.</p>
+        </div>
+        <ul class="route-list">
+            <li><h3>Idle storage</h3><p>TerraScale moves idle databases to encrypted cold storage.</p><div class="row"><code>Idle</code><i class="wire"></i><code class="sky">Encrypted</code></div></li>
+            <li><h3>Next request</h3><p>The database loads automatically with the same URL and credentials.</p><div class="row"><code>GET /orders</code><i class="wire"></i><code class="good">Active</code></div></li>
+            <li><h3>Isolation</h3><p>Each database is isolated in its own file.</p><div class="row"><code>orders</code><i class="wire"></i><code>Database file</code></div></li>
+            <li><h3>Database snapshots</h3><p>TerraScale encrypts snapshots. You can also export collections as JSON.</p><div class="row"><code>Collection</code><i class="wire"></i><code class="sky">orders.json</code></div></li>
+        </ul>
+    </div>
+</section>

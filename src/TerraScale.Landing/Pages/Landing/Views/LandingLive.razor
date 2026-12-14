@@ -1,0 +1,44 @@
+@inject DashboardAssets StaticAssets
+<section id="live" aria-labelledby="live-title">
+    <div class="wrap">
+        <div class="grid head">
+            <h2 id="live-title">Live orders and signed webhooks</h2>
+            <p>A live query sends the full result once, then only what changed over SSE. Every write also reaches your server as a webhook signed with HMAC-SHA256 in the <code>X-TerraScale-Signature</code> header. Change an order and watch both.</p>
+        </div>
+        <div class="lv" data-lv>
+            <div class="lv-phone" aria-label="Customer app with a live query">
+                <div class="lv-screen">
+                    <div class="lv-status"><span data-lv-clock>9:41</span><i class="lv-island"></i><span class="lv-sig"><i></i><i></i><i></i></span></div>
+                    <div class="lv-app">
+                        <div class="lv-apphead"><h3>Your orders</h3><span class="lv-live"><i></i>Live</span></div>
+                        <ul class="lv-list" data-lv-list aria-live="polite"></ul>
+                        <p class="lv-frame"><code data-lv-frame>reset · 4 rows</code></p>
+                    </div>
+                </div>
+            </div>
+            <div class="lv-hub">
+                <svg class="lv-wires" aria-hidden="true"><path class="lv-wire" data-lv-wire="phone"/><path class="lv-wire" data-lv-wire="server"/></svg>
+                <div class="lv-core"><img src="@StaticAssets["assets/logo-icon-blue.svg"]" alt="" /><span>TerraScale</span><small><code>orders</code></small></div>
+                <div class="lv-actions" role="group" aria-label="Change an order">
+                    <button type="button" class="btn primary" data-lv-act="insert"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Insert an order</button>
+                    <button type="button" class="btn" data-lv-act="update">Mark an order paid</button>
+                    <button type="button" class="btn" data-lv-act="delete">Cancel an order</button>
+                </div>
+                <dl class="lv-legend">
+                    <div><dt><code class="k-put">put</code></dt><dd><code>document.created</code></dd></div>
+                    <div><dt><code class="k-chg">chg</code></dt><dd><code>document.updated</code></dd></div>
+                    <div><dt><code class="k-rm">rm</code></dt><dd><code>document.deleted</code></dd></div>
+                </dl>
+            </div>
+            <div class="frame lv-server">
+                <div class="bar"><span class="mark"><i class="indicator"></i>Your server</span><code>POST /webhooks/terrascale</code></div>
+                <ol class="lv-log" data-lv-log aria-live="polite" aria-label="Webhook deliveries"></ol>
+                <div class="lv-pop" data-lv-pop role="dialog" aria-modal="false" aria-labelledby="lv-pop-title" hidden>
+                    <div class="lv-pop-head"><h3 id="lv-pop-title" data-lv-pop-title>document.created</h3><button type="button" class="lv-x" data-lv-close aria-label="Close the delivery"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button></div>
+                    <dl class="lv-heads" data-lv-heads></dl>
+                    <pre data-lv-body></pre>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>

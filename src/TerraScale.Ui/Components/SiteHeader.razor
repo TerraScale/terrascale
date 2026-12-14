@@ -11,7 +11,7 @@
         else if (ShowDefaultNav)
         {
             <nav class="ts-site-nav" aria-label="@NavAriaLabel">
-                <a class="@LinkClass("features")" href="/#features" aria-current="@AriaCurrent("features")">Features</a>
+                <a class="@LinkClass("features")" href="/#data" aria-current="@AriaCurrent("features")">Features</a>
                 <a class="@LinkClass("regions")" href="/#regions" aria-current="@AriaCurrent("regions")">Regions</a>
                 <a class="@LinkClass("pricing")" href="/#pricing" aria-current="@AriaCurrent("pricing")">Pricing</a>
                 <a class="@LinkClass("docs")" href="@DashboardUrls.Docs" aria-current="@AriaCurrent("docs")">Docs</a>
@@ -55,7 +55,7 @@
             }
             else if (ShowDefaultNav)
             {
-                <a class="@MobileLinkClass("features")" href="/#features" aria-current="@AriaCurrent("features")" data-on:click="$_siteMenu = false">Features</a>
+                <a class="@MobileLinkClass("features")" href="/#data" aria-current="@AriaCurrent("features")" data-on:click="$_siteMenu = false">Features</a>
                 <a class="@MobileLinkClass("regions")" href="/#regions" aria-current="@AriaCurrent("regions")" data-on:click="$_siteMenu = false">Regions</a>
                 <a class="@MobileLinkClass("pricing")" href="/#pricing" aria-current="@AriaCurrent("pricing")" data-on:click="$_siteMenu = false">Pricing</a>
                 <a class="@MobileLinkClass("docs")" href="@DashboardUrls.Docs" aria-current="@AriaCurrent("docs")" data-on:click="$_siteMenu = false">Docs</a>

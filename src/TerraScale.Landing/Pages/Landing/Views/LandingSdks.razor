@@ -1,0 +1,137 @@
+@inject DashboardAssets StaticAssets
+<section id="sdks" class="ts-landing-section" aria-label="Workspace and SDKs">
+    <div class="ts-wrap">
+        <SectionHeader Title="Query your data in four languages"
+                       Description="Choose an SDK to see how to find open orders worth $100 or more. The example uses a main database with a customers collection."
+                       Class="ts-landing-head">
+            <Actions>
+                <a class="ts-inline-link" href="/docs/quickstart#2-install-an-sdk">
+                    <span>Install an SDK</span>
+                    @UiIcons.Svg("ArrowRight", 16, "ts-inline-arrow")
+                </a>
+            </Actions>
+        </SectionHeader>
+
+        <div class="ts-workbench-shell">
+            <div class="ts-workbench-pane ts-workbench-db">
+                <div class="ts-workbench-bar">
+                    <span class="ts-workbench-crumb">
+                        <BrandMark ShowWordmark="false" Href="@null" Size="sm" />
+                        <span class="mono">workspace / databases</span>
+                    </span>
+                    <span class="ts-workbench-meta mono tabular-nums">6 active</span>
+                </div>
+
+                <div class="ts-workbench-db-head">
+                    <span>Database</span>
+                    <span>Region</span>
+                    <span>Tier</span>
+                    <span>Mode</span>
+                </div>
+
+                <ul class="ts-workbench-db-list">
+                    <li class="ts-workbench-db-row is-selected">
+                        <span class="ts-workbench-db-name mono">orders_prod</span>
+                        <span class="ts-workbench-db-region">
+                            <img src="@StaticAssets["assets/flags/br.svg"]" alt="" width="16" height="12" />
+                            <span class="mono">gru</span>
+                        </span>
+                        <span class="ts-workbench-tier is-hot">Hot</span>
+                        <span class="ts-workbench-mode">Hybrid</span>
+                    </li>
+                    <li class="ts-workbench-db-row">
+                        <span class="ts-workbench-db-name mono">billing_ledger</span>
+                        <span class="ts-workbench-db-region">
+                            <img src="@StaticAssets["assets/flags/us.svg"]" alt="" width="16" height="12" />
+                            <span class="mono">sjc</span>
+                        </span>
+                        <span class="ts-workbench-tier is-hot">Hot</span>
+                        <span class="ts-workbench-mode">Schema</span>
+                    </li>
+                    <li class="ts-workbench-db-row">
+                        <span class="ts-workbench-db-name mono">inventory_eu</span>
+                        <span class="ts-workbench-db-region">
+                            <img src="@StaticAssets["assets/flags/de.svg"]" alt="" width="16" height="12" />
+                            <span class="mono">fra</span>
+                        </span>
+                        <span class="ts-workbench-tier is-hot">Hot</span>
+                        <span class="ts-workbench-mode">Hybrid</span>
+                    </li>
+                    <li class="ts-workbench-db-row">
+                        <span class="ts-workbench-db-name mono">events_log</span>
+                        <span class="ts-workbench-db-region">
+                            <img src="@StaticAssets["assets/flags/br.svg"]" alt="" width="16" height="12" />
+                            <span class="mono">gru</span>
+                        </span>
+                        <span class="ts-workbench-tier">Synced</span>
+                        <span class="ts-workbench-mode">JSON</span>
+                    </li>
+                    <li class="ts-workbench-db-row">
+                        <span class="ts-workbench-db-name mono">customer_directory</span>
+                        <span class="ts-workbench-db-region">
+                            <img src="@StaticAssets["assets/flags/us.svg"]" alt="" width="16" height="12" />
+                            <span class="mono">sjc</span>
+                        </span>
+                        <span class="ts-workbench-tier">Synced</span>
+                        <span class="ts-workbench-mode">Schema</span>
+                    </li>
+                    <li class="ts-workbench-db-row">
+                        <span class="ts-workbench-db-name mono">archive_2025</span>
+                        <span class="ts-workbench-db-region">
+                            <img src="@StaticAssets["assets/flags/de.svg"]" alt="" width="16" height="12" />
+                            <span class="mono">fra</span>
+                        </span>
+                        <span class="ts-workbench-tier">Cold S3</span>
+                        <span class="ts-workbench-mode">Hybrid</span>
+                    </li>
+                </ul>
+
+                <div class="ts-workbench-sdks">
+                    <span class="ts-workbench-sdks-label">SDK references</span>
+                    <div class="ts-workbench-sdk-badges">
+                        <a class="ts-sdk-chip" href="/docs/sdk-dotnet">
+                            <img src="@StaticAssets["assets/language-icons/dotnet.svg"]" alt="" width="16" height="16" />
+                            <span>.NET</span>
+                        </a>
+                        <a class="ts-sdk-chip" href="/docs/sdk-typescript">
+                            <img src="@StaticAssets["assets/language-icons/typescript.svg"]" alt="" width="16" height="16" />
+                            <span>TypeScript</span>
+                        </a>
+                        <a class="ts-sdk-chip" href="/docs/sdk-go">
+                            <img src="@StaticAssets["assets/language-icons/go.svg"]" alt="" width="16" height="16" />
+                            <span>Go</span>
+                        </a>
+                        <a class="ts-sdk-chip" href="/docs/sdk-rust">
+                            <img src="@StaticAssets["assets/language-icons/rust.svg"]" alt="" width="16" height="16" />
+                            <span>Rust</span>
+                        </a>
+                    </div>
+                </div>
+            </div>
+
+            <div class="ts-workbench-pane ts-workbench-code">
+                <DocsCodeGroup Id="landing-sdk-code"
+                               AriaLabel="SDK quickstart examples"
+                               Tabs="@Model.SdkTabs"
+                               Class="ts-workbench-code-group" />
+                <div class="ts-workbench-foot">
+                    <a class="ts-inline-link" data-sdk-reference href="/docs/sdk-dotnet">Open SDK reference @UiIcons.Svg("ArrowRight", 15)</a>
+                    <a class="ts-inline-link" href="/docs/quickstart">Start with an empty database</a>
+                </div>
+            </div>
+        </div>
+        <div class="ts-workbench-check">
+            <div>
+                <h3>Try the API without a key</h3>
+                <p>Run this in a terminal. A ready server returns <code>200</code>.</p>
+                <a class="ts-inline-link" href="/docs/quickstart#use-the-http-api">Continue with curl @UiIcons.Svg("ArrowRight", 15)</a>
+            </div>
+            <CodeSnippet Id="landing-readiness" Title="Check readiness" Language="Shell" Code="@Model.ReadinessCommand" />
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public LandingPageModel Model { get; set; } = default!;
+}

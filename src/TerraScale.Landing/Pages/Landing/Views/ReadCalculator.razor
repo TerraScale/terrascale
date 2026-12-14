@@ -1,61 +1,55 @@
-<section id="read-calculator" class="ts-read-calc" aria-label="Read and pricing calculator">
-    <SectionHeader Level="3" Eyebrow="Monthly usage calculator" Title="One cache fill. Free repeat reads."
-                   Description="The first read that fills a local cache counts once. Every identical read served from that cache in the same region is free. For example, 10,000 reads in a single burst with one fill use just one origin request.">
-        <Actions>
-            <a class="ts-inline-link" href="@DashboardUrls.FreeReads">How reads count @UiIcons.Svg("ArrowRight", 16, "ts-inline-arrow")</a>
-        </Actions>
-    </SectionHeader>
-    <div class="ts-read-layout">
-        <div>
-            <div class="ts-read-fields">
-                <label class="ts-field"><span class="ts-label">Total eligible reads</span>
-                    <input class="ts-input" type="number" name="reads" min="0" max="1000000000000" value="10000" required />
-                </label>
-                <label class="ts-field"><span class="ts-label">Distinct queries</span>
-                    <input class="ts-input" type="number" name="queries" min="1" max="1000000000000" value="1" required />
-                </label>
-                <label class="ts-field"><span class="ts-label">CDN locations per query</span>
-                    <input class="ts-input" type="number" name="locations" min="1" max="1000" value="1" required />
-                </label>
-                <label class="ts-field"><span class="ts-label">Fills per query per location</span>
-                    <input class="ts-input" type="number" name="fills" min="0" max="1000000000000" value="1" required />
-                </label>
-                <label class="ts-field"><span class="ts-label">Other origin requests</span>
-                    <input class="ts-input" type="number" name="other" min="0" max="1000000000000" value="0" required />
-                </label>
-                <label class="ts-field"><span class="ts-label">Storage (GiB)</span>
-                    <input class="ts-input" type="number" name="storage" min="0" max="1000000" step="0.01" value="1" required />
-                </label>
-            </div>
-            <p>One region can have several CDN locations. Count the first fill and any refills after writes, expiry or eviction. Enter 0 only if every eligible read hits an already warm cache. The estimate assumes evenly distributed reads and caps fills at total reads.</p>
-            <p>Include writes, read token requests and uncached reads such as bookmark reads under other origin requests. Use constant storage across databases, files and backups for the month.</p>
+<div class="grid pl-calc" id="read-calculator">
+    <div class="pl-intro">
+        <h3>Estimate your month. Cached repeats cost nothing.</h3>
+        <p>The first read that fills a local cache counts once. Every identical read served from that cache in the same region is free.</p>
+        <div class="pl-fields">
+            <div class="pl-field"><label for="pl-reads">Total eligible reads</label><input class="pl-num" id="pl-reads" type="number" name="reads" min="0" max="1000000000000" value="10000" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Total eligible reads" data-for="pl-reads" /></div>
+            <div class="pl-field"><label for="pl-queries">Distinct queries</label><input class="pl-num" id="pl-queries" type="number" name="queries" min="1" max="1000000000000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Distinct queries" data-for="pl-queries" /></div>
+            <div class="pl-field"><label for="pl-locations">CDN locations per query</label><input class="pl-num" id="pl-locations" type="number" name="locations" min="1" max="1000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="CDN locations per query" data-for="pl-locations" /></div>
+            <div class="pl-field"><label for="pl-fills">Fills per query per location</label><input class="pl-num" id="pl-fills" type="number" name="fills" min="1" max="1000000000000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Fills per query per location" data-for="pl-fills" /></div>
+            <div class="pl-field"><label for="pl-other">Other origin requests</label><input class="pl-num" id="pl-other" type="number" name="other" min="0" max="1000000000000" value="0" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Other origin requests" data-for="pl-other" /></div>
+            <div class="pl-field"><label for="pl-storage">Storage in GiB</label><input class="pl-num" id="pl-storage" type="number" name="storage" min="0" max="1000000" step="0.01" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Storage in GiB" data-for="pl-storage" /></div>
         </div>
-        <div>
-            <label class="ts-field"><span class="ts-label">Plan</span>
-                <select name="plan" class="ts-select">
-                    <option value="">Lowest price for requests and storage</option>
-                    @foreach (var plan in Plans.OrderBy(static p => p.MonthlyPriceCents))
-                    {
-                        <option value="@plan.Slug" data-base="@plan.MonthlyPriceCents" data-bytes="@plan.Limits.MaxStorageBytes"
-                                data-included="@plan.Limits.MaxMonthlyRequests" data-rate="@plan.PerMillionRequestsCents"
-                                data-storage="@plan.PerGiBMonthCents">@plan.Name</option>
-                    }
-                </select>
-            </label>
-            <div aria-live="polite" aria-atomic="true">
-                <dl class="ts-read-results tabular-nums">
-                    <div><dt>Reads that reach origin</dt><dd data-result="misses">1</dd></div>
-                    <div><dt>Free repeat reads</dt><dd data-result="hits">9,999</dd></div>
-                    <div><dt>Total origin requests</dt><dd data-result="total">1</dd></div>
-                    <div><dt>Estimated monthly bill</dt><dd data-result="bill">—</dd></div>
-                </dl>
-                <p data-result="detail"></p>
-            </div>
-            <noscript>Enable JavaScript to change the example and estimate your monthly bill.</noscript>
-            <p>Before tax. Check team and database region limits separately. This calculator never changes your plan or spending cap.</p>
-        </div>
+        <p class="pl-fine">Count refills after writes, expiry or eviction. Put writes, read token requests and bookmark reads under other origin requests. <a href="@DashboardUrls.FreeReads">How reads count</a></p>
     </div>
-</section>
+    <div class="pl-out">
+        <div class="pl-seg" role="radiogroup" aria-label="Plan for the estimate">
+            <i aria-hidden="true"></i>
+            <button type="button" role="radio" aria-checked="true" data-pick="">Lowest price</button>
+            @foreach (var plan in Plans)
+            {
+                <button type="button" role="radio" aria-checked="false" data-pick="@plan.Slug" data-base="@plan.MonthlyPriceCents" data-bytes="@plan.Limits.MaxStorageBytes" data-included="@plan.Limits.MaxMonthlyRequests" data-rate="@plan.PerMillionRequestsCents" data-storage="@plan.PerGiBMonthCents">@plan.Name</button>
+            }
+        </div>
+        <div aria-live="polite" aria-atomic="true" class="pl-bill">
+            <span>Estimated monthly bill</span>
+            <strong><output data-result="bill">—</output><em data-result="plan"></em></strong>
+            <p class="pl-detail" data-result="detail"></p>
+        </div>
+        <div class="pl-meter">
+            <div class="pl-gauge" role="img" aria-label="Share of reads answered by the edge cache">
+                <svg viewBox="0 0 220 122" aria-hidden="true">
+                    <path class="pl-g-track" d="M18 110A92 92 0 0 1 202 110" pathLength="100" />
+                    <path class="pl-g-hits" d="M18 110A92 92 0 0 1 202 110" pathLength="100" />
+                    <path class="pl-g-miss" d="M18 110A92 92 0 0 1 202 110" pathLength="100" />
+                    <circle class="pl-g-tip" r="5.5" cx="18" cy="110" />
+                </svg>
+                <div class="pl-g-read"><output data-result="share">0%</output><span>free repeat reads</span></div>
+            </div>
+            <dl class="pl-legend">
+                <div class="pl-key-miss"><dt>Reads that reach origin</dt><dd data-result="misses">1</dd></div>
+                <div class="pl-key-hits"><dt>Free repeat reads</dt><dd data-result="hits">9,999</dd></div>
+                <div><dt>Total origin requests</dt><dd data-result="total">1</dd></div>
+            </dl>
+        </div>
+        <div class="pl-use" hidden>
+            <div><span data-result="use-label">Origin requests used</span><output data-result="use">0%</output></div>
+            <div class="pl-bar"><b></b></div>
+        </div>
+        <noscript><p class="pl-fine">Enable JavaScript to change the example and estimate your monthly bill.</p></noscript>
+        <p class="pl-fine">Before tax. Check team and region limits separately. This estimate never changes your plan or spending cap.</p>
+    </div>
+</div>
 
 @code {
     [Parameter, EditorRequired]

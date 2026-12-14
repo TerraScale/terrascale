@@ -1,0 +1,89 @@
+<section id="pricing" aria-labelledby="plan-title">
+    <div class="wrap">
+        <div class="grid head">
+            <h2 id="plan-title">Plans and usage limits</h2>
+            <p>Start free with a Personal Project. The first read that fills a cache counts toward usage. Every repeat served from that cache is free on every plan.</p>
+        </div>
+        <ErrorBanner Error="@Model.PlansError" RetryUrl="/#pricing" />
+        <div class="pl-tiers">
+            @foreach (var plan in Model.OrderedPlans)
+            {
+                var enterprise = LandingPlanText.IsEnterprise(plan);
+                var featured = LandingPlanText.IsFeatured(plan);
+                <article class="@(featured ? "pl-tier is-pro" : "pl-tier")" data-plan="@plan.Slug">
+                    <div class="pl-name">
+                        <h3>@plan.Name</h3>
+                        @if (featured)
+                        {
+                            <span>Recommended</span>
+                        }
+                    </div>
+                    <p class="pl-price">
+                        @LandingPlanText.Price(plan)
+                        @if (plan.MonthlyPriceCents > 0)
+                        {
+                            <small>/ month</small>
+                        }
+                    </p>
+                    <p class="pl-fit" aria-live="polite"></p>
+                    @if (enterprise)
+                    {
+                        <a class="btn" href="@DashboardUrls.Support">Contact sales</a>
+                    }
+                    else if (plan.MonthlyPriceCents == 0)
+                    {
+                        <a class="btn" href="@Model.PrimaryHref">@Model.PrimaryLabel</a>
+                    }
+                    else
+                    {
+                        <a class="@(featured ? "btn primary" : "btn")" href="@Model.BillingHref">Choose @plan.Name</a>
+                    }
+                    <ul class="pl-rows">
+                        <li>@LandingPlanText.Seats(plan)</li>
+                        <li>@LandingPlanText.Resources(plan)</li>
+                        @if (enterprise)
+                        {
+                            @if (LandingPlanText.MeteredRequests(plan) is { } requests)
+                            {
+                                <li>@requests</li>
+                            }
+                            @if (LandingPlanText.MeteredStorage(plan) is { } storage)
+                            {
+                                <li>@storage</li>
+                            }
+                        }
+                        else
+                        {
+                            <li>@LandingPlanText.Storage(plan)</li>
+                            <li>@LandingPlanText.Requests(plan)</li>
+                            @if (LandingPlanText.ExtraRequests(plan) is { } extra)
+                            {
+                                <li>@extra</li>
+                            }
+                            @if (LandingPlanText.Rows(plan) is { } rows)
+                            {
+                                <li>@rows</li>
+                            }
+                            <li>@LandingPlanText.Regions(plan)</li>
+                        }
+                        @if (plan.FreeReadCdn is not null)
+                        {
+                            <li><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a></li>
+                        }
+                        @if (enterprise)
+                        {
+                            <li>Dedicated regions, SLA and invoice billing</li>
+                            <li><a href="/docs/auth-and-billing#enterprise-options">BYOK, BYOS and certification documents by agreement</a></li>
+                        }
+                    </ul>
+                </article>
+            }
+        </div>
+        <ReadCalculator Plans="@Model.OrderedPlans" />
+    </div>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public LandingPageModel Model { get; set; } = default!;
+}
