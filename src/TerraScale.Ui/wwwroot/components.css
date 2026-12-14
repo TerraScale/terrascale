@@ -3759,11 +3759,36 @@
     gap: 16px;
     width: min(460px, 100%);
     padding: 24px;
-    border: 1px solid var(--ts-line-strong);
-    border-radius: var(--ts-r-lg);
-    background: var(--ts-surface);
-    box-shadow: var(--ts-shadow-overlay);
-    animation: confirm-in 170ms var(--ts-ease);
+  }
+
+  dialog.confirm-dialog:not([open]) {
+    display: none;
+  }
+
+  dialog.confirm-dialog[open] {
+    grid-template-columns: minmax(0, 1fr);
+    width: min(560px, calc(100vw - 32px));
+    margin: auto;
+    overflow: auto;
+    color: var(--ts-ink);
+  }
+
+  dialog.confirm-dialog::backdrop {
+    background: var(--ts-scrim);
+  }
+
+  .ts-modal-head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 12px;
+  }
+
+  dialog.confirm-dialog form,
+  .ts-modal-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    overflow-wrap: anywhere;
   }
 
   .confirm-dialog-danger {
