@@ -14,6 +14,10 @@ public static class LandingPlanText
     public static string Price(BillingPlan plan) =>
         DashboardFormat.MonthlyPrice(plan.MonthlyPriceCents, plan.Currency).Replace("/mo", string.Empty, StringComparison.Ordinal);
 
+    public static string? TeamProjects(BillingPlan plan) => plan.Limits.MaxProjects > 1
+        ? $"{Quantity(plan.Limits.MaxProjects - 1, "team project", "team projects")} with unlimited collaborators"
+        : null;
+
     public static string Resources(BillingPlan plan) =>
         $"{Quantity(plan.Limits.MaxDatabasesPerProject, "database", "databases")} and {Quantity(plan.Limits.MaxBucketsPerProject, "bucket", "buckets")} per project";
 
@@ -36,8 +40,12 @@ public static class LandingPlanText
         ? $"{Dollars(rate)} per GiB-month, up to {DashboardFormat.Bytes(plan.Limits.MaxStorageBytes)}"
         : null;
 
-    public static string Regions(BillingPlan plan) =>
-        plan.Limits.MaxRegionsPerDatabase == 1 ? "1 region per database" : "Multi-region replication";
+    public static string Regions(BillingPlan plan) => plan.Limits.MaxRegionsPerDatabase switch
+    {
+        1 => "1 region per database",
+        int regions and > 1 => Invariant($"Up to {regions} regions per database"),
+        _ => "Multi-region replication",
+    };
 
     private static string Quantity(int value, string singular, string plural) =>
         value < 0 ? $"Unlimited {plural}" : Invariant($"{value} {(value == 1 ? singular : plural)}");

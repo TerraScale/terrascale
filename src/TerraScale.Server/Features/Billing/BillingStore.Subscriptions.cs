@@ -385,15 +385,14 @@ public sealed partial class BillingStore
     private static SubscriptionState FromRows(string subscriptionId, IEnumerable<EventRow> rows, Dictionary<string, PlanInfo> plans)
     {
         var final = rows.Any(static row => IsTerminalStatus(row.Status));
-        var latest = rows
-            .Where(static row => IsStatusRow(row.EventType))
-            .OrderByDescending(static row => row.Created)
-            .ThenByDescending(static row => EventRank(row.EventType))
-            .ThenBy(static row => IsReconcileRow(row))
-            .ThenByDescending(static row => GrantsPaidPlan(MapStripeStatus(row.Status)))
-            .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
-            .FirstOrDefault();
+        var latest = Latest(rows.Where(static row => IsStatusRow(row.EventType)));
         var planned = Latest(rows.Where(row => row.PlanId is { } planId && plans.ContainsKey(planId)));
+        var period = latest?.PeriodEnd is not null
+            ? latest
+            : Latest(rows.Where(static row => IsStatusRow(row.EventType) && row.PeriodEnd is not null));
+        var periodEnd = rows
+            .Where(row => period is null || row == period || row.Created > period.Created)
+            .Max(static row => row.PeriodEnd);
         var heard = rows.Where(static row => row.EventType != BridgedEvent).ToArray();
         var created = heard.Min(static row => row.SubscriptionCreated ?? (long?)row.Created);
         var checkoutCanActivate = latest is null or { EventType: BridgedEvent, Status: IncompleteStatus, PlanId: null };
@@ -405,7 +404,7 @@ public sealed partial class BillingStore
             status,
             !final && latest?.CancelAtPeriodEnd == true,
             planned is { PlanId: { } resolved } ? plans[resolved] : null,
-            rows.Max(static row => row.PeriodEnd),
+            periodEnd,
             created ?? 0,
             rows.Select(static row => row.CustomerId).FirstOrDefault(static id => id is not null),
             heard.Max(static row => (long?)row.Created) ?? 0,
@@ -432,8 +431,11 @@ public sealed partial class BillingStore
 
     private static EventRow? Latest(IEnumerable<EventRow> rows) =>
         rows
-            .OrderByDescending(static row => row.Created)
+            .OrderByDescending(static row => IsSubscriptionEvent(row.EventType))
+            .ThenByDescending(static row => row.Created)
             .ThenByDescending(static row => EventRank(row.EventType))
+            .ThenBy(static row => IsReconcileRow(row))
+            .ThenByDescending(static row => GrantsPaidPlan(MapStripeStatus(row.Status)))
             .ThenByDescending(static row => row.EventId, StringComparer.Ordinal)
             .FirstOrDefault();
 

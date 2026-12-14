@@ -94,7 +94,8 @@
       this.querySelector('[data-file-type]').value = this.type;
       this.files = Array.from(this.body.querySelectorAll('[data-object]'), row => {
         const info = JSON.parse(row.dataset.object);
-        return { row, info, type: fileType(info.contentType), text: [info.key, info.id, info.sha256, info.contentType].join(' ').toLowerCase() };
+        const mediaType = info.contentType.split(';', 1)[0].trim().toLowerCase();
+        return { row, info, mediaType, type: fileType(mediaType), text: [info.key, info.id, info.sha256, info.contentType].join(' ').toLowerCase() };
       });
       if (!this.current()) {
         this.previewRequest?.abort();
@@ -290,7 +291,7 @@
       sha.textContent = info.sha256.slice(0, 13) + '…' + info.sha256.slice(-10);
       this.showTab(file);
       const preview = panel.querySelector('.files-preview');
-      const identity = info.id + ':' + info.sha256;
+      const identity = info.id + ':' + info.sha256 + ':' + info.contentType;
       if (preview.dataset.identity !== identity || this.previewRequest?.signal.aborted) {
         this.previewRequest?.abort();
         this.previewRequest = new AbortController();
@@ -325,7 +326,7 @@
     }
 
     async preview(file, signal) {
-      const { info, row } = file;
+      const { info, row, mediaType } = file;
       const preview = this.inspector.querySelector('.files-preview');
       const img = preview.querySelector('img');
       const text = preview.querySelector('pre');
@@ -335,7 +336,7 @@
       status.textContent = 'Preview unavailable';
       if (!info.sizeBytes) {
         status.textContent = 'Empty file';
-      } else if (/^image\/(png|jpeg|webp|gif|avif|svg\+xml)$/i.test(info.contentType) && info.sizeBytes <= 5 * 1024 * 1024) {
+      } else if (/^image\/(png|jpeg|webp|gif|avif|svg\+xml)$/.test(mediaType) && info.sizeBytes <= 5 * 1024 * 1024) {
         status.textContent = 'Loading preview…';
         img.onload = () => {
           if (signal.aborted) return;
@@ -345,7 +346,7 @@
         img.onerror = () => { if (!signal.aborted) status.textContent = 'Preview unavailable'; };
         img.alt = info.key;
         img.src = row.dataset.download + '?disposition=inline';
-      } else if (/^(text\/|application\/(json|xml|javascript))/i.test(info.contentType)) {
+      } else if (/^(text\/|application\/(json|xml|javascript))/.test(mediaType)) {
         status.textContent = 'Loading preview…';
         try {
           const response = await fetch(row.dataset.download, { headers: { Range: 'bytes=0-4095' }, signal });

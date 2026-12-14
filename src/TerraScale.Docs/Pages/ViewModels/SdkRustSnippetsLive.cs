@@ -230,7 +230,7 @@ internal static partial class SdkRustSnippets
 
     public const string Backups = """
         let backup = db.create_backup(Some("before-migration"), None).await?;
-        println!("{} {} {}", backup.id, backup.status, backup.compressed_bytes);
+        println!("{} {} {} {}", backup.id, backup.format, backup.chain_depth, backup.compressed_bytes);
 
         let list = db.backup_list(None).await?;
         if let Some(schedule) = &list.schedule {
@@ -267,7 +267,13 @@ internal static partial class SdkRustSnippets
     public const string Billing = """
         let billing = session.billing();
         for plan in billing.plans(None).await? {
-            println!("{} {} {}", plan.slug, plan.monthly_price_cents, plan.limits.max_projects);
+            println!("{} {} {}", plan.slug, plan.monthly_price_cents, plan.limits.max_monthly_requests);
+            if let Some(rate) = plan.per_million_requests_cents {
+                println!("{:?} {rate} cents per million billable operations", plan.usage_billing);
+            }
+            if let Some(rate) = plan.per_gib_month_cents {
+                println!("{rate} cents per GiB-month");
+            }
         }
 
         let subscription = billing.subscription(None).await?;

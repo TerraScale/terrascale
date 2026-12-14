@@ -5,7 +5,7 @@
     <div class="ts-row-between">
         <div class="ts-stack-xs">
             <h3 class="card-title">Activity</h3>
-            <p class="card-sub">@($"Operations, latency and storage for {Detail.Name} over the last {Detail.Range}.")</p>
+            <p class="card-sub">@($"Requests, latency and storage for {Detail.Name} over the last {Detail.Range}.")</p>
         </div>
         <RangeSegmentedControl AriaLabel="Time range" Id="database-range">
             @foreach (var range in DatabasesRoutes.Ranges)
@@ -23,7 +23,7 @@
 
     <div class="ts-db-kpis" id="database-metrics" role="list" aria-label="@($"Summary metrics for {Detail.Name}")">
         <div role="listitem">
-            <StatCard Label="Operations" Value="@DashboardFormat.Count(Requests)" Icon="LineChart" Subtitle="@OperationsSubtitle" Tone="@DashboardTones.Accent" Id="database-kpi-operations" />
+            <StatCard Label="Requests" Value="@DashboardFormat.Count(Requests)" Icon="LineChart" Subtitle="@RequestsSubtitle" Tone="@DashboardTones.Accent" Id="database-kpi-operations" />
         </div>
         <div role="listitem">
             <StatCard Label="Error rate" Value="@(Requests > 0 ? AnalyticsRoutes.ErrorRate(ErrorRate) : "—")" Icon="CircleAlert" Subtitle="@ErrorSubtitle" Tone="@(ErrorRate >= 0.05 ? DashboardTones.Danger : DashboardTones.Muted)" Id="database-kpi-errors" />
@@ -41,14 +41,14 @@
         {
             <div class="ts-db-span-2">
                 <SvgChart Id="database-operations-chart"
-                          Title="Operations"
+                          Title="Requests"
                           Summary="@($"{DashboardFormat.Count(Requests)} in {Detail.Range}")"
                           Kind="@(new StackedBarChart())"
                           Height="200"
                           Labels="@charts.Labels"
                           Times="@charts.Times"
-                          Series="@OperationSeries(charts)"
-                          ZeroSeriesMessage="No operations in this range">
+                          Series="@RequestSeries(charts)"
+                          ZeroSeriesMessage="No requests in this range">
                     <HeaderMeta>
                         @if (charts.PeakRequests > 0)
                         {
@@ -61,7 +61,7 @@
         else
         {
             <section class="ts-db-tile ts-db-span-2" id="database-operations-empty">
-                <EmptyState Title="No operations yet" Message="@($"Reads, writes and queries against {Detail.Name} appear here.")" Icon="Activity" Flush="true" Compact="true">
+                <EmptyState Title="No requests yet" Message="@($"Reads, writes and queries against {Detail.Name} appear here.")" Icon="Activity" Flush="true" Compact="true">
                     @if (Detail.Collections.Count > 0)
                     {
                         <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections[0].Name)" data-on:click="@DashboardNav.Page">Browse documents</a>
@@ -118,6 +118,10 @@
             <ErrorBanner Error="@Detail.StorageError" />
             @if (Detail.Storage is { } storage)
             {
+                @if (Detail.Cold)
+                {
+                    <p class="card-sub">ID lookups and small pages in ID order can leave this database cold. Larger queries and writes load it automatically.</p>
+                }
                 <BreakdownBarList Items="@StorageBreakdown(storage)" EmptyMessage="No data stored yet." />
                 <dl class="ts-db-tile-meta">
                     <div><dt>Compression</dt><dd class="mono">@(storage.RawBytes > 0 ? StorageText.Ratio(storage.RawBytes, storage.CompressedBytes) : "—")</dd></div>
@@ -144,10 +148,10 @@
 
         <section class="ts-db-tile" id="database-top-operations" aria-labelledby="database-top-title">
             <header class="ts-db-tile-head">
-                <h4 class="ts-db-tile-title" id="database-top-title">Top operations</h4>
+                <h4 class="ts-db-tile-title" id="database-top-title">Requests by endpoint</h4>
                 <span class="muted mono">@Detail.Range</span>
             </header>
-            <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="No operations in this range." />
+            <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="No requests in this range." />
         </section>
 
         <section class="ts-db-tile" id="database-collections-tile" aria-labelledby="database-collections-title">
@@ -238,7 +242,7 @@
         ? ActiveRegions
         : [.. Model.Regions.Select(static peer => peer.Region).Take(1)];
 
-    private string OperationsSubtitle => Totals is { } totals && totals.Requests > 0
+    private string RequestsSubtitle => Totals is { } totals && totals.Requests > 0
         ? $"{DashboardFormat.Compact(totals.Status2xx)} ok · {DashboardFormat.Compact(totals.Status4xx + totals.Status5xx)} failed"
         : $"Last {Detail.Range}";
 
@@ -261,7 +265,7 @@
         { } => "Active storage",
     };
 
-    private static IReadOnlyList<ChartSeries> OperationSeries(AnalyticsCharts charts)
+    private static IReadOnlyList<ChartSeries> RequestSeries(AnalyticsCharts charts)
     {
         var requests = charts.Requests[0].Values;
         var errors = charts.Errors[0].Values;

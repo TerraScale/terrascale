@@ -289,23 +289,9 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
         string? indexKey)
     {
         BackupInsertOutcome inserted;
-        if (_system is not null)
-        {
-            await using var lifecycleGate = await _system.AcquireDatabaseLifecycleGateAsync(target.ProjectId, CancellationToken.None);
-            if (target.DatabaseId is { } expectedDatabaseId)
-            {
-                var currentDatabaseId = await FindDatabaseIdAsync(target.ProjectId, target.DatabaseName, CancellationToken.None);
-                if (!string.Equals(currentDatabaseId, expectedDatabaseId, StringComparison.Ordinal))
-                {
-                    await DeleteObjectQuietlyAsync(record.ObjectKey);
-                    await DeleteObjectQuietlyAsync(indexKey);
-                    return new BackupConflict("Database was deleted or recreated while the backup was uploading.");
-                }
-            }
-
-            inserted = await _store.InsertAsync(record, CancellationToken.None);
-        }
-        else
+        await using (var lifecycleGate = _system is null
+            ? null
+            : await _system.AcquireDatabaseLifecycleGateAsync(target.ProjectId, CancellationToken.None))
         {
             if (target.DatabaseId is { } expectedDatabaseId)
             {
@@ -475,18 +461,6 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
     {
         await stream.DisposeAsync();
         return corrupt;
-    }
-
-    private async ValueTask<BackupDeleteOutcome> DeleteFoundAsync(BackupInfo info, CancellationToken cancellationToken)
-    {
-        await using var databaseGate = await _databaseGates.AcquireAsync(info.DatabaseKey, cancellationToken);
-        var current = await _store.GetAsync(info.ProjectId, info.DatabaseName, info.Id, cancellationToken);
-        return current switch
-        {
-            BackupInfo latest => await DeleteFoundLockedAsync(latest, cancellationToken),
-            BackupNotFound missing => missing,
-            BackupStorageFailure failure => failure,
-        };
     }
 
     private async ValueTask<BackupDeleteOutcome> DeleteFoundLockedAsync(BackupInfo info, CancellationToken cancellationToken)

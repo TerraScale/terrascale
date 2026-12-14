@@ -21,6 +21,11 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
         var target = ShellViewModel.Parse(DashboardUrls.Query(HttpContext, DashboardTabs.NavigateQuery));
+        if (target.RedirectUrl is { Length: > 0 } redirect)
+        {
+            return DatastarResults.Redirect(redirect);
+        }
+
         if (target.Tab is not { } tab)
         {
             return DatastarResults.Redirect(DashboardUrls.AppHome);
@@ -62,14 +67,6 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
         {
             await writer.PatchSignalsAsync(DashboardResponses.Signals(navigation.Signals), cancellationToken: ct);
             await writer.PatchComponentAsync<WorkspaceMain>(main, DashboardTabs.MainSelector, DatastarPatchMode.Outer, ct);
-            await writer.PatchComponentAsync<ProjectPicker>(
-                DashboardResponses.Parameters(
-                    (nameof(ProjectPicker.Tab), navigation.Tab),
-                    (nameof(ProjectPicker.Projects), navigation.State.Projects),
-                    (nameof(ProjectPicker.ActiveProjectId), navigation.State.ActiveProject?.Id)),
-                $"#{ProjectPicker.Id}",
-                DatastarPatchMode.Outer,
-                ct);
             await writer.ExecuteScriptAsync($"document.title = {navigation.PageTitle};", autoRemove: true, ct);
         });
     }

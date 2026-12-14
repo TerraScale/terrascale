@@ -69,23 +69,7 @@
                 <SubmitButton Busy="_busy" BusyLabel="Sending code…" Variant="primary" Size="lg" Block="true">Send sign-in code</SubmitButton>
             </form>
         }
-        <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block" data-passkey-login data-next="@Model.Next" hidden>
-            @UiIcons.Svg("KeyRound", 16)
-            <span>Use a passkey</span>
-        </button>
-        <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
-        <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
-        <form class="auth-footer" method="post" action="@DashboardUrls.LoginMagic">
-            <input type="hidden" name="step" value="prepare" />
-            <input type="hidden" name="next" value="@Model.Next" />
-            <input type="hidden" name="email" value="@Model.Email" />
-            <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
-            @if (Model.ShowCodeForm)
-            {
-                <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.LoginCode">Change email</button>
-            }
-            <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a sign-in link</button>
-        </form>
+        <SignInAlternatives Next="@Model.Next" Email="@Model.Email" CodePage="true" ChangeEmail="@Model.ShowCodeForm" ShowPasskey="true" />
     </ChildContent>
 </AuthLayout>
 

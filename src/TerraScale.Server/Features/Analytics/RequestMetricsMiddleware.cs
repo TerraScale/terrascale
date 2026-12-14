@@ -59,6 +59,10 @@ public sealed class RequestMetricsMiddleware(
         {
             countingFeature = RentFeature(originalBody, context.Response);
             context.Features.Set<IHttpResponseBodyFeature>(countingFeature);
+            if (route.EndpointGroup == EndpointGroups.Realtime)
+            {
+                context.Features.Set(countingFeature);
+            }
         }
 
         var completed = false;
@@ -98,11 +102,6 @@ public sealed class RequestMetricsMiddleware(
                 var elapsed = timeProvider.GetElapsedTime(started);
                 var work = context.Features.Get<DocumentWork>();
                 var operations = route.IsBatchWrite ? work?.RowsWritten ?? 0 : 1;
-                if (!route.IsBatchWrite)
-                {
-                    context.Features.Get<OperationAllowance>()?.RecordSingle();
-                }
-
                 aggregator.Record(
                     projectId,
                     AuthorizedDatabase(context, route),
@@ -116,6 +115,10 @@ public sealed class RequestMetricsMiddleware(
                     work?.RowsWritten ?? 0,
                     operations);
             }
+            else if (!route.IsBatchWrite)
+            {
+                context.Features.Get<OperationAllowance>()?.Release(1);
+            }
         }
     }
 
@@ -125,7 +128,7 @@ public sealed class RequestMetricsMiddleware(
         && IsReadOnly(context.Request)
         && dashboard.IsConsoleInternal(context);
 
-    private static bool IsReadOnly(HttpRequest request)
+    internal static bool IsReadOnly(HttpRequest request)
     {
         if (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
         {

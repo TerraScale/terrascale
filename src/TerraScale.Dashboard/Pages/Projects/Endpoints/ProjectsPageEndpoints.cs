@@ -23,9 +23,6 @@ internal static class ProjectsRenderer
             cancellationToken);
     }
 
-    public static WorkspaceRender For(ProjectsViewModel viewModel, DashboardTabScope scope) =>
-        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, null, error, cancellationToken);
-
     public static ValueTask PatchSeedReportAsync(DatastarWriter writer, StarterSeedReport report, string projectId, CancellationToken cancellationToken) =>
         writer.PatchComponentAsync<SeedReportModal>(
             DashboardResponses.Parameters((nameof(SeedReportModal.Report), report), (nameof(SeedReportModal.ProjectId), projectId)),

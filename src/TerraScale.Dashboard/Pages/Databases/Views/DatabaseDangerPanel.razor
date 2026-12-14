@@ -1,7 +1,7 @@
 <div class="ts-stack" id="database-danger" data-database="@Detail.Name">
     <div class="ts-settings-list">
         <SettingsSectionRow Title="Move database to cold storage"
-                            Description="Compress and offload this database to cold storage. Queries and writes load it automatically. Reads by ID can leave it cold."
+                            Description="Compress and offload this database to cold storage. ID lookups and small pages in ID order can leave it cold. Larger queries and writes load it automatically."
                             Id="database-danger-evict">
             <form action="@Model.ActionUrl("evict")" method="post" data-indicator="@Model.Busy("evict-danger", Detail.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("evict"), $"'{Detail.Name}' will move to cold storage. The next data request may take longer while the database loads.", "Evict to cold storage?", "Move to cold storage", danger: false)">
                 <input type="hidden" name="db" value="@Detail.Name" />

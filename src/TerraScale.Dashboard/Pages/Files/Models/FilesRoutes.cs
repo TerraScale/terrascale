@@ -27,14 +27,11 @@ public static class FilesRoutes
     public static string PrefixOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return PrefixOf(view.Raw(PrefixField));
+        return view.Raw(PrefixField);
     }
 
-    public static string PrefixOf(string prefix)
-    {
-        ArgumentNullException.ThrowIfNull(prefix);
-        return prefix.Length > MaxPrefixLength || prefix.Any(char.IsControl) ? string.Empty : prefix;
-    }
+    internal static bool IsValidPrefix(string prefix) =>
+        prefix.Length <= MaxPrefixLength && Encoding.UTF8.GetByteCount(prefix) <= MaxPrefixLength && !prefix.Any(char.IsControl);
 
     public static string Shown(string value)
     {
@@ -136,8 +133,8 @@ public static class FilesRoutes
     }
 
     public static string ContentTypeOf(string? declared) =>
-        declared is { Length: > 0 } && MediaTypeHeaderValue.TryParse(declared, out var parsed) && parsed.MediaType is { Length: > 0 } media
-            ? media
+        MediaTypeHeaderValue.TryParse(declared, out var parsed)
+            ? parsed.ToString()
             : DefaultContentType;
 
     internal static bool IsSafeKey(string key) =>

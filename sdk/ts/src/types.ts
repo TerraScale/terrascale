@@ -525,6 +525,10 @@ export interface CreateBackupRequest {
 }
 
 export interface BackupInfo {
+  readonly format: 'full' | 'incremental' | (string & {});
+  readonly chainDepth: number;
+  readonly baseBackupId?: string | null;
+  readonly parentBackupId?: string | null;
   readonly id: string;
   readonly projectId: string;
   readonly databaseName: string;

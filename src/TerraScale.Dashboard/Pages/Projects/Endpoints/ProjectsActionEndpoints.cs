@@ -26,9 +26,7 @@ public abstract class ProjectsActionEndpoint(DashboardTabScopes scopes, Projects
             ProjectRedirected redirected => Redirect(redirected),
             ProjectSeeded seeded => Seeded(scope, seeded),
             ProjectValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
-            ProjectFailed failed => WorkspaceResponses.Failure(
-                failed.Error,
-                ProjectsRenderer.For(viewModel, failed.ProjectId is { Length: > 0 } projectId ? scope with { ProjectId = projectId } : scope)),
+            ProjectFailed failed => DashboardResponses.Toast(failed.Error.Tone, failed.Error.Message, failed.Error.Title),
         };
     }
 

@@ -29,6 +29,10 @@ func (b *BillingClient) Portal(ctx context.Context, in BillingPortalRequest) (*B
 	return fetchJSON[BillingPortalSession](ctx, b.t, &call{method: http.MethodPost, path: "/billing/portal", json: &in})
 }
 
+func (b *BillingClient) SetRequestBudget(ctx context.Context, in SetRequestBudget) (*RequestBudget, error) {
+	return fetchJSON[RequestBudget](ctx, b.t, &call{method: http.MethodPost, path: "/billing/request-budget", json: &in})
+}
+
 func (b *BillingClient) GetAccountUsage(ctx context.Context) (*AccountUsage, error) {
 	return fetchJSON[AccountUsage](ctx, b.t, &call{method: http.MethodGet, path: "/billing/usage"})
 }

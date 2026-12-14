@@ -11,8 +11,6 @@ namespace TerraScale.Dashboard.Pages.Shell.Endpoints;
 
 public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
-    private const string LegacyConnectKey = "connect";
-
     public override void Configure()
     {
         Get("/app/{tab?}");
@@ -25,7 +23,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
         var tabKey = DashboardUrls.Route(HttpContext, "tab");
-        if (string.Equals(tabKey, LegacyConnectKey, StringComparison.Ordinal))
+        if (string.Equals(tabKey, ShellViewModel.LegacyConnectKey, StringComparison.OrdinalIgnoreCase))
         {
             var projectId = DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery);
             return Results.Redirect(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, projectId) + DashboardTabs.ConnectAnchor);

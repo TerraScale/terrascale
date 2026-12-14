@@ -40,9 +40,9 @@
                     }
                     <ul class="pl-rows">
                         <li>1 owner-only Personal Project</li>
-                        @if (plan.Limits.MaxProjects > 1)
+                        @if (LandingPlanText.TeamProjects(plan) is { } teamProjects)
                         {
-                            <li>@(plan.Limits.MaxProjects - 1) team projects with unlimited collaborators</li>
+                            <li>@teamProjects</li>
                         }
                         <li>@LandingPlanText.Resources(plan)</li>
                         @if (enterprise)

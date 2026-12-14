@@ -63,11 +63,6 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(input);
-        if (BucketError(input.Bucket) is { } invalidBucket)
-        {
-            return invalidBucket;
-        }
-
         if (input.File is null)
         {
             return new FilesValidationFailed("Choose a file to upload.");
@@ -76,12 +71,12 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         var maxBytes = options.MaxUploadBytes;
         if (input.File.Length > maxBytes)
         {
-            return new FilesValidationFailed($"Files are limited to {DashboardFormat.Bytes(maxBytes)}; {input.File.FileName} is {DashboardFormat.Bytes(input.File.Length)}.");
+            return new FilesValidationFailed($"{input.File.FileName} is {DashboardFormat.Count(input.File.Length)} bytes. The upload limit is {DashboardFormat.Count(maxBytes)} bytes.");
         }
 
-        if (!string.Equals(FilesRoutes.PrefixOf(input.Prefix), input.Prefix, StringComparison.Ordinal))
+        if (!FilesRoutes.IsValidPrefix(input.Prefix))
         {
-            return new FilesValidationFailed($"The prefix {FilesRoutes.Shown(input.Prefix)} is longer than {FilesRoutes.MaxPrefixLength} characters or contains control characters, so nothing was uploaded. Browse a shorter prefix and upload again.");
+            return new FilesValidationFailed($"Nothing was uploaded. {PrefixRule}");
         }
 
         if (FilesRoutes.KeyOf(input.RequestedKey, input.File.FileName, input.Prefix) is not { } key)
@@ -110,6 +105,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         };
     }
 
+    private const string PrefixRule = "Use a path prefix of up to 512 UTF-8 bytes with no control characters.";
     private const string KeyRule = "Object keys must be 1 to 512 UTF-8 bytes with no blank segments, control characters, '\\', '//', '.' or '..'.";
 
     private static bool IsExisting(ApiFailure failure) =>
@@ -127,15 +123,11 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
-        if (BucketError(bucket) is { } invalidBucket)
-        {
-            return invalidBucket;
-        }
-
         var created = await files.CreateBucketAsync(bucket, cancellationToken);
         return created switch
         {
             BucketInfo info => new FilesRedirected(FilesRoutes.SelectUrl(projectId, info.Name)),
+            ApiFailure failure when WorkspaceResponses.IsConflict(failure) => new FilesValidationFailed($"Bucket '{bucket}' already exists. Choose another name."),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
@@ -147,11 +139,6 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);
-        if (BucketError(bucket) is { } invalidBucket)
-        {
-            return invalidBucket;
-        }
-
         var deleted = await files.DeleteBucketAsync(bucket, cancellationToken);
         return deleted switch
         {
@@ -167,11 +154,6 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(input);
-        if (BucketError(input.Bucket) is { } invalidBucket)
-        {
-            return invalidBucket;
-        }
-
         if (!FilesRoutes.IsSafeKey(input.Key))
         {
             return new FilesValidationFailed($"Choose a valid object to delete. {KeyRule}");
@@ -185,14 +167,17 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         };
     }
 
-    public static FilesValidationFailed? BucketError(string bucket) =>
-        SchemaForms.IsName(bucket) ? null : new FilesValidationFailed("Bucket names start with a lowercase letter and use a-z, 0-9 or _.");
-
     private static async Task<BucketDetailModel?> DetailAsync(FilesClient files, string? bucket, string prefix, string cursor, CancellationToken cancellationToken)
     {
         if (bucket is null)
         {
             return null;
+        }
+
+        if (!FilesRoutes.IsValidPrefix(prefix))
+        {
+            var error = new DashboardError("Invalid path prefix", PrefixRule, StatusCodes.Status400BadRequest, DashboardTones.Warn, ApiErrorCodes.ValidationError);
+            return new BucketDetailModel(bucket, string.Empty, string.Empty, [], null, error);
         }
 
         var page = new PageOptions(FilesRoutes.ObjectPageSize, cursor.Length > 0 ? cursor : null);

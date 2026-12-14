@@ -9,7 +9,7 @@ else
             <div class="ts-card-header ts-row-between">
                 <div>
                     <h3 class="card-title">Backups</h3>
-                    <p class="card-sub">Capture restorable point-in-time snapshots or download compressed archives. Restoring replaces all current data.</p>
+                    <p class="card-sub">Restoring replaces this database. Export files separately. To verify a download, compare its SHA-256 checksum after decompression.</p>
                 </div>
                 <SlideOverForm Id="databases-create-backup-slideover"
                                FormId="@DatabasesRoutes.FormId(DatabasesRoutes.BackupFormId, Model.ProjectId, Detail.Name)"
@@ -49,8 +49,8 @@ else
                 </EmptyActions>
                 <Header>
                     <th scope="col">Snapshot</th>
-                    <th scope="col">Size</th>
-                    <th scope="col">Checksum</th>
+                    <th scope="col">Stored size</th>
+                    <th scope="col">Raw SHA-256</th>
                     <th scope="col">Status</th>
                     <th scope="col"><span class="sr-only">Actions</span></th>
                 </Header>
@@ -73,9 +73,9 @@ else
                             </div>
                         </td>
                         <td>
-                            @if (backup.CompressedSha256 is { Length: > 0 } checksum)
+                            @if (backup.RawSha256 is { Length: > 0 } checksum)
                             {
-                                <CopyPill Value="@checksum" Display="@(checksum[..Math.Min(8, checksum.Length)])" Label="compressed SHA-256 checksum" />
+                                <CopyPill Value="@checksum" Display="@(checksum[..Math.Min(8, checksum.Length)])" Label="SHA-256 checksum of the uncompressed snapshot" />
                             }
                             else
                             {
@@ -87,8 +87,11 @@ else
                         </td>
                         <td class="ts-nowrap">
                             <div class="ts-row-actions">
-                                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
-                                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-on:click="@OpenRestoreModal(backup.Id)">Restore backup</button>
+                                @if (IsCompleted(backup.Status))
+                                {
+                                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.BackupDownloadUrl(Detail.Name, backup.Id)" download>Download</a>
+                                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" data-on:click="@OpenRestoreModal(backup.Id)">Restore backup</button>
+                                }
                                 <form action="@Model.ActionUrl("backups/delete")" method="post" data-indicator="@Model.Busy("backup-delete", Detail.Name, backup.Id)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("backups/delete"), $"Backup {StorageText.ShortId(backup.Id)} of '{Detail.Name}' will be permanently deleted and can no longer be restored.", "Delete this backup?", "Delete backup")">
                                     <input type="hidden" name="db" value="@Detail.Name" />
                                     <input type="hidden" name="backupId" value="@backup.Id" />
@@ -104,7 +107,7 @@ else
         @if (Detail.Backups.Count > 0)
         {
             <div data-on:click="@CloseModalHandler">
-                @foreach (var backup in Detail.Backups)
+                @foreach (var backup in Detail.Backups.Where(static item => IsCompleted(item.Status)))
                 {
                     <ConfirmModal Id="@RestoreModalId(backup.Id)"
                                   Title="@($"Restore '{Detail.Name}' from backup?")"
@@ -129,7 +132,7 @@ else
                             </div>
                             <div class="ts-kv-item">
                                 <dt class="stat-label">Size</dt>
-                                <dd class="mono">@DashboardFormat.Bytes(backup.CompressedBytes) (@DashboardFormat.Bytes(backup.RawBytes) raw)</dd>
+                                <dd class="mono">@DashboardFormat.Bytes(backup.RawBytes) uncompressed</dd>
                             </div>
                             <div class="ts-kv-item">
                                 <dt class="stat-label">Target database</dt>
@@ -150,14 +153,17 @@ else
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
 
+    private static bool IsCompleted(string status) =>
+        string.Equals(status, BackupStatuses.Completed, StringComparison.OrdinalIgnoreCase);
+
     private static string BackupStatusTone(string status) =>
-        string.Equals(status, BackupStatuses.Completed, StringComparison.OrdinalIgnoreCase) ? DashboardTones.Ok
+        IsCompleted(status) ? DashboardTones.Ok
         : string.Equals(status, BackupStatuses.Failed, StringComparison.OrdinalIgnoreCase) ? DashboardTones.Danger
         : DashboardTones.Warn;
 
     private static string BackupStatusLabel(string status)
     {
-        if (string.Equals(status, BackupStatuses.Completed, StringComparison.OrdinalIgnoreCase))
+        if (IsCompleted(status))
         {
             return "Completed";
         }

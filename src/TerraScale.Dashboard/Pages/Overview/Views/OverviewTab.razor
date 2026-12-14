@@ -79,7 +79,7 @@
                             {
                                 @if (step.InPage)
                                 {
-                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@step.Href">@step.ActionLabel</a>
+                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@step.Href" data-on:click__prevent="@OpenConnect">@step.ActionLabel</a>
                                 }
                                 else
                                 {
@@ -209,6 +209,9 @@
 
     private const string SelectTab =
         "const id = el.getAttribute('aria-controls'); $_overviewTab = id.slice(9); history.replaceState(history.state, '', '#' + id)";
+
+    private static readonly string OpenConnect =
+        $"$_overviewTab = 'connect'; history.replaceState(history.state, '', '{DashboardTabs.ConnectAnchor}'); requestAnimationFrame(() => document.getElementById('tab-overview-connect')?.focus())";
 
     private static readonly string TabFromHash =
         $"$_overviewTab = ['{DashboardTabs.ConnectAnchor}', '#connect'].includes(location.hash) ? 'connect' : 'summary'";

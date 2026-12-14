@@ -145,7 +145,7 @@ public static class LiveWire
         }
     }
 
-    public static async ValueTask<long> SendLiveFrameAsync(
+    public static async ValueTask SendLiveFrameAsync(
         SseClient sse,
         LiveWatermark watermark,
         IReadOnlyList<LiveCut> cuts,
@@ -162,7 +162,6 @@ public static class LiveWire
         try
         {
             await sse.SendEventUtf8Async(LiveEvents.Live, rented.AsMemory(0, length), eventId, cancellationToken: cancellationToken);
-            return EventBytes(LiveEvents.Live, eventId, length);
         }
         finally
         {
@@ -205,7 +204,7 @@ public static class LiveWire
         }
     }
 
-    public static async ValueTask<long> SendAssembledFrameAsync(
+    public static async ValueTask SendAssembledFrameAsync(
         SseClient sse,
         LiveWatermark watermark,
         IReadOnlyList<LiveCut> cuts,
@@ -222,7 +221,6 @@ public static class LiveWire
         try
         {
             await sse.SendEventUtf8Async(LiveEvents.Live, rented.AsMemory(0, length), eventId, cancellationToken: cancellationToken);
-            return EventBytes(LiveEvents.Live, eventId, length);
         }
         finally
         {
@@ -322,7 +320,7 @@ public static class LiveWire
         }
     }
 
-    public static async ValueTask<long> SendErrorAsync(
+    public static async ValueTask SendErrorAsync(
         SseClient sse,
         string alias,
         LiveQueryError error,
@@ -335,7 +333,6 @@ public static class LiveWire
         try
         {
             await sse.SendEventUtf8Async(LiveEvents.Error, rented.AsMemory(0, length), cancellationToken: cancellationToken);
-            return EventBytes(LiveEvents.Error, null, length);
         }
         finally
         {
@@ -363,7 +360,7 @@ public static class LiveWire
         }
     }
 
-    public static async ValueTask<long> SendTerminationAsync(
+    public static async ValueTask SendTerminationAsync(
         SseClient sse,
         string eventType,
         string reason,
@@ -377,7 +374,6 @@ public static class LiveWire
         try
         {
             await sse.SendEventUtf8Async(eventType, rented.AsMemory(0, length), retry: retry, cancellationToken: cancellationToken);
-            return EventBytes(eventType, null, length);
         }
         finally
         {
@@ -403,12 +399,6 @@ public static class LiveWire
             ReleaseBuffer(buffer);
         }
     }
-
-    public static long FrameBytes(string eventType, string? eventId, string data) =>
-        EventBytes(eventType, eventId, Encoding.UTF8.GetByteCount(data));
-
-    public static long FrameBytes(string eventType, string? eventId, int utf8DataBytes) =>
-        EventBytes(eventType, eventId, utf8DataBytes);
 
     public static long EventBytes(string eventType, string? eventId, long dataBytes) =>
         7 + Encoding.UTF8.GetByteCount(eventType) + 1

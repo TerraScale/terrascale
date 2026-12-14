@@ -688,10 +688,5 @@ internal sealed class StreamingObjectResult(FileDownloadStream download, ObjectI
 
         ObjectHttp.SetValidators(response, info);
         ObjectHttp.SetSecurityHeaders(response, info, contentType, httpContext.Request);
-        if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
-        {
-            response.Headers.XFrameOptions = "DENY";
-            response.Headers.ContentSecurityPolicy = "sandbox; frame-ancestors 'none'";
-        }
     }
 }

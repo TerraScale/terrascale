@@ -527,6 +527,9 @@ internal static partial class SdkGoSnippets
 
     public const string Schemaless = """
         events := db.Collection("events")
+        if _, err := events.Create(ctx); err != nil {
+            return err
+        }
         doc, err := events.Insert(ctx, terrascale.Document{
             "type": "signup",
             "meta": map[string]any{"source": "ads", "campaign": "spring"},

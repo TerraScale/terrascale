@@ -23,7 +23,7 @@
     </div>
     <div class="ts-metric-item">
         <span class="muted">Max key length</span>
-        <strong>512 characters</strong>
+        <strong>512 UTF-8 bytes</strong>
     </div>
 </div>
 
@@ -163,15 +163,15 @@
 <DocsHeadingAnchor Level="2" Id="key-rules" Text="Key rules" />
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
-        <strong>Path traversal impossible by construction</strong>
-        <p>A leading <code>/</code> is ignored, and every key resolves strictly inside its own project and bucket directory after normalization.</p>
+        <strong>Object keys and prefixes</strong>
+        <p>Start keys with a file or folder name. Keys and listing prefixes are limited to 512 UTF-8 bytes each. A multibyte character uses more than one byte.</p>
     </div>
 </div>
 <p>Keys are rejected with <code>400 invalid_key</code> when they:</p>
 <ul>
-    <li>are empty or longer than 512 characters</li>
-    <li>contain a NUL byte</li>
-    <li>contain an empty, <code>.</code> or <code>..</code> path segment, such as <code>a/&#47;b</code>, <code>./a</code> or <code>../secrets</code></li>
+    <li>are empty or longer than 512 UTF-8 bytes</li>
+    <li>start with <code>/</code> or contain a control character</li>
+    <li>contain a blank, <code>.</code> or <code>..</code> path segment, such as <code>a/&#47;b</code>, <code>./a</code> or <code>../secrets</code></li>
     <li>contain a backslash (<code>\</code>), so <code>reports\q1.txt</code> can never alias <code>reports/q1.txt</code></li>
     <li>resolve outside the bucket directory after normalization</li>
 </ul>

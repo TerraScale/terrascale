@@ -4,25 +4,19 @@ namespace TerraScale.Ui.Runtime;
 
 public static class DashboardFormat
 {
-    private const double Kilobyte = 1024d;
+    private static readonly string[] Units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
     public static string Bytes(long bytes)
     {
-        if (bytes < 1024L)
-        {
-            return string.Create(CultureInfo.InvariantCulture, $"{bytes} B");
-        }
-
-        string[] units = ["KB", "MB", "GB", "TB", "PB"];
-        var value = bytes / Kilobyte;
+        var value = (double)bytes;
         var unit = 0;
-        while (value >= Kilobyte && unit < units.Length - 1)
+        while (value >= 1024 && unit < Units.Length - 1)
         {
-            value /= Kilobyte;
+            value /= 1024;
             unit++;
         }
 
-        return string.Create(CultureInfo.InvariantCulture, $"{value:0.#} {units[unit]}");
+        return string.Create(CultureInfo.InvariantCulture, $"{value:0.#} {Units[unit]}");
     }
 
     public static string Count(long value) => value.ToString("N0", CultureInfo.InvariantCulture);

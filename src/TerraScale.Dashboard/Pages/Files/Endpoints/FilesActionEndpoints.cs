@@ -23,10 +23,11 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
             return NeedProject();
         }
 
-        var bucket = form[FilesRoutes.BucketField] is { Length: > 0 } posted ? posted : form["name"];
-        if (FilesViewModel.BucketError(bucket) is { } invalidBucket)
+        var creatingBucket = this is BucketCreateEndpoint;
+        var bucket = creatingBucket ? form["name"] : form[FilesRoutes.BucketField];
+        if (!SchemaForms.IsName(bucket))
         {
-            return WorkspaceResponses.Invalid(invalidBucket.Message);
+            return WorkspaceResponses.Invalid("Use up to 63 lowercase letters, numbers or underscores for the bucket name. Start with a letter.");
         }
 
         var render = FilesRenderer.For(viewModel, scope, bucket, FilesRoutes.PrefixOf(view), FilesRoutes.CursorOf(view));
@@ -36,6 +37,7 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
             FilesRedirected redirected => DatastarResults.Redirect(redirected.Url),
             FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetUpload ? FilesRoutes.UploadFormId(projectId, bucket) : null),
             FilesValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
+            FilesApiFailed failed when creatingBucket => DashboardErrorMapper.Toast(failed.Failure),
             FilesApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
             FilesOverwriteNeeded overwrite => DatastarResults.Stream(async (writer, ct) =>
             {

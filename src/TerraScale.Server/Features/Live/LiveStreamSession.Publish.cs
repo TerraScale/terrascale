@@ -225,7 +225,7 @@ public sealed partial class LiveStreamSession
             return false;
         }
 
-        _request.Options.Usage.AddFrame(LiveWire.FrameBytes(DatastarWriter.PatchSignalsEvent, eventId, "signals " + signals));
+        _request.Options.Usage?.AddFrame();
         return !sse.IsClosed;
     }
 
@@ -334,17 +334,16 @@ public sealed partial class LiveStreamSession
         var eventId = LiveWire.EventId(watermark);
         using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        long bytes;
         try
         {
-            bytes = await LiveWire.SendLiveFrameAsync(sse, watermark, cuts, streamId, queries, eventId, linked.Token);
+            await LiveWire.SendLiveFrameAsync(sse, watermark, cuts, streamId, queries, eventId, linked.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return false;
         }
 
-        return CompleteFrameSend(sse, watermark, cuts, bytes, countFrame);
+        return CompleteFrameSend(sse, watermark, cuts, countFrame);
     }
 
     private async ValueTask<bool> SendAssembledFrameAsync(
@@ -359,17 +358,16 @@ public sealed partial class LiveStreamSession
         var eventId = LiveWire.EventId(watermark);
         using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        long bytes;
         try
         {
-            bytes = await LiveWire.SendAssembledFrameAsync(sse, watermark, cuts, streamId, entries, eventId, linked.Token);
+            await LiveWire.SendAssembledFrameAsync(sse, watermark, cuts, streamId, entries, eventId, linked.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return false;
         }
 
-        return CompleteFrameSend(sse, watermark, cuts, bytes, countFrame);
+        return CompleteFrameSend(sse, watermark, cuts, countFrame);
     }
 
     private async ValueTask<bool> SendFrameUtf8Async(
@@ -392,12 +390,12 @@ public sealed partial class LiveStreamSession
             return false;
         }
 
-        return CompleteFrameSend(sse, watermark, cuts, LiveWire.EventBytes(LiveEvents.Live, eventId, dataUtf8.Length), countFrame);
+        return CompleteFrameSend(sse, watermark, cuts, countFrame);
     }
 
-    private bool CompleteFrameSend(SseClient sse, LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, long bytes, bool countFrame)
+    private bool CompleteFrameSend(SseClient sse, LiveWatermark watermark, IReadOnlyList<LiveCut> cuts, bool countFrame)
     {
-        RecordUsage(bytes, countFrame);
+        if (countFrame) { _request.Options.Usage?.AddFrame(); }
         if (sse.IsClosed)
         {
             return false;
@@ -417,29 +415,16 @@ public sealed partial class LiveStreamSession
     {
         using var deadline = new CancellationTokenSource(_config.SlowClientFlushTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        long bytes;
         try
         {
-            bytes = await LiveWire.SendErrorAsync(sse, alias, error, linked.Token);
+            await LiveWire.SendErrorAsync(sse, alias, error, linked.Token);
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return false;
         }
 
-        RecordUsage(bytes, countFrame: true);
+        _request.Options.Usage?.AddFrame();
         return !sse.IsClosed;
-    }
-
-    private void RecordUsage(long bytes, bool countFrame)
-    {
-        if (countFrame)
-        {
-            _request.Options.Usage.AddFrame(bytes);
-        }
-        else
-        {
-            _request.Options.Usage.AddBytes(bytes);
-        }
     }
 }

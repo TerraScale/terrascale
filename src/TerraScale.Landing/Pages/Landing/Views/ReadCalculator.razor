@@ -1,7 +1,7 @@
 <div class="grid pl-calc" id="read-calculator">
     <div class="pl-intro">
         <h3>Estimate your month. Cached repeats cost nothing.</h3>
-        <p>The first read that fills a local cache counts once. Every identical read served from that cache in the same region is free.</p>
+        <p>The first read that fills a local cache counts once. Every identical read served from that cache is free.</p>
         <div class="pl-fields">
             @foreach (var field in Fields)
             {
@@ -53,7 +53,7 @@
                     <path class="pl-g-miss" d="M18 110A92 92 0 0 1 202 110" pathLength="100" />
                     <circle class="pl-g-tip" r="5.5" cx="18" cy="110" />
                 </svg>
-                <div class="pl-g-read"><output data-result="share">0%</output><span>free repeat reads</span></div>
+                <div class="pl-g-read"><output data-result="share">99.9%</output><span>free repeat reads</span></div>
             </div>
             <dl class="pl-legend">
                 @foreach (var row in Legend)
@@ -81,7 +81,7 @@
 
     private sealed record Field(string Name, string Label, string Value, string Min, string Max, string Step, string Tip);
 
-    private sealed record LegendRow(string Key, string Class, string Label, string Value, string Tip);
+    private sealed record LegendRow(string Key, string? Class, string Label, string Value, string Tip);
 
     private static readonly Field[] Fields =
     [
@@ -97,6 +97,6 @@
     [
         new("misses", "pl-key-miss", "Reads that reach origin", "1", "Reads that fill a CDN cache: distinct queries × locations × fills, up to your total reads. Each one counts as a database operation."),
         new("hits", "pl-key-hits", "Free repeat reads", "9,999", "Reads answered by a warm CDN cache. They cost nothing and never use your allowance."),
-        new("total", "", "Total database operations", "1", "Reads that reach origin plus other database operations. This is what counts toward your plan's monthly allowance."),
+        new("total", null, "Total database operations", "1", "Reads that reach origin plus other database operations. This is what counts toward your plan's monthly allowance."),
     ];
 }

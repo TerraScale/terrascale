@@ -38,8 +38,8 @@ public sealed partial class BackupService
             var parent = await FindLatestCompletedBackupAsync(target.ProjectId, target.DatabaseName, cancellationToken);
             if (parent is not null && IsEligibleParent(parent))
             {
-                var parentChain = await ResolveChainAsync(parent, cancellationToken);
-                if (parentChain is List<BackupInfo> chain && chain.Count > 0 && chain.Count <= _config.MaxIncrementalChainDepth)
+                var chain = await FindAvailableChainAsync(parent, cancellationToken);
+                if (chain is not null && chain.Count <= _config.MaxIncrementalChainDepth)
                 {
                     var parentIndexKey = BackupObjectStorage.IndexObjectKey(target.ProjectId, target.DatabaseName, parent.Id);
                     var indexOutcome = await IncrementalSnapshotCodec.DownloadIndexAsync(_storage.Client, parentIndexKey, cancellationToken);
@@ -48,9 +48,7 @@ public sealed partial class BackupService
                         && string.Equals(parentIndex.RawSha256, parent.RawSha256, StringComparison.OrdinalIgnoreCase))
                     {
                         var baseBackup = chain[0];
-                        long? deltaCap = baseBackup.CompressedBytes > 0
-                            ? (long)(baseBackup.CompressedBytes * 0.85)
-                            : null;
+                        var deltaCap = (long)(baseBackup.CompressedBytes * 0.85);
                         var deltaKey = BackupObjectStorage.DeltaObjectKey(target.ProjectId, target.DatabaseName, target.BackupId);
                         var deltaOutcome = await IncrementalSnapshotCodec.BuildAndUploadDeltaAsync(
                             _storage.Client,
@@ -256,6 +254,39 @@ public sealed partial class BackupService
         }
 
         return null;
+    }
+
+    private async ValueTask<List<BackupInfo>?> FindAvailableChainAsync(BackupInfo latest, CancellationToken cancellationToken)
+    {
+        var resolved = await ResolveChainAsync(latest, cancellationToken);
+        if (resolved is not List<BackupInfo> chain || chain.Count == 0)
+        {
+            return null;
+        }
+
+        for (var i = 0; i < chain.Count; i++)
+        {
+            var step = chain[i];
+            if (step.RawBytes < SnapshotStreamCodec.MagicLength || step.RawBytes > _config.MaxBytes
+                || step.CompressedBytes <= 0 || step.CompressedBytes > _config.MaxBytes
+                || step.RawSha256 is not { Length: 64 } || step.CompressedSha256 is not { Length: 64 })
+            {
+                return null;
+            }
+
+            var ok = await _storage.Client.HeadAsync(step.ObjectKey, cancellationToken) switch
+            {
+                ObjectHead head => head.SizeBytes == step.CompressedBytes,
+                ObjectNotFound => false,
+                StorageError => false,
+            };
+            if (!ok)
+            {
+                return null;
+            }
+        }
+
+        return chain;
     }
 
     private async ValueTask<ResolveChainOutcome> ResolveChainAsync(

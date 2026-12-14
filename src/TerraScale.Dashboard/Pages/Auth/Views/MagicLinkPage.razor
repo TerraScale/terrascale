@@ -1,4 +1,3 @@
-@inject DashboardAssets StaticAssets
 @if (Model.Sent is { Length: > 0 } sent)
 {
     <DocumentShell Title="Check your email · TerraScale" BodyClass="auth-page">
@@ -17,13 +16,7 @@
                         <input type="hidden" name="email" value="@Model.Email" />
                         <SubmitButton Busy="_busy" BusyLabel="Preparing…" Variant="secondary" Size="lg" Block="true">Check email or request another link</SubmitButton>
                     </form>
-                    <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
-                        <input type="hidden" name="step" value="prepare" />
-                        <input type="hidden" name="next" value="@Model.Next" />
-                        <input type="hidden" name="email" value="@Model.Email" />
-                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
-                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a 6-digit code</button>
-                    </form>
+                    <SignInAlternatives Next="@Model.Next" Email="@Model.Email" />
                 </div>
             </StatusPage>
         </main>
@@ -41,13 +34,7 @@ else
                 <input type="hidden" name="next" value="@Model.Next" />
                 <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Sign in</SubmitButton>
             </form>
-            <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
-                <input type="hidden" name="step" value="prepare" />
-                <input type="hidden" name="next" value="@Model.Next" />
-                <input type="hidden" name="email" value="@Model.Email" />
-                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
-                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a 6-digit code</button>
-            </form>
+            <SignInAlternatives Next="@Model.Next" Email="@Model.Email" />
         }
         else
         {
@@ -60,19 +47,7 @@ else
                 </FormField>
                 <SubmitButton Busy="_busy" BusyLabel="Sending link…" Variant="primary" Size="lg" Block="true">Send sign-in link</SubmitButton>
             </form>
-            <button type="button" id="login-with-passkey" class="ts-btn ts-btn-secondary ts-btn-lg ts-btn-block" data-passkey-login data-next="@Model.Next" hidden>
-                @UiIcons.Svg("KeyRound", 16)
-                <span>Use a passkey</span>
-            </button>
-            <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
-            <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
-            <form class="auth-footer" method="post" action="@DashboardUrls.LoginCode">
-                <input type="hidden" name="step" value="prepare" />
-                <input type="hidden" name="next" value="@Model.Next" />
-                <input type="hidden" name="email" value="@Model.Email" />
-                <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" formaction="@DashboardUrls.Login">Back to sign in</button>
-                <button type="submit" data-on:click="@LoginPage.CarryEmail" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Use a 6-digit code</button>
-            </form>
+            <SignInAlternatives Next="@Model.Next" Email="@Model.Email" ShowPasskey="true" />
         }
     </AuthLayout>
 }

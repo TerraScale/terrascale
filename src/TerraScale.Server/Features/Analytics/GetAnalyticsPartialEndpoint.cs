@@ -51,17 +51,19 @@ public sealed class GetAnalyticsPartialEndpoint(
             "h" => AnalyticsWindow.HourTable,
             _ => null,
         };
+        var to = long.MaxValue;
         if (!Identifiers.IsValidDocumentId(project)
             || (database is not null && !Identifiers.IsValidName(database))
             || table is null
             || !TryLong(query["from"].ToString(), out var from)
+            || (query.TryGetValue("to", out var end) && !TryLong(end.ToString(), out to))
             || !TryLong(query["step"].ToString(), out var step)
             || step is not (60 or 3600 or 86400))
         {
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "project, table (m|h), from and step (60|3600|86400) are required.");
         }
 
-        var window = new AnalyticsWindow(string.Empty, table, from, long.MaxValue, step);
+        var window = new AnalyticsWindow(string.Empty, table, from, to, step);
         var local = await store.LocalRollupAsync(project, window, database, cancellationToken);
         return local switch
         {

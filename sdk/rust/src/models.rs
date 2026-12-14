@@ -383,6 +383,10 @@ pub struct HydrateDatabaseResponse {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BackupInfo {
+    pub format: String,
+    pub chain_depth: i32,
+    pub base_backup_id: Option<String>,
+    pub parent_backup_id: Option<String>,
     pub id: String,
     pub project_id: String,
     pub database_name: String,

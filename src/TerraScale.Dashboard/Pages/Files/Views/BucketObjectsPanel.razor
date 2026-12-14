@@ -1,6 +1,6 @@
 <ts-file-browser id="bucket-objects" data-revision="@Model.RenderedAt.UtcTicks" data-prefix="@Detail.Prefix" data-cursor="@Detail.Cursor"
                  data-root="@Model.SelectUrl(Detail.Name)" data-partial="@(!Detail.IsComplete ? "true" : null)"
-                 class="files-panel" data-bucket="@Detail.Name" data-upload-drawer="@(Model.CanWrite ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null)">
+                 class="files-panel" data-bucket="@Detail.Name" data-upload-drawer="@UploadDrawer">
     <header class="files-header">
         <div class="files-location">
             <nav class="files-path" aria-label="Object path">
@@ -36,7 +36,7 @@
             </nav>
         </div>
         <div class="files-actions">
-            @if (Model.CanWrite)
+            @if (UploadDrawer is not null)
             {
                 <FileUpload Model="@Model" Detail="@Detail" />
             }
@@ -124,7 +124,8 @@
 
     @if (Detail.Error is not null)
     {
-        <ErrorBanner Error="@Detail.Error" RetryUrl="@Model.PageUrl(Detail, Detail.Cursor)" />
+        <ErrorBanner Error="@Detail.Error" RetryUrl="@(InvalidFilter ? Model.SelectUrl(Detail.Name) : Model.PageUrl(Detail, Detail.Cursor))"
+                     RetryLabel="@(InvalidFilter ? "Show all files" : "Retry")" />
     }
     else
     {
@@ -156,16 +157,16 @@
                     </div>
                     <div class="files-summary">
                         <span role="status" title="@($"{Detail.PageBytes:N0} bytes")">@Detail.PageSummary</span>
-                        @if (Model.CanWrite)
+                        @if (UploadDrawer is not null)
                         {
-                            <button type="button" class="ts-btn ts-btn-ghost" data-slideover-open="@FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name)">@UiIcons.Svg("UploadCloud", 16) Drop to upload</button>
+                            <button type="button" class="ts-btn ts-btn-ghost" data-slideover-open="@UploadDrawer">@UiIcons.Svg("UploadCloud", 16) Drop to upload</button>
                         }
                     </div>
                 }
             </div>
             @if (Detail.Objects.Count > 0)
             {
-                <FileInspector UploadDrawer="@(Model.CanWrite ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null)" />
+                <FileInspector UploadDrawer="@UploadDrawer" />
             }
         </div>
         @if (!Detail.IsComplete)
@@ -189,6 +190,10 @@
     public BucketDetailModel Detail { get; set; } = default!;
 
     private string BucketId => Model.Buckets.First(Model.IsSelected).Id;
+
+    private bool InvalidFilter => Detail.Error?.StatusCode == StatusCodes.Status400BadRequest;
+
+    private string? UploadDrawer => Model.CanWrite && !InvalidFilter ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null;
 
     internal static string ShortId(string value) => value.Length > 10 ? $"{value[..5]}…{value[^4..]}" : value;
 

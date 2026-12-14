@@ -67,7 +67,17 @@
             <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
                 @if (NeedsProject)
                 {
-                    <NoProjectState />
+                    @if (ProjectsError is null)
+                    {
+                        @if (Tab.Key == DashboardTabs.DefaultKey)
+                        {
+                            <FirstProjectCard />
+                        }
+                        else
+                        {
+                            <NoProjectState />
+                        }
+                    }
                 }
                 else
                 {
@@ -288,7 +298,7 @@
         }
     }
 
-    private bool NeedsProject => Tab.ProjectScoped && ActiveProject is null;
+    private bool NeedsProject => (Tab.ProjectScoped || Tab.Key == DashboardTabs.DefaultKey) && ActiveProject is null;
 
     private string PageWidthClass => PageWidth switch
     {

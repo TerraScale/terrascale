@@ -5,7 +5,6 @@ namespace TerraScale.Server.Features.Live;
 
 public sealed partial class LiveStreamSession
 {
-    private const int HeartbeatBytes = 13;
 
     private List<LiveQueryUpdate>? Compute(LiveView view, bool initial)
     {
@@ -167,7 +166,6 @@ public sealed partial class LiveStreamSession
             while (await timer.WaitForNextTickAsync(cancellationToken))
             {
                 await sse.CommentAsync("heartbeat", cancellationToken);
-                _request.Options.Usage.AddBytes(HeartbeatBytes);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -198,7 +196,7 @@ public sealed partial class LiveStreamSession
                 if (ReferenceEquals(completed, usage))
                 {
                     usage = null;
-                    _request.Options.Usage.Flush();
+                    _request.Options.Usage?.Flush();
                     continue;
                 }
 

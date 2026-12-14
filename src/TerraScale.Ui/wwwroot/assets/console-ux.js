@@ -616,7 +616,7 @@
 
   function formatBytes(n) {
     if (!Number.isFinite(n) || n < 0) return '0 B';
-    var units = ['B', 'KB', 'MB', 'GB'];
+    var units = ['B', 'KiB', 'MiB', 'GiB'];
     var i = 0;
     while (n >= 1024 && i < units.length - 1) {
       n /= 1024;
@@ -700,7 +700,7 @@
       var maxBytes = Number(zone.getAttribute('data-max-bytes') || input.getAttribute('data-max-bytes') || 0);
       if (maxBytes > 0 && f.size > maxBytes) {
         meta.setAttribute('role', 'alert');
-        meta.textContent = f.name + ' (' + formatBytes(f.size) + ') exceeds the ' + formatBytes(maxBytes) + ' limit.';
+        meta.textContent = f.name + ' is ' + f.size.toLocaleString() + ' bytes. The upload limit is ' + maxBytes.toLocaleString() + ' bytes.';
         input.setCustomValidity(meta.textContent);
         return;
       }

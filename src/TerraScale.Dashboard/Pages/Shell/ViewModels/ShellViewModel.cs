@@ -7,13 +7,15 @@ namespace TerraScale.Dashboard.Pages.Shell.ViewModels;
 
 public sealed class ShellViewModel(TimeProvider timeProvider)
 {
+    public const string LegacyConnectKey = "connect";
+
     public ShellNavigationModel BuildNavigation(DashboardTab tab, ShellTarget target, ShellState state)
     {
         ArgumentNullException.ThrowIfNull(tab);
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(state);
         var active = state.ActiveProject;
-        var needsProject = tab.ProjectScoped && active is null;
+        var needsProject = (tab.ProjectScoped || tab.Key == DashboardTabs.DefaultKey) && active is null;
         var nonce = timeProvider.GetUtcNow().ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
         var streamUrl = needsProject
             ? null
@@ -100,12 +102,24 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
         var queryStart = safe.IndexOf('?', StringComparison.Ordinal);
         var path = (queryStart >= 0 ? safe[..queryStart] : safe).TrimEnd('/');
         var query = new QueryCollection(QueryHelpers.ParseQuery(queryStart >= 0 ? safe[queryStart..] : string.Empty));
-        var tab = string.Equals(path, DashboardUrls.AppHome, StringComparison.Ordinal) || path.Length == 0
-            ? DashboardTabs.Default
-            : path.StartsWith(DashboardUrls.AppHome + "/", StringComparison.Ordinal) && path.IndexOf('/', DashboardUrls.AppHome.Length + 1) < 0
-                ? DashboardTabs.Find(Uri.UnescapeDataString(path[(DashboardUrls.AppHome.Length + 1)..]))
-                : null;
-        return new ShellTarget(tab, safe, query);
+        if (string.Equals(path, DashboardUrls.AppHome, StringComparison.Ordinal) || path.Length == 0)
+        {
+            return new ShellTarget(DashboardTabs.Default, safe, query);
+        }
+
+        if (path.StartsWith(DashboardUrls.AppHome + "/", StringComparison.Ordinal) && path.IndexOf('/', DashboardUrls.AppHome.Length + 1) < 0)
+        {
+            var segment = Uri.UnescapeDataString(path[(DashboardUrls.AppHome.Length + 1)..]);
+            if (string.Equals(segment, LegacyConnectKey, StringComparison.OrdinalIgnoreCase))
+            {
+                var projectId = query.TryGetValue(DashboardTabScopes.ProjectQuery, out var values) && values.Count > 0 ? values[0] : null;
+                return new ShellTarget(null, safe, query, DashboardTabs.PageUrl(DashboardTabs.DefaultKey, projectId) + DashboardTabs.ConnectAnchor);
+            }
+
+            return new ShellTarget(DashboardTabs.Find(segment), safe, query);
+        }
+
+        return new ShellTarget(null, safe, query);
     }
 
     public static ShellMessageModel UnavailableMessage(DashboardUnavailable unavailable, string retryUrl)

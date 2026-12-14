@@ -35,7 +35,12 @@ public sealed partial class BillingStore
         private const long MaxStorageQuotaHeadroomBudgetBytes = 4L * 1024 * 1024;
         private const long MinBatchEstimateBytes = 512L;
 
-        private readonly record struct CachedQuota(QuotaCheckOutcome Outcome, DateTimeOffset ExpiresAt);
+        private sealed record CachedQuota(QuotaAvailable Quota, DateTimeOffset ExpiresAt, DateTimeOffset PeriodEnd, long Epoch)
+        {
+            public QuotaCheckOutcome Current => Quota.Operations is { Exhausted: true }
+                ? new PlanLimitExceeded(Quota.Resource, Quota.PlanSlug, Quota.Limit, Math.Max(Quota.Used, Quota.Limit))
+                : Quota;
+        }
 
         private sealed class StorageQuotaEntry(QuotaCheckOutcome outcome, DateTimeOffset expiresAt, long remainingBudgetBytes)
         {
@@ -168,11 +173,11 @@ public sealed partial class BillingStore
 
         public bool TryGetRequestQuota((string OwnerId, string ProjectId) key, out QuotaCheckOutcome outcome)
         {
-            if (_requestQuota.TryGetValue(key, out var cached) && cached.ExpiresAt > _timeProvider.GetUtcNow())
+            if (_requestQuota.TryGetValue(key, out var cached)
+                && cached.Epoch == CaptureRequestQuotaEpoch()
+                && cached.ExpiresAt > _timeProvider.GetUtcNow())
             {
-                outcome = cached.Outcome is QuotaAvailable { Operations.Exhausted: true } spent
-                    ? new PlanLimitExceeded(spent.Resource, spent.PlanSlug, spent.Limit, spent.Limit)
-                    : cached.Outcome;
+                outcome = cached.Current;
                 return true;
             }
 
@@ -180,22 +185,44 @@ public sealed partial class BillingStore
             return false;
         }
 
-        public void SetRequestQuota(
+        public QuotaCheckOutcome? SetRequestQuota(
             (string OwnerId, string ProjectId) key,
-            QuotaCheckOutcome outcome,
-            DateTimeOffset expiresAt,
+            QuotaAvailable quota,
+            DateTimeOffset periodEnd,
             long epoch)
         {
-            if (Volatile.Read(ref _requestQuotaEpoch) != epoch)
+            lock (_billingGate)
             {
-                return;
-            }
+                var now = _timeProvider.GetUtcNow();
+                if (epoch != _requestQuotaEpoch || now >= periodEnd)
+                {
+                    return null;
+                }
 
-            StoreQuota(_requestQuota, ref _requestQuotaCount, key, new CachedQuota(outcome, expiresAt));
-            Thread.MemoryBarrier();
-            if (Volatile.Read(ref _requestQuotaEpoch) != epoch && _requestQuota.TryRemove(key, out _))
-            {
-                Interlocked.Decrement(ref _requestQuotaCount);
+                _requestQuota.TryGetValue(key, out var previous);
+                if (quota.Limit < long.MaxValue)
+                {
+                    var allowance = previous?.PeriodEnd == periodEnd ? previous.Quota.Operations : null;
+                    allowance ??= new OperationAllowance();
+                    allowance.Refresh(quota.Limit, quota.Used);
+                    quota = quota with { Operations = allowance };
+                }
+
+                if (previous is null && ++_requestQuotaCount > MaxCachedQuotaEntries)
+                {
+                    foreach (var entry in _requestQuota.OrderBy(static pair => pair.Value.ExpiresAt).Take(MaxCachedQuotaEntries / 8))
+                    {
+                        if (_requestQuota.TryRemove(entry.Key, out _))
+                        {
+                            _requestQuotaCount--;
+                        }
+                    }
+                }
+
+                var expires = now + RequestQuotaCacheTtl;
+                var cached = new CachedQuota(quota, expires < periodEnd ? expires : periodEnd, periodEnd, epoch);
+                _requestQuota[key] = cached;
+                return cached.Current;
             }
         }
 
@@ -371,16 +398,16 @@ public sealed partial class BillingStore
             ClearBilling(clearPlans: true);
             _ownerStorage.Clear();
             _ownerByDbKey.Clear();
-            ClearRequestQuotas();
+            lock (_billingGate)
+            {
+                ClearRequestQuotas();
+                _requestQuota.Clear();
+                _requestQuotaCount = 0;
+            }
             ClearStorageQuotas();
         }
 
-        private void ClearRequestQuotas()
-        {
-            Interlocked.Increment(ref _requestQuotaEpoch);
-            _requestQuota.Clear();
-            Volatile.Write(ref _requestQuotaCount, 0);
-        }
+        private void ClearRequestQuotas() => Interlocked.Increment(ref _requestQuotaEpoch);
 
         private void ClearStorageQuotas()
         {

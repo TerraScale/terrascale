@@ -269,7 +269,7 @@ internal static partial class SdkGoSnippets
         if err != nil {
             return err
         }
-        fmt.Println(backup.ID, backup.Status, backup.CompressedBytes)
+        fmt.Println(backup.ID, backup.Format, backup.ChainDepth, backup.CompressedBytes)
 
         list, err := db.BackupList(ctx)
         if err != nil {
@@ -335,7 +335,13 @@ internal static partial class SdkGoSnippets
             return err
         }
         for _, p := range plans {
-            fmt.Println(p.Slug, p.MonthlyPriceCents, p.Limits.MaxProjects)
+            fmt.Println(p.Slug, p.MonthlyPriceCents, p.Limits.MaxMonthlyRequests)
+            if p.PerMillionRequestsCents != nil {
+                fmt.Println(p.UsageBilling, *p.PerMillionRequestsCents, "cents per million billable operations")
+            }
+            if p.PerGiBMonthCents != nil {
+                fmt.Println(*p.PerGiBMonthCents, "cents per GiB-month")
+            }
         }
 
         sub, err := billing.Subscription(ctx)

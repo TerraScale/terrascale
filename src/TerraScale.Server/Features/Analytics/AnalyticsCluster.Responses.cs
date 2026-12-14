@@ -6,14 +6,14 @@ public sealed partial class AnalyticsCluster
     {
         var rollup = cluster.Rollup;
         var totals = rollup.Totals;
-        var end = rollup.Series.Count == 0 ? rollup.Window.EndEpoch : Math.Max(rollup.Window.EndEpoch, rollup.Series.Keys.Max() + rollup.Window.StepSeconds);
-        var capacity = (int)Math.Max(0, (end - rollup.Window.StartEpoch) / rollup.Window.StepSeconds);
+        var end = rollup.Window.EndEpoch;
+        var capacity = (int)((end - rollup.Window.StartEpoch) / rollup.Window.StepSeconds);
         var series = new List<AnalyticsSeriesPoint>(capacity);
         for (var bucket = rollup.Window.StartEpoch; bucket < end; bucket += rollup.Window.StepSeconds)
         {
             if (rollup.Series.TryGetValue(bucket, out var point))
             {
-                var (p50, p95, p99, _) = LatencyHistogram.Percentiles(point.Histogram);
+                var (p50, p95, p99, _) = LatencyHistogram.Percentiles(point);
                 series.Add(new AnalyticsSeriesPoint(
                     DateTimeOffset.FromUnixTimeSeconds(bucket),
                     point.Requests,
@@ -39,14 +39,14 @@ public sealed partial class AnalyticsCluster
         }
 
         var endpoints = rollup.Endpoints
-            .Where(static pair => pair.Value.Requests > 0)
+            .Where(static pair => !pair.Value.IsEmpty)
             .OrderByDescending(static pair => pair.Value.Requests)
             .ThenBy(static pair => pair.Key, StringComparer.Ordinal)
             .Select(static pair => new EndpointBreakdownItem(
                 pair.Key,
                 pair.Value.Requests,
                 pair.Value.Errors,
-                LatencyHistogram.Percentile(pair.Value.Histogram, 0.95),
+                LatencyHistogram.Percentiles(pair.Value).P95,
                 pair.Value.BytesOut))
             .ToArray();
 

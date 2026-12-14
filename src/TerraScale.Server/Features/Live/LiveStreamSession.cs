@@ -10,7 +10,7 @@ namespace TerraScale.Server.Features.Live;
 
 public sealed record LiveStreamOptions(
     LiveDatastarFormatter? Datastar,
-    LiveUsageCounter Usage,
+    LiveUsageCounter? Usage,
     string RevokeReason,
     Func<CancellationToken, ValueTask<bool>> Reauthorize,
     Func<CancellationToken, ValueTask<bool>> QuotaExceeded);
@@ -116,7 +116,7 @@ public sealed partial class LiveStreamSession : IDisposable
             await background.CancelAsync();
             await IgnoreAsync(heartbeat);
             await IgnoreAsync(maintenance);
-            _request.Options.Usage.Flush();
+            _request.Options.Usage?.Flush();
             Dispose();
         }
     }
@@ -205,8 +205,8 @@ public sealed partial class LiveStreamSession : IDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         try
         {
-            var bytes = await LiveWire.SendTerminationAsync(sse, termination.EventType, termination.Reason, retry, linked.Token);
-            _request.Options.Usage.AddFrame(bytes);
+            await LiveWire.SendTerminationAsync(sse, termination.EventType, termination.Reason, retry, linked.Token);
+            _request.Options.Usage?.AddFrame();
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {

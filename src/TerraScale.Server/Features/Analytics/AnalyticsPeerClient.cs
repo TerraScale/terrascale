@@ -88,7 +88,7 @@ public sealed partial class AnalyticsPeerClient : IDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         var query = string.Create(
             CultureInfo.InvariantCulture,
-            $"project={Uri.EscapeDataString(projectId)}&table={(window.Table == AnalyticsWindow.MinuteTable ? "m" : "h")}&from={window.StartEpoch}&step={window.StepSeconds}");
+            $"project={Uri.EscapeDataString(projectId)}&table={(window.Table == AnalyticsWindow.MinuteTable ? "m" : "h")}&from={window.StartEpoch}&to={window.EndEpoch}&step={window.StepSeconds}");
         if (database is not null)
         {
             query += "&database=" + Uri.EscapeDataString(database);

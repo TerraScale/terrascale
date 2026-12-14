@@ -32,10 +32,17 @@ public static class ObjectHttp
     {
         ArgumentNullException.ThrowIfNull(response);
         ArgumentNullException.ThrowIfNull(info);
+        ArgumentNullException.ThrowIfNull(contentType);
         ArgumentNullException.ThrowIfNull(request);
         var headers = response.Headers;
         headers.XContentTypeOptions = "nosniff";
-        headers.ContentSecurityPolicy = "sandbox";
+        var html = contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
+        headers.ContentSecurityPolicy = html ? "sandbox; frame-ancestors 'none'" : "sandbox";
+        if (html)
+        {
+            headers.XFrameOptions = "DENY";
+        }
+
         headers[Sha256Header] = info.Sha256;
         var kind = WantsInline(request) && IsInlineSafe(contentType) ? InlineDisposition : "attachment";
         headers.ContentDisposition = $"{kind}; filename=\"{GetObjectEndpoint.SafeFileName(info.Key)}\"";

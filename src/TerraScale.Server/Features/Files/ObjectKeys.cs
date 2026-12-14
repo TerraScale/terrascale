@@ -25,12 +25,7 @@ public static class ObjectKeys
             return new InvalidObjectKey("Object key must be valid Unicode text.");
         }
 
-        if (key.Length > MaxLength)
-        {
-            return new InvalidObjectKey($"Object key must be at most {MaxLength} characters.");
-        }
-
-        if (Encoding.UTF8.GetByteCount(key) > MaxLength)
+        if (key.Length > MaxLength || Encoding.UTF8.GetByteCount(key) > MaxLength)
         {
             return new InvalidObjectKey($"Object key must be at most {MaxLength} UTF-8 bytes.");
         }
@@ -97,12 +92,7 @@ public static class ObjectKeys
             return new InvalidObjectKey("prefix must be valid Unicode text.");
         }
 
-        if (prefix.Length > MaxPrefixLength)
-        {
-            return new InvalidObjectKey($"prefix must be at most {MaxPrefixLength} characters.");
-        }
-
-        if (Encoding.UTF8.GetByteCount(prefix) > MaxPrefixLength)
+        if (prefix.Length > MaxPrefixLength || Encoding.UTF8.GetByteCount(prefix) > MaxPrefixLength)
         {
             return new InvalidObjectKey($"prefix must be at most {MaxPrefixLength} UTF-8 bytes.");
         }

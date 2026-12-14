@@ -1,3 +1,4 @@
+using TerraScale.Dashboard.Components;
 using TerraScale.Dashboard.Pages.Overview.Models;
 using TerraScale.Dashboard.Pages.Overview.ViewModels;
 using TerraScale.Dashboard.Pages.Overview.Views;
@@ -22,7 +23,7 @@ public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLive
         await (await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
             ProjectInfo project => PatchOverviewAsync(writer, scope.Client, project, cancellationToken),
-            ApiFailure when !requested => PatchNoProjectAsync(writer, cancellationToken),
+            ApiFailure failure when !requested && failure is NotFound or Forbidden => PatchNoProjectAsync(writer, cancellationToken),
             ApiFailure failure => DashboardResponses.TabFailedAsync(
                 writer, DashboardErrorMapper.Map(failure), DashboardTabs.PageUrl(TabKey, projectId), false, cancellationToken),
         });
@@ -35,5 +36,5 @@ public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLive
     }
 
     private static ValueTask PatchNoProjectAsync(DatastarWriter writer, CancellationToken cancellationToken) =>
-        DashboardResponses.PatchTabAsync<NoProjectState>(writer, DashboardResponses.Parameters(), cancellationToken);
+        DashboardResponses.PatchTabAsync<FirstProjectCard>(writer, DashboardResponses.Parameters(), cancellationToken);
 }

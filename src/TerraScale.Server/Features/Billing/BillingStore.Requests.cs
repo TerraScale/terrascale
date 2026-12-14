@@ -115,35 +115,39 @@ public sealed partial class BillingStore
             return refreshed;
         }
 
-        var epoch = _cache.CaptureRequestQuotaEpoch();
-        var now = timeProvider.GetUtcNow();
-        var account = await ReadAccountBillingAsync(ownerId, cancellationToken);
-        var outcome = account switch
+        while (true)
         {
-            AccountBilling { Effective.Slug: "enterprise" } => new QuotaAvailable(MonthlyRequestsResource, "enterprise", long.MaxValue, 0),
-            AccountBilling { Effective.Slug: "scale" } legacy => Evaluate(
-                MonthlyRequestsResource,
-                legacy.Effective,
-                legacy.Effective.Limits.MaxMonthlyRequests,
-                await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)),
-            AccountBilling billing => await AccountQuotaAsync(billing, ownerId, PeriodFor(now), cancellationToken),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
-            BillingStorageError s => s,
-        };
-        if (outcome is QuotaAvailable { Limit: < long.MaxValue } available)
-        {
-            outcome = available with { Operations = new OperationAllowance(available.Limit - available.Used) };
-        }
-
-        if (IsCacheableQuota(outcome))
-        {
-            var expiresAt = now + RequestQuotaCacheTtl;
+            var epoch = _cache.CaptureRequestQuotaEpoch();
+            var now = timeProvider.GetUtcNow();
+            var account = await ReadAccountBillingAsync(ownerId, cancellationToken);
+            var outcome = account switch
+            {
+                AccountBilling { Effective.Slug: "enterprise" } => new QuotaAvailable(MonthlyRequestsResource, "enterprise", long.MaxValue, 0),
+                AccountBilling { Effective.Slug: "scale" } legacy => Evaluate(
+                    MonthlyRequestsResource,
+                    legacy.Effective,
+                    legacy.Effective.Limits.MaxMonthlyRequests,
+                    await SumProjectRequestsAsync(projectId, PeriodFor(now), cancellationToken)),
+                AccountBilling billing => await AccountQuotaAsync(billing, ownerId, PeriodFor(now), cancellationToken),
+                BillingNotFound nf => new BillingStorageError(nf.Message),
+                BillingStorageError s => s,
+            };
             var nextMonth = new DateTimeOffset(now.Year, now.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
             var key = (ownerId, account is AccountBilling { Effective.Slug: "scale" } ? projectId : string.Empty);
-            _cache.SetRequestQuota(key, outcome, expiresAt < nextMonth ? expiresAt : nextMonth, epoch);
-        }
+            QuotaCheckOutcome? current = outcome switch
+            {
+                QuotaAvailable available => _cache.SetRequestQuota(key, available, nextMonth, epoch),
+                PlanLimitExceeded limit => _cache.SetRequestQuota(key,
+                    new QuotaAvailable(limit.Resource, limit.PlanSlug, limit.Limit, limit.Used), nextMonth, epoch),
+                BillingStorageError failure => failure,
+            };
+            if (current is { } checkedQuota)
+            {
+                return checkedQuota;
+            }
 
-        return outcome;
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     public ValueTask<QuotaCheckOutcome> CheckStorageQuotaCachedAsync(

@@ -14,7 +14,7 @@
                     <h2 class="card-title">Databases</h2>
                     <StatusPill Label="@DashboardFormat.Count(Model.Databases.Count)" Tone="@DashboardTones.Muted" ShowDot="false" />
                 </div>
-                <p class="card-sub">Operations over the last 24 hours, storage and placement for every database in this project.</p>
+                <p class="card-sub">Requests over the last 24 hours, storage and placement for every database in this project.</p>
             </div>
             <div class="ts-row">
                 @if (Model.Databases.Count > 3)
@@ -93,9 +93,9 @@
                         <div class="ts-db-card-chart">
                             <div class="ts-db-card-figure">
                                 <strong class="stat-value tabular-nums">@DashboardFormat.Compact(card.Requests)</strong>
-                                <span class="muted">operations · 24h</span>
+                                <span class="muted">requests · 24h</span>
                             </div>
-                            <DatabaseSparkline Values="@card.Series" Label="@($"Operations in the last 24 hours for {database.Name}")" />
+                            <DatabaseSparkline Values="@card.Series" Label="@($"Requests in the last 24 hours for {database.Name}")" />
                         </div>
                         <dl class="ts-db-card-stats">
                             <div>

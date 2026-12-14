@@ -96,6 +96,8 @@
                     <ErrorBanner Error="@Model.ApiKeysError" />
                 </div>
             }
+            @if (Model.ApiKeysError is null || Model.ApiKeys.Count > 0)
+            {
             <DataTable TItem="ApiKeyInfo"
                        Items="@Model.ApiKeys"
                        Id="keys-api-table"
@@ -191,6 +193,7 @@
                     </tr>
                 </Row>
             </DataTable>
+            }
         </section>
 
         <div class="ts-stack-lg" id="keys-connect">

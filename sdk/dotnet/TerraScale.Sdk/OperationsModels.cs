@@ -70,7 +70,16 @@ public sealed record BackupInfo(
     long MaxHlc,
     string CreatedByNode,
     string? Label,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    public string Format { get; init; } = "full";
+
+    public int ChainDepth { get; init; }
+
+    public string? BaseBackupId { get; init; }
+
+    public string? ParentBackupId { get; init; }
+}
 
 public sealed record BackupSchedule(
     bool Enabled,

@@ -273,7 +273,8 @@ public sealed class DatabaseAccess(
         string databaseName,
         CancellationToken cancellationToken)
     {
-        var quota = await billing.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, cancellationToken);
+        var quota = OperationAllowance.ReserveSingle(context,
+            await billing.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, cancellationToken));
         if (PlanQuotaHttp.QuotaDenial(quota, project.Id, logger) is { } denied)
         {
             return DenyNoStore(context, denied);

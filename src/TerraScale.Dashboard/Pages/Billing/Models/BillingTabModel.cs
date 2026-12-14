@@ -47,7 +47,13 @@ public sealed record BillingTabModel(
 
     public bool IsPastDue => BillingRoutes.IsPastDue(Status);
 
-    public bool PaymentPending => Suspended && BillingRoutes.IsPaymentPending(Status);
+    public bool PaymentPending => BillingRoutes.IsPaymentPending(Status);
+
+    public bool Paused => Status == "paused";
+
+    public string PortalAction => PaymentPending ? "Finish payment in Stripe"
+        : Paused ? "Manage subscription in Stripe"
+        : "Update payment method in Stripe";
 
     public IReadOnlyList<BillingPlan> SelfServePlans =>
         [.. Plans.Where(static plan => !string.Equals(plan.Slug, "enterprise", StringComparison.Ordinal))];
@@ -82,8 +88,11 @@ public sealed record BillingTabModel(
 
     public bool CanOpenPortal => PortalBlocked is null;
 
+    private bool SharedCustomer => Subscription?.CheckoutBlockedReason == "billing_customer_shared";
+
     public string? PortalBlocked =>
         !StripeEnabled ? BillingRoutes.StripeMissing
+        : SharedCustomer ? "Contact support to resolve the shared Stripe customer before managing billing."
         : !HasStripeCustomer ? "The Stripe billing portal opens after your first checkout."
         : null;
 
@@ -112,7 +121,7 @@ public sealed record BillingTabModel(
         {
             (true, true) => ("Current plan", DashboardTones.Ok),
             (false, true) => ("Limits in effect now", DashboardTones.Warn),
-            (true, false) => (PaymentPending ? "Subscribed · payment not finished" : "Subscribed · payment failed", DashboardTones.Danger),
+            (true, false) => ($"Subscribed · {BillingRoutes.StatusText(Status)}", BillingRoutes.StatusTone(Status)),
             (false, false) => ((string?)null, DashboardTones.Muted),
         };
         if (subscribed && effective)
@@ -127,7 +136,7 @@ public sealed record BillingTabModel(
 
         if (HasLiveSubscription)
         {
-            var portal = subscribed ? (PaymentPending ? "Finish payment in Stripe" : "Update payment method in Stripe")
+            var portal = subscribed ? PortalAction
                 : plan.MonthlyPriceCents == 0 ? "Cancel subscription in Stripe"
                 : "Change plan in Stripe";
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Portal, portal, PortalBlocked);
@@ -138,11 +147,13 @@ public sealed record BillingTabModel(
             return new BillingPlanCard(plan, badge, tone, BillingPlanAction.None, "Included", null);
         }
 
-        var label = $"Upgrade to {plan.Name}";
-        return !StripeEnabled ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, BillingRoutes.StripeMissing)
-            : Subscription?.CheckoutBlocked == true ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, Subscription.CheckoutBlockedReason ?? "Billing checkout is currently unavailable for this account.")
-            : plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Checkout is currently unavailable for this plan.")
-            : !EmailVerified ? new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, "Verify your email address before upgrading so receipts and payment alerts reach you.", AccountUrl)
-            : new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, label, null);
+        var verifyEmail = StripeEnabled && (!EmailVerified || Subscription?.CheckoutBlockedReason == ApiErrorCodes.EmailUnverified);
+        var hint = verifyEmail ? "Verify your email address before upgrading so receipts and payment alerts reach you."
+            : !StripeEnabled || SharedCustomer ? PortalBlocked
+            : Subscription?.CheckoutBlockedReason == ApiErrorCodes.SubscriptionExists ? "Manage your existing subscription in the Stripe billing portal."
+            : Subscription?.CheckoutBlocked == true ? "Billing checkout is currently unavailable for this account."
+            : plan.Slug != "hobby" && plan.StripePriceId is not { Length: > 0 } ? "Checkout is currently unavailable for this plan."
+            : null;
+        return new BillingPlanCard(plan, badge, tone, BillingPlanAction.Checkout, $"Upgrade to {plan.Name}", hint, verifyEmail ? AccountUrl : null);
     }
 }

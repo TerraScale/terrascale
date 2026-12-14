@@ -552,19 +552,19 @@ internal static partial class SdkDotnetSnippets
         """;
 
     public const string S43 = """
-        var backup = await db.CreateBackupAsync("before-migration");
-        var backupId = backup switch
+        var backup = await db.CreateBackupAsync("before-migration") switch
         {
-            BackupInfo info => info.Id,
+            BackupInfo info => info,
             ApiFailure failure => throw new InvalidOperationException(failure.Message),
         };
+        Console.WriteLine($"{backup.Id} {backup.Format} depth {backup.ChainDepth}");
 
         if (await db.GetBackupListAsync() is BackupList { Schedule: { } schedule } list)
         {
             Console.WriteLine($"{list.Items.Count} backups, automatic: {schedule.Enabled}, every {schedule.IntervalHours}h");
         }
 
-        var archive = await db.DownloadBackupAsync(backupId);
+        var archive = await db.DownloadBackupAsync(backup.Id);
         if (archive is DownloadedBackup snapshot)
         {
             await using (snapshot)
@@ -575,13 +575,13 @@ internal static partial class SdkDotnetSnippets
             }
         }
 
-        Console.WriteLine(await db.RestoreBackupAsync(backupId) switch
+        Console.WriteLine(await db.RestoreBackupAsync(backup.Id) switch
         {
             RestoreBackupResponse restored => $"Restored {restored.DatabaseName}",
             ApiFailure failure => failure.Code,
         });
 
-        await db.DeleteBackupAsync(backupId);
+        await db.DeleteBackupAsync(backup.Id);
         """;
 
     public const string S44 = """

@@ -3,32 +3,63 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-internal sealed class OperationAllowance(long remaining)
+internal sealed class OperationAllowance
 {
-    private long _remaining = remaining;
+    private readonly Lock _gate = new();
+    private long _limit;
+    private long _used;
+    private long _persisted;
 
-    internal bool Exhausted => Interlocked.Read(ref _remaining) <= 0;
+    internal bool Exhausted => Volatile.Read(ref _used) >= Volatile.Read(ref _limit);
+
+    internal void Refresh(long limit, long persisted)
+    {
+        lock (_gate)
+        {
+            _limit = limit;
+            _persisted = persisted;
+            _used = Math.Max(_used, persisted);
+        }
+    }
+
+    internal static QuotaCheckOutcome ReserveSingle(HttpContext context, QuotaCheckOutcome quota)
+    {
+        if (quota is not QuotaAvailable { Operations: { } allowance } available
+            || context.Features.Get<OperationAllowance>() is not null)
+        {
+            return quota;
+        }
+
+        if (!allowance.TryReserve(1))
+        {
+            return new PlanLimitExceeded(available.Resource, available.PlanSlug, available.Limit, available.Limit);
+        }
+
+        context.Features.Set(allowance);
+        return quota;
+    }
 
     internal bool TryReserve(int count)
     {
-        var available = Interlocked.Read(ref _remaining);
-        while (available >= count)
+        lock (_gate)
         {
-            var observed = Interlocked.CompareExchange(ref _remaining, available - count, available);
-            if (observed == available)
+            if (count < 0 || count > _limit - _used)
             {
-                return true;
+                return false;
             }
 
-            available = observed;
+            _used += count;
+            return true;
         }
-
-        return false;
     }
 
-    internal void RecordSingle() => Interlocked.Decrement(ref _remaining);
-
-    internal void Release(int count) => Interlocked.Add(ref _remaining, count);
+    internal void Release(int count)
+    {
+        lock (_gate)
+        {
+            _used = Math.Max(_persisted, _used - count);
+        }
+    }
 }
 
 internal sealed class BatchReservation(HttpContext context) : IDisposable
@@ -48,13 +79,13 @@ internal sealed class BatchReservation(HttpContext context) : IDisposable
             return false;
         }
 
-        _reserved = count;
+        _reserved += count;
         return true;
     }
 
     internal void Commit(int count)
     {
-        _reserved = 0;
+        _reserved -= count;
         context.Features.Set(new DocumentWork(RowsWritten: count));
     }
 

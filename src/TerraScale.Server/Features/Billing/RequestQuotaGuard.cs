@@ -1,5 +1,6 @@
 using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Infrastructure;
+using TerraScale.Ui.Runtime;
 
 namespace TerraScale.Server.Features.Billing;
 
@@ -7,39 +8,30 @@ public sealed class RequestQuotaGuard(
     RequestDelegate next,
     BillingStore store,
     RequestAuth auth,
-    ILogger<RequestQuotaGuard> logger)
+    ILogger<RequestQuotaGuard> logger,
+    DashboardOptions? dashboard = null)
 {
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         var request = context.Request;
-        if (HttpMethods.IsDelete(request.Method)
-            || HttpMethods.IsOptions(request.Method)
+        if (HttpMethods.IsOptions(request.Method)
             || !HasCredentials(request)
             || !MetricsRoute.TryParseFast(request.Path, out var route)
-            || !EndpointGroups.IsBillable(route.EndpointGroup))
+            || !EndpointGroups.IsBillable(route.EndpointGroup)
+            || (request.Headers.ContainsKey(DashboardOptions.ConsoleHeader)
+                && RequestMetricsMiddleware.IsReadOnly(request) && dashboard?.IsConsoleInternal(context) == true))
         {
             return next(context);
         }
 
         var pathProjectId = route.HasProjectId ? route.PathValue.AsSpan(1)[route.ProjectId].ToString() : null;
-        var accessTask = auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
-        if (accessTask.IsCompletedSuccessfully)
-        {
-            return HandleAccess(context, accessTask.Result);
-        }
-
-        return InvokeSlowAsync(context, accessTask);
+        return EnforceQuotaAsync(context, pathProjectId, route.IsBatchWrite);
     }
 
-    private async Task InvokeSlowAsync(HttpContext context, ValueTask<ProjectAccessOutcome> pendingAccess)
+    private async Task EnforceQuotaAsync(HttpContext context, string? pathProjectId, bool batch)
     {
-        var access = await pendingAccess;
-        await HandleAccess(context, access);
-    }
-
-    private Task HandleAccess(HttpContext context, ProjectAccessOutcome access)
-    {
+        var access = await auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
         var project = access switch
         {
             AuthorizedProjectAccess granted => granted.Project,
@@ -47,50 +39,32 @@ public sealed class RequestQuotaGuard(
         };
         if (project is null || PlatformIdentity.IsPlatformProject(project.Id))
         {
-            return next(context);
+            await next(context);
+            return;
         }
 
-        if (IsCachedQuotaAllowed(context.Request, project.OwnerId, project.Id))
-        {
-            return next(context);
-        }
-
-        return EnforceQuotaAsync(context, project.OwnerId, project.Id);
-    }
-
-    private bool IsCachedQuotaAllowed(HttpRequest request, string ownerId, string projectId)
-    {
-        if (!store.TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var reqQuota) || reqQuota is not QuotaAvailable available)
-        {
-            return false;
-        }
-
-        request.HttpContext.Features.Set(available.Operations);
-        if (!IsStorageWriteRequest(request))
-        {
-            return true;
-        }
-
-        return store.TryGetCachedStorageQuota(ownerId, out var storageQuota) && storageQuota is QuotaAvailable;
-    }
-
-    private async Task EnforceQuotaAsync(HttpContext context, string ownerId, string projectId)
-    {
-        var quota = await store.CheckMonthlyRequestQuotaAsync(ownerId, projectId, context.RequestAborted);
-        var rejection = PlanQuotaHttp.QuotaDenial(quota, projectId, logger);
+        var quota = await store.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, context.RequestAborted);
+        var rejection = PlanQuotaHttp.QuotaDenial(quota, project.Id, logger);
         if (rejection is null && IsStorageWriteRequest(context.Request))
         {
-            var storageQuota = await store.CheckStorageQuotaCachedAsync(ownerId, context.RequestAborted);
-            rejection = PlanQuotaHttp.QuotaDenial(storageQuota, projectId, logger);
+            var storage = await store.CheckStorageQuotaCachedAsync(project.OwnerId, context.RequestAborted);
+            rejection = PlanQuotaHttp.QuotaDenial(storage, project.Id, logger);
+        }
+
+        if (rejection is null && quota is QuotaAvailable available)
+        {
+            if (batch)
+            {
+                context.Features.Set(available.Operations);
+            }
+            else
+            {
+                rejection = PlanQuotaHttp.QuotaDenial(OperationAllowance.ReserveSingle(context, quota), project.Id, logger);
+            }
         }
 
         if (rejection is not { } denied)
         {
-            if (quota is QuotaAvailable available)
-            {
-                context.Features.Set(available.Operations);
-            }
-
             await next(context);
             return;
         }

@@ -23,13 +23,10 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     base = `/projects/${a.id}/databases/tierdb`;
     expectJson(await http.post(`/projects/${a.id}/databases`, { name: "tierdb" }, { token }), 201, "POST tierdb");
     expectJson(await http.post(`${base}/collections`, { name: "ledger", mode: "Schemaless" }, { token }), 201, "POST ledger");
-    for (let i = 0; i < 15; i += 1) {
-      expectJson(
-        await http.post(`${base}/collections/ledger/documents`, { id: `led_${String(i).padStart(2, "0")}`, memo: `repeating tiering payload ${i} `.repeat(420), n: i }, { token }),
-        201,
-        `insert led_${i}`,
-      );
-    }
+    const entries = Array.from({ length: 15 }, (_, n) => ({
+      id: `led_${String(n).padStart(2, "0")}`, memo: `repeating tiering payload ${n} `.repeat(520), n,
+    }));
+    expectJson(await http.post(`${base}/collections/ledger/bulk/insert`, { documents: entries }, { token }), 201, "insert ledger");
     expectJson(await http.post(`${base}/collections`, {
       name: "receipts", mode: "Schema", fields: [{ name: "ledger_id", type: "Ref", refCollection: "ledger", onDelete: "Restrict" }],
     }, { token }), 201, "create receipts");
@@ -67,6 +64,11 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     ok(projected.headers.has("cache-tag"), "cold read supports edge invalidation");
     equal(expectJson(await http.get(receipt, { token }), 200, "cold include"), expanded, "cold related document");
     equal(expectJson(await http.post(`${base}/collections/ledger/query`, byIds, { token }), 200, "cold IDs"), page, "cold IDs with cursor and total");
+    const reverse = { limit: 2, includeTotal: false, sort: [{ field: "id", direction: "Desc" }] };
+    const firstPage = expectJson(await http.post(`${base}/collections/ledger/query`, reverse, { token }), 200, "reverse cold page");
+    const cursor = str(firstPage["nextCursor"], "cold cursor");
+    const nextPage = expectJson(await http.get(`${documents}?limit=2&includeTotal=false&sort=-id&cursor=${encodeURIComponent(cursor)}`, { token }), 200, "continue cold page via GET");
+    equal(nextPage["items"], hot.slice(-4, -2).reverse(), "descending cold cursor returns the next two entries");
     const cold = expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after point reads");
     equal(cold["tier"], "cold", "point reads keep the database cold");
     equal(cold["localBytes"], 0, "point reads leave no local database");

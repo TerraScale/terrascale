@@ -12,15 +12,13 @@ public static class ObjectContentTypes
     {
         if (candidate is not { Length: > 0 and <= MaxLength } value
             || !MediaTypeHeaderValue.TryParse(value, out var parsed)
-            || parsed.MatchesAllTypes
-            || parsed.MatchesAllSubTypes
-            || parsed.Type.Length == 0
-            || parsed.SubType.Length == 0)
+            || parsed.Type.AsSpan().Contains('*')
+            || parsed.SubType.AsSpan().Contains('*'))
         {
             return Default;
         }
 
         var normalized = parsed.ToString();
-        return normalized.Length <= MaxLength && MediaTypeHeaderValue.TryParse(normalized, out _) ? normalized : Default;
+        return normalized.Length <= MaxLength ? normalized : Default;
     }
 }

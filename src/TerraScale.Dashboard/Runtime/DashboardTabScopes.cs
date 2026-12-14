@@ -125,8 +125,9 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         return found switch
         {
             ProjectInfo project => await onScope(scope with { InitialProject = project }),
-            ApiFailure when !scope.Tab.ProjectScoped && DashboardUrls.Query(context, ProjectQuery).Length == 0 => await onScope(scope with { ProjectId = null }),
-            ApiFailure => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
+            ApiFailure failure when !scope.Tab.ProjectScoped && DashboardUrls.Query(context, ProjectQuery).Length == 0 && failure is NotFound or Forbidden => await onScope(scope with { ProjectId = null }),
+            ApiFailure failure when failure is NotFound or Forbidden => DatastarResults.Status(StatusCodes.Status404NotFound, "Project not found."),
+            ApiFailure failure => TabFailed(DashboardErrorMapper.Map(failure), DashboardTabs.PageUrl(scope.Tab.Key, projectId)),
         };
     }
 

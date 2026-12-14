@@ -43,17 +43,15 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
 
     private async ValueTask<IResult> ValidateAsync(string projectId, string bucketName, ListObjectsRequest query, CancellationToken cancellationToken)
     {
-        var prefix = ObjectKeys.ValidatePrefix(query.Prefix);
-        var validPrefix = prefix switch
+        return ObjectKeys.ValidatePrefix(query.Prefix) switch
         {
-            ValidObjectKey valid => valid.Value,
-            InvalidObjectKey => null,
+            ValidObjectKey valid => await ListPrefixAsync(projectId, bucketName, valid.Value, query, cancellationToken),
+            InvalidObjectKey invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
         };
-        if (prefix is InvalidObjectKey invalidPrefix)
-        {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalidPrefix.Message);
-        }
+    }
 
+    private async ValueTask<IResult> ListPrefixAsync(string projectId, string bucketName, string prefix, ListObjectsRequest query, CancellationToken cancellationToken)
+    {
         if (query.Limit is < 1 or > CursorPagination.MaxLimit)
         {
             return RequestAuth.ErrorResult(
@@ -74,22 +72,10 @@ public sealed class ListObjectsEndpoint(RequestAuth auth, FileCatalogStore catal
 
         var limit = query.Limit ?? CursorPagination.DefaultLimit;
         var delimiter = query.Delimiter is { Length: > 0 } d ? d : null;
-        return await ResolveAndListAsync(projectId, bucketName, validPrefix!, delimiter, limit, query.Cursor, cancellationToken);
-    }
-
-    private async ValueTask<IResult> ResolveAndListAsync(
-        string projectId,
-        string bucketName,
-        string prefix,
-        string? delimiter,
-        int limit,
-        string? cursor,
-        CancellationToken cancellationToken)
-    {
         var bucket = await catalog.GetBucketByNameAsync(projectId, bucketName, cancellationToken);
         return bucket switch
         {
-            FileBucketRecord rec => await ListAsync(rec.Id, prefix, delimiter, limit, cursor, cancellationToken),
+            FileBucketRecord rec => await ListAsync(rec.Id, prefix, delimiter, limit, query.Cursor, cancellationToken),
             FileCatalogNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "bucket_not_found", nf.Message),
             FileCatalogStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
         };

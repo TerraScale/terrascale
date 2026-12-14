@@ -111,9 +111,8 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         Interlocked.Add(ref _droppedRecords, delta.Totals.Requests);
     }
 
-    private static OriginUsage UsageOf(MetricDelta delta) => delta.Key.EndpointGroup == EndpointGroups.Realtime
-        ? new OriginUsage(0, 0, 0, delta.Totals.Requests, delta.Totals.BytesIn, delta.Totals.BytesOut)
-        : new OriginUsage(delta.Totals.Requests, 0, 0, 0, delta.Totals.BytesIn, delta.Totals.BytesOut);
+    private static OriginUsage UsageOf(MetricDelta delta) =>
+        new(delta.Totals.Requests, 0, 0, 0, delta.Totals.BytesIn, delta.Totals.BytesOut);
 
     private MetricTotals Pending(Bucket bucket)
     {

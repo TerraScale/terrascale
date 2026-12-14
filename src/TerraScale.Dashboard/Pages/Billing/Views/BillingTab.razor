@@ -13,7 +13,7 @@
             </div>
             <div class="ts-callout-actions">
                 <form method="post" action="@Model.PortalUrl" data-indicator="@NoticeBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
-                    <SubmitButton Busy="@NoticeBusy" Variant="primary" Size="sm" Disabled="@(!Model.CanOpenPortal)" Id="billing-suspended-portal">@(Model.PaymentPending ? "Finish payment in Stripe" : "Update payment method")</SubmitButton>
+                    <SubmitButton Busy="@NoticeBusy" Variant="primary" Size="sm" Disabled="@(!Model.CanOpenPortal)" Id="billing-suspended-portal">@Model.PortalAction</SubmitButton>
                 </form>
             </div>
         </div>
@@ -400,11 +400,13 @@
     private string Period => Model.Account?.Period ?? Model.Project?.Usage.Period ?? "This month";
 
     private string SuspendedTitle => Model.PaymentPending
-        ? $"{Model.SubscribedName} payment incomplete"
+        ? "First payment incomplete"
+        : Model.Paused ? $"{Model.SubscribedName} subscription paused"
         : $"{Model.SubscribedName} payment failed";
 
     private string SuspendedMessage => Model.Status == "past_due"
         ? PastDueBanner.RetryMessage(Model.SubscribedName)
+        : Model.Paused ? $"Owned projects use {Model.EffectiveName} limits while your subscription is paused."
         : Model.PaymentPending
         ? $"Owned projects use {Model.EffectiveName} limits until Stripe confirms your first payment."
         : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in Stripe.";
@@ -420,9 +422,10 @@
     private string StatusDetail =>
         Model.Subscription is not { } subscription || !Model.HasLiveSubscription ? "Free plan"
         : Model.PaymentPending ? "Waiting for first payment"
+        : Model.Paused ? "Subscription paused"
         : subscription.CurrentPeriodEnd is not { } end ? "No renewal scheduled"
-        : Model.Suspended ? $"Ends {DashboardFormat.Date(end)}"
         : subscription.CancelAtPeriodEnd ? $"Cancels {DashboardFormat.Date(end)}"
+        : Model.Suspended ? $"Period ends {DashboardFormat.Date(end)}"
         : $"Renews {DashboardFormat.Date(end)}";
 
     private string PaymentStatusText =>

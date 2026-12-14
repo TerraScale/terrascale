@@ -385,6 +385,7 @@ internal static partial class SdkRustSnippets
 
     public const string Schemaless = """
         let events = db.collection::<Value>("events");
+        events.create(None, None).await?;
         let doc = events
             .insert(&json!({ "type": "signup", "meta": { "source": "ads", "campaign": "spring" } }), None)
             .await?;

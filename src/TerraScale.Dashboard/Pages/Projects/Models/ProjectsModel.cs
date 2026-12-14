@@ -147,7 +147,9 @@ public sealed record ProjectsModel(
         {
             if (Summary is null)
             {
-                return "Billing is shared across all projects";
+                return SharedCount > 0
+                    ? "Covers owned projects; shared projects use their owner’s plan"
+                    : "Covers all projects you own";
             }
 
             if (Summary.IsPastDue)
@@ -160,7 +162,9 @@ public sealed record ProjectsModel(
                 return $"Ends {endsAt.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}";
             }
 
-            return "Shared across all workspace projects";
+            return SharedCount > 0
+                ? "Covers owned projects; shared projects use their owner’s plan"
+                : "Covers all projects you own";
         }
     }
 

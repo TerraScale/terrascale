@@ -9,7 +9,7 @@
                    Level="2"
                    Eyebrow="Workspace"
                    Title="Projects"
-                   Description="Isolate databases, storage buckets, API keys, and webhooks per project. Billing is shared across your account.">
+                   Description="Isolate databases, storage buckets, API keys, and webhooks per project. Owned projects share your plan; shared projects use their owner’s plan.">
         <Actions>
             @if (Model.Projects.Count > 0)
             {
@@ -33,6 +33,7 @@
                                placeholder="acme_production"
                                required
                                pattern="[a-z][a-z0-9_]{0,62}"
+                               title="Start with a lowercase letter and use only a-z, 0-9, or underscores (up to 63 characters)."
                                autocomplete="off"
                                spellcheck="false" />
                     </FormField>
@@ -73,58 +74,11 @@
         </div>
     </MetricSummaryBar>
 
-    @if (Model.Projects.Count == 0)
+    @if (Model.Projects.Count == 0 && Model.Error is null)
     {
-        <EmptyState Id="projects-create"
-                    Icon="FolderKanban"
-                    Title="Create your first project"
-                    Message="Your first project is personal and owner-only. Name it below to start provisioning databases, buckets, and API keys.">
-            <form action="@Model.ActionUrl("create")"
-                  method="post"
-                  class="stack"
-                  id="projects-create-form"
-                  style="width: min(440px, 100%); text-align: left"
-                  data-indicator="@Model.CreateBusy"
-                  data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
-                <input type="hidden" name="onboarding" value="1" />
-                <FormField Label="Project name"
-                           For="projects-first-name"
-                           Required="true"
-                           Hint="Start with a lowercase letter and use a-z, 0-9, or underscores.">
-                    <input class="ts-input input mono"
-                           id="projects-first-name"
-                           name="name"
-                           type="text"
-                           placeholder="acme_production"
-                           required
-                           pattern="[a-z][a-z0-9_]{0,62}"
-                           autocomplete="off"
-                           spellcheck="false" />
-                </FormField>
-                <SubmitButton Busy="@Model.CreateBusy"
-                              Variant="primary"
-                              Icon="Plus"
-                              Block="true"
-                              BusyLabel="Creating project…">Create your first project</SubmitButton>
-            </form>
-        </EmptyState>
-
-        <MetricSummaryBar Id="projects-next-steps" AriaLabel="What comes next">
-            <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Database", 14)<span>Step 1 · Provision a database</span></span>
-                <span class="muted">Choose a region for your database or seed the starter demo with sample collections.</span>
-            </div>
-            <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("KeyRound", 14)<span>Step 2 · Issue an API key</span></span>
-                <span class="muted">Generate a scoped key for the .NET, TypeScript, Go, or Rust SDK and MCP clients.</span>
-            </div>
-            <div class="ts-metric-item">
-                <span class="stat-label">@UiIcons.Svg("Search", 14)<span>Step 3 · Query live data</span></span>
-                <span class="muted">Browse documents in each database or stream signed change events to your backend.</span>
-            </div>
-        </MetricSummaryBar>
+        <FirstProjectCard />
     }
-    else
+    else if (Model.Projects.Count > 0)
     {
         <section class="stack" id="projects-directory" aria-label="Projects directory">
             <ActionToolbar Id="projects-toolbar" AriaLabel="Project directory controls">
@@ -371,6 +325,7 @@
                            value="@owned.Name"
                            required
                            pattern="[a-z][a-z0-9_]{0,62}"
+                           title="Start with a lowercase letter and use only a-z, 0-9, or underscores (up to 63 characters)."
                            autocomplete="off"
                            spellcheck="false" />
                 </FormField>

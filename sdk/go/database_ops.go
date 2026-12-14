@@ -65,6 +65,10 @@ type HydrateDatabaseResponse struct {
 }
 
 type BackupInfo struct {
+	Format           string       `json:"format"`
+	ChainDepth       int          `json:"chainDepth"`
+	BaseBackupID     string       `json:"baseBackupId,omitempty"`
+	ParentBackupID   string       `json:"parentBackupId,omitempty"`
 	ID               string       `json:"id"`
 	ProjectID        string       `json:"projectId"`
 	DatabaseName     string       `json:"databaseName"`

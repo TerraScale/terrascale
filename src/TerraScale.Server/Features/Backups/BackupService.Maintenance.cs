@@ -152,17 +152,7 @@ public sealed partial class BackupService
             return false;
         }
 
-        if (IsIncremental(latest))
-        {
-            return await VerifyChainObjectsExistAsync(latest, cancellationToken) && !_engine.DatabaseExists(latest.DatabaseKey);
-        }
-
-        return await _storage.Client.HeadAsync(latest.ObjectKey, cancellationToken) switch
-        {
-            ObjectHead head => head.SizeBytes == latest.CompressedBytes && !_engine.DatabaseExists(latest.DatabaseKey),
-            ObjectNotFound => false,
-            StorageError => false,
-        };
+        return await FindAvailableChainAsync(latest, cancellationToken) is not null && !_engine.DatabaseExists(latest.DatabaseKey);
     }
 
     public async ValueTask<int> ReconcileRestoreEpochsAsync(Action<string> requestCatchUp, CancellationToken cancellationToken)
@@ -296,7 +286,7 @@ public sealed partial class BackupService
         var cutoff = _config.RetentionDays > 0 ? _timeProvider.GetUtcNow() - TimeSpan.FromDays(_config.RetentionDays) : DateTimeOffset.MinValue;
         var keep = Math.Max(1, Math.Min(_config.RetentionCount, _config.MaxPerDatabase - manualCompleted));
         var completedRank = 0;
-        var toPrune = new List<BackupInfo>();
+        var toPrune = new List<string>();
         await foreach (var backup in EnumerateBackupsAsync(target.ProjectId, target.DatabaseName, onFailure, cancellationToken))
         {
             if (backup.Status == BackupStatus.Completed)
@@ -317,13 +307,13 @@ public sealed partial class BackupService
                 continue;
             }
 
-            toPrune.Add(backup);
+            toPrune.Add(backup.Id);
         }
 
         var pruned = 0;
         for (var i = 0; i < toPrune.Count; i++)
         {
-            var deleted = await DeleteFoundAsync(toPrune[i], cancellationToken);
+            var deleted = await DeleteBackupAsync(target.ProjectId, target.DatabaseName, toPrune[i], cancellationToken);
             pruned += deleted switch
             {
                 BackupDeletedResponse => 1,

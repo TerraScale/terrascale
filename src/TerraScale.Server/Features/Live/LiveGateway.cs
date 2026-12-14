@@ -134,7 +134,7 @@ public sealed class LiveGateway(
         var identity = await RealtimeEndpointSupport.IdentifyAsync(auth, context, projectId, database.Database.Id, cancellationToken);
         var options = new LiveStreamOptions(
             datastar,
-            meter.Start(projectId, database.Database.Name, context.Request.ContentLength ?? 0),
+            meter.Start(context, projectId, database.Database.Name),
             identity.UserSession ? LiveReasons.SessionRevoked : LiveReasons.ApiKeyRevoked,
             token => ReauthorizeAsync(context, token),
             token => QuotaExceededAsync(projectId, token));
@@ -160,6 +160,7 @@ public sealed class LiveGateway(
             if (metered)
             {
                 context.Items.Remove(RequestAuth.AnalyticsProjectItem);
+                context.Features.Set<OperationAllowance>(null);
             }
 
             await stream.RunAsync(sse, cancellationToken);

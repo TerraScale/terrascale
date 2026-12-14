@@ -25,11 +25,11 @@ public static class OverviewViewModel
                 .OfType<Task>());
 
         var (traffic, trafficError) = TrafficOf(await trafficTask);
-        var databases = CountOf(await databasesTask, "Document databases");
+        var databases = DatabasesOf(await databasesTask);
         var buckets = CountOf(await bucketsTask, "Object storage buckets");
         var (members, invites) = MembersOf(await membersTask);
         var apps = AppsOf(await appsTask);
-        var keys = keysTask is null ? OverviewCount.Restricted : CountOf(await keysTask, "Project API keys");
+        var (keys, keyUsed) = keysTask is null ? (OverviewCount.Restricted, (bool?)null) : KeysOf(await keysTask);
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);
 
@@ -48,7 +48,7 @@ public static class OverviewViewModel
             traffic,
             trafficError,
             resources,
-            StepsFor(project, manage, databases, keys, traffic, members, invites),
+            StepsFor(project, manage, databases, keys, keyUsed, traffic, members, invites),
             activity,
             activityError,
             manage);
@@ -59,6 +59,7 @@ public static class OverviewViewModel
         bool manage,
         OverviewCount databases,
         OverviewCount keys,
+        bool? keyUsed,
         MetricsSummary? traffic,
         OverviewCount members,
         int invites)
@@ -88,11 +89,12 @@ public static class OverviewViewModel
                 "Create key"));
         }
 
+        var connected = keyUsed ?? (traffic is { Requests: > 0 });
         steps.Add(new(
             "overview-step-connect",
             "Send your first request",
             "Install an SDK and paste the prefilled snippet from Connect.",
-            traffic is { Requests: > 0 },
+            connected,
             DashboardTabs.ConnectAnchor,
             "Open Connect",
             InPage: true));
@@ -115,6 +117,18 @@ public static class OverviewViewModel
     {
         MetricsSummary summary => (summary, null),
         ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Traffic unavailable" }),
+    };
+
+    private static OverviewCount DatabasesOf(PagedListingOutcome<DatabaseInfo> outcome) => outcome switch
+    {
+        IReadOnlyList<DatabaseInfo> items => new(items.Count(static db => !db.IsPlatform), "Document databases"),
+        ApiFailure failure => Failed(failure),
+    };
+
+    private static (OverviewCount Keys, bool? AnyUsed) KeysOf(PagedListingOutcome<ApiKeyInfo> outcome) => outcome switch
+    {
+        IReadOnlyList<ApiKeyInfo> items => (new(items.Count, "Project API keys"), items.Any(static key => key.LastUsedAt is not null)),
+        ApiFailure failure => (Failed(failure), null),
     };
 
     private static OverviewCount CountOf<T>(PagedListingOutcome<T> outcome, string detail) => outcome switch

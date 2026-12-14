@@ -8,6 +8,10 @@
   const money=cents=>dollars.format(cents/100)
   const count=n=>Math.round(n).toLocaleString('en-US')
   const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2
+  const GIB=1073741824
+  const PRO_CAP_MICROCENTS=100000*1000000
+  const SHIFT={k:3,m:6,b:9,t:12}
+  const UNITS=[[1e3,'thousand'],[1e6,'million'],[1e9,'billion'],[1e12,'trillion']]
   const fields=Array.from(root.querySelectorAll('.pl-num'))
   const ranges=Array.from(root.querySelectorAll('.pl-range'))
   const seg=root.querySelector('.pl-seg'),pill=seg.querySelector('i'),picks=Array.from(seg.querySelectorAll('button'))
@@ -46,8 +50,14 @@
     const {base,bytes,included,rate,storage:storageRate}=plan
     const enterprise=plan.value==='enterprise'
     const extra=enterprise?requests:Math.max(0,requests-Number(included))
-    if(Number(bytes)>=0&&storage*1073741824>Number(bytes)){
-      return {plan,short:'Over limit',error:'Storage exceeds this plan’s limit. Reduce storage or choose a larger plan.'}
+    if(Number(bytes)>=0&&storage*GIB>Number(bytes)){
+      const limit=grouped.format(Number(bytes)/GIB)+' GiB'
+      const error=enterprise
+        ?'Storage exceeds Enterprise’s '+limit+' limit. Contact sales for a custom quote.'
+        :plan.value==='pro'
+          ?'Storage exceeds Pro’s '+limit+' limit. The operation cap cannot buy storage; reduce storage or choose Enterprise.'
+          :'Storage exceeds this plan’s '+limit+' limit. Reduce storage or choose a larger plan.'
+      return {plan,short:'Over limit',error}
     }
     if(extra&&!enterprise&&plan.value!=='pro'){
       return {plan,short:'Over limit',error:'This plan has a fixed monthly limit on database operations. Upgrade to Pro for extra operations.'}
@@ -57,17 +67,16 @@
     }
     const requestMicrocents=extra*Number(rate||0)
     const storageMicrocents=Math.round(storage*100)*Number(storageRate||0)*10000
-    if(!enterprise&&requestMicrocents>100000*1000000){
+    if(!enterprise&&requestMicrocents>PRO_CAP_MICROCENTS){
       return {plan,short:'Over cap',error:'This exceeds the $1,000 monthly Pro spending cap. Contact sales about Enterprise.'}
     }
-    const cents=Number(base)+Math.round((requestMicrocents+storageMicrocents)/1000000)
+    const cents=Number(base)+Math.floor((requestMicrocents+storageMicrocents+500000)/1000000)
     const lines=[money(base)+' base']
     if(enterprise||extra)lines.push(money(requestMicrocents/1000000)+' for database operations')
     lines.push(enterprise?money(storageMicrocents/1000000)+' storage':'storage included')
-    const note=extra&&!enterprise?' Requires an opt-in Pro cap of at least '+money(Math.ceil(requestMicrocents/1000000))+' this UTC month.':''
+    const note=extra&&!enterprise?' Requires an opt-in Pro cap of at least '+money(Math.floor((requestMicrocents+999999)/1000000))+' this UTC month.':''
     return {plan,cents,detail:lines.join(' + ')+'.'+note}
   }
-  const SUFFIX={k:1e3,m:1e6,b:1e9,t:1e12}
   const meta=new Map(fields.map(f=>[f,{min:Number(f.getAttribute('min')),max:Number(f.getAttribute('max')),dec:f.getAttribute('step')==='0.01',word:root.querySelector('[data-word="'+f.name+'"]')}]))
   const values=new Map()
   function parse(f){
@@ -76,18 +85,29 @@
     if(!s)return {error:'Enter a number.'}
     const m=/^(\d+\.?\d*|\.\d+)([kmbt])?$/.exec(s)
     if(!m)return {error:dec?'Enter a number such as 12 or 1.5.':'Enter a number such as 25000 or 2.5m.'}
-    let v=Math.round(Number(m[1])*(m[2]?SUFFIX[m[2]]:1)*1e6)/1e6
-    if(dec)v=Math.round(v*100)/100
-    else if(!Number.isInteger(v))return {error:'Enter a whole number.'}
+    const [integer,fraction='']=m[1].split('.')
+    const shift=SHIFT[m[2]]||0
+    const whole=Number(integer+fraction.padEnd(shift,'0').slice(0,shift))
+    const tail=fraction.slice(shift)
+    if(!dec&&/[1-9]/.test(tail))return {error:'Enter a whole number.'}
+    const hundredths=Number(tail.slice(0,2).padEnd(2,'0'))+(tail[2]>='5'?1:0)
+    const v=dec?(whole*100+hundredths)/100:whole
     if(v<min||v>max)return {error:'Enter a value from '+grouped.format(min)+' to '+grouped.format(max)+'.'}
     return {value:v}
   }
   function word(f,v){
     const {dec}=meta.get(f)
     if(v===undefined)return ''
-    const short=(x,unit)=>{const r=Number(x.toFixed(x<10?2:x<100?1:0));return (r===x?'':'≈ ')+grouped.format(r)+' '+unit}
-    if(dec)return v>=1024?short(v/1024,'TiB'):''
-    for(const [n,unit] of [[1e12,'trillion'],[1e9,'billion'],[1e6,'million'],[1e3,'thousand']])if(v>=n)return short(v/n,unit)
+    const format=(x,unit)=>{const r=Number(x.toFixed(x<10?2:x<100?1:0));return (r===x?'':'≈ ')+grouped.format(r)+' '+unit}
+    if(dec)return v>=1024?format(v/1024,'TiB'):''
+    for(let i=UNITS.length-1;i>=0;i--){
+      const [n,unit]=UNITS[i]
+      if(v<n)continue
+      const x=v/n
+      const r=Number(x.toFixed(x<10?2:x<100?1:0))
+      if(r>=1000&&i<UNITS.length-1)return '≈ 1 '+UNITS[i+1][1]
+      return (r===x?'':'≈ ')+grouped.format(r)+' '+unit
+    }
     return ''
   }
   function check(f){
@@ -116,21 +136,33 @@
   }
   const spans=new Map(ranges.map(r=>{const f=document.getElementById(r.dataset.for);return [r,{f,...meta.get(f)}]}))
   function toPos(r,v){
-    const {min,max}=spans.get(r)
+    const {min,max,dec}=spans.get(r)
     if(v<=min)return 0
-    const lo=Math.log10(Math.max(min,.01)+1),hi=Math.log10(max+1)
-    return Math.round(Math.min(1,Math.max(0,(Math.log10(v+1)-lo)/(hi-lo)))*1000)
+    if(min===0){
+      const base=dec?.01:1
+      if(v<=base)return 1
+      const lo=Math.log10(base),hi=Math.log10(max)
+      return 1+Math.round(Math.min(1,Math.max(0,(Math.log10(v)-lo)/(hi-lo)))*999)
+    }
+    const lo=Math.log10(min),hi=Math.log10(max)
+    return Math.round(Math.min(1,Math.max(0,(Math.log10(v)-lo)/(hi-lo)))*1000)
   }
   function fromPos(r,pos){
     const {min,max,dec}=spans.get(r)
     if(pos<=0)return min
-    const lo=Math.log10(Math.max(min,.01)+1),hi=Math.log10(max+1)
-    const raw=Math.pow(10,lo+(hi-lo)*pos/1000)-1
+    if(pos>=1000)return max
+    const base=min===0?(dec?.01:1):min
+    const frac=min===0?(pos-1)/999:pos/1000
+    const lo=Math.log10(base),hi=Math.log10(max)
+    const raw=Math.pow(10,lo+(hi-lo)*frac)
     const mag=Math.pow(10,Math.max(0,Math.floor(Math.log10(Math.max(raw,1)))-1))
     const v=dec&&raw<10?Math.round(raw*100)/100:Math.round(raw/mag)*mag
-    return Math.min(max,Math.max(min,v))
+    return Math.min(max,Math.max(base,v))
   }
-  function paint(r){
+  function syncRange(r,v){
+    const {dec}=spans.get(r)
+    r.value=toPos(r,v)
+    r.setAttribute('aria-valuetext',grouped.format(v)+(dec?' GiB':''))
     r.style.setProperty('--p',Number(r.value)/10+'%')
   }
   function emulate(){
@@ -139,11 +171,18 @@
     update()
   }
   ranges.forEach(r=>{
-    const {f}=spans.get(r)
+    const {f,dec}=spans.get(r)
     check(f);tidy(f)
-    r.value=toPos(r,values.get(f)||0);paint(r)
-    r.addEventListener('input',()=>{f.value=grouped.format(fromPos(r,Number(r.value)));check(f);paint(r);emulate()})
-    f.addEventListener('input',()=>{regroup(f);const v=check(f).value;if(v!==undefined){r.value=toPos(r,v);paint(r)}emulate()})
+    syncRange(r,values.get(f)||0)
+    r.addEventListener('input',()=>{
+      const v=fromPos(r,Number(r.value))
+      f.value=grouped.format(v)
+      check(f)
+      r.setAttribute('aria-valuetext',grouped.format(v)+(dec?' GiB':''))
+      r.style.setProperty('--p',Number(r.value)/10+'%')
+      emulate()
+    })
+    f.addEventListener('input',()=>{regroup(f);const v=check(f).value;if(v!==undefined)syncRange(r,v);emulate()})
     f.addEventListener('blur',()=>tidy(f))
     f.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();tidy(f)}})
   })
@@ -157,10 +196,10 @@
     pill.style.transform='translateX('+(b.left-box.left)+'px)'
     if(instant){pill.offsetWidth;pill.style.transition=prev}
   }
-  function select(value){
+  function select(value,reposition){
     const btn=picks.find(b=>b.dataset.pick===value)
     picks.forEach(b=>{const on=b===btn;b.setAttribute('aria-checked',on);b.tabIndex=on||(!btn&&b===picks[0])?0:-1})
-    if(value!==shown)movePill(btn,shown===null)
+    if(value!==shown||reposition)movePill(btn,shown===null)
     shown=value
   }
   picks.forEach((btn,i)=>{
@@ -201,15 +240,16 @@
   root.addEventListener('pointermove',()=>root.classList.remove('tips-off'))
   root.addEventListener('focusin',e=>{if(e.target.classList.contains('pl-tip'))root.classList.remove('tips-off')})
   const gaugeEl=root.querySelector('.pl-gauge'),gMiss=gaugeEl.querySelector('.pl-g-miss'),gHits=gaugeEl.querySelector('.pl-g-hits'),gTip=gaugeEl.querySelector('.pl-g-tip')
-  const pct=v=>v>0&&v<.1?'<0.1%':(Math.floor(v*10)/10)+'%'
+  const pct=v=>v<=0?'0%':v<.1?'<0.1%':v>=100?'100%':Math.min(99.9,Math.floor(v*10+1e-9)/10)+'%'
   let gNow=null,gRaf=0,lastCents=null
   function drawGauge(m){
-    const gap=m>0&&m<100?2.6:0
+    const gap=m>0&&m<100?Math.min(2.6,m,100-m):0
+    const hitLen=Math.max(0,100-m-gap)
     gMiss.style.strokeDasharray=m+' 200'
-    gMiss.style.opacity=m>0?1:0
-    gHits.style.strokeDasharray=Math.max(0,100-m-gap)+' 200'
+    gMiss.style.opacity=m>0?'':'0'
+    gHits.style.strokeDasharray=hitLen+' 200'
     gHits.style.strokeDashoffset=-(m+gap)
-    gHits.style.opacity=m<100?1:0
+    gHits.style.opacity=hitLen>0?'':'0'
     const a=Math.PI*(1-m/100)
     gTip.setAttribute('cx',(110+92*Math.cos(a)).toFixed(2))
     gTip.setAttribute('cy',(110-92*Math.sin(a)).toFixed(2))
@@ -218,7 +258,7 @@
     gaugeEl.classList.toggle('is-empty',empty)
     cancelAnimationFrame(gRaf)
     const from=gNow,t0=performance.now(),dur=720
-    if(reduce.matches||from===null||from===m){gNow=m;drawGauge(m);return}
+    if(empty||reduce.matches||from===null||from===m){gNow=m;drawGauge(m);return}
     const step=now=>{
       const u=Math.min(1,(now-t0)/dur)
       gNow=from+(m-from)*ease(u)
@@ -267,9 +307,12 @@
       for(const k of ['misses','hits','total','share'])settle(out(k),'—')
       const b=out('bill');b.classList.add('is-none');settle(b,'—')
       out('plan').textContent='';out('mode').hidden=true;switcher.hidden=true
-      const d=out('detail');d.textContent=invalid.labels[0].textContent.trim()+': '+invalid.validationMessage;d.classList.add('is-error')
+      const label=invalid.labels&&invalid.labels[0]?invalid.labels[0].textContent.trim()+': ':''
+      const d=out('detail');d.textContent=label+invalid.validationMessage;d.classList.add('is-error')
+      let bestMoved=false
+      picks.forEach(btn=>{if(btn.classList.contains('is-best')){btn.classList.remove('is-best');bestMoved=true}})
+      select(manual,bestMoved)
       gauge(0,true);lastCents=null;use.hidden=true;fit(null,null)
-      if(manual)select(manual)
       return
     }
     const v=Object.fromEntries(fields.map(input=>[input.name,values.get(input)]))
@@ -285,21 +328,34 @@
     const best=quotes.filter(q=>!q.error).sort((a,b)=>a.cents-b.cents)[0]
     if(manual&&best&&best.plan.value===manual)manual=''
     const result=manual?quotes.find(q=>q.plan.value===manual):best
-    select(result?result.plan.value:'')
-    picks.forEach(b=>b.classList.toggle('is-best',!!best&&b.dataset.pick===best.plan.value))
+    let bestMoved=false
+    picks.forEach(b=>{
+      const on=!!best&&b.dataset.pick===best.plan.value
+      if(b.classList.contains('is-best')!==on){b.classList.toggle('is-best',on);bestMoved=true}
+    })
+    select(result?result.plan.value:'',bestMoved)
     bill(result,best)
     fit(result,best)
     const plan=result&&result.plan
     if(plan&&plan.included>0){
       const share=total/plan.included
+      const tenths=Math.round(share*1000)
       use.hidden=false
       out('use-label').textContent='Database operations used on '+plan.text+' ('+count(plan.included)+' included)'
-      out('use').textContent=share<0.001&&total?'<0.1%':Math.round(share*1000)/10+'%'
-      use.dataset.level=share>=1?(plan.value==='pro'?'warn':'over'):share>=.8?'warn':'ok'
+      out('use').textContent=!total
+        ?'0%'
+        :share<.001
+          ?'<0.1%'
+          :total<plan.included
+            ?Math.min(99.9,tenths/10)+'%'
+            :total>plan.included&&tenths<=1000
+              ?'>100%'
+              :grouped.format(tenths/10)+'%'
+      use.dataset.level=result.error&&total>plan.included?'over':share>=.8?'warn':'ok'
       useBar.style.transform='scaleX('+Math.min(1,share)+')'
     }else use.hidden=true
   }
-  addEventListener('pageshow',()=>{fields.forEach(f=>{check(f);tidy(f)});update()})
+  addEventListener('pageshow',()=>{ranges.forEach(r=>{const {f}=spans.get(r);const v=check(f).value;tidy(f);if(v!==undefined)syncRange(r,v)});update()})
   requestAnimationFrame(()=>movePill(picks.find(b=>b.getAttribute('aria-checked')==='true'),true))
   update()
 })()

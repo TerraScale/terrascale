@@ -67,7 +67,11 @@
 @if (!keys.Any(key => key != AuthMethods.PasswordKey && Model.IsAvailable(key)))
 {
     <div class="ts-callout ts-callout-info" role="note">
-        @if (Social)
+        @if (Model.Console && Social)
+        {
+            <span>Configure Google or GitHub OAuth credentials on this server to enable social sign-in on <span class="mono">/login</span>.</span>
+        }
+        else if (Social)
         {
             <span>App accounts sign in with email and password today. To let people use an account they already have, register an <a href="@Model.Link(AuthSections.OAuth)" data-on:click="@DashboardNav.Page">OAuth app</a> and use Sign in with TerraScale.</span>
         }

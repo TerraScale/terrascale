@@ -167,11 +167,11 @@ public sealed partial class AnalyticsCluster
         foreach (var mark in published.Values)
         {
             var from = daily ? Math.Max(window.StartEpoch, mark.DaysPublishedThrough) : window.StartEpoch;
-            lastDay = Math.Max(lastDay, mark.DaysPublishedThrough);
+            lastDay = Math.Max(lastDay, Math.Min(mark.DaysPublishedThrough, window.EndEpoch));
             if (from < mark.PublishedThrough)
             {
                 firstHour = Math.Min(firstHour, from);
-                lastHour = Math.Max(lastHour, mark.PublishedThrough);
+                lastHour = Math.Max(lastHour, Math.Min(mark.PublishedThrough, window.EndEpoch));
             }
         }
 
@@ -222,11 +222,9 @@ public sealed partial class AnalyticsCluster
     }
 
     private static AnalyticsWindow Remaining(AnalyticsWindow window, bool hourly, IReadOnlyDictionary<string, NodeWatermark> published, string node) =>
-        window with
-        {
-            StartEpoch = hourly && published.TryGetValue(node, out var mark) && mark.PublishedThrough > window.StartEpoch ? mark.PublishedThrough : window.StartEpoch,
-            EndEpoch = long.MaxValue,
-        };
+        hourly && published.TryGetValue(node, out var mark) && mark.PublishedThrough > window.StartEpoch
+            ? window with { StartEpoch = Math.Min(mark.PublishedThrough, window.EndEpoch) }
+            : window;
 
     private async Task<NodeShare> LocalShareAsync(string projectId, AnalyticsWindow window, string? database, CancellationToken cancellationToken)
     {
@@ -248,7 +246,7 @@ public sealed partial class AnalyticsCluster
         var fetched = await peers.FetchAsync(peer, projectId, window, database, budget, cancellationToken);
         return fetched switch
         {
-            AnalyticsPartialResponse partial => new NodeShare(peer.Node, peer.Region, FromPartial(window, partial), null),
+            AnalyticsPartialResponse partial => FromPartial(peer, window, partial),
             PeerUnreachable unreachable => new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, window, unreachable.Reason)),
             PeerRejected rejected => new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, window, rejected.Reason)),
         };
@@ -267,13 +265,18 @@ public sealed partial class AnalyticsCluster
             [.. rollup.Endpoints.OrderBy(static pair => pair.Key, StringComparer.Ordinal).Select(static pair => new AnalyticsPartialGroup(pair.Key, RollupValues.FromTotals(pair.Value, trim: true)))]);
     }
 
-    private static MetricsRollup FromPartial(AnalyticsWindow window, AnalyticsPartialResponse partial)
+    private static NodeShare FromPartial(PeerDescriptor peer, AnalyticsWindow window, AnalyticsPartialResponse partial)
     {
         var rollup = new MetricsRollup(window);
         var first = window.Floor(window.StartEpoch);
         foreach (var bucket in partial.Series ?? [])
         {
-            if (RollupValues.ToTotals(bucket.Values ?? []) is { } values && bucket.Bucket >= first)
+            if (bucket.Bucket < first || bucket.Bucket >= window.EndEpoch)
+            {
+                return new NodeShare(peer.Node, peer.Region, null, Missing(peer.Node, peer.Region, window, "the peer included traffic outside the requested time window"));
+            }
+
+            if (RollupValues.ToTotals(bucket.Values ?? []) is { } values)
             {
                 rollup.AddBucket(bucket.Bucket, values);
             }
@@ -287,6 +290,6 @@ public sealed partial class AnalyticsCluster
             }
         }
 
-        return rollup;
+        return new NodeShare(peer.Node, peer.Region, rollup, null);
     }
 }

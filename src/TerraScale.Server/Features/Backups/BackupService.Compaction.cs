@@ -6,31 +6,26 @@ public sealed partial class BackupService
 {
     private async ValueTask<BackupStorageFailure?> DetachDependentChildrenAsync(BackupInfo deleted, CancellationToken cancellationToken)
     {
-        var all = new List<BackupInfo>();
+        var children = new List<BackupInfo>();
+        var byId = new Dictionary<string, BackupInfo>(StringComparer.Ordinal);
         string? listFailure = null;
         await foreach (var item in EnumerateBackupsAsync(deleted.ProjectId, deleted.DatabaseName, reason => listFailure ??= reason, cancellationToken))
         {
-            all.Add(item);
+            if (item.Status != BackupStatus.Completed)
+            {
+                continue;
+            }
+
+            byId[item.Id] = item;
+            if (string.Equals(item.ParentBackupId, deleted.Id, StringComparison.Ordinal))
+            {
+                children.Add(item);
+            }
         }
 
         if (listFailure is not null)
         {
             return new BackupStorageFailure($"Listing dependent backups failed: {listFailure}");
-        }
-
-        var children = new List<BackupInfo>();
-        var byId = new Dictionary<string, BackupInfo>(all.Count, StringComparer.Ordinal);
-        for (var i = 0; i < all.Count; i++)
-        {
-            var item = all[i];
-            if (item.Status == BackupStatus.Completed)
-            {
-                byId[item.Id] = item;
-                if (string.Equals(item.ParentBackupId, deleted.Id, StringComparison.Ordinal))
-                {
-                    children.Add(item);
-                }
-            }
         }
 
         if (children.Count == 0)
@@ -329,32 +324,6 @@ public sealed partial class BackupService
         }
 
         return null;
-    }
-
-    private async ValueTask<bool> VerifyChainObjectsExistAsync(BackupInfo latest, CancellationToken cancellationToken)
-    {
-        var resolved = await ResolveChainAsync(latest, cancellationToken);
-        if (resolved is not List<BackupInfo> chain || chain.Count == 0)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < chain.Count; i++)
-        {
-            var step = chain[i];
-            var ok = await _storage.Client.HeadAsync(step.ObjectKey, cancellationToken) switch
-            {
-                ObjectHead head => head.SizeBytes == step.CompressedBytes,
-                ObjectNotFound => false,
-                StorageError => false,
-            };
-            if (!ok)
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private async ValueTask DeleteObjectQuietlyAsync(string? key)

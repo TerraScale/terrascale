@@ -53,7 +53,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             cancellationToken) switch
         {
             CreatedApiKeyResponse created => new ConsoleRevealed(
-                ApiKeyReveal($"API key '{created.Key.Name}' created", created),
+                ApiKeyReveal(projectId, $"API key '{created.Key.Name}' created", created),
                 null,
                 DashboardTones.Ok,
                 $"API key '{created.Key.Name}' is ready.",
@@ -78,7 +78,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
         return await sdk.Projects.RotateApiKeyAsync(projectId, keyId, cancellationToken) switch
         {
             CreatedApiKeyResponse rotated => new ConsoleRevealed(
-                ApiKeyReveal($"API key '{rotated.Key.Name}' rotated", rotated),
+                ApiKeyReveal(projectId, $"API key '{rotated.Key.Name}' rotated", rotated),
                 null,
                 DashboardTones.Ok,
                 $"The old secret for '{rotated.Key.Name}' no longer works.",
@@ -244,7 +244,7 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             "OAuth application created");
     }
 
-    private static SecretReveal ApiKeyReveal(string title, CreatedApiKeyResponse created)
+    private static SecretReveal ApiKeyReveal(string projectId, string title, CreatedApiKeyResponse created)
     {
         var expiry = created.Key.ExpiresAt is { } expires ? DashboardFormat.Date(expires) : "Never";
         return new SecretReveal(
@@ -255,7 +255,10 @@ public sealed class KeysViewModel(TimeProvider timeProvider)
             [
                 new SecretDetail("Key ID", created.Key.Id),
                 new SecretDetail("Prefix", created.Key.Prefix),
-            ]);
+            ])
+        {
+            QuickConnectProjectId = projectId,
+        };
     }
 
     private static SecretReveal OAuthReveal(string title, OAuthClientInfo client, string secret) =>

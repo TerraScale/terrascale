@@ -215,16 +215,16 @@ public static class LatencyHistogram
         return cursor.At(quantile);
     }
 
-    internal static (double P50, double P95, double P99, long Timed) Percentiles(long[] histogram)
+    internal static (double P50, double P95, double P99, long Timed) Percentiles(MetricTotals totals)
     {
-        var cursor = new HistogramCursor(histogram);
+        var cursor = new HistogramCursor(totals.Histogram, totals.MaxLatencyUs);
         return (cursor.At(0.50), cursor.At(0.95), cursor.At(0.99), cursor.Total);
     }
 
     public static LatencyStats Stats(MetricTotals totals)
     {
         ArgumentNullException.ThrowIfNull(totals);
-        var (p50, p95, p99, timed) = Percentiles(totals.Histogram);
+        var (p50, p95, p99, timed) = Percentiles(totals);
         var avg = timed == 0 ? 0 : Round(totals.LatencySumUs / 1000.0 / timed);
         return new LatencyStats(p50, p95, p99, avg)
         {
@@ -235,12 +235,14 @@ public static class LatencyHistogram
     private struct HistogramCursor
     {
         private readonly long[] _counts;
+        private readonly double _maxMs;
         private int _index;
         private long _cumulative;
 
-        public HistogramCursor(long[] counts)
+        public HistogramCursor(long[] counts, long maxUs = 0)
         {
             _counts = counts;
+            _maxMs = maxUs / 1000.0;
             foreach (var count in counts) { Total += count; }
         }
 
@@ -258,6 +260,12 @@ public static class LatencyHistogram
                 {
                     var lower = _index == 0 ? 0 : UpperBoundsMs[_index - 1];
                     var upper = _index < UpperBoundsMs.Length ? UpperBoundsMs[_index] : UpperBoundsMs[^1];
+                    if (_cumulative + count == Total && _maxMs > lower)
+                    {
+                        if (count == 1) { return Round(_maxMs); }
+                        upper = _maxMs;
+                    }
+
                     var fraction = Math.Clamp((target - _cumulative) / count, 0, 1);
                     return Round(lower + ((upper - lower) * fraction));
                 }

@@ -552,9 +552,9 @@ internal static partial class SdkTypeScriptSnippets
 
     public const string S37 = """
         const backup = unwrap(await db.createBackup({ label: 'before-migration' }))
-        const all = unwrap(await db.listBackups())
-        const { schedule } = unwrap(await db.backupList())
-        console.log(all.length, schedule?.enabled, schedule?.intervalHours)
+        console.log(backup.id, backup.format, backup.chainDepth)
+        const { items, schedule } = unwrap(await db.backupList())
+        console.log(items.length, schedule?.enabled, schedule?.intervalHours)
 
         const archive = unwrap(await db.downloadBackup(backup.id))
         console.log(archive.fileName, archive.sha256)

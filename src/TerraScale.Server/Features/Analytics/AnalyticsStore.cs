@@ -287,15 +287,15 @@ public sealed partial class AnalyticsStore(
     {
         var perProject = new Dictionary<string, long>(StringComparer.Ordinal);
         long requests = 0;
-        for (var i = 0; i < deltas.Count; i++)
+        foreach (var delta in deltas)
         {
-            requests += deltas[i].Totals.Requests;
-            perProject.TryAdd(deltas[i].Key.ProjectId, 0);
+            requests += delta.Totals.Requests;
+            perProject[delta.Key.ProjectId] = perProject.GetValueOrDefault(delta.Key.ProjectId) + delta.Totals.Requests;
         }
 
-        for (var i = 0; i < billable.Count; i++)
+        foreach (var delta in billable)
         {
-            perProject[billable[i].ProjectId] = perProject.GetValueOrDefault(billable[i].ProjectId) + billable[i].Requests;
+            perProject.TryAdd(delta.ProjectId, 0);
         }
 
         return new AnalyticsFlushed(deltas.Count, requests, perProject);

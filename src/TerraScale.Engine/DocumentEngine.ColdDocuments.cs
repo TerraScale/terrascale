@@ -44,7 +44,7 @@ public sealed partial class DocumentEngine
         {
             { Op: FilterOperator.Eq, Field: "id" } => true,
             { Op: FilterOperator.In, Field: "id", Value: { ValueKind: JsonValueKind.Array } ids } => ids.GetArrayLength() <= 8,
-            null => !request.IncludeTotal && request.Sort is not { Count: > 0 } && request.Offset == 0 && request.Limit <= 16,
+            null => request is { IncludeTotal: false, Offset: 0, Limit: > 0 and <= 16, Sort: null or [] or [{ Field: "id" }] },
             FilterNode => false,
         };
         if (!bounded)

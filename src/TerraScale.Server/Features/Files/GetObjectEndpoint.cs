@@ -129,11 +129,6 @@ public sealed class GetObjectEndpoint(
             try
             {
                 ObjectHttp.SetSecurityHeaders(HttpContext.Response, info, contentType, HttpContext.Request);
-                if (contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
-                {
-                    HttpContext.Response.Headers.XFrameOptions = "DENY";
-                    HttpContext.Response.Headers.ContentSecurityPolicy = "sandbox; frame-ancestors 'none'";
-                }
                 if (!enableRangeProcessing)
                 {
                     HttpContext.Response.Headers.AcceptRanges = "bytes";

@@ -47,6 +47,8 @@ else
                     <ErrorBanner Error="@Model.OAuthError" />
                 </div>
             }
+            @if (Model.OAuthError is null || Model.OAuthClients.Count > 0)
+            {
             <DataTable TItem="OAuthClientInfo"
                        Items="@Model.OAuthClients"
                        Id="auth-oauth-table"
@@ -126,6 +128,7 @@ else
                     </tr>
                 </Row>
             </DataTable>
+            }
             @foreach (var client in Model.OAuthClients)
             {
                 <SlideOverForm Id="@($"auth-oauth-edit-{client.ClientId}")"
