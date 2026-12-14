@@ -89,7 +89,7 @@ while true; do
       echo "::error::Rollout ${rollout_id} for ${service} ended with phase=${last_phase}: ${reason}" >&2
       echo "$current_json" >&2
       if [[ -s "$detail_body" ]]; then
-        jq -r '.events[]? | select(.detail.error? != null) | "::error::\(.kind) \(.region // "") \(.detail.placementId // ""): \(.detail.error | if type == "string" then . else tojson end)"' "$detail_body" >&2 || true
+        jq -r '.events[]? | select(.detail.error? != null or .detail.reason? != null) | "::error::\(.kind) \(.region // "") \(.detail.placementId // ""): \(.detail.error // .detail.reason)\(if .detail.metric? != null then " (\(.detail.metric) \(.detail.value), limit \(.detail.threshold))" else "" end)"' "$detail_body" >&2 || true
       fi
       exit 1
       ;;
