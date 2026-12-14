@@ -115,8 +115,8 @@
     --ts-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
     --ts-header-h: 56px;
     --ts-nav-h: 72px;
-    --ts-wrap-max: 1280px;
-    --ts-wrap-wide: 1440px;
+    --ts-wrap-max: 1920px;
+    --ts-wrap-wide: 1920px;
     --ts-wrap-readable: 960px;
     --ts-console-max: 1360px;
     --ts-gutter: clamp(20px, 4vw, 64px);

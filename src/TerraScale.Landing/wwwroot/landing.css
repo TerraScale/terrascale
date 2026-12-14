@@ -30,7 +30,7 @@ code,pre,time,.mono{font:400 14px/1.55 var(--mono);font-variant-numeric:tabular-
 code{overflow-wrap:anywhere}
 small,.small{font:400 14px/1.5 var(--sans);color:var(--muted)}
 .muted{color:var(--muted)}.sky{color:var(--sky)}.good{color:var(--ok)}
-.wrap{width:min(1280px,100% - 2 * var(--gut));margin:auto;position:relative}
+.wrap{width:min(1920px,100% - 2 * var(--gut));margin:auto;position:relative}
 .grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:var(--gap)}
 .grid>*,.row>*{min-width:0}
 .row,.brand,.btn,.link,.mark,.state,.label,.bar,.picker button,.action{display:flex;align-items:center}
@@ -441,8 +441,8 @@ pre i{color:var(--slate);font-style:normal}
     --ts-ease-enter: cubic-bezier(0.22, 1, 0.36, 1);
     --ts-header-h: 56px;
     --ts-nav-h: 72px;
-    --ts-wrap-max: 1280px;
-    --ts-wrap-wide: 1440px;
+    --ts-wrap-max: 1920px;
+    --ts-wrap-wide: 1920px;
     --ts-wrap-readable: 960px;
     --ts-console-max: 1360px;
     --ts-gutter: clamp(20px, 4vw, 64px);}#sdks .mono{font-family: var(--ts-font-mono);}#sdks .ts-wrap{width: 100%;
@@ -740,7 +740,7 @@ pre i{color:var(--slate);font-style:normal}
       border-bottom: 1px solid var(--ts-line);}#sdks .ts-workbench-db{border-right: 0;
       border-bottom: 1px solid var(--ts-line);}}@media (max-width: 639px){#sdks .ts-workbench-code-group .docs-code-group-head{gap: 6px;
       padding-inline: 8px;}#sdks .ts-workbench-code-group .docs-code-group-tabs{gap: 2px;}#sdks .ts-workbench-code-group .ts-code-tab{padding-inline: 5px;}#sdks .ts-workbench-code-group .ts-code-actions .badge{display: none;}#sdks .ts-workbench-db-head,#sdks .ts-workbench-db-row{grid-template-columns: minmax(0, 1.5fr) minmax(60px, 0.8fr) minmax(60px, 0.8fr);}#sdks .ts-workbench-db-head > :nth-child(4),#sdks .ts-workbench-db-row > :nth-child(4){display: none;}}@media (prefers-reduced-motion: reduce){#sdks .ts-inline-arrow{transition: none;}#sdks .ts-inline-link:hover .ts-inline-arrow{transform: none;}}
-section#sdks .ts-wrap{width:min(1280px,100% - 2 * var(--gut));max-width:none;padding-inline:0;margin-inline:auto}
+section#sdks .ts-wrap{width:min(1920px,100% - 2 * var(--gut));max-width:none;padding-inline:0;margin-inline:auto}
 section#sdks .ts-section-header .section-header-title{font-weight:500;color:var(--ink)}
 section#sdks .ts-section-header .section-header-sub{font-size:16px;margin-top:16px;max-width:55ch}
 .statement{background:var(--bg)}

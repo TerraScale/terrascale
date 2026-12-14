@@ -8,8 +8,8 @@
     --docs-header-h: 56px;
     --docs-sidebar-w: 264px;
     --docs-toc-w: 232px;
-    --docs-max: 1440px;
-    --docs-article-max: 860px;
+    --docs-max: 1920px;
+    --docs-article-max: 1200px;
     --docs-gutter: 24px;
     min-height: 100svh;
     display: flex;

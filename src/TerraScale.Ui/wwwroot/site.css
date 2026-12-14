@@ -432,7 +432,7 @@
 
   .ts-legal-prose,
   .legal-prose {
-    max-width: 64ch;
+    max-width: 96ch;
     color: var(--ts-ink-body);
     font-size: 1rem;
     line-height: 1.68;

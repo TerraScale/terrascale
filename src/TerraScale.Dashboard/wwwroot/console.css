@@ -194,8 +194,8 @@
   :root[data-theme="light"] .ts-theme-icon-light { display: none; }
   .workspace-body { display: flex; flex: 1; flex-direction: column; min-width: 0; padding: 28px 32px 56px; }
   .ts-page-container { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
-  .ts-page-readable { width: 100%; max-width: 980px; margin-inline: auto; }
-  .ts-page-standard { width: 100%; max-width: 1280px; margin-inline: auto; }
+  .ts-page-readable { width: 100%; max-width: 1920px; margin-inline: auto; }
+  .ts-page-standard { width: 100%; max-width: 1920px; margin-inline: auto; }
   .ts-page-fluid { width: 100%; max-width: 100%; }
   .workspace-alerts { display: flex; flex-direction: column; gap: 12px; }
   .workspace-alerts:empty { display: none; }
@@ -960,7 +960,7 @@
   }
   .ts-profile-settings { display: flex; flex-direction: column; }
   .ts-profile-settings > .ts-settings-row {
-    display: grid; grid-template-columns: minmax(220px, 0.9fr) minmax(0, 1.8fr); gap: 24px; padding: 24px 0; border-bottom: 0;
+    display: grid; grid-template-columns: minmax(220px, 400px) minmax(0, 760px); gap: 24px 48px; padding: 24px 0; border-bottom: 0;
     border-top: 1px solid var(--ts-line); align-items: start;
   }
   .ts-profile-settings > .ts-settings-row:first-child { padding-top: 4px; border-top: 0; }
@@ -1062,7 +1062,7 @@
     display: grid; grid-template-columns: 224px minmax(0, 1fr); align-items: start;
     min-height: calc(100svh - 52px); margin: 0 0 -56px -32px;
   }
-  .auth-body { min-width: 0; max-width: 1100px; padding: 24px 0 56px 32px; }
+  .auth-body { min-width: 0; max-width: 1920px; padding: 24px 0 56px 32px; }
   .auth-nav {
     position: sticky; top: 52px; min-width: 0; height: calc(100svh - 52px); overflow-y: auto; overscroll-behavior: contain;
     padding: 12px 10px; border-right: 1px solid var(--ts-line); background: var(--ts-subnav-bg);

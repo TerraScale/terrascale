@@ -181,7 +181,7 @@ internal static class LegalStyles
         }
         .ts-legal-column {
           min-width: 0;
-          max-width: 66ch;
+          max-width: 96ch;
           display: flex;
           flex-direction: column;
           gap: 28px;
