@@ -8,18 +8,14 @@ public sealed partial class RequestLoginCodeEndpoint(
     AuthPageStore pages,
     AuthStore authStore,
     AuthEmailService emails,
-    LocalRateLimiter limiter,
     TimeProvider timeProvider,
     ILogger<RequestLoginCodeEndpoint> logger) : Endpoint<LoginCodeRequest, IResult>
 {
-    public const int PerEmailLimitPerMinute = 1;
     public const int PerEmailWindowLimit = 5;
     public static readonly TimeSpan PerEmailWindow = TimeSpan.FromHours(1);
     public const string AcceptedMessage = "If an account exists for that email, a 6-digit sign-in code has been sent.";
 
-    private const int MaxTrackedEmails = 50_000;
-    private static readonly Lock WindowGate = new();
-    private static readonly Dictionary<string, Queue<DateTimeOffset>> WindowHits = new(StringComparer.Ordinal);
+    private static readonly AuthEmailWindow Requests = new(PerEmailWindowLimit, PerEmailWindow);
 
     public override void Configure()
     {
@@ -42,8 +38,7 @@ public sealed partial class RequestLoginCodeEndpoint(
 
         if (AccountRules.NormalizeEmail(request.Email) is { } email
             && emails.IsEnabled
-            && limiter.Acquire($"login-code:{email}", PerEmailLimitPerMinute) is RateLimitAllowed
-            && TryAcquireEmailWindow(email, timeProvider.GetUtcNow()))
+            && Requests.TryAcquire(email, timeProvider.GetUtcNow()))
         {
             await SendIfRegisteredAsync(email, cancellationToken);
         }
@@ -79,67 +74,6 @@ public sealed partial class RequestLoginCodeEndpoint(
             case SystemStorageError failure:
                 LogSendFailed(logger, failure.Message);
                 break;
-        }
-    }
-
-    private static bool TryAcquireEmailWindow(string email, DateTimeOffset now)
-    {
-        var cutoff = now - PerEmailWindow;
-        lock (WindowGate)
-        {
-            if (WindowHits.Count >= MaxTrackedEmails && !WindowHits.ContainsKey(email))
-            {
-                SweepWindowLocked(cutoff);
-                if (WindowHits.Count >= MaxTrackedEmails)
-                {
-                    return false;
-                }
-            }
-
-            if (!WindowHits.TryGetValue(email, out var timestamps))
-            {
-                timestamps = new Queue<DateTimeOffset>(PerEmailWindowLimit);
-                WindowHits[email] = timestamps;
-            }
-
-            while (timestamps.Count > 0 && timestamps.Peek() <= cutoff)
-            {
-                timestamps.Dequeue();
-            }
-
-            if (timestamps.Count >= PerEmailWindowLimit)
-            {
-                return false;
-            }
-
-            timestamps.Enqueue(now);
-            return true;
-        }
-    }
-
-    private static void SweepWindowLocked(DateTimeOffset cutoff)
-    {
-        List<string>? stale = null;
-        foreach (var (key, queue) in WindowHits)
-        {
-            while (queue.Count > 0 && queue.Peek() <= cutoff)
-            {
-                queue.Dequeue();
-            }
-
-            if (queue.Count == 0)
-            {
-                stale ??= [];
-                stale.Add(key);
-            }
-        }
-
-        if (stale is not null)
-        {
-            foreach (var key in stale)
-            {
-                WindowHits.Remove(key);
-            }
         }
     }
 
