@@ -1,36 +1,64 @@
 using TerraScale.Server.Features.Auth;
+using TerraScale.Server.Features.Replication;
 
 namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class PlatformBootstrap(
     SystemStore systemStore,
     ServerConfig config,
-    ILogger<PlatformBootstrap> logger) : IServerInitializer
+    TimeProvider timeProvider,
+    ILogger<PlatformBootstrap> logger,
+    ReplicationCoordinator? replication = null) : BackgroundService
 {
     private string? _ownerUserId;
 
-    int IServerInitializer.Order => 15;
+    private volatile bool _complete;
+
+    public bool Complete => _complete || config.PlatformOwnerEmail.Length == 0;
 
     public bool IsPlatformOwner(string? userId) =>
         userId is { Length: > 0 } id
         && Volatile.Read(ref _ownerUserId) is { Length: > 0 } ownerId
         && string.Equals(id, ownerId, StringComparison.Ordinal);
 
-    async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (config.PlatformOwnerEmail.Length == 0)
+        if (Complete)
         {
-            return new StartupReady();
+            return;
         }
 
-        var lookup = await systemStore.FindUserByEmailAsync(config.PlatformOwnerEmail, cancellationToken);
-        return lookup switch
+        while (replication is { InitialSyncComplete: false })
         {
-            UserInfo user when CanBootstrapOwner(user) => await EnsureAtStartupAsync(user, cancellationToken),
-            UserInfo => SkippedAtStartup("The configured TS_PLATFORM_OWNER_EMAIL account is not verified yet."),
-            UserNotFound => SkippedAtStartup("No account exists yet for TS_PLATFORM_OWNER_EMAIL."),
-            SystemStorageError s => new StartupFailed(nameof(PlatformBootstrap), s.Message),
-        };
+            await Task.Delay(TimeSpan.FromMilliseconds(100), timeProvider, stoppingToken);
+        }
+
+        while (!Complete)
+        {
+            var lookup = await systemStore.EnsurePlatformOwnerAsync(stoppingToken);
+            if (lookup is UserInfo owner && !CanBootstrapOwner(owner))
+            {
+                LogBootstrapFailed(logger, "The configured TS_PLATFORM_OWNER_EMAIL account is not verified yet.");
+                _complete = true;
+                return;
+            }
+
+            var failure = lookup switch
+            {
+                UserInfo user => await EnsureWorkspaceAsync(user.Id, stoppingToken),
+                UserNotFound => "The configured platform owner could not be created.",
+                SystemStorageError error => error.Message,
+            };
+            if (failure is null)
+            {
+                LogPlatformReady(logger);
+                _complete = true;
+                return;
+            }
+
+            LogBootstrapFailed(logger, failure);
+            await Task.Delay(TimeSpan.FromSeconds(5), timeProvider, stoppingToken);
+        }
     }
 
     public bool CanBootstrapOwner(UserInfo user)
@@ -48,27 +76,20 @@ public sealed partial class PlatformBootstrap(
             return;
         }
 
-        var ensured = await systemStore.EnsurePlatformWorkspaceAsync(user.Id, cancellationToken);
-        var failure = ensured switch
-        {
-            PlatformWorkspaceReady => RecordOwner(user.Id),
-            SystemConflict conflict => conflict.Message,
-            SystemStorageError s => s.Message,
-        };
-        if (failure is not null)
+        if (await EnsureWorkspaceAsync(user.Id, cancellationToken) is { } failure)
         {
             LogBootstrapFailed(logger, failure);
         }
     }
 
-    private async ValueTask<StartupOutcome> EnsureAtStartupAsync(UserInfo user, CancellationToken cancellationToken)
+    private async ValueTask<string?> EnsureWorkspaceAsync(string userId, CancellationToken cancellationToken)
     {
-        var ensured = await systemStore.EnsurePlatformWorkspaceAsync(user.Id, cancellationToken);
+        var ensured = await systemStore.EnsurePlatformWorkspaceAsync(userId, cancellationToken);
         return ensured switch
         {
-            PlatformWorkspaceReady => ReadyWithOwner(user.Id),
-            SystemConflict conflict => SkippedAtStartup(conflict.Message),
-            SystemStorageError s => new StartupFailed(nameof(PlatformBootstrap), s.Message),
+            PlatformWorkspaceReady => RecordOwner(userId),
+            SystemConflict conflict => conflict.Message,
+            SystemStorageError s => s.Message,
         };
     }
 
@@ -78,17 +99,8 @@ public sealed partial class PlatformBootstrap(
         return null;
     }
 
-    private StartupReady ReadyWithOwner(string ownerUserId)
-    {
-        Volatile.Write(ref _ownerUserId, ownerUserId);
-        return new StartupReady();
-    }
-
-    private StartupReady SkippedAtStartup(string reason)
-    {
-        LogBootstrapFailed(logger, reason);
-        return new StartupReady();
-    }
+    [LoggerMessage(Level = LogLevel.Information, Message = "Configured platform owner and terrascale/system workspace are ready")]
+    private static partial void LogPlatformReady(ILogger logger);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Internal platform workspace was not provisioned: {Reason}")]
     private static partial void LogBootstrapFailed(ILogger logger, string reason);

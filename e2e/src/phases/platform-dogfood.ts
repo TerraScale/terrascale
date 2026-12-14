@@ -26,23 +26,24 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
   let token = "";
   let ownerUserId = "";
   let initialSystemCollections: string[] = [];
-  let verifyToken = "";
 
   const projectIds = async (label: string): Promise<string[]> =>
     items(expectJson(await http.get("/projects", { token }), 200, label), label).map((p) => str(p["id"], `${label}.id`));
 
-  await step("unverified owner cannot claim the platform project", async () => {
-    const reg = expectJson(await http.post("/auth/register", { email: PLATFORM_OWNER_EMAIL, password, name: "Platform Owner" }), 201, "register platform owner");
-    token = str(reg["token"], "platform owner token");
-    ownerUserId = str(obj(reg["user"], "platform owner user")["id"], "platform owner id");
-    ok(!(await projectIds("GET /projects unverified")).includes(projectId), "unverified owner must not see the platform project");
-  });
-
-  await step("email verification provisions terrascale/system", async () => {
-    verifyToken = linkToken(await waitForMail(ctx.mailDir, PLATFORM_OWNER_EMAIL, "Verify", new Set<string>()), "/verify-email");
-    equal(expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token }), 200, "verify platform owner")["verified"], true, "verified");
+  await step("startup provisions a passwordless owner of terrascale/system and console auth", async () => {
+    const email = PLATFORM_OWNER_EMAIL;
+    expectStatus(await http.post("/auth/register", { email, password, name: "Platform Owner" }), 409, "owner already registered");
+    expectStatus(await http.post("/auth/login", { email, password }), 401, "no bootstrap password");
+    expectStatus(await http.post("/auth/login/magic", { email }), 202, "request owner magic link");
+    const mail = await waitForMail(ctx.mailDir, email, "Sign in to TerraScale", new Set<string>());
+    const signedIn = expectJson(await http.post("/auth/login/magic/verify", { token: linkToken(mail, "/login/magic") }), 200, "owner magic link");
+    token = str(signedIn["token"], "platform owner token");
+    const owner = obj(signedIn["user"], "platform owner user");
+    ownerUserId = str(owner["id"], "platform owner id");
+    equal(owner["emailVerified"], true, "verified platform owner");
     const listed = items(expectJson(await http.get("/projects", { token }), 200, "GET /projects verified"), "projects");
     const platform = obj(listed.find((p) => p["id"] === projectId), "platform project entry");
+    equal(platform["ownerId"], ownerUserId, "platform project owner");
     equal([platform["name"], platform["isPlatform"]], ["terrascale", true], "platform project name and flag");
     const dbs = items(expectJson(await http.get(`${project}/databases`, { token }), 200, "GET platform databases"), "databases");
     const db = obj(dbs.find((d) => d["id"] === databaseId), "system database entry");
@@ -211,7 +212,10 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.send("PUT", `${system}/collections/projects/documents/${projectId}`, { token, json: { name: "terrascale" } }), 409, "upsert platform project missing owner_id");
     expectStatus(await http.delete(`${system}/collections/databases/documents/${databaseId}`, { token }), 409, "delete system database document");
     expectStatus(await http.delete(`${system}/collections/users/documents/${ownerUserId}`, { token }), 409, "delete platform owner user document");
-    expectStatus(await http.send("DELETE", "/auth/me", { token, json: { password } }), 409, "DELETE /auth/me for platform owner");
+    expectStatus(await http.send("PATCH", `${system}/collections/users/documents/${ownerUserId}`, { token, json: { email_verified: false } }), 409, "unverify platform owner");
+    expectStatus(await http.post(`${system}/collections/users/bulk/update`, { ...eq("email", PLATFORM_OWNER_EMAIL), set: { email: "new@example.com" } }, { token }), 409, "bulk change platform owner email");
+    expectStatus(await http.post("/auth/email-change", { newEmail: "new@example.com" }, { token }), 400, "change configured owner email");
+    expectStatus(await http.send("DELETE", "/auth/me", { token, json: {} }), 409, "DELETE /auth/me for platform owner");
     expectStatus(await http.post(`${system}/collections/projects/bulk/delete`, eq("name", "terrascale"), { token }), 409, "bulk delete system projects");
     expectStatus(await http.post(`${system}/collections/projects/bulk/update`, { where: { op: "Eq", field: "name", value: "terrascale" }, set: { name: "renamed" } }, { token }), 409, "bulk update system projects");
     ok((await projectIds("GET /projects after guards")).includes(projectId), "platform project survives guarded mutations");

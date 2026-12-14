@@ -160,6 +160,7 @@ public static class ServicesExtension
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<AuthLedger>(),
                 sp.GetRequiredService<StartupWarmup>(),
+                sp.GetRequiredService<PlatformBootstrap>(),
                 sp.GetService<ObjectStoreHealthProbe>(),
                 sp.GetService<ReplicationCoordinator>()));
             return services;
@@ -228,7 +229,8 @@ public static class ServicesExtension
             services.AddServerInitializer<MemberRemovalSweeper>();
             services.AddHostedService(static sp => sp.GetRequiredService<MemberRemovalSweeper>());
             services.AddServerInitializer<OidcKeyService>();
-            services.AddServerInitializer<PlatformBootstrap>();
+            services.AddSingleton<PlatformBootstrap>();
+            services.AddHostedService(static sp => sp.GetRequiredService<PlatformBootstrap>());
             services.AddSingleton<SocialAuthAdapter>();
             services.AddSingleton<AuthEmailService>();
             services.AddSingleton<AuthCleanupWorker>();

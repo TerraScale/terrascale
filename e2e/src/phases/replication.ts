@@ -188,13 +188,13 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const request = { name: "peer-app", redirectUris: ["https://app.example.com/callback"], isPublic: false };
     expectStatus(await h1.get(clients, { headers }), 404, "public port hides OAuth clients");
     expectStatus(await internal.get(clients), 401, "list needs peer secret before project lookup");
-    expectStatus(await internal.get(clients, { headers }), 404, "missing platform owner");
-    const registered = expectJson(await h1.post("/auth/register", {
-      email: PLATFORM_OWNER_EMAIL, name: "Platform Owner", password: "platform-owner-password-1234",
-    }), 201, "register platform owner");
-    const ownerToken = str(registered["token"], "platform owner token");
-    expectStatus(await internal.get(clients, { headers }), 404, "unverified platform owner");
-    await verifyAccount(PLATFORM_OWNER_EMAIL, ownerToken);
+    expectStatus(await internal.get(clients, { headers }), 200, "platform OAuth ready before first login");
+    const email = PLATFORM_OWNER_EMAIL;
+    expectStatus(await h1.post("/auth/login/code", { email }), 202, "request platform owner code");
+    const mail = await waitForMail(sharedEnv.TS_SMTP_CAPTURE_DIR, email, "sign-in code", new Set<string>());
+    const code = str(/Sign-in code:\s*([0-9]{6})/.exec(mail.text)?.[1], "owner sign-in code");
+    const signedIn = expectJson(await h1.post("/auth/login/code/verify", { email, code }), 200, "owner code login");
+    const ownerToken = str(signedIn["token"], "platform owner token");
     expectStatus(await internal.post(clients, request, { token: ownerToken }), 401, "owner session cannot replace peer secret");
     const creation = await internal.post(clients, request, { headers });
     equal(creation.headers.get("cache-control"), "no-store", "creation cache control");

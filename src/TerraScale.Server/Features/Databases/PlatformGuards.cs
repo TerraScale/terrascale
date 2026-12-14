@@ -92,6 +92,16 @@ public static class PlatformGuards
             return null;
         }
 
+        if (string.Equals(collection, UsersCollection, StringComparison.Ordinal)
+            && string.Equals(id, db.Project.OwnerId, StringComparison.Ordinal)
+            && (!partial || ChangesOwnerIdentity(payload)))
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status409Conflict,
+                "platform_record_protected",
+                "The configured platform owner's email and verification status cannot be modified.");
+        }
+
         if (string.Equals(collection, ProjectsCollection, StringComparison.Ordinal)
             && string.Equals(id, PlatformIdentity.ProjectId, StringComparison.Ordinal))
         {
@@ -120,7 +130,7 @@ public static class PlatformGuards
         return null;
     }
 
-    public static IResult? CheckBulkWrite(AuthorizedDatabase db, string collection, bool isDelete)
+    public static IResult? CheckBulkWrite(AuthorizedDatabase db, string collection, bool isDelete, JsonElement? set = null)
     {
         if (CheckLedgerWrite(db, collection) is { } ledger)
         {
@@ -134,7 +144,7 @@ public static class PlatformGuards
 
         var isIdentityCollection = string.Equals(collection, ProjectsCollection, StringComparison.Ordinal)
             || string.Equals(collection, DatabasesCollection, StringComparison.Ordinal)
-            || (isDelete && string.Equals(collection, UsersCollection, StringComparison.Ordinal));
+            || (string.Equals(collection, UsersCollection, StringComparison.Ordinal) && (isDelete || ChangesOwnerIdentity(set)));
         if (!isIdentityCollection)
         {
             return null;
@@ -194,6 +204,10 @@ public static class PlatformGuards
 
         return null;
     }
+
+    private static bool ChangesOwnerIdentity(JsonElement? set) =>
+        set is { ValueKind: JsonValueKind.Object } fields
+        && (fields.TryGetProperty("email", out _) || fields.TryGetProperty("email_verified", out _));
 
     private static bool IdentityFieldChanged(JsonElement payload, string fieldName, string expectedValue, bool partial)
     {

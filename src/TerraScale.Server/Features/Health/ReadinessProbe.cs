@@ -34,6 +34,7 @@ public sealed partial class ReadinessProbe(
     TimeProvider timeProvider,
     AuthLedger authLedger,
     StartupWarmup warmup,
+    PlatformBootstrap platformBootstrap,
     ObjectStoreHealthProbe? objectStorage = null,
     ReplicationCoordinator? replication = null)
 {
@@ -65,7 +66,7 @@ public sealed partial class ReadinessProbe(
             return new ReadyInitialSync();
         }
 
-        if (!warmup.Complete)
+        if (!warmup.Complete || !platformBootstrap.Complete)
         {
             return new ReadyWarming();
         }

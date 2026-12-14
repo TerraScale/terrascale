@@ -30,6 +30,16 @@ public sealed partial class AuthStore
             return new SystemValidation("Enter a valid email address.");
         }
 
+        if (string.Equals(user.Email, config.PlatformOwnerEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            return new SystemValidation("Change the configured platform owner before changing this email address.");
+        }
+
+        if (string.Equals(newEmail, config.PlatformOwnerEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            return new SystemConflict("That email address is already in use.");
+        }
+
         if (string.Equals(newEmail, user.Email, StringComparison.OrdinalIgnoreCase))
         {
             return new SystemValidation("Enter a different email address than your current one.");
@@ -181,7 +191,9 @@ public sealed partial class AuthStore
             };
         }
 
-        if (!string.Equals(GetString(userDoc, "email"), currentEmail, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(currentEmail, config.PlatformOwnerEmail, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(newEmail, config.PlatformOwnerEmail, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(GetString(userDoc, "email"), currentEmail, StringComparison.OrdinalIgnoreCase))
         {
             return InvalidEmailChangeCode;
         }

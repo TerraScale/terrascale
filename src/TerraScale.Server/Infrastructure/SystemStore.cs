@@ -129,6 +129,10 @@ public sealed partial class SystemStore(
         {
             return new SystemValidation("Valid email address is required.");
         }
+        if (string.Equals(email, config.PlatformOwnerEmail, StringComparison.OrdinalIgnoreCase))
+        {
+            return new SystemConflict("An account with this email already exists.");
+        }
         if (request.Password is not { Length: >= AccountRules.MinPasswordLength } password)
         {
             return new SystemValidation($"Password must be at least {AccountRules.MinPasswordLength} characters.");

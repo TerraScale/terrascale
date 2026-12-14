@@ -34,7 +34,7 @@ public sealed class BulkUpdateEndpoint(DatabaseAccess dbAccess, DocumentEngine e
 
     private async ValueTask<IResult> UpdateAsync(AuthorizedDatabase db, string collection, BulkUpdateRequest request, CancellationToken cancellationToken)
     {
-        if (PlatformGuards.CheckBulkWrite(db, collection, isDelete: false) is { } blocked)
+        if (PlatformGuards.CheckBulkWrite(db, collection, isDelete: false, set: request.Set) is { } blocked)
         {
             return blocked;
         }

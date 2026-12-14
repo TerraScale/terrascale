@@ -590,7 +590,9 @@ public sealed partial class SystemStore
         var existing = await engine.GetDocumentAsync(SystemDb, DatabasesCol, PlatformIdentity.SystemDatabaseId, cancellationToken: cancellationToken);
         return existing switch
         {
-            StoredDocument => new PlatformWorkspaceReady(),
+            StoredDocument doc when string.Equals(GetOptionalString(doc, "project_id"), PlatformIdentity.ProjectId, StringComparison.Ordinal)
+                && string.Equals(GetOptionalString(doc, "name"), PlatformIdentity.SystemDatabaseName, StringComparison.Ordinal) => new PlatformWorkspaceReady(),
+            StoredDocument => new SystemConflict("The internal system database identity does not match the platform project."),
             DocumentNotFound => await InsertPlatformDatabaseAsync(cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
@@ -623,7 +625,8 @@ public sealed partial class SystemStore
         var lookup = await GetDatabaseByNameAsync(PlatformIdentity.ProjectId, PlatformIdentity.SystemDatabaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo => new PlatformWorkspaceReady(),
+            DatabaseInfo db when string.Equals(db.Id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal) => new PlatformWorkspaceReady(),
+            DatabaseInfo => new SystemConflict("The internal system database has an unexpected identifier."),
             SystemNotFound => new SystemConflict("The internal system database record could not be provisioned."),
             SystemStorageError s => s,
         };
