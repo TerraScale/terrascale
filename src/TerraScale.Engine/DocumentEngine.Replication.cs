@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Diagnostics;
 using Microsoft.Data.Sqlite;
 using SQLitePCL;
@@ -86,8 +87,16 @@ public sealed partial class DocumentEngine
             return TombstonedResult(entries, tombstoneHlc);
         }
 
-        var outcome = await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped ?? [], tombstoneHlc, epoch, cancellationToken).ConfigureAwait(false);
-        await SyncBacklogRegistryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        var hadBacklog = _databaseBacklogs.ContainsKey(databaseKey) || _persistedBacklogs.ContainsKey(databaseKey);
+        var effectiveSkipped = skipped ?? [];
+        var outcome = entries.Count > MaxCleanBatchOps && IsNonDecreasingSeq(entries)
+            ? await ApplyRemoteBatchChunkedAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, effectiveSkipped, tombstoneHlc, epoch, cancellationToken).ConfigureAwait(false)
+            : await ApplyRemoteBatchGatedAsync(databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, effectiveSkipped, tombstoneHlc, epoch, cancellationToken).ConfigureAwait(false);
+        if (hadBacklog || _databaseBacklogs.ContainsKey(databaseKey) || _persistedBacklogs.ContainsKey(databaseKey))
+        {
+            await SyncBacklogRegistryAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        }
+
         if (isSystem && outcome is not StorageFailure)
         {
             await RunPendingDatabaseDeletePassAsync(cancellationToken).ConfigureAwait(false);
@@ -107,30 +116,68 @@ public sealed partial class DocumentEngine
         long tombstoneEpoch,
         CancellationToken cancellationToken)
     {
-        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
-        if (TombstoneEpoch(databaseKey) != tombstoneEpoch)
-        {
-            return StalledResult(entries, $"A delete of '{databaseKey}' was recorded while this batch waited for the database; the batch is retried from the same cursor.");
-        }
-
         var tally = new RemoteBatchTally(sourcePeerNode) { DatabaseKey = databaseKey };
-        tally.AnnounceTo(
-            (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
-            timeProvider,
-            IsPlatformDatabaseKey(databaseKey) ? TimeSpan.Zero : RemoteAnnounceInterval);
+        var rawApplied = false;
         try
         {
+            await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+            if (TombstoneEpoch(databaseKey) != tombstoneEpoch)
+            {
+                return StalledResult(entries, $"A delete of '{databaseKey}' was recorded while this batch waited for the database; the batch is retried from the same cursor.");
+            }
+
+            if (tombstoneHlc == 0 && entries.Count is > 0 and <= MaxCleanBatchOps && _hot.TryEnterReader(databaseKey) is { } hotSlot)
+            {
+                try
+                {
+                    if (hotSlot.RestoreEpoch != sourceRestoreEpoch)
+                    {
+                        return StalledResult(entries, $"'{databaseKey}' is at restore epoch {hotSlot.RestoreEpoch}; the batch belongs to restore epoch {sourceRestoreEpoch} and is not applied.");
+                    }
+
+                    var rawOutcome = TryApplyCleanBatchRaw(hotSlot, tally, databaseKey, entries, sourcePeerNode, cursorAdvance, skipped, cancellationToken);
+                    switch (rawOutcome)
+                    {
+                        case RawBatchApplied:
+                            rawApplied = true;
+                            return tally.ToResult();
+                        case StorageFailure failure:
+                            return failure;
+                        case RawBatchFallback:
+                            break;
+                    }
+                }
+                finally
+                {
+                    hotSlot.ExitReader();
+                }
+            }
+
+            tally.AnnounceTo(
+                (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
+                timeProvider,
+                IsPlatformDatabaseKey(databaseKey) ? TimeSpan.Zero : RemoteAnnounceInterval);
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
             return openOutcome switch
             {
                 SqliteConnection conn => await ApplyAtRestoreEpochAsync(conn, tally, databaseKey, entries, sourceRestoreEpoch, sourcePeerNode, cursorAdvance, skipped, tombstoneHlc, cancellationToken).ConfigureAwait(false),
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
         finally
         {
-            tally.AnnouncePending();
+            if (rawApplied)
+            {
+                if (tally.AppliedEntries.Count > 0)
+                {
+                    RaiseRemoteApplied(databaseKey, tally.AppliedEntries, FrozenSet<long>.Empty);
+                }
+            }
+            else
+            {
+                tally.AnnouncePending();
+            }
         }
     }
 

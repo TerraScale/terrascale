@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Text;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
@@ -16,17 +18,204 @@ internal readonly record struct UniqueIncomingLost(long WinnerHlc, string Winner
 
 internal readonly union UniqueResolution(UniqueRowEvicted, UniqueIncomingLost, RemoteOpDeferred, RemoteOpInvalid, StorageFailure);
 
+internal sealed class CompiledUpsertPlan(
+    string namedUpsertSql,
+    string positionalUpsertSql,
+    string positionalUpsertReturningRowidSql,
+    int uniqueGroupCount)
+{
+    public string NamedUpsertSql { get; } = namedUpsertSql;
+    public string PositionalUpsertSql { get; } = positionalUpsertSql;
+    public string PositionalUpsertReturningRowidSql { get; } = positionalUpsertReturningRowidSql;
+    public int UniqueGroupCount { get; } = uniqueGroupCount;
+}
+
+internal sealed class WatermarkAccumulator
+{
+    private const string UpsertWatermarkSql = """
+        INSERT INTO _ts_origin_watermarks (origin_node, max_seq, max_hlc, updated_at)
+        VALUES (@origin, @seq, @hlc, @now)
+        ON CONFLICT(origin_node) DO UPDATE SET
+            max_seq = MAX(max_seq, excluded.max_seq),
+            max_hlc = MAX(max_hlc, excluded.max_hlc),
+            updated_at = excluded.updated_at;
+        """;
+
+    private string? _firstOrigin;
+    private long _firstMaxSeq;
+    private long _firstMaxHlc;
+    private Dictionary<string, (long MaxSeq, long MaxHlc)>? _others;
+
+    public bool IsEmpty => _firstOrigin is null;
+    public string? FirstOrigin => _firstOrigin;
+    public long FirstMaxSeq => _firstMaxSeq;
+    public long FirstMaxHlc => _firstMaxHlc;
+    public Dictionary<string, (long MaxSeq, long MaxHlc)>? Others => _others;
+
+    public void Record(string originNode, long seq, long hlc)
+    {
+        if (_firstOrigin is null) { _firstOrigin = originNode; _firstMaxSeq = seq; _firstMaxHlc = hlc; return; }
+        if (ReferenceEquals(_firstOrigin, originNode) || string.Equals(_firstOrigin, originNode, StringComparison.Ordinal))
+        {
+            if (seq > _firstMaxSeq) { _firstMaxSeq = seq; }
+            if (hlc > _firstMaxHlc) { _firstMaxHlc = hlc; }
+            return;
+        }
+        _others ??= new Dictionary<string, (long MaxSeq, long MaxHlc)>(2, StringComparer.Ordinal);
+        _others[originNode] = _others.TryGetValue(originNode, out var existing)
+            ? (Math.Max(existing.MaxSeq, seq), Math.Max(existing.MaxHlc, hlc))
+            : (seq, hlc);
+    }
+
+    public async ValueTask<SqliteWriteOutcome> FlushAsync(SqliteConnection conn, SqliteTransaction tx, string now, CancellationToken cancellationToken)
+    {
+        if (_firstOrigin is null) { return 0; }
+        var firstOutcome = await SqliteAdapter.ExecuteAsync(
+            conn, tx, UpsertWatermarkSql,
+            [("@origin", _firstOrigin), ("@seq", _firstMaxSeq), ("@hlc", _firstMaxHlc), ("@now", now)],
+            cancellationToken).ConfigureAwait(false);
+        if (firstOutcome is not int || _others is null) { return firstOutcome is int ? 1 : firstOutcome; }
+        foreach (var (origin, (maxSeq, maxHlc)) in _others)
+        {
+            var outcome = await SqliteAdapter.ExecuteAsync(
+                conn, tx, UpsertWatermarkSql,
+                [("@origin", origin), ("@seq", maxSeq), ("@hlc", maxHlc), ("@now", now)],
+                cancellationToken).ConfigureAwait(false);
+            if (outcome is not int) { return outcome; }
+        }
+        return 1 + _others.Count;
+    }
+
+    public void ApplyToHotSlot(DbLeaseSlot slot)
+    {
+        if (_firstOrigin is null) { return; }
+        if (_firstMaxSeq > 0 || _firstMaxHlc > 0) { slot.UpdateOriginWatermark(_firstOrigin, _firstMaxSeq, _firstMaxHlc); }
+        if (_others is null) { return; }
+        foreach (var (origin, (maxSeq, maxHlc)) in _others)
+        {
+            if (maxSeq > 0 || maxHlc > 0) { slot.UpdateOriginWatermark(origin, maxSeq, maxHlc); }
+        }
+    }
+}
+
 internal static partial class OpLogApplier
 {
+    private static readonly ConditionalWeakTable<CompiledCollection, CompiledUpsertPlan> UpsertPlanCache = new();
+
+    private static readonly string[] ColumnParamNames = BuildColumnParamNames();
+
     private sealed record SnapshotRow(
         string Table,
         IReadOnlyList<string> Columns,
         IReadOnlyList<string> Values,
-        IReadOnlyList<(string Name, object? Value)> Parameters)
+        IReadOnlyList<(string Name, object? Value)> Parameters);
+
+    private static string[] BuildColumnParamNames()
     {
-        public string UpsertSql =>
-            $"INSERT INTO {Table} ({string.Join(", ", Columns)}) VALUES ({string.Join(", ", Values)}) " +
-            $"ON CONFLICT(id) DO UPDATE SET {string.Join(", ", Columns.Skip(1).Select(static c => $"{c} = excluded.{c}"))};";
+        var names = new string[64];
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = $"@c{i}";
+        }
+
+        return names;
+    }
+
+    private static string ColumnParamName(int index) =>
+        (uint)index < (uint)ColumnParamNames.Length ? ColumnParamNames[index] : $"@c{index}";
+
+    internal static CompiledUpsertPlan GetUpsertPlan(CompiledCollection compiled) =>
+        UpsertPlanCache.GetValue(compiled, static c => BuildUpsertPlan(c));
+
+    private static CompiledUpsertPlan BuildUpsertPlan(CompiledCollection compiled)
+    {
+        var schema = compiled.Schema;
+        var namedSql = BuildUpsertSql(schema, compiled.QuotedTable, compiled.QuotedFieldColumns, positional: false, returningRowid: false);
+        var positionalSql = BuildUpsertSql(schema, compiled.QuotedTable, compiled.QuotedFieldColumns, positional: true, returningRowid: false);
+        var positionalRowidSql = compiled.HasSearchableFields
+            ? BuildUpsertSql(schema, compiled.QuotedTable, compiled.QuotedFieldColumns, positional: true, returningRowid: true)
+            : positionalSql;
+        var uniqueCount = compiled.HasUniqueGroups ? UniqueFieldGroups(schema).Count : 0;
+        return new CompiledUpsertPlan(namedSql, positionalSql, positionalRowidSql, uniqueCount);
+    }
+
+    private static string BuildNamedUpsertSql(CollectionDefinition schema) =>
+        BuildUpsertSql(schema, Identifiers.Quote(Identifiers.CollectionTable(schema.Name)), null, positional: false, returningRowid: false);
+
+    private static string BuildUpsertSql(
+        CollectionDefinition schema,
+        string quotedTable,
+        string[]? quotedFieldColumns,
+        bool positional,
+        bool returningRowid)
+    {
+        var cols = new StringBuilder(128).Append("id, _created_at, _updated_at");
+        var vals = new StringBuilder(64).Append(positional ? "?1, ?2, ?3" : "@id, @created, @updated");
+        var sets = new StringBuilder(128).Append("_created_at = excluded._created_at, _updated_at = excluded._updated_at");
+        var nextParam = 4;
+
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            cols.Append(", _data");
+            vals.Append(positional ? ", ?4" : ", @data");
+            sets.Append(", _data = excluded._data");
+        }
+        else
+        {
+            for (var i = 0; i < schema.Fields.Count; i++)
+            {
+                var col = quotedFieldColumns is not null
+                    ? quotedFieldColumns[i]
+                    : Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name));
+                cols.Append(", ").Append(col);
+                if (positional)
+                {
+                    vals.Append(", ?").Append(nextParam++);
+                }
+                else
+                {
+                    vals.Append(", ").Append(ColumnParamName(i));
+                }
+
+                sets.Append(", ").Append(col).Append(" = excluded.").Append(col);
+            }
+
+            if (schema.Mode == CollectionMode.Hybrid)
+            {
+                cols.Append(", _extra");
+                if (positional)
+                {
+                    vals.Append(", ?").Append(nextParam);
+                }
+                else
+                {
+                    vals.Append(", @extra");
+                }
+
+                sets.Append(", _extra = excluded._extra");
+            }
+        }
+
+        var suffix = returningRowid ? " RETURNING rowid;" : ";";
+        return $"INSERT INTO {quotedTable} ({cols}) VALUES ({vals}) ON CONFLICT(id) DO UPDATE SET {sets}{suffix}";
+    }
+
+    private static bool HasSearchableFields(CollectionDefinition schema)
+    {
+        if (schema.Mode != CollectionMode.Schema)
+        {
+            return true;
+        }
+
+        for (var i = 0; i < schema.Fields.Count; i++)
+        {
+            if (schema.Fields[i].Searchable)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static bool IncomingBeats(long incomingHlc, string incomingOrigin, string incomingId, long existingHlc, string existingOrigin, string existingId)
@@ -45,19 +234,26 @@ internal static partial class OpLogApplier
         SqliteTransaction tx,
         Dictionary<string, CollectionDefinition> schemas,
         CollectionDefinition schema,
+        CompiledCollection? compiled,
         OpLogEntry entry,
         PreparedDocument prepared,
         string createdAt,
         string updatedAt,
         string now,
         int replayDepth,
+        bool isNewDoc,
+        WatermarkAccumulator? watermarks,
         CancellationToken cancellationToken)
     {
-        var row = BuildSnapshotRow(schema, prepared, createdAt, updatedAt);
+        var plan = compiled is not null ? GetUpsertPlan(compiled) : null;
+        var upsertSql = plan is not null ? plan.NamedUpsertSql : BuildNamedUpsertSql(schema);
+        var uniqueGroupCount = plan is not null ? plan.UniqueGroupCount : UniqueGroupCount(schema);
+        var hasSearchable = compiled is not null ? compiled.HasSearchableFields : HasSearchableFields(schema);
+        var parameters = BuildSnapshotParameters(schema, prepared, createdAt, updatedAt);
+        SnapshotRow? lazyRow = null;
         var resolving = false;
         List<DisplacedRow>? displaced = null;
-        var uniqueGroupCount = UniqueGroupCount(schema);
-        var previous = uniqueGroupCount > 0
+        var previous = uniqueGroupCount > 0 && !isNewDoc
             ? await ReadDisplacedAsync(conn, tx, schema, prepared.Id, cancellationToken).ConfigureAwait(false)
             : new DisplacedRow(prepared.Id, []);
         if (previous is StorageFailure previousFailure)
@@ -72,7 +268,7 @@ internal static partial class OpLogApplier
         };
         for (var attempt = 0; ; attempt++)
         {
-            var written = await SqliteAdapter.ExecuteAsync(conn, tx, row.UpsertSql, row.Parameters, cancellationToken).ConfigureAwait(false);
+            var written = await SqliteAdapter.ExecuteAsync(conn, tx, upsertSql, parameters, cancellationToken).ConfigureAwait(false);
             var collided = written switch
             {
                 SqliteUniqueViolation => attempt < uniqueGroupCount,
@@ -95,7 +291,8 @@ internal static partial class OpLogApplier
                     resolving = true;
                 }
 
-                var resolution = await ResolveUniqueCollisionAsync(conn, tx, schemas, schema, entry, prepared.Id, row, cancellationToken).ConfigureAwait(false);
+                lazyRow ??= BuildSnapshotRow(schema, parameters);
+                var resolution = await ResolveUniqueCollisionAsync(conn, tx, schemas, schema, entry, prepared.Id, lazyRow, cancellationToken).ConfigureAwait(false);
                 var evictedRow = resolution switch
                 {
                     UniqueRowEvicted evicted => evicted.Displaced,
@@ -145,15 +342,28 @@ internal static partial class OpLogApplier
             return await CompleteAsync(
                 entry,
                 written,
-                async () => await CompleteAsync(
-                    entry,
-                    await DocumentEngine.RunWriteStepsAsync(
-                        [
-                            () => FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken),
-                            () => OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken),
-                        ],
-                        0).ConfigureAwait(false),
-                    () => FinishWithReleasedAsync(conn, tx, schemas, schema, entry, prepared.Id, previousRow, displaced, replayDepth, now, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
+                async () =>
+                {
+                    SqliteWriteOutcome metadataOutcome;
+                    if (hasSearchable)
+                    {
+                        var ftsOutcome = await FtsIndex.SyncAsync(conn, tx, schema.Name, prepared.Id, prepared.SearchText, freshInsert: false, cancellationToken).ConfigureAwait(false);
+                        metadataOutcome = ftsOutcome is int
+                            ? await OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken).ConfigureAwait(false)
+                            : ftsOutcome;
+                    }
+                    else
+                    {
+                        metadataOutcome = await OpLogWriter.UpsertDocVersionAsync(conn, tx, entry.Collection, prepared.Id, entry.Hlc, entry.OriginNode, deleted: false, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    return await CompleteAsync(
+                        entry,
+                        metadataOutcome,
+                        () => replayDepth == 0 && previousRow.Groups.Count == 0 && displaced is not { Count: > 0 }
+                            ? RecordAppliedAsync(conn, tx, entry, now, watermarks, cancellationToken)
+                            : FinishWithReleasedAsync(conn, tx, schemas, schema, entry, prepared.Id, previousRow, displaced, replayDepth, now, cancellationToken)).ConfigureAwait(false);
+                }).ConfigureAwait(false);
         }
     }
 
@@ -235,45 +445,63 @@ internal static partial class OpLogApplier
         SqliteUniqueViolation u => Invalid(entry, u.Detail),
         SqliteForeignKeyViolation fk => new RemoteOpDeferred(entry.OpId, fk.Detail),
         SqliteConstraintViolation c => Invalid(entry, c.Detail),
-        SqliteBusy b => new StorageFailure(b.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
         SqliteStorageFailure f => new StorageFailure(f.Detail),
     };
 
-    private static SnapshotRow BuildSnapshotRow(CollectionDefinition schema, PreparedDocument prepared, string createdAt, string updatedAt)
+    private static (string Name, object? Value)[] BuildSnapshotParameters(
+        CollectionDefinition schema,
+        PreparedDocument prepared,
+        string createdAt,
+        string updatedAt)
+    {
+        if (schema.Mode == CollectionMode.Schemaless)
+        {
+            return [("@id", prepared.Id), ("@created", createdAt), ("@updated", updatedAt), ("@data", prepared.FullDataJson)];
+        }
+
+        var fieldCount = schema.Fields.Count;
+        var extraCount = schema.Mode == CollectionMode.Hybrid ? 1 : 0;
+        var parameters = new (string Name, object? Value)[3 + fieldCount + extraCount];
+        parameters[0] = ("@id", prepared.Id);
+        parameters[1] = ("@created", createdAt);
+        parameters[2] = ("@updated", updatedAt);
+        var colValues = prepared.ColumnValues;
+        for (var i = 0; i < fieldCount; i++)
+        {
+            var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(schema.Fields[i].Name);
+            parameters[3 + i] = (ColumnParamName(i), val);
+        }
+
+        if (extraCount != 0)
+        {
+            parameters[3 + fieldCount] = ("@extra", prepared.ExtraJson);
+        }
+
+        return parameters;
+    }
+
+    private static SnapshotRow BuildSnapshotRow(CollectionDefinition schema, (string Name, object? Value)[] parameters)
     {
         var table = Identifiers.Quote(Identifiers.CollectionTable(schema.Name));
-        var columns = new List<string> { "id", "_created_at", "_updated_at" };
-        var values = new List<string> { "@id", "@created", "@updated" };
-        var parameters = new List<(string Name, object? Value)>
-        {
-            ("@id", prepared.Id),
-            ("@created", createdAt),
-            ("@updated", updatedAt),
-        };
-
+        var columns = new List<string>(parameters.Length) { "id", "_created_at", "_updated_at" };
+        var values = new List<string>(parameters.Length) { "@id", "@created", "@updated" };
         if (schema.Mode == CollectionMode.Schemaless)
         {
             columns.Add("_data");
             values.Add("@data");
-            parameters.Add(("@data", prepared.FullDataJson));
         }
         else
         {
-            var colValues = prepared.ColumnValues;
             for (var i = 0; i < schema.Fields.Count; i++)
             {
-                var field = schema.Fields[i];
-                var pName = $"@c{i}";
-                columns.Add(Identifiers.Quote(Identifiers.FieldColumn(field.Name)));
-                values.Add(pName);
-                var val = colValues is not null ? colValues[i] : prepared.Columns.GetValueOrDefault(field.Name);
-                parameters.Add((pName, val));
+                columns.Add(Identifiers.Quote(Identifiers.FieldColumn(schema.Fields[i].Name)));
+                values.Add(ColumnParamName(i));
             }
             if (schema.Mode == CollectionMode.Hybrid)
             {
                 columns.Add("_extra");
                 values.Add("@extra");
-                parameters.Add(("@extra", prepared.ExtraJson));
             }
         }
 
@@ -360,7 +588,7 @@ internal static partial class OpLogApplier
             SqliteForeignKeyViolation fk => new RemoteOpDeferred(entry.OpId, $"Evicting unique loser '{existingId}' is blocked by a restricting reference: {fk.Detail}"),
             SqliteUniqueViolation u => Invalid(entry, u.Detail),
             SqliteConstraintViolation c => Invalid(entry, c.Detail),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
@@ -408,7 +636,7 @@ internal static partial class OpLogApplier
         {
             IReadOnlyList<string> found when found.Count > 0 => new UniqueConflictRow(found[0]),
             IReadOnlyList<string> => new UniqueConflictNone(),
-            SqliteBusy b => new StorageFailure(b.Detail),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }

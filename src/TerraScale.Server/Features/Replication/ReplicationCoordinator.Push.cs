@@ -19,6 +19,8 @@ public sealed partial class ReplicationCoordinator
     private long _outboundQueuedBytes;
     private long _peerWorkersVersion = -1;
 
+    public bool HasPeersConfigured => _discovery.IsConfigured;
+
     private readonly record struct OutboundBatchItem(CommittedOpBatch Batch, long EstimatedBytes);
 
     public async Task PushLoopAsync(CancellationToken cancellationToken)

@@ -121,9 +121,106 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
+        private sealed class PendingDrainBatch(QueuedPush first)
+        {
+            private readonly QueuedPush _first = first;
+            private List<OpLogEntry>? _entries;
+            private List<OpLogSkip>? _skips;
+            private HashSet<long>? _seenSkipSeqs;
+            private long _estimatedBytes = first.EstimatedBytes;
+            private long _lastSeq = first.Request.Entries.Count > 0 ? first.Request.Entries[^1].Seq : 0L;
+            private int _entryCount = first.Request.Entries.Count;
+            private int _skipCount = first.Request.Skipped?.Count ?? 0;
+
+            public bool CanAppend(QueuedPush next, int totalEntries, long totalBytes, long maxStoredBytes)
+            {
+                var nextEntries = next.Request.Entries;
+                if (_entryCount == 0 || nextEntries.Count == 0)
+                {
+                    return false;
+                }
+
+                if (nextEntries[0].Seq <= _lastSeq)
+                {
+                    return false;
+                }
+
+                if (_entryCount + nextEntries.Count > MaxCoalescedEntries
+                    || totalEntries + nextEntries.Count > MaxCoalescedEntries
+                    || totalBytes + next.EstimatedBytes > maxStoredBytes)
+                {
+                    return false;
+                }
+
+                var nextSkipCount = next.Request.Skipped?.Count ?? 0;
+                return _skipCount + nextSkipCount <= MaxPushSkips;
+            }
+
+            public void Append(QueuedPush next)
+            {
+                if (_entries is null)
+                {
+                    _entries = new List<OpLogEntry>(_entryCount + next.Request.Entries.Count);
+                    _entries.AddRange(_first.Request.Entries);
+                    if (_first.Request.Skipped is { Count: > 0 } initialSkips)
+                    {
+                        _skips = new List<OpLogSkip>(initialSkips.Count + (next.Request.Skipped?.Count ?? 0));
+                        _seenSkipSeqs = new HashSet<long>(initialSkips.Count);
+                        for (var i = 0; i < initialSkips.Count; i++)
+                        {
+                            if (_seenSkipSeqs.Add(initialSkips[i].Seq))
+                            {
+                                _skips.Add(initialSkips[i]);
+                            }
+                        }
+                    }
+                }
+
+                _entries.AddRange(next.Request.Entries);
+                _entryCount += next.Request.Entries.Count;
+                _lastSeq = next.Request.Entries[^1].Seq;
+                _estimatedBytes += next.EstimatedBytes;
+
+                if (next.Request.Skipped is { Count: > 0 } nextSkips)
+                {
+                    if (_skips is null)
+                    {
+                        _skips = new List<OpLogSkip>(nextSkips.Count);
+                        _seenSkipSeqs = new HashSet<long>(nextSkips.Count);
+                    }
+
+                    for (var i = 0; i < nextSkips.Count; i++)
+                    {
+                        if (_seenSkipSeqs!.Add(nextSkips[i].Seq))
+                        {
+                            _skips.Add(nextSkips[i]);
+                        }
+                    }
+
+                    _skipCount = _skips.Count;
+                }
+            }
+
+            public QueuedPush Build()
+            {
+                if (_entries is null)
+                {
+                    return _first;
+                }
+
+                var req = _first.Request;
+                var merged = new ReplicationPushRequest(req.SourceNode, req.DatabaseKey, _entries)
+                {
+                    RestoreEpoch = req.RestoreEpoch,
+                    Skipped = _skips,
+                };
+                return new QueuedPush(merged, _estimatedBytes);
+            }
+        }
+
         private List<QueuedPush> DrainBatch(ChannelReader<QueuedPush> reader, long maxStoredBytes)
         {
-            var items = new List<QueuedPush>();
+            var pending = new List<PendingDrainBatch>();
             var indexByKey = new Dictionary<(string DatabaseKey, long RestoreEpoch), int>();
             var totalEntries = 0;
             long totalBytes = 0;
@@ -134,10 +231,10 @@ public sealed partial class ReplicationCoordinator
                 var key = (next.Request.DatabaseKey, next.Request.RestoreEpoch);
                 if (indexByKey.TryGetValue(key, out var existingIndex))
                 {
-                    var existing = items[existingIndex];
-                    if (CanMerge(existing, next, totalEntries, totalBytes, maxStoredBytes))
+                    var existing = pending[existingIndex];
+                    if (existing.CanAppend(next, totalEntries, totalBytes, maxStoredBytes))
                     {
-                        items[existingIndex] = Merge(existing, next);
+                        existing.Append(next);
                         totalEntries += nextEntries;
                         totalBytes += next.EstimatedBytes;
                         continue;
@@ -147,8 +244,8 @@ public sealed partial class ReplicationCoordinator
                     break;
                 }
 
-                if (items.Count > 0
-                    && (items.Count >= ReplicationCompression.MaxPushBatchItems
+                if (pending.Count > 0
+                    && (pending.Count >= ReplicationCompression.MaxPushBatchItems
                         || totalEntries + nextEntries > MaxCoalescedEntries
                         || totalBytes + next.EstimatedBytes > maxStoredBytes))
                 {
@@ -156,10 +253,16 @@ public sealed partial class ReplicationCoordinator
                     break;
                 }
 
-                indexByKey[key] = items.Count;
-                items.Add(next);
+                indexByKey[key] = pending.Count;
+                pending.Add(new PendingDrainBatch(next));
                 totalEntries += nextEntries;
                 totalBytes += next.EstimatedBytes;
+            }
+
+            var items = new List<QueuedPush>(pending.Count);
+            for (var i = 0; i < pending.Count; i++)
+            {
+                items.Add(pending[i].Build());
             }
 
             PrioritizePlatformFirst(items);
@@ -184,78 +287,6 @@ public sealed partial class ReplicationCoordinator
 
             item = null!;
             return false;
-        }
-
-        private static bool CanMerge(QueuedPush existing, QueuedPush next, int totalEntries, long totalBytes, long maxStoredBytes)
-        {
-            var prevEntries = existing.Request.Entries;
-            var nextEntries = next.Request.Entries;
-            if (prevEntries.Count == 0 || nextEntries.Count == 0)
-            {
-                return false;
-            }
-
-            if (nextEntries[0].Seq <= prevEntries[^1].Seq)
-            {
-                return false;
-            }
-
-            if (prevEntries.Count + nextEntries.Count > MaxCoalescedEntries
-                || totalEntries + nextEntries.Count > MaxCoalescedEntries
-                || totalBytes + next.EstimatedBytes > maxStoredBytes)
-            {
-                return false;
-            }
-
-            var skipCount = (existing.Request.Skipped?.Count ?? 0) + (next.Request.Skipped?.Count ?? 0);
-            return skipCount <= MaxPushSkips;
-        }
-
-        private static QueuedPush Merge(QueuedPush existing, QueuedPush next)
-        {
-            var entries = new List<OpLogEntry>(existing.Request.Entries.Count + next.Request.Entries.Count);
-            entries.AddRange(existing.Request.Entries);
-            entries.AddRange(next.Request.Entries);
-            var skipped = MergeSkips(existing.Request.Skipped, next.Request.Skipped);
-            var merged = new ReplicationPushRequest(existing.Request.SourceNode, existing.Request.DatabaseKey, entries)
-            {
-                RestoreEpoch = existing.Request.RestoreEpoch,
-                Skipped = skipped,
-            };
-            return new QueuedPush(merged, existing.EstimatedBytes + next.EstimatedBytes);
-        }
-
-        private static IReadOnlyList<OpLogSkip>? MergeSkips(IReadOnlyList<OpLogSkip>? first, IReadOnlyList<OpLogSkip>? second)
-        {
-            if (first is not { Count: > 0 })
-            {
-                return second;
-            }
-
-            if (second is not { Count: > 0 })
-            {
-                return first;
-            }
-
-            var merged = new List<OpLogSkip>(first.Count + second.Count);
-            var seen = new HashSet<long>();
-            for (var i = 0; i < first.Count; i++)
-            {
-                if (seen.Add(first[i].Seq))
-                {
-                    merged.Add(first[i]);
-                }
-            }
-
-            for (var i = 0; i < second.Count; i++)
-            {
-                if (seen.Add(second[i].Seq))
-                {
-                    merged.Add(second[i]);
-                }
-            }
-
-            return merged;
         }
 
         private static void PrioritizePlatformFirst(List<QueuedPush> items)

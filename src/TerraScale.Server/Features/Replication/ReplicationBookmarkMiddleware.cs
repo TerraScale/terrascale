@@ -31,6 +31,33 @@ public sealed class ReplicationBookmarkMiddleware(
     private static readonly SearchValues<char> KeySegmentChars =
         SearchValues.Create("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-");
 
+    private enum BookmarkHeaderState : byte
+    {
+        Absent,
+        Valid,
+        Malformed,
+    }
+
+    private sealed class BookmarkResponseState(HttpContext context, CommitBookmarkSlot slot, string? targetDatabase, string? shortDatabase)
+    {
+        public HttpContext Context { get; } = context;
+        public CommitBookmarkSlot Slot { get; } = slot;
+        public string? TargetDatabase { get; } = targetDatabase;
+        public string? ShortDatabase { get; } = shortDatabase;
+    }
+
+    private static readonly Func<object, Task> WriteBookmarkOnStarting = static state =>
+    {
+        var s = (BookmarkResponseState)state;
+        var responseTarget = s.TargetDatabase ?? StampedShortTarget(s.Context, s.ShortDatabase) ?? SystemStore.SystemDb;
+        if (s.Slot.ResolveForResponse(responseTarget, s.Context.Response.StatusCode) is { } written)
+        {
+            s.Context.Response.Headers[BookmarkHeader] = written.Format();
+        }
+
+        return Task.CompletedTask;
+    };
+
     public Task InvokeAsync(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -39,7 +66,8 @@ public sealed class ReplicationBookmarkMiddleware(
             return next(context);
         }
 
-        if (HasMalformedBookmark(context.Request))
+        var bookmarkState = ParseBookmarkHeader(context.Request, out var bookmark);
+        if (bookmarkState == BookmarkHeaderState.Malformed)
         {
             return RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,
@@ -47,28 +75,25 @@ public sealed class ReplicationBookmarkMiddleware(
                 "The X-TerraScale-Bookmark header is malformed.").ExecuteAsync(context);
         }
 
-        var shortDatabase = ResolveShortRouteDatabase(context.Request.Path);
-        string? targetDatabase;
-        if (shortDatabase is null)
-        {
-            targetDatabase = ResolveTargetDatabase(context.Request.Path);
-        }
-        else
+        var hasBookmarkHeader = bookmarkState == BookmarkHeaderState.Valid;
+        ResolveRouteDatabase(context.Request.Path, out var shortDatabase, out var targetDatabase);
+        if (shortDatabase is not null)
         {
             var shortTask = ResolveShortTargetAsync(context, shortDatabase, context.RequestAborted);
             if (!shortTask.IsCompletedSuccessfully)
             {
-                return InvokeSlowFromShortAsync(context, shortDatabase, shortTask);
+                return InvokeSlowFromShortAsync(context, shortDatabase, shortTask, bookmark, hasBookmarkHeader);
             }
 
             targetDatabase = shortTask.Result;
         }
 
-        if (TryGetBookmarkForWait(context.Request, out var bookmark)
+        if (hasBookmarkHeader
+            && CarriesCredentials(context.Request)
             && ((targetDatabase is not null && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
                 || (targetDatabase is null && shortDatabase is not null)))
         {
-            return InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, bookmark, hasBookmark: true);
+            return InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, bookmark, hasBookmarkHeader, waitForBookmark: true);
         }
 
         if (targetDatabase is { } gated)
@@ -82,23 +107,28 @@ public sealed class ReplicationBookmarkMiddleware(
                     break;
                 case GateCatchingUp:
                 case GateUnavailable:
-                    return InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, default, hasBookmark: false);
+                    return InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, default, hasBookmarkHeader, waitForBookmark: false);
             }
         }
 
-        if (IsReadOnlyRequest(context.Request))
+        if (IsReadOnlyRequest(context.Request) || (!hasBookmarkHeader && !coordinator.HasPeersConfigured))
         {
             return next(context);
         }
 
-        return InvokeWithCommitScopeAsync(context, targetDatabase, shortDatabase);
+        return InvokeWithCommitScope(context, targetDatabase, shortDatabase);
     }
 
-    private async Task InvokeSlowFromShortAsync(HttpContext context, string shortDatabase, ValueTask<string?> pendingShort)
+    private async Task InvokeSlowFromShortAsync(
+        HttpContext context,
+        string shortDatabase,
+        ValueTask<string?> pendingShort,
+        CausalBookmark bookmark,
+        bool hasBookmarkHeader)
     {
         var targetDatabase = await pendingShort;
-        var hasBookmark = TryGetBookmarkForWait(context.Request, out var bookmark);
-        await InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, bookmark, hasBookmark);
+        var waitForBookmark = hasBookmarkHeader && CarriesCredentials(context.Request);
+        await InvokeSlowAfterTargetAsync(context, shortDatabase, targetDatabase, bookmark, hasBookmarkHeader, waitForBookmark);
     }
 
     private async Task InvokeSlowAfterTargetAsync(
@@ -106,9 +136,10 @@ public sealed class ReplicationBookmarkMiddleware(
         string? shortDatabase,
         string? targetDatabase,
         CausalBookmark bookmark,
-        bool hasBookmark)
+        bool hasBookmarkHeader,
+        bool waitForBookmark)
     {
-        if (hasBookmark)
+        if (waitForBookmark)
         {
             if (targetDatabase is not null && coordinator.ShouldWaitForBookmark(targetDatabase, bookmark))
             {
@@ -125,59 +156,44 @@ public sealed class ReplicationBookmarkMiddleware(
             return;
         }
 
-        if (IsReadOnlyRequest(context.Request))
+        if (IsReadOnlyRequest(context.Request) || (!hasBookmarkHeader && !coordinator.HasPeersConfigured))
         {
             await next(context);
             return;
         }
 
-        await InvokeWithCommitScopeAsync(context, targetDatabase, shortDatabase);
+        await InvokeWithCommitScope(context, targetDatabase, shortDatabase);
     }
 
-    private async Task InvokeWithCommitScopeAsync(HttpContext context, string? targetDatabase, string? shortDatabase)
+    private Task InvokeWithCommitScope(HttpContext context, string? targetDatabase, string? shortDatabase)
     {
         var slot = coordinator.BeginCommitScope();
-        var resolvedTarget = targetDatabase;
-        context.Response.OnStarting(() =>
-        {
-            var responseTarget = resolvedTarget ?? StampedShortTarget(context, shortDatabase) ?? SystemStore.SystemDb;
-            if (slot.ResolveForResponse(responseTarget, context.Response.StatusCode) is { } written)
-            {
-                context.Response.Headers[BookmarkHeader] = written.Format();
-            }
-
-            return Task.CompletedTask;
-        });
-
-        await next(context);
+        context.Response.OnStarting(WriteBookmarkOnStarting, new BookmarkResponseState(context, slot, targetDatabase, shortDatabase));
+        return next(context);
     }
 
-    private static bool HasMalformedBookmark(HttpRequest request)
+    private static BookmarkHeaderState ParseBookmarkHeader(HttpRequest request, out CausalBookmark bookmark)
     {
         if (!request.Headers.TryGetValue(BookmarkHeader, out var bookmarkHeader) || bookmarkHeader.Count == 0)
         {
-            return false;
+            bookmark = default;
+            return BookmarkHeaderState.Absent;
         }
 
         var raw = bookmarkHeader.Count == 1 ? bookmarkHeader[0] : bookmarkHeader.ToString();
-        return raw is { Length: > 0 } && !CausalBookmark.TryParse(raw, out _);
-    }
-
-    private static bool TryGetBookmarkForWait(HttpRequest request, out CausalBookmark bookmark)
-    {
-        if (request.Headers.TryGetValue(BookmarkHeader, out var bookmarkHeader) && bookmarkHeader.Count > 0)
+        if (string.IsNullOrEmpty(raw))
         {
-            var raw = bookmarkHeader.Count == 1 ? bookmarkHeader[0] : bookmarkHeader.ToString();
-            if (raw is { Length: > 0 }
-                && CausalBookmark.TryParse(raw, out bookmark)
-                && CarriesCredentials(request))
-            {
-                return true;
-            }
+            bookmark = default;
+            return BookmarkHeaderState.Absent;
+        }
+
+        if (CausalBookmark.TryParse(raw, out bookmark))
+        {
+            return BookmarkHeaderState.Valid;
         }
 
         bookmark = default;
-        return false;
+        return BookmarkHeaderState.Malformed;
     }
 
     private async ValueTask<bool> MayTriggerFirstAccessAsync(HttpContext context, string? shortDatabase, CancellationToken cancellationToken) =>
@@ -515,6 +531,71 @@ public sealed class ReplicationBookmarkMiddleware(
         return request.Cookies.TryGetValue(RequestAuth.SessionCookieName, out var session) && !string.IsNullOrEmpty(session);
     }
 
+    private static void ResolveRouteDatabase(PathString path, out string? shortDatabase, out string? targetDatabase)
+    {
+        var value = path.Value;
+        if (value is null)
+        {
+            shortDatabase = null;
+            targetDatabase = SystemStore.SystemDb;
+            return;
+        }
+
+        var remaining = value.AsSpan();
+        var seg0 = NextSegment(ref remaining);
+        if (seg0.Equals("databases", StringComparison.OrdinalIgnoreCase))
+        {
+            var dbSeg = NextSegment(ref remaining);
+            var afterDb = NextSegment(ref remaining);
+            if (!afterDb.IsEmpty && IsKeySegment(dbSeg))
+            {
+                shortDatabase = dbSeg.ToString();
+                targetDatabase = null;
+                return;
+            }
+
+            shortDatabase = null;
+            targetDatabase = SystemStore.SystemDb;
+            return;
+        }
+
+        shortDatabase = null;
+        if (seg0.Equals("buckets", StringComparison.OrdinalIgnoreCase))
+        {
+            targetDatabase = FileCatalogStore.BookmarkDatabaseKey;
+            return;
+        }
+
+        if (!seg0.SequenceEqual("projects"))
+        {
+            targetDatabase = SystemStore.SystemDb;
+            return;
+        }
+
+        var seg1 = NextSegment(ref remaining);
+        var seg2 = NextSegment(ref remaining);
+        if (seg2.SequenceEqual("buckets") && IsKeySegment(seg1))
+        {
+            targetDatabase = FileCatalogStore.BookmarkDatabaseKey;
+            return;
+        }
+
+        var seg3 = NextSegment(ref remaining);
+        var seg4 = NextSegment(ref remaining);
+        targetDatabase = !seg4.IsEmpty
+            && seg2.SequenceEqual("databases")
+            && IsKeySegment(seg1)
+            && IsKeySegment(seg3)
+            ? ResolveEngineKey(seg1, seg3)
+            : SystemStore.SystemDb;
+    }
+
+    private static string ResolveEngineKey(ReadOnlySpan<char> projectId, ReadOnlySpan<char> databaseName) =>
+        projectId.SequenceEqual(PlatformIdentity.ProjectId)
+        && databaseName.SequenceEqual(PlatformIdentity.SystemDatabaseName)
+            ? SystemStore.SystemDb
+            : string.Concat("p_", projectId, "_", databaseName);
+
     public static string? ResolveShortRouteDatabase(PathString path)
     {
         var value = path.Value;
@@ -568,7 +649,7 @@ public sealed class ReplicationBookmarkMiddleware(
             && seg2.SequenceEqual("databases")
             && IsKeySegment(seg1)
             && IsKeySegment(seg3)
-            ? SystemStore.ResolveEngineKey(seg1.ToString(), seg3.ToString())
+            ? ResolveEngineKey(seg1, seg3)
             : SystemStore.SystemDb;
     }
 

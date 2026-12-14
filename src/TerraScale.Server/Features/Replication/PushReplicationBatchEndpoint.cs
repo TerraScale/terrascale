@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Routing;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -13,6 +14,7 @@ public sealed class PushReplicationBatchEndpoint(
     TimeProvider timeProvider,
     ILogger<PushReplicationBatchEndpoint> logger) : EndpointWithoutRequest<IResult>
 {
+    private const int MaxBatchApplyParallelism = 4;
     public override void Configure()
     {
         Post("/internal/replication/push/batch");
@@ -98,28 +100,76 @@ public sealed class PushReplicationBatchEndpoint(
             }
         }
 
-        var results = new List<ReplicationPushBatchItemResult>(request.Batches.Count);
         var sourceLayout = PlatformReplication.RequesterLayout(HttpContext);
-        for (var i = 0; i < request.Batches.Count; i++)
+        var batches = request.Batches;
+        var results = new ReplicationPushBatchItemResult[batches.Count];
+        if (batches.Count == 1)
         {
-            var item = request.Batches[i];
-            var outcome = await ReplicationPushApplier.ApplyItemAsync(
-                coordinator,
-                engine,
-                config,
-                logger,
-                request.SourceNode,
-                sourceLayout,
-                item.DatabaseKey,
-                item.Entries,
-                item.Skipped,
-                item.RestoreEpoch,
-                cancellationToken);
-            results.Add(outcome switch
+            results[0] = await ApplySingleItemAsync(request.SourceNode, sourceLayout, batches[0], cancellationToken);
+        }
+        else if (batches.Count > 1)
+        {
+            List<int>? systemIndices = null;
+            Dictionary<string, List<int>>? tenantGroups = null;
+            for (var i = 0; i < batches.Count; i++)
             {
-                ReplicationPushResponse ok => new ReplicationPushBatchItemResult(item.DatabaseKey, StatusCodes.Status200OK, Response: ok),
-                PushApplyError err => new ReplicationPushBatchItemResult(item.DatabaseKey, err.StatusCode, err.Code, err.Message),
-            });
+                var key = batches[i].DatabaseKey;
+                if (PlatformReplication.IsStore(key))
+                {
+                    (systemIndices ??= []).Add(i);
+                }
+                else
+                {
+                    tenantGroups ??= new Dictionary<string, List<int>>(batches.Count, StringComparer.Ordinal);
+                    if (!tenantGroups.TryGetValue(key, out var group))
+                    {
+                        group = new List<int>(1);
+                        tenantGroups[key] = group;
+                    }
+
+                    group.Add(i);
+                }
+            }
+
+            if (systemIndices is not null)
+            {
+                for (var i = 0; i < systemIndices.Count; i++)
+                {
+                    var idx = systemIndices[i];
+                    results[idx] = await ApplySingleItemAsync(request.SourceNode, sourceLayout, batches[idx], cancellationToken);
+                }
+            }
+
+            if (tenantGroups is { Count: 1 })
+            {
+                foreach (var group in tenantGroups.Values)
+                {
+                    for (var i = 0; i < group.Count; i++)
+                    {
+                        var idx = group[i];
+                        results[idx] = await ApplySingleItemAsync(request.SourceNode, sourceLayout, batches[idx], cancellationToken);
+                    }
+                }
+            }
+            else if (tenantGroups is { Count: > 1 })
+            {
+                var options = new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = Math.Min(MaxBatchApplyParallelism, tenantGroups.Count),
+                    CancellationToken = cancellationToken,
+                };
+                await Parallel.ForEachAsync(
+                    tenantGroups.Values,
+                    options,
+                    async (group, ct) =>
+                    {
+                        for (var i = 0; i < group.Count; i++)
+                        {
+                            var idx = group[i];
+                            results[idx] = await ApplySingleItemAsync(request.SourceNode, sourceLayout, batches[idx], ct);
+                        }
+                    });
+            }
         }
 
         return ReplicationPayloadResult.Create(
@@ -127,5 +177,30 @@ public sealed class PushReplicationBatchEndpoint(
             new ReplicationPushBatchResponse(config.NodeId, results),
             ReplicationWireKind.Control,
             metrics);
+    }
+
+    private async ValueTask<ReplicationPushBatchItemResult> ApplySingleItemAsync(
+        string sourceNode,
+        PlatformStoreLayout sourceLayout,
+        ReplicationPushBatchItem item,
+        CancellationToken cancellationToken)
+    {
+        var outcome = await ReplicationPushApplier.ApplyItemAsync(
+            coordinator,
+            engine,
+            config,
+            logger,
+            sourceNode,
+            sourceLayout,
+            item.DatabaseKey,
+            item.Entries,
+            item.Skipped,
+            item.RestoreEpoch,
+            cancellationToken);
+        return outcome switch
+        {
+            ReplicationPushResponse ok => new ReplicationPushBatchItemResult(item.DatabaseKey, StatusCodes.Status200OK, Response: ok),
+            PushApplyError err => new ReplicationPushBatchItemResult(item.DatabaseKey, err.StatusCode, err.Code, err.Message),
+        };
     }
 }

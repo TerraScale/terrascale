@@ -71,6 +71,8 @@ public static class ReplicationCompression
         Math.Min(DefaultPushBatchStoredBytes, PullPagePayloadBytes(maxDocumentBytes));
 
     private const int StreamBufferBytes = 81920;
+    private const int InitialJsonBufferBytes = 4096;
+    private const int MaxRetainedBufferBytes = 512 * 1024;
     private const int MaxPooledCompressedBytes = 4 * 1024 * 1024;
     private const ulong MaxFastPathDecodedBytes = 4UL * 1024 * 1024;
     private const ulong MaxFastPathExpansionRatio = 64UL;
@@ -82,8 +84,10 @@ public static class ReplicationCompression
     private static readonly int MaxPooledCompressors = Math.Max(2, Environment.ProcessorCount);
     private static readonly ConcurrentBag<Compressor> CompressorPool = [];
     private static readonly ConcurrentBag<Decompressor> DecompressorPool = [];
+    private static readonly ConcurrentBag<ArrayBufferWriter<byte>> BufferWriterPool = [];
     private static int _pooledCompressors;
     private static int _pooledDecompressors;
+    private static int _pooledBufferWriters;
 
     private static readonly HashSet<string> IncompressibleTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -191,16 +195,45 @@ public static class ReplicationCompression
 
     public static EncodedReplicationPayload EncodeJson<T>(T value)
     {
-        var raw = JsonSerializer.SerializeToUtf8Bytes(value, ServerJson.Options);
-        var compressed = TryCompressSmaller(raw, out var wire);
-        return new EncodedReplicationPayload(raw, wire, compressed);
+        var buffer = RentBufferWriter();
+        try
+        {
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                JsonSerializer.Serialize(writer, value, ServerJson.Options);
+            }
+
+            var span = buffer.WrittenSpan;
+            var raw = span.ToArray();
+            if (TryCompressSmaller(span, out var wire))
+            {
+                return new EncodedReplicationPayload(raw, wire, Compressed: true);
+            }
+
+            return new EncodedReplicationPayload(raw, raw, Compressed: false);
+        }
+        finally
+        {
+            ReturnBufferWriter(buffer);
+        }
     }
 
     public static bool TryCompressSmaller(byte[] payload, out byte[] compressed)
     {
+        if (TryCompressSmaller(payload.AsSpan(), out compressed))
+        {
+            return true;
+        }
+
         compressed = payload;
+        return false;
+    }
+
+    public static bool TryCompressSmaller(ReadOnlySpan<byte> payload, out byte[] compressed)
+    {
         if (!ShouldCompress(payload.Length))
         {
+            compressed = [];
             return false;
         }
 
@@ -212,6 +245,7 @@ public static class ReplicationCompression
             var written = compressor.Wrap(payload, rented);
             if (written >= payload.Length)
             {
+                compressed = [];
                 return false;
             }
 
@@ -278,7 +312,7 @@ public static class ReplicationCompression
 
         var maxBufferedWire = Math.Min(effectiveWireLimit, MaxPooledCompressedBytes);
         var rented = ArrayPool<byte>.Shared.Rent(StreamBufferBytes);
-        var compressed = new ArrayBufferWriter<byte>(Math.Min(StreamBufferBytes, (int)Math.Max(1024, Math.Min(maxBufferedWire, StreamBufferBytes))));
+        var compressed = RentBufferWriter();
         try
         {
             var exceededFastBuffer = false;
@@ -348,6 +382,7 @@ public static class ReplicationCompression
         }
         finally
         {
+            ReturnBufferWriter(compressed);
             ArrayPool<byte>.Shared.Return(rented);
         }
     }
@@ -565,6 +600,34 @@ public static class ReplicationCompression
         }
 
         return false;
+    }
+
+    private static ArrayBufferWriter<byte> RentBufferWriter()
+    {
+        if (BufferWriterPool.TryTake(out var pooled))
+        {
+            Interlocked.Decrement(ref _pooledBufferWriters);
+            return pooled;
+        }
+
+        return new ArrayBufferWriter<byte>(InitialJsonBufferBytes);
+    }
+
+    private static void ReturnBufferWriter(ArrayBufferWriter<byte> writer)
+    {
+        if (writer.Capacity > MaxRetainedBufferBytes)
+        {
+            return;
+        }
+
+        writer.ResetWrittenCount();
+        if (Interlocked.Increment(ref _pooledBufferWriters) <= MaxPooledCompressors)
+        {
+            BufferWriterPool.Add(writer);
+            return;
+        }
+
+        Interlocked.Decrement(ref _pooledBufferWriters);
     }
 
     private static Compressor RentCompressor()

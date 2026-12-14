@@ -45,10 +45,19 @@ public sealed partial class DocumentEngine
                 slot?.SetDeferredOpsState(cleanBacklog ? DeferredOpsState.None : DeferredOpsState.Present);
             }
 
-            if (CanTryCleanBatch(entries, tombstoneHlc, tally, backlog)
-                && await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, 0, entries.Count, sourcePeerNode, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false))
+            if (CanTryCleanBatch(entries, tombstoneHlc, tally, backlog))
             {
-                return tally.ToResult();
+                var cleanOutcome = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, 0, entries.Count, sourcePeerNode, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
+                switch (cleanOutcome)
+                {
+                    case CleanBatchApplied:
+                        return tally.ToResult();
+                    case StorageFailure busyFailure:
+                        var partialResult = tally.ToResult();
+                        return partialResult.AppliedEntries.Count > 0 ? new ApplyRemoteBatchPartial(partialResult, busyFailure) : busyFailure;
+                    case CleanBatchFallback:
+                        break;
+                }
             }
 
             var appliedBefore = tally.AppliedEntries.Count;
@@ -57,11 +66,25 @@ public sealed partial class DocumentEngine
                 if (tombstoneHlc == 0 && !tally.Waiters && !backlog.Parked && !backlog.Waiting && !backlog.InvalidLetters && tally.RetryFailure is null)
                 {
                     var runEnd = FindCleanDocumentRun(entries, i);
-                    if (runEnd - i >= 2
-                        && await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, i, runEnd, sourcePeerNode: null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false))
+                    if (runEnd - i >= 2)
                     {
-                        i = runEnd - 1;
-                        continue;
+                        var runOutcome = await TryApplyCleanBatchAsync(conn, tally, databaseKey, entries, i, runEnd, sourcePeerNode: null, cursorAdvance, skipped, cancellationToken).ConfigureAwait(false);
+                        switch (runOutcome)
+                        {
+                            case CleanBatchApplied:
+                                i = runEnd - 1;
+                                continue;
+                            case StorageFailure busyFailure:
+                                tally.Failed(busyFailure);
+                                break;
+                            case CleanBatchFallback:
+                                break;
+                        }
+
+                        if (tally.Failure is not null)
+                        {
+                            break;
+                        }
                     }
                 }
 
@@ -168,109 +191,6 @@ public sealed partial class DocumentEngine
         && tally.RetryFailure is null
         && FindCleanDocumentRun(entries, 0) == entries.Count;
 
-    private static async ValueTask<bool> RollbackCleanAsync(SqliteTransaction tx)
-    {
-        await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-        return false;
-    }
-
-    private async ValueTask<bool> TryApplyCleanBatchAsync(
-        SqliteConnection conn,
-        RemoteBatchTally tally,
-        string databaseKey,
-        IReadOnlyList<OpLogEntry> entries,
-        int start,
-        int end,
-        string? sourcePeerNode,
-        PeerCursorAdvance cursorAdvance,
-        IReadOnlyList<OpLogSkip> skipped,
-        CancellationToken cancellationToken)
-    {
-        var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
-        if (await LoadCatalogAsync(databaseKey, conn, tx, cancellationToken).ConfigureAwait(false) is not CompiledSchemaCatalog catalog)
-        {
-            return await RollbackCleanAsync(tx).ConfigureAwait(false);
-        }
-
-        var existingOutcome = await OpLogApplier.ReadExistingOpIdsAsync(conn, tx, entries, start, end, cancellationToken).ConfigureAwait(false);
-        if (existingOutcome is not HashSet<string> existingOpIds)
-        {
-            return await RollbackCleanAsync(tx).ConfigureAwait(false);
-        }
-
-        var histories = HistoriesFor(databaseKey);
-        var staged = new List<(OpLogEntry Entry, ApplyRemoteOpOutcome Outcome)>(end - start);
-        long lastSourceSeq = 0;
-        var processedCount = 0;
-        for (var i = start; i < end; i++)
-        {
-            if (entries[i] is not { } received)
-            {
-                continue;
-            }
-
-            var entry = OpLogApplier.WithPayloadEpoch(received);
-            Clock.Observe(entry.Hlc);
-            ApplyRemoteOpOutcome outcome = !existingOpIds.Add(entry.OpId)
-                ? new RemoteOpDuplicate(entry.OpId)
-                : await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
-            if (outcome is not (RemoteOpApplied or RemoteOpSuperseded or RemoteOpDuplicate))
-            {
-                return await RollbackCleanAsync(tx).ConfigureAwait(false);
-            }
-
-            staged.Add((entry, outcome));
-            processedCount++;
-            lastSourceSeq = entry.Seq;
-        }
-
-        if (!string.IsNullOrEmpty(sourcePeerNode) && lastSourceSeq > 0)
-        {
-            var cursorTarget = cursorAdvance == PeerCursorAdvance.WhenContiguous
-                ? await ContiguousCursorAsync(conn, tx, sourcePeerNode, entries, skipped, processedCount, cancellationToken).ConfigureAwait(false)
-                : (PeerCursorOutcome)lastSourceSeq;
-            if (cursorTarget is not long cursorSeq)
-            {
-                return await RollbackCleanAsync(tx).ConfigureAwait(false);
-            }
-
-            if (cursorSeq > 0
-                && MapReplicationWriteFailure(await OpLogWriter.UpsertPeerCursorAsync(conn, tx, sourcePeerNode, cursorSeq, now, cancellationToken).ConfigureAwait(false)) is not null)
-            {
-                return await RollbackCleanAsync(tx).ConfigureAwait(false);
-            }
-        }
-
-        if (await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false) is not int)
-        {
-            return await RollbackCleanAsync(tx).ConfigureAwait(false);
-        }
-
-        for (var i = 0; i < staged.Count; i++)
-        {
-            var (entry, outcome) = staged[i];
-            if (outcome is RemoteOpApplied applied)
-            {
-                RefreshHotSlotForRemoteOp(databaseKey, entry, applied: true, applied.LocalSeq);
-                AppliedRemote(tally, entry, applied);
-            }
-            else if (outcome is RemoteOpSuperseded superseded)
-            {
-                RefreshHotSlotForRemoteOp(databaseKey, entry, applied: false, superseded.LocalSeq);
-                tally.Superseded(entry, superseded);
-            }
-            else if (outcome is RemoteOpDuplicate duplicate)
-            {
-                tally.Duplicate(entry, duplicate);
-            }
-        }
-
-        tally.AnnouncePending();
-        RecordStaleIncarnations(databaseKey, tally, null);
-        return true;
-    }
-
     private static bool MovesCollectionEpoch(OpLogEntry entry) =>
         string.Equals(entry.Kind, OpLogKinds.CollectionDrop, StringComparison.Ordinal)
         || (string.Equals(entry.Kind, OpLogKinds.CollectionCreate, StringComparison.Ordinal) && !entry.Payload.Contains(OpLogApplier.EpochedMarker, StringComparison.Ordinal));
@@ -322,7 +242,7 @@ public sealed partial class DocumentEngine
             SqliteUniqueViolation u => tally.Failed(new StorageFailure(u.Detail)),
             SqliteForeignKeyViolation fk => tally.Failed(new StorageFailure(fk.Detail)),
             SqliteConstraintViolation c => tally.Failed(new StorageFailure(c.Detail)),
-            SqliteBusy b => tally.Failed(new StorageFailure(b.Detail)),
+            SqliteBusy b => tally.Failed(StorageFailure.Busy(b.Detail)),
             SqliteStorageFailure f => tally.Failed(new StorageFailure(f.Detail)),
         };
     }
@@ -374,21 +294,29 @@ public sealed partial class DocumentEngine
         }
 
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
-        var written = await WriteDeadLettersAsync(conn, tx, tally.DeadLetters, now, cancellationToken).ConfigureAwait(false)
-            ?? await ClearResolvedDeadLettersAsync(conn, tx, tally.ResolvedOpIds, cancellationToken).ConfigureAwait(false);
-        if (written is null && advance && sourcePeerNode is { } peer)
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var tx, out var beginFailure))
         {
-            written = MapReplicationWriteFailure(await OpLogWriter.UpsertPeerCursorAsync(conn, tx, peer, cursorSeq, now, cancellationToken).ConfigureAwait(false));
+            return beginFailure;
         }
 
-        if (written is { } failure)
+        await using (tx)
         {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            return failure;
-        }
+            var written = await WriteDeadLettersAsync(conn, tx, tally.DeadLetters, now, cancellationToken).ConfigureAwait(false)
+                ?? await ClearResolvedDeadLettersAsync(conn, tx, tally.ResolvedOpIds, cancellationToken).ConfigureAwait(false);
+            if (written is null && advance && sourcePeerNode is { } peer)
+            {
+                written = MapReplicationWriteFailure(await OpLogWriter.UpsertPeerCursorAsync(conn, tx, peer, cursorSeq, now, cancellationToken).ConfigureAwait(false));
+            }
 
-        return MapReplicationWriteFailure(await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false));
+            if (written is { } failure)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return failure;
+            }
+
+            var commit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+            return commit is SqliteBusy b ? StorageFailure.Busy(b.Detail) : MapReplicationWriteFailure(commit);
+        }
     }
 
     private static async ValueTask<PeerCursorOutcome> ResolveCursorTargetAsync(
@@ -531,7 +459,7 @@ public sealed partial class DocumentEngine
                     present.UnionWith(rows);
                     break;
                 case SqliteBusy b:
-                    return new StorageFailure(b.Detail);
+                    return StorageFailure.Busy(b.Detail);
                 case SqliteStorageFailure f:
                     return new StorageFailure(f.Detail);
             }
@@ -590,7 +518,7 @@ public sealed partial class DocumentEngine
             return rows switch
             {
                 IReadOnlyList<OpLogSkip> skips => (ReadOpLogSkipsOutcome)skips,
-                SqliteBusy b => new StorageFailure(b.Detail),
+                SqliteBusy b => StorageFailure.Busy(b.Detail),
                 SqliteStorageFailure f => new StorageFailure(f.Detail),
             };
         }
@@ -636,66 +564,70 @@ public sealed partial class DocumentEngine
         Clock.Observe(entry.Hlc);
         BumpTombstoneEpoch(entry);
         var now = QueryCompiler.FormatTimestamp(timeProvider.GetUtcNow());
-        await using var tx = conn.BeginTransaction();
-        var presence = await OpLogApplier.OpExistsAsync(conn, tx, entry.OpId, cancellationToken).ConfigureAwait(false);
-        var duplicateCheck = presence switch
+        if (!SqliteAdapter.TryBeginImmediate(conn, out var tx, out var beginFailure))
         {
-            bool exists when exists => (ApplyRemoteOpOutcome?)new RemoteOpDuplicate(entry.OpId),
-            bool => null,
-            StorageFailure f => f,
-        };
-        if (duplicateCheck is { } done)
-        {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
             BumpTombstoneEpoch(entry);
-            return done;
+            return beginFailure;
         }
 
-        var catalogOutcome = databaseKey is not null
-            ? await LoadCatalogAsync(databaseKey, conn, tx, cancellationToken).ConfigureAwait(false)
-            : await LoadCatalogFromDbAsync(conn, tx, cancellationToken).ConfigureAwait(false);
-        if (catalogOutcome is StorageFailure catalogFailure)
+        await using (tx)
         {
-            await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-            BumpTombstoneEpoch(entry);
-            return catalogFailure;
-        }
-
-        var catalog = catalogOutcome switch
-        {
-            CompiledSchemaCatalog c => c,
-            StorageFailure => null!,
-        };
-        var histories = databaseKey is not null ? HistoriesFor(databaseKey) : null;
-        var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
-        if (databaseKey is not null && staged is RemoteOpApplied or RemoteOpSuperseded && MovesCollectionEpoch(entry))
-        {
-            ForgetCollectionEpoch(databaseKey, entry.Collection);
-        }
-        ApplyRemoteOpOutcome outcome = staged switch
-        {
-            RemoteOpApplied => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
-            RemoteOpSuperseded => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
-            RemoteOpDuplicate => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
-            RemoteOpDeferred => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
-            RemoteOpInvalid => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
-            StorageFailure => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
-        };
-        if (databaseKey is not null && outcome is RemoteOpApplied or RemoteOpSuperseded)
-        {
-            var localSeq = outcome switch
+            var presence = await OpLogApplier.OpExistsAsync(conn, tx, entry.OpId, cancellationToken).ConfigureAwait(false);
+            var duplicateCheck = presence switch
             {
-                RemoteOpApplied applied => applied.LocalSeq,
-                RemoteOpSuperseded superseded => superseded.LocalSeq,
-                RemoteOpDuplicate => 0L,
-                RemoteOpDeferred => 0L,
-                RemoteOpInvalid => 0L,
-                StorageFailure => 0L,
+                bool exists when exists => (ApplyRemoteOpOutcome?)new RemoteOpDuplicate(entry.OpId),
+                bool => null,
+                StorageFailure f => f,
             };
-            RefreshHotSlotForRemoteOp(databaseKey, entry, outcome is RemoteOpApplied, localSeq);
+            if (duplicateCheck is { } done)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                BumpTombstoneEpoch(entry);
+                return done;
+            }
+
+            var catalogOutcome = databaseKey is not null
+                ? await LoadCatalogAsync(databaseKey, conn, tx, cancellationToken).ConfigureAwait(false)
+                : await LoadCatalogFromDbAsync(conn, tx, cancellationToken).ConfigureAwait(false);
+            if (catalogOutcome is StorageFailure catalogFailure)
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                BumpTombstoneEpoch(entry);
+                return catalogFailure;
+            }
+
+            var catalog = catalogOutcome switch { CompiledSchemaCatalog c => c, StorageFailure => null! };
+            var histories = databaseKey is not null ? HistoriesFor(databaseKey) : null;
+            var staged = await OpLogApplier.StageNewAsync(conn, tx, catalog, entry, histories, now, cancellationToken).ConfigureAwait(false);
+            if (databaseKey is not null && staged is RemoteOpApplied or RemoteOpSuperseded && MovesCollectionEpoch(entry))
+            {
+                ForgetCollectionEpoch(databaseKey, entry.Collection);
+            }
+            ApplyRemoteOpOutcome outcome = staged switch
+            {
+                RemoteOpApplied => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
+                RemoteOpSuperseded => await CommitRemoteAsync(tx, staged, entry.OpId, cancellationToken).ConfigureAwait(false),
+                RemoteOpDuplicate => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
+                RemoteOpDeferred => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
+                RemoteOpInvalid => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
+                StorageFailure => await RollbackRemoteAsync(tx, staged).ConfigureAwait(false),
+            };
+            if (databaseKey is not null && outcome is RemoteOpApplied or RemoteOpSuperseded)
+            {
+                var localSeq = outcome switch
+                {
+                    RemoteOpApplied applied => applied.LocalSeq,
+                    RemoteOpSuperseded superseded => superseded.LocalSeq,
+                    RemoteOpDuplicate => 0L,
+                    RemoteOpDeferred => 0L,
+                    RemoteOpInvalid => 0L,
+                    StorageFailure => 0L,
+                };
+                RefreshHotSlotForRemoteOp(databaseKey, entry, outcome is RemoteOpApplied, localSeq);
+            }
+            BumpTombstoneEpoch(entry);
+            return outcome;
         }
-        BumpTombstoneEpoch(entry);
-        return outcome;
     }
 
     private static async ValueTask<LoadCatalogOutcome> LoadCatalogFromDbAsync(
@@ -724,7 +656,7 @@ public sealed partial class DocumentEngine
             SqliteForeignKeyViolation fk => await RollbackRemoteAsync(tx, new RemoteOpDeferred(opId, fk.Detail)).ConfigureAwait(false),
             SqliteUniqueViolation u => await RollbackRemoteAsync(tx, new RemoteOpInvalid(opId, u.Detail)).ConfigureAwait(false),
             SqliteConstraintViolation c => await RollbackRemoteAsync(tx, new RemoteOpInvalid(opId, c.Detail)).ConfigureAwait(false),
-            SqliteBusy b => await RollbackRemoteAsync(tx, new StorageFailure(b.Detail)).ConfigureAwait(false),
+            SqliteBusy b => await RollbackRemoteAsync(tx, StorageFailure.Busy(b.Detail)).ConfigureAwait(false),
             SqliteStorageFailure f => await RollbackRemoteAsync(tx, new StorageFailure(f.Detail)).ConfigureAwait(false),
         };
     }
