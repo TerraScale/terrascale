@@ -5,6 +5,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      verify_only:
+        description: Run all checks and image proof without publishing or deploying
+        type: boolean
+        default: false
       publish_only:
         description: Publish and mirror linux/arm64 OCIR image without calling orch.terrascale.tech/api/deploy
         type: boolean
@@ -18,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: terrascale-verify-${{ github.ref }}
+      group: terrascale-verify-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
     steps:
       - name: Checkout
@@ -39,6 +43,8 @@ jobs:
         with:
           bun-version: '1.4.5'
 
+      - uses: ./.github/actions/compile-cache
+
       - name: Verify policies, Release build with analyzers, SDK and CLI packages
         run: bash scripts/verify.sh --skip-sdks
 
@@ -46,7 +52,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
-      group: terrascale-e2e-${{ github.ref }}
+      group: terrascale-e2e-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -59,18 +65,21 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.4.5'
+      - uses: ./.github/actions/compile-cache
       - name: Build isolated Release binaries and run critical E2E
         run: |
           set -euo pipefail
-          dotnet build TerraScale.slnx -c Release -warnaserror -p:RunAnalyzers=false
+          dotnet build TerraScale.slnx -c Release -warnaserror -p:RunAnalyzers=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets"
           (cd sdk/ts && bun install --frozen-lockfile && bun run build)
           (cd e2e && bun install --frozen-lockfile && bun run e2e)
 
   sdks:
     runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
     timeout-minutes: 15
     concurrency:
-      group: terrascale-sdks-${{ github.ref }}
+      group: terrascale-sdks-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
     steps:
       - name: Checkout
@@ -103,14 +112,13 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
-            ~/.cargo/bin/
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             sdk/rust/target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock', 'sdk/rust/.cargo/config.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            cargo-${{ runner.os }}-${{ runner.arch }}-1.99.1-
 
       - name: Verify TypeScript, Go and Rust SDKs
         run: bash scripts/verify.sh --only-sdks
@@ -119,7 +127,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     concurrency:
-      group: terrascale-image-${{ github.ref }}
+      group: terrascale-image-${{ github.ref }}-${{ inputs.verify_only || false }}
       cancel-in-progress: true
     outputs:
       digest: ${{ steps.prove.outputs.digest }}
@@ -136,7 +144,7 @@ jobs:
         id: inputs
         run: |
           set -euo pipefail
-          tree=$(git ls-tree HEAD -- src sdk/dotnet Directory.Build.props Directory.Packages.props global.json NuGet.config TerraScale.slnx BannedSymbols.txt .editorconfig Dockerfile scripts/prepare-image.sh .github/workflows/ci.yml | sha256sum | cut -d ' ' -f 1)
+          tree=$(git ls-tree HEAD -- src sdk/dotnet Directory.Build.props Directory.Packages.props global.json NuGet.config TerraScale.slnx BannedSymbols.txt .editorconfig Dockerfile scripts/prepare-image.sh .github/workflows/ci.yml .github/scripts/CompileCache.targets .github/actions/compile-cache | sha256sum | cut -d ' ' -f 1)
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
 
       - name: Cache exact ARM64 publish output
@@ -152,11 +160,14 @@ jobs:
         with:
           global-json-file: global.json
 
+      - uses: ./.github/actions/compile-cache
+        if: steps.published.outputs.cache-hit != 'true'
+
       - name: Publish on native ARM64
         if: steps.published.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r linux-arm64 --self-contained false -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -p:IncludeSourceRevisionInInformationalVersion=false -o "$RUNNER_TEMP/publish"
+          dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r linux-arm64 --self-contained false -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -p:IncludeSourceRevisionInInformationalVersion=false -p:CustomAfterMicrosoftCommonTargets="$PWD/.github/scripts/CompileCache.targets" -o "$RUNNER_TEMP/publish"
 
       - name: Validate runtime files
         env:
@@ -217,6 +228,7 @@ jobs:
           echo "proven linux/arm64 image ${DIGEST} (revision ${GITHUB_SHA})" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the proven image
+        if: ${{ !inputs.verify_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: terrascale-image-${{ github.sha }}
@@ -228,7 +240,7 @@ jobs:
 
   deploy-server:
     needs: [verify, e2e, sdks, image]
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.verify_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     concurrency:

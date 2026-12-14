@@ -1,0 +1,56 @@
+<Project>
+  <PropertyGroup>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+
+  <Target Name="RestoreCICompilation" BeforeTargets="CoreCompile" Condition="'$(TS_COMPILE_CACHE)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_CacheDir>$(TS_COMPILE_CACHE)/$(MSBuildProjectName)/$(Configuration)/$(TargetFramework)/$(RuntimeIdentifier)</_CacheDir>
+      <_CacheInputsFile>$(IntermediateOutputPath)ci-compile.inputs</_CacheInputsFile>
+    </PropertyGroup>
+    <ItemGroup>
+      <_CacheInputs Include="$(MSBuildProjectFullPath);$(ProjectAssetsFile);$(MSBuildThisFileFullPath);$(MSBuildThisFileDirectory)../../Directory.*.props;$(MSBuildThisFileDirectory)../../.editorconfig;$(MSBuildThisFileDirectory)../../BannedSymbols.txt" />
+      <_CacheInputs Include="@(Compile);@(AdditionalFiles);@(RazorComponent);@(RazorGenerate);@(_CoreCompileResourceInputs);@(EmbeddedFiles);@(EditorConfigFiles);@(CustomAdditionalCompileInputs)" />
+      <_CacheInputs Include="@(ReferencePath);@(ReferencePathWithRefAssemblies);@(Analyzer);@(_ResolvedProjectReferencePaths)" />
+      <_CacheOutputs Include="@(IntermediateAssembly)" Slot="assembly" />
+      <_CacheOutputs Include="@(IntermediateRefAssembly)" Slot="reference" />
+      <_CacheOutputs Include="@(_DebugSymbolsIntermediatePath)" Slot="symbols" />
+      <_CacheOutputs Include="@(DocFileItem)" Slot="docs" />
+      <_CachedFiles Include="@(_CacheOutputs->'$(_CacheDir)/%(Slot)')" />
+      <_ExistingFiles Include="@(_CachedFiles)" Condition="Exists('%(_CachedFiles.Identity)')" />
+    </ItemGroup>
+    <GetFileHash Files="@(_CacheInputs->DistinctWithCase())" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_HashedInputs" />
+    </GetFileHash>
+    <WriteLinesToFile File="$(_CacheInputsFile)" Overwrite="true" Lines="$(NETCoreSdkVersion)|$(MSBuildVersion)|$(RuntimeIdentifier)|$(RunAnalyzers)|$(RunAnalyzersDuringBuild)|$(EnforceCodeStyleInBuild)|$(Optimize)|$(DebugType)|$(DefineConstants)|$(LangVersion)|$(Nullable)|$(TreatWarningsAsErrors)|$(NoWarn)|$(PathMap);@(_HashedInputs->'%(FullPath)|%(FileHash)');@(_CacheOutputs->'%(Identity)|%(Slot)')" />
+    <GetFileHash Files="$(_CacheInputsFile)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_InputsHash" />
+    </GetFileHash>
+    <ReadLinesFromFile File="$(_CacheDir)/manifest">
+      <Output TaskParameter="Lines" ItemName="_StoredSignature" />
+    </ReadLinesFromFile>
+    <GetFileHash Files="@(_ExistingFiles)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_CachedHashes" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_Signature>$(_InputsHash)|@(_CachedHashes->'%(FileHash)', '|')</_Signature>
+      <_CacheHit Condition="'@(_ExistingFiles->Count())' == '@(_CacheOutputs->Count())' and '@(_StoredSignature)' == '$(_Signature)'">true</_CacheHit>
+    </PropertyGroup>
+    <Copy Condition="'$(_CacheHit)' == 'true'" SourceFiles="@(_CachedFiles)" DestinationFiles="@(_CacheOutputs)" />
+    <Touch Condition="'$(_CacheHit)' == 'true'" Files="@(_CacheOutputs)" />
+    <Message Importance="high" Condition="'$(_CacheHit)' == 'true'" Text="Compile cache hit $(MSBuildProjectName)" />
+    <Message Importance="high" Condition="'$(_CacheHit)' != 'true'" Text="Compile cache miss $(MSBuildProjectName)" />
+  </Target>
+
+  <Target Name="SaveCICompilation" AfterTargets="CoreCompile" Condition="'$(_InputsHash)' != '' and '$(_CacheHit)' != 'true'">
+    <Copy SourceFiles="@(_CacheOutputs)" DestinationFiles="@(_CachedFiles)" />
+    <GetFileHash Files="@(_CachedFiles)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_SavedHashes" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_SavedSignature>$(_InputsHash)|@(_SavedHashes->'%(FileHash)', '|')</_SavedSignature>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_CacheDir)/manifest" Overwrite="true" Lines="$(_SavedSignature)" />
+  </Target>
+</Project>

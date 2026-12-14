@@ -193,7 +193,11 @@ bun_install() {
 
 build_dotnet() {
   step "solution release build"
-  dotnet build TerraScale.slnx -c Release -warnaserror
+  local -a cache_args=()
+  if [[ -n "${TS_COMPILE_CACHE:-}" ]]; then
+    cache_args+=("-p:CustomAfterMicrosoftCommonTargets=$PWD/.github/scripts/CompileCache.targets")
+  fi
+  dotnet build TerraScale.slnx -c Release -warnaserror "${cache_args[@]}"
   if [[ -d sdk/dotnet ]]; then
     local solution_projects project
     local -a sdk_projects
@@ -296,7 +300,7 @@ check_rust_sdk() {
     if ! grep -q "^$rust_msrv-" <<< "$(rustup toolchain list)"; then
       rustup toolchain install "$rust_msrv" --profile minimal --no-self-update
     fi
-    (cd sdk/rust && cargo "+$rust_msrv" check --lib --locked)
+    (cd sdk/rust && cargo "+$rust_msrv" check --lib --locked --target-dir target/msrv)
     echo "ok"
   fi
 }
