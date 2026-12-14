@@ -15,6 +15,7 @@
   const out=k=>root.querySelector('[data-result="'+k+'"]')
   const tiers=Array.from(section.querySelectorAll('.pl-tier'))
   let picked=''
+  let interacted=false
   const tweens=new Map()
   function tween(el,to,fmt){
     const prev=tweens.get(el)
@@ -86,8 +87,8 @@
   ranges.forEach(r=>{
     const {f}=spans.get(r)
     r.value=toPos(r,f.valueAsNumber||0);paint(r)
-    r.addEventListener('input',()=>{f.value=fromPos(r,Number(r.value));paint(r);update()})
-    f.addEventListener('input',()=>{if(f.validity.valid){r.value=toPos(r,f.valueAsNumber);paint(r)}update()})
+    r.addEventListener('input',()=>{interacted=true;f.value=fromPos(r,Number(r.value));paint(r);update()})
+    f.addEventListener('input',()=>{interacted=true;if(f.validity.valid){r.value=toPos(r,f.valueAsNumber);paint(r)}update()})
   })
   function movePill(btn,instant){
     if(getComputedStyle(pill).display==='none')return
@@ -100,6 +101,7 @@
   }
   picks.forEach((btn,i)=>{
     btn.addEventListener('click',()=>{
+      interacted=true
       picked=btn.dataset.pick
       picks.forEach(b=>{const on=b===btn;b.setAttribute('aria-checked',on);b.tabIndex=on?0:-1})
       movePill(btn)
@@ -143,12 +145,12 @@
   const use=root.querySelector('.pl-use'),useBar=use.querySelector('b')
   function fit(result){
     tiers.forEach(t=>{
-      const on=!!result&&!result.error&&t.dataset.plan===result.plan.value
+      const on=interacted&&!!result&&!result.error&&t.dataset.plan===result.plan.value
       const was=t.classList.contains('is-fit')
       t.classList.toggle('is-fit',on)
       if(on&&!was&&!reduce.matches){t.classList.remove('sheen');void t.offsetWidth;t.classList.add('sheen')}
       const label=t.querySelector('.pl-fit')
-      if(on)label.textContent=(picked?'Your estimate: ':'Lowest price for your estimate: ')+money(result.cents)
+      label.textContent=on?(picked?'Your estimate: ':'Lowest price for your estimate: ')+money(result.cents):''
     })
   }
   tiers.forEach(t=>t.addEventListener('animationend',e=>{if(e.animationName==='sheen')t.classList.remove('sheen')}))
