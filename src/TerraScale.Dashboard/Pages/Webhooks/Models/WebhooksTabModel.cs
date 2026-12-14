@@ -11,17 +11,19 @@ public sealed record WebhookDeliveriesModel(
     string? NextCursor,
     DashboardError? Error)
 {
-    public string RefreshUrl => WebhooksRoutes.FragmentUrl(ProjectId, Webhook?.Id, Before);
+    public string? Database { get; init; }
 
-    public string RedeliverUrl => WebhooksRoutes.ActionUrl("redeliver", ProjectId, Webhook?.Id, Before);
+    public string RefreshUrl => WebhooksRoutes.FragmentUrl(ProjectId, Webhook?.Id, Before, Database);
+
+    public string RedeliverUrl => WebhooksRoutes.ActionUrl("redeliver", ProjectId, Webhook?.Id, Before, Database);
 
     public bool IsNewestPage => Before is null;
 
     public bool LinkExpired => !IsNewestPage && Deliveries.Count == 0 && Error is null;
 
-    public string PageUrl(string? before) => WebhooksRoutes.PageUrl(ProjectId, Webhook?.Id, before);
+    public string PageUrl(string? before) => WebhooksRoutes.PageUrl(ProjectId, Webhook?.Id, before, Database);
 
-    public string PageFragmentUrl(string? before) => WebhooksRoutes.FragmentUrl(ProjectId, Webhook?.Id, before);
+    public string PageFragmentUrl(string? before) => WebhooksRoutes.FragmentUrl(ProjectId, Webhook?.Id, before, Database);
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([WebhooksRoutes.Key, ProjectId, action, .. keys]);
@@ -49,6 +51,16 @@ public sealed record WebhooksTabModel(
     WebhookDeliveriesModel Deliveries,
     string LiveLabel)
 {
+    public string? Database { get; init; }
+
+    public int ProjectWideCount { get; init; }
+
+    public bool Scoped => Database is not null;
+
+    public IReadOnlyList<ScopePillOption> EventOptions => WebhooksRoutes.OptionsFor(Database);
+
+    public string ProjectWebhooksUrl => DashboardTabs.PageUrl(WebhooksRoutes.Key, ProjectId);
+
     private string? SelectedId => Deliveries.Webhook?.Id;
 
     public WebhookInfo? SelectedWebhook => Deliveries.Webhook;
@@ -58,7 +70,7 @@ public sealed record WebhooksTabModel(
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([WebhooksRoutes.Key, ProjectId, action, .. keys]);
 
-    public string DeliveriesFragmentUrl(string webhookId) => WebhooksRoutes.FragmentUrl(ProjectId, webhookId);
+    public string DeliveriesFragmentUrl(string webhookId) => WebhooksRoutes.FragmentUrl(ProjectId, webhookId, null, Database);
 
     public string UpdateUrl => ActionUrl("update");
 
@@ -70,7 +82,7 @@ public sealed record WebhooksTabModel(
 
     public string DeleteUrl => ActionUrl("delete");
 
-    public string DeliveriesUrl(string webhookId) => WebhooksRoutes.PageUrl(ProjectId, webhookId);
+    public string DeliveriesUrl(string webhookId) => WebhooksRoutes.PageUrl(ProjectId, webhookId, null, Database);
 
     public int EnabledCount => Webhooks.Count(static webhook => webhook.Enabled);
 
@@ -113,5 +125,5 @@ public sealed record WebhooksTabModel(
         return false;
     }
 
-    private string ActionUrl(string action) => WebhooksRoutes.ActionUrl(action, ProjectId, SelectedId, Deliveries.Before);
+    private string ActionUrl(string action) => WebhooksRoutes.ActionUrl(action, ProjectId, SelectedId, Deliveries.Before, Database);
 }

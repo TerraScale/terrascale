@@ -2,15 +2,26 @@
 <div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="databases" id="databases-tab">
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
 
-    <MasterDetailLayout SidebarWidth="280px" HasSelection="@(Model.Detail is not null)" AriaLabel="Databases" Id="databases-master-detail">
-        <MasterContent>
-            <div class="ts-stack">
-                <div class="ts-toolbar" id="databases-create">
-                    <div class="ts-row">
-                        <h2 class="card-title">Databases</h2>
-                        <StatusPill Label="@DashboardFormat.Count(Model.Databases.Count)" Tone="@DashboardTones.Muted" ShowDot="false" />
-                    </div>
-                    <SlideOverForm Id="databases-create-slideover"
+    @if (Model.Detail is { } detail)
+    {
+        <DatabaseDetailPanel Model="@Model" Detail="@detail" />
+    }
+    else
+    {
+        <div class="ts-toolbar" id="databases-create">
+            <div class="ts-stack-xs">
+                <div class="ts-row">
+                    <h2 class="card-title">Databases</h2>
+                    <StatusPill Label="@DashboardFormat.Count(Model.Databases.Count)" Tone="@DashboardTones.Muted" ShowDot="false" />
+                </div>
+                <p class="card-sub">Operations over the last 24 hours, storage and placement for every database in this project.</p>
+            </div>
+            <div class="ts-row">
+                @if (Model.Databases.Count > 3)
+                {
+                    <TableFilter Signal="@FilterSignal" TableId="databases-grid" Placeholder="Filter databases…" Label="Filter databases" />
+                }
+                <SlideOverForm Id="databases-create-slideover"
                                    Title="Create database"
                                    Description="Create an isolated database with collections, indexes, and multi-region placement."
                                    TriggerLabel="New database"
@@ -46,81 +57,88 @@
                             </fieldset>
                         }
                     </SlideOverForm>
-                </div>
-
-                @if (Model.Databases.Count > 0)
-                {
-                    <TableFilter Signal="@FilterSignal" TableId="databases-table" Placeholder="Filter databases…" Label="Filter databases" />
-                }
-
-                <section class="ts-card card ts-card-flush">
-                    <DataTable TItem="DatabaseInfo" Items="@Model.Databases" Id="databases-table" Flush="true" Compact="true" Caption="Databases" EmptyTitle="No databases yet" EmptyMessage="Create a database or seed the starter demo from Projects.">
-                        <EmptyActions>
-                            <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-slideover">
-                                @UiIcons.Svg("Plus", 14)
-                                <span>New database</span>
-                            </button>
-                            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
-                        </EmptyActions>
-                        <Header>
-                            <th scope="col">Database</th>
-                        </Header>
-                        <Row Context="database">
-                            <tr data-database="@database.Name" class="@(Model.IsSelected(database) ? "selectable active" : "selectable")" aria-selected="@(Model.IsSelected(database) ? "true" : "false")" data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow">
-                                <td>
-                                    <a class="row-link ts-stack-xs" href="@Model.SelectUrl(database.Name)" aria-current="@(Model.IsSelected(database) ? "true" : null)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(database.Name))">
-                                        <span class="ts-row-between">
-                                            <span class="ts-media">
-                                                @UiIcons.Svg("Database", 15)
-                                                <strong class="mono truncate">@database.Name</strong>
-                                            </span>
-                                            @if (Model.IsSelected(database) && Model.Detail?.Storage is { } selectedStorage)
-                                            {
-                                                <StatusPill Label="@StorageText.Tier(selectedStorage.Tier)" Tone="@StorageText.TierTone(selectedStorage.Tier)" />
-                                            }
-                                        </span>
-                                        <span class="muted ts-nowrap">@DashboardFormat.Date(database.CreatedAt)</span>
-                                        @if (database.Regions is { Count: > 0 } regions)
-                                        {
-                                            <span class="ts-db-regions">
-                                                @foreach (var code in regions)
-                                                {
-                                                    var meta = RegionCatalog.Resolve(code);
-                                                    <span class="ts-region-chip" title="@($"{meta.Code} · {meta.Name}")">
-                                                        @if (meta.FlagPath is { Length: > 0 } flag)
-                                                        {
-                                                            <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
-                                                        }
-                                                        @meta.Code
-                                                    </span>
-                                                }
-                                            </span>
-                                        }
-                                    </a>
-                                </td>
-                            </tr>
-                        </Row>
-                    </DataTable>
-                </section>
             </div>
-        </MasterContent>
+        </div>
 
-        <DetailContent>
-            @if (Model.Detail is { } detail)
-            {
-                <DatabaseDetailPanel Model="@Model" Detail="@detail" />
-            }
-        </DetailContent>
-
-        <EmptyContent>
-            <EmptyState Title="Pick a database" Message="Select a database from the list or create a new one to manage collections, schema, regions, and backups." Icon="Database">
-                <button type="button" class="ts-btn ts-btn-primary btn btn-primary" data-slideover-open="databases-create-slideover">
-                    @UiIcons.Svg("Plus", 16)
+        @if (Model.Databases.Count == 0)
+        {
+            <EmptyState Title="No databases yet" Message="Create a database or seed the starter demo from Projects." Icon="Database" Id="databases-empty">
+                <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-slideover">
+                    @UiIcons.Svg("Plus", 14)
                     <span>New database</span>
                 </button>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
             </EmptyState>
-        </EmptyContent>
-    </MasterDetailLayout>
+        }
+        else
+        {
+            <div class="ts-db-grid" id="databases-grid" role="list" aria-label="Databases">
+                @foreach (var card in Model.Cards)
+                {
+                    var database = card.Info;
+                    var cold = card.Storage?.Tier == StorageTiers.Cold;
+                    <a class="ts-card ts-card-link ts-db-card" role="listitem" href="@Model.SelectUrl(database.Name)" data-database="@database.Name"
+                       data-filter-text="@DashboardFilter.Text(database.Name)" data-show="@FilterShow"
+                       data-on:click="@DashboardNav.Page">
+                        <div class="ts-db-card-head">
+                            <span class="ts-media">
+                                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 16)</span>
+                                <strong class="mono truncate">@database.Name</strong>
+                            </span>
+                            @if (card.Storage is { } storage)
+                            {
+                                <StatusPill Label="@StorageText.Tier(storage.Tier)" Tone="@StorageText.TierTone(storage.Tier)" />
+                            }
+                        </div>
+                        <div class="ts-db-card-chart">
+                            <div class="ts-db-card-figure">
+                                <strong class="stat-value tabular-nums">@DashboardFormat.Compact(card.Requests)</strong>
+                                <span class="muted">operations · 24h</span>
+                            </div>
+                            <DatabaseSparkline Values="@card.Series" Label="@($"Operations in the last 24 hours for {database.Name}")" />
+                        </div>
+                        <dl class="ts-db-card-stats">
+                            <div>
+                                <dt class="stat-label">Storage</dt>
+                                <dd class="mono">@(card.Bytes is { } bytes ? DashboardFormat.Bytes(bytes) : "—")@(cold ? " compressed" : string.Empty)</dd>
+                            </div>
+                            <div>
+                                <dt class="stat-label">Errors</dt>
+                                <dd class="@(card.ErrorRate > 0.05 ? "mono text-danger" : "mono")">@(card.Requests > 0 ? card.ErrorRate.ToString("0.#%", CultureInfo.InvariantCulture) : "—")</dd>
+                            </div>
+                            <div>
+                                <dt class="stat-label">Created</dt>
+                                <dd class="mono" title="@DashboardFormat.Date(database.CreatedAt)">@database.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</dd>
+                            </div>
+                        </dl>
+                        <div class="ts-db-card-foot">
+                            @if (database.Regions is { Count: > 0 } placed)
+                            {
+                                <span class="ts-db-regions">
+                                    @for (var i = 0; i < placed.Count; i++)
+                                    {
+                                        var meta = RegionCatalog.Resolve(placed[i]);
+                                        <span class="ts-region-chip" title="@($"{meta.Name}, {meta.Country}{(i == 0 ? " · primary" : string.Empty)}")">
+                                            @if (meta.FlagPath is { Length: > 0 } flag)
+                                            {
+                                                <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
+                                            }
+                                            @meta.Code.ToUpperInvariant()
+                                        </span>
+                                    }
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="muted">Plan default region</span>
+                            }
+                            <span class="ts-db-card-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span>
+                        </div>
+                    </a>
+                }
+            </div>
+        }
+    }
 </div>
 
 @code {

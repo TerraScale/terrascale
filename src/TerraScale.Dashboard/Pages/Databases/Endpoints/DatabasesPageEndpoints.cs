@@ -14,13 +14,14 @@ internal static class DatabasesRenderer
         DashboardTabScope scope,
         string requestedDatabase,
         string requestedCollection,
+        string requestedRange,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(viewModel);
         ArgumentNullException.ThrowIfNull(scope);
-        var model = await viewModel.LoadAsync(scope.Client, scope.RequireProjectId, requestedDatabase, requestedCollection, trigger, actionError, cancellationToken);
+        var model = await viewModel.LoadAsync(scope.Client, scope.RequireProjectId, requestedDatabase, requestedCollection, requestedRange, trigger, actionError, cancellationToken);
         await DashboardResponses.PatchTabAsync<DatabasesTab>(
             writer,
             DashboardResponses.Parameters((nameof(DatabasesTab.Model), model)),
@@ -28,7 +29,7 @@ internal static class DatabasesRenderer
     }
 
     public static WorkspaceRender For(DatabasesViewModel viewModel, DashboardTabScope scope, string database, string collection) =>
-        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, database, collection, null, error, cancellationToken);
+        (writer, error, cancellationToken) => RenderAsync(viewModel, writer, scope, database, collection, DatabasesRoutes.DefaultRange, null, error, cancellationToken);
 }
 
 public sealed class DatabasesTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DatabasesViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
@@ -38,7 +39,7 @@ public sealed class DatabasesTabEndpoint(DashboardTabScopes scopes, DashboardLiv
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return DatabasesRenderer.RenderAsync(viewModel, writer, scope, view[DatabasesRoutes.DatabaseField], view[DatabasesRoutes.CollectionField], null, null, cancellationToken);
+        return DatabasesRenderer.RenderAsync(viewModel, writer, scope, view[DatabasesRoutes.DatabaseField], view[DatabasesRoutes.CollectionField], view[DatabasesRoutes.RangeField], null, null, cancellationToken);
     }
 }
 
@@ -57,6 +58,6 @@ public sealed class DatabasesStreamEndpoint(DashboardTabScopes scopes, Dashboard
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return DatabasesRenderer.RenderAsync(viewModel, writer, scope, view[DatabasesRoutes.DatabaseField], view[DatabasesRoutes.CollectionField], trigger, null, cancellationToken);
+        return DatabasesRenderer.RenderAsync(viewModel, writer, scope, view[DatabasesRoutes.DatabaseField], view[DatabasesRoutes.CollectionField], view[DatabasesRoutes.RangeField], trigger, null, cancellationToken);
     }
 }

@@ -2,7 +2,10 @@ using System.Collections.Frozen;
 
 namespace TerraScale.Ui.Runtime;
 
-public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped, bool Live = true, bool InNav = true);
+public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped, bool Live = true, bool InNav = true, string? Parent = null)
+{
+    public string NavKey => Parent ?? Key;
+}
 
 public static class DashboardTabs
 {
@@ -41,6 +44,7 @@ public static class DashboardTabs
     public const string AccountSection = "Account";
     public const string MetricsKey = "metrics";
     public const string ConsoleSignInKey = "signin";
+    public const string DatabasesKey = "databases";
 
     private static readonly FrozenDictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.Ordinal)
     {
@@ -53,11 +57,11 @@ public static class DashboardTabs
     [
         new(DefaultKey, "Overview", WorkspaceSection, "LayoutDashboard", "Traffic, resources, recent activity and connection details for the selected project.", false, Live: false),
         new(ProjectsKey, "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false, InNav: false),
-        new("databases", "Databases", DataSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
-        new("explorer", "Document Explorer", DataSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
+        new(DatabasesKey, "Databases", DataSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
+        new("explorer", "Documents", DataSection, "Search", "Query, insert, edit and delete documents in a database.", true, InNav: false, Parent: DatabasesKey),
         new("files", "Files", DataSection, "FolderOpen", "Buckets and objects stored in TerraScale object storage.", true),
         new("apps", "Apps", BuildSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
-        new("webhooks", "Webhooks", BuildSection, "RadioTower", "Signed event deliveries to your endpoints.", true),
+        new("webhooks", "Webhooks", DataSection, "RadioTower", "Signed event deliveries to your endpoints when data changes.", true, InNav: false, Parent: DatabasesKey),
         new(Auth, "Auth", AccessSection, "ShieldCheck", "Sign-in methods, hosted login page, OAuth apps, sessions, feature gates and audit.", true),
         new("keys", "API keys", AccessSection, "KeyRound", "Project API keys for SDKs and MCP clients.", true),
         new(Team, "Team & Audit", AccessSection, "Users", "Project members, roles, invites and the audit log.", true),
@@ -71,6 +75,9 @@ public static class DashboardTabs
     public static DashboardTab Default => All[0];
 
     public static IEnumerable<DashboardTab> Nav(string section) => All.Where(tab => tab.InNav && tab.Section == section);
+
+    public static IReadOnlyList<string> NavKeys(string navKey) =>
+        [navKey, .. All.Where(tab => string.Equals(tab.Parent, navKey, StringComparison.Ordinal)).Select(static tab => tab.Key)];
 
     public static DashboardTab? Find(string? key)
     {

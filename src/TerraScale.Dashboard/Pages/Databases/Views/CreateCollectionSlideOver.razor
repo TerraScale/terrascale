@@ -1,0 +1,96 @@
+<SlideOverForm Id="@DatabasesRoutes.CreateCollectionSlideOverId"
+               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.CollectionFormId, ProjectId, Database)"
+               Title="Create collection"
+               Description="@($"Add a schemaless, hybrid, or schema-full collection to '{Database}'.")"
+               Action="@Action"
+               SubmitLabel="Create collection"
+               SubmitExpression="@CreateCollection">
+    <div class="ts-stack" data-signals="{_createColMode: 'Schemaless', _quickFieldName: '', _quickFieldType: 'Text', _quickFieldReq: false, _quickFieldUniq: false}">
+        <input type="hidden" name="db" value="@Database" />
+        <FormField Label="Collection name" For="col-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits, or underscores.">
+            <input class="ts-input input mono" id="col-create-name" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+        </FormField>
+        <FormField Label="Validation mode" For="col-create-mode" Hint="Schemaless accepts any JSON document. Choose hybrid to validate declared fields and allow extras, or schema-full to enforce fixed fields.">
+            <select class="ts-select select" id="col-create-mode" name="mode" data-bind="_createColMode">
+                @foreach (var mode in StorageText.Modes)
+                {
+                    <option value="@mode" selected="@(mode == CollectionMode.Schemaless)">@StorageText.ModeLabel(mode)</option>
+                }
+            </select>
+        </FormField>
+        <fieldset class="ts-stack-sm ts-initial-fields" style="display: none" disabled data-show="$_createColMode !== 'Schemaless'" data-attr:disabled="$_createColMode === 'Schemaless'">
+            <label class="checkbox-row">
+                <input type="checkbox" name="searchableText" value="true" />
+                <span>Make text fields searchable</span>
+            </label>
+
+            <div class="ts-stack-sm" data-on:input="document.getElementById('col-quick-field-name').setCustomValidity('')">
+                <div class="ts-stack-sm">
+                    <span class="ts-label">Add a field</span>
+                    <div class="grid-2">
+                        <FormField Label="Field name" For="col-quick-field-name">
+                            <input class="ts-input input mono" id="col-quick-field-name" placeholder="email_address" maxlength="63" data-on:keydown="if (evt.key === 'Enter' && !evt.isComposing) { evt.preventDefault(); document.getElementById('col-add-field').click(); }" data-bind="_quickFieldName" autocomplete="off" spellcheck="false" />
+                        </FormField>
+                        <FormField Label="Type" For="col-quick-field-type">
+                            <select class="ts-select select" id="col-quick-field-type" data-bind="_quickFieldType">
+                                @foreach (var type in StorageText.FieldTypes.Where(static type => type != FieldType.Ref))
+                                {
+                                    <option value="@type">@SchemaBuilderPanel.FieldLabel(type)</option>
+                                }
+                            </select>
+                        </FormField>
+                    </div>
+                    <div class="ts-row-between">
+                        <div class="ts-row">
+                            <label class="checkbox-row"><input type="checkbox" data-bind="_quickFieldReq" /> Required</label>
+                            <label class="checkbox-row"><input type="checkbox" data-bind="_quickFieldUniq" /> Unique</label>
+                        </div>
+                        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="col-add-field" data-on:click="@AppendQuickField">
+                            @UiIcons.Svg("Plus", 14)
+                            <span>Add field</span>
+                        </button>
+                    </div>
+                </div>
+
+                <JsonCodeEditor Name="fields"
+                                Id="col-create-fields"
+                                Label="Initial fields (JSON)"
+                                Rows="7"
+                                Placeholder="@FieldsPlaceholder"
+                                Hint="Schema-full needs at least one field. Press Enter after a field name to add it. Add references later in Schema." />
+            </div>
+        </fieldset>
+        <div class="ts-callout ts-callout-info" data-show="$_createColMode === 'Schemaless'">
+            <span>Schemaless collections accept any JSON document structure and do not declare initial fields.</span>
+        </div>
+    </div>
+</SlideOverForm>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Database { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Action { get; set; } = string.Empty;
+
+    private const string FieldsPlaceholder = "[{\"name\": \"full_name\", \"type\": \"Text\", \"required\": true}, {\"name\": \"email_address\", \"type\": \"Text\", \"unique\": true}]";
+
+    private string CreateCollection =>
+        "const field = el.querySelector('#col-quick-field-name'); "
+        + "if ($_createColMode !== 'Schemaless' && field.value.trim()) { field.setCustomValidity('Add this field or clear its name before creating the collection.'); field.reportValidity(); } "
+        + $"else {{ {ConsoleActions.Submit(Action)} }}";
+
+    private const string AppendQuickField =
+        "const input = document.getElementById('col-quick-field-name'), ta = document.getElementById('col-create-fields'); "
+        + "const name = input.value.trim(); const invalid = msg => { input.setCustomValidity(msg); input.reportValidity(); }; "
+        + "if (!/^[a-z][a-z0-9_]{0,62}$/.test(name) || name === 'id') { invalid('Choose a lowercase field name such as email_address. The name id is reserved.'); return; } "
+        + "ta.dispatchEvent(new Event('input', { bubbles: true })); if (!ta.reportValidity()) return; "
+        + "const arr = ta.value.trim() ? JSON.parse(ta.value) : []; "
+        + "if (arr.some(field => field?.name === name)) { invalid('This field is already in the list. Choose a different name.'); return; } "
+        + "const entry = { name, type: $_quickFieldType }; if ($_quickFieldReq) entry.required = true; if ($_quickFieldUniq) entry.unique = true; "
+        + "arr.push(entry); ta.value = JSON.stringify(arr, null, 2); ta.dispatchEvent(new Event('input', { bubbles: true })); "
+        + "$_quickFieldName = ''; $_quickFieldReq = false; $_quickFieldUniq = false; input.focus();";
+}

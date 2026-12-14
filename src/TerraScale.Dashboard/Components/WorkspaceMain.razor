@@ -297,8 +297,8 @@
         "fluid" or "ts-page-fluid" => "ts-page-fluid",
         _ => Tab.Key switch
         {
-            "explorer" or "databases" or "files" => "ts-page-fluid",
-            "account" or "auth" or "webhooks" or "team" => "ts-page-readable",
+            "explorer" or "databases" or "files" or "webhooks" => "ts-page-fluid",
+            "account" or "auth" or "team" => "ts-page-readable",
             _ => "ts-page-standard",
         },
     };

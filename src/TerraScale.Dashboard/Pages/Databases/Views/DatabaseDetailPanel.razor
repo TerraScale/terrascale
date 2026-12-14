@@ -1,171 +1,44 @@
 @inject DashboardOptions Options
 
-<div class="ts-stack" id="@($"db-workspace-{Detail.Name}")" data-database="@Detail.Name"
-     data-signals="{_dbTab: 'overview'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
-
-    <header class="ts-stack-sm" id="database-frame-header" data-database="@Detail.Name">
-        <div class="ts-row-between">
-            <div class="ts-stack-xs">
-                <nav class="ts-breadcrumb" aria-label="Breadcrumb">
-                    <span>Databases</span>
-                    <span aria-hidden="true">/</span>
-                    <span class="ts-breadcrumb-current" aria-current="page">@Detail.Name</span>
-                </nav>
-                <div class="ts-row">
-                    <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 18)</span>
-                    <h2 class="card-title mono">@Detail.Name</h2>
-                    @if (Detail.Storage is { } storageStatus)
-                    {
-                        <StatusPill Label="@StorageText.Tier(storageStatus.Tier)" Tone="@StorageText.TierTone(storageStatus.Tier)" />
-                    }
-                    @if (Detail.Cold)
-                    {
-                        <StatusPill Label="Hydrate to browse" Tone="@DashboardTones.Warn" ShowDot="false" />
-                    }
-                </div>
-            </div>
-            <div class="ts-row">
-                @if (Detail.Browsable && Detail.Collections.Count == 0)
-                {
-                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="databases-create-collection-slideover" aria-haspopup="dialog">
-                        @UiIcons.Svg("Plus", 14) Create first collection
-                    </button>
-                }
-                else
-                {
-                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
-                       href="@Model.ExplorerUrl(Detail.Name, Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name ?? string.Empty)"
-                       data-on:click="@DashboardNav.Page">
-                        @UiIcons.Svg("Search", 14)
-                        <span>Open Explorer</span>
-                    </a>
-                }
-            </div>
-        </div>
-
-        <KeyValueMetaRow AriaLabel="Database identity">
-            @if (SelectedDbInfo is { } info)
-            {
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Database ID</dt>
-                    <dd><CopyPill Value="@info.Id" Label="database id" /></dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Created</dt>
-                    <dd class="mono"><time datetime="@info.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(info.CreatedAt)</time></dd>
-                </div>
-            }
-            <div class="ts-kv-item">
-                <dt class="stat-label">Regions</dt>
-                <dd class="mono">@(ActiveRegions.Count > 0 ? string.Join(", ", ActiveRegions) : "Plan default")</dd>
-            </div>
-            <div class="ts-kv-item">
-                <dt class="stat-label">Collections</dt>
-                <dd class="mono">@DashboardFormat.Count(Detail.Collections.Count)</dd>
-            </div>
-            <div class="ts-kv-item">
-                <dt class="stat-label">Backups</dt>
-                <dd class="mono">@DashboardFormat.Count(Detail.Backups.Count)</dd>
-            </div>
-        </KeyValueMetaRow>
-    </header>
-
-    <SubTabBar AriaLabel="Database sections" Id="@($"db-tabs-{Detail.Name}")">
-        @foreach (var (key, label, count) in Tabs)
+<div class="ts-stack" data-signals__ifmissing="{_dbTab: 'overview'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
+<DatabaseFrame ProjectId="@Model.ProjectId"
+               Database="@Detail.Name"
+               InPage="true"
+               Collection="@(Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name)"
+               TierLabel="@(Detail.Storage is { } tierStatus ? StorageText.Tier(tierStatus.Tier) : null)"
+               TierTone="@(Detail.Storage is { } toneStatus ? StorageText.TierTone(toneStatus.Tier) : DashboardTones.Muted)"
+               Regions="@ActiveRegions"
+               Counts="@Counts">
+    <Actions>
+        @if (Detail.Cold)
         {
-            var selected = key == "overview";
-            var active = $"$_dbTab === '{key}'";
-            <button type="button" role="tab" id="@($"tab-db-{key}")" aria-controls="@($"db-{key}")"
-                    aria-selected="@(selected ? "true" : "false")"
-                    class="@(selected ? "ts-subtab is-active" : "ts-subtab")"
-                    tabindex="@(selected ? "0" : "-1")"
-                    data-class:is-active="@active"
-                    data-attr:aria-selected="@($"{active} ? 'true' : 'false'")"
-                    data-attr:tabindex="@($"{active} ? '0' : '-1'")"
-                    data-on:click="@SelectTab"
-                    data-on:keydown="@TabKeys">
-                <span>@label</span>
-                @if (count is { } total)
-                {
-                    <span class="ts-tab-count">@total</span>
-                }
+            <StatusPill Label="Hydrate to browse" Tone="@DashboardTones.Warn" ShowDot="false" />
+        }
+        @if (Detail.Browsable)
+        {
+            <button type="button" class="@(Detail.Collections.Count == 0 ? "ts-btn ts-btn-primary ts-btn-sm" : "ts-btn ts-btn-secondary ts-btn-sm")" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
+                @UiIcons.Svg("Plus", 14)
+                <span>@(Detail.Collections.Count == 0 ? "Create first collection" : "New collection")</span>
             </button>
         }
-    </SubTabBar>
-
+        @if (Detail.Collections.Count > 0)
+        {
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+               href="@Model.ExplorerUrl(Detail.Name, Detail.Selected?.Name ?? Detail.Collections[0].Name)"
+               data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Table", 14)
+                <span>Browse documents</span>
+            </a>
+        }
+    </Actions>
+    <ChildContent>
     @if (Detail.Browsable)
     {
-        <SlideOverForm Id="databases-create-collection-slideover"
-                       FormId="@DatabasesRoutes.FormId(DatabasesRoutes.CollectionFormId, Model.ProjectId, Detail.Name)"
-                       Title="Create collection"
-                       Description="@($"Add a schema-full, hybrid, or schemaless collection to '{Detail.Name}'.")"
-                       Action="@Model.ActionUrl("collections/create")"
-                       SubmitLabel="Create collection"
-                       SubmitExpression="@CreateCollection">
-            <div class="ts-stack" data-signals="{_createColMode: 'Schema', _quickFieldName: '', _quickFieldType: 'Text', _quickFieldReq: false, _quickFieldUniq: false}">
-                <input type="hidden" name="db" value="@Detail.Name" />
-                <FormField Label="Collection name" For="col-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits, or underscores.">
-                    <input class="ts-input input mono" id="col-create-name" name="collection" placeholder="customers" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
-                </FormField>
-                <FormField Label="Validation mode" For="col-create-mode" Hint="Choose schema-full for fixed fields, hybrid to allow extra fields, or schemaless to start with JSON alone.">
-                    <select class="ts-select select" id="col-create-mode" name="mode" data-bind="_createColMode">
-                        @foreach (var mode in StorageText.Modes)
-                        {
-                            <option value="@mode">@StorageText.ModeLabel(mode)</option>
-                        }
-                    </select>
-                </FormField>
-                <fieldset class="ts-stack-sm ts-initial-fields" data-show="$_createColMode !== 'Schemaless'" data-attr:disabled="$_createColMode === 'Schemaless'">
-                    <label class="checkbox-row">
-                        <input type="checkbox" name="searchableText" value="true" />
-                        <span>Make text fields searchable</span>
-                    </label>
-
-                    <div class="ts-stack-sm" data-on:input="document.getElementById('col-quick-field-name').setCustomValidity('')">
-                        <div class="ts-stack-sm">
-                            <span class="ts-label">Add a field</span>
-                            <div class="grid-2">
-                                <FormField Label="Field name" For="col-quick-field-name">
-                                    <input class="ts-input input mono" id="col-quick-field-name" placeholder="email_address" maxlength="63" data-on:keydown="if (evt.key === 'Enter' && !evt.isComposing) { evt.preventDefault(); document.getElementById('col-add-field').click(); }" data-bind="_quickFieldName" autocomplete="off" spellcheck="false" />
-                                </FormField>
-                                <FormField Label="Type" For="col-quick-field-type">
-                                    <select class="ts-select select" id="col-quick-field-type" data-bind="_quickFieldType">
-                                        @foreach (var type in StorageText.FieldTypes.Where(static type => type != FieldType.Ref))
-                                        {
-                                            <option value="@type">@SchemaBuilderPanel.FieldLabel(type)</option>
-                                        }
-                                    </select>
-                                </FormField>
-                            </div>
-                            <div class="ts-row-between">
-                                <div class="ts-row">
-                                    <label class="checkbox-row"><input type="checkbox" data-bind="_quickFieldReq" /> Required</label>
-                                    <label class="checkbox-row"><input type="checkbox" data-bind="_quickFieldUniq" /> Unique</label>
-                                </div>
-                                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="col-add-field" data-on:click="@AppendQuickField">
-                                    @UiIcons.Svg("Plus", 14)
-                                    <span>Add field</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <JsonCodeEditor Name="fields"
-                                        Id="col-create-fields"
-                                        Label="Initial fields (JSON)"
-                                        Rows="7"
-                                        Placeholder="@FieldsPlaceholder"
-                                        Hint="Schema-full needs at least one field. Press Enter after a field name to add it. Add references later in Schema." />
-                    </div>
-                </fieldset>
-                <div class="ts-callout ts-callout-info" data-show="$_createColMode === 'Schemaless'" style="display: none">
-                    <span>Schemaless collections accept any JSON document structure and do not declare initial fields.</span>
-                </div>
-            </div>
-        </SlideOverForm>
+        <CreateCollectionSlideOver ProjectId="@Model.ProjectId" Database="@Detail.Name" Action="@Model.ActionUrl("collections/create")" />
     }
 
     <div id="db-overview" role="tabpanel" aria-labelledby="tab-db-overview" tabindex="0" data-show="$_dbTab === 'overview'">
-        <DatabaseOverviewPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" SelectTabExpression="@SelectTab" />
+        <DatabaseOverviewPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" />
     </div>
 
     <div id="db-collections" class="ts-stack" role="tabpanel" aria-labelledby="tab-db-collections" tabindex="0" data-show="$_dbTab === 'collections'" style="display: none">
@@ -179,7 +52,7 @@
             <RightContent>
                 @if (Detail.Browsable)
                 {
-                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-collection-slideover">
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId">
                         @UiIcons.Svg("Plus", 14)
                         <span>New collection</span>
                     </button>
@@ -212,7 +85,7 @@
         {
             <section class="ts-section-flat">
                 <EmptyState Title="No collections yet" Message="Create a schema-full, hybrid, or schemaless collection to store documents." Icon="Layers" Flush="true">
-                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-collection-slideover">
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId">
                         @UiIcons.Svg("Plus", 14)
                         <span>New collection</span>
                     </button>
@@ -251,7 +124,7 @@
                             <td class="mono muted">@DashboardFormat.Count(listed.Indexes.Count)</td>
                             <td class="ts-nowrap">
                                 <div class="ts-row-actions">
-                                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, listed.Name)" data-on:click="@DashboardNav.Page">Explore</a>
+                                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, listed.Name)" data-on:click="@DashboardNav.Page">Documents</a>
                                     <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{Model.SelectUrl(Detail.Name, listed.Name)}#db-schema")" data-on:click="@SelectCollectionSchema(listed.Name)">Schema</a>
                                 </div>
                             </td>
@@ -271,10 +144,10 @@
                     </div>
                     <div class="ts-row">
                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">
-                            @UiIcons.Svg("Search", 14)
-                            <span>Explore documents</span>
+                            @UiIcons.Svg("Table", 14)
+                            <span>Browse documents</span>
                         </a>
-                        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-controls="db-schema" data-on:click="@SelectTab">
+                        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-controls="db-schema" data-on:click="@OpenSchema">
                             @UiIcons.Svg("Sliders", 14)
                             <span>Edit schema</span>
                         </button>
@@ -402,6 +275,8 @@
     <div id="db-danger" role="tabpanel" aria-labelledby="tab-db-danger" tabindex="0" data-show="$_dbTab === 'danger'" style="display: none">
         <DatabaseDangerPanel Model="@Model" Detail="@Detail" />
     </div>
+    </ChildContent>
+</DatabaseFrame>
 </div>
 
 @code {
@@ -410,8 +285,6 @@
 
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
-
-    private const string FieldsPlaceholder = "[{\"name\": \"full_name\", \"type\": \"Text\", \"required\": true}, {\"name\": \"email_address\", \"type\": \"Text\", \"unique\": true}]";
 
     private DatabaseInfo? SelectedDbInfo =>
         Model.Databases.FirstOrDefault(d => string.Equals(d.Name, Detail.Name, StringComparison.Ordinal));
@@ -433,22 +306,18 @@
         }
     }
 
-    private (string Key, string Label, int? Count)[] Tabs =>
-    [
-        ("overview", "Overview", null),
-        ("collections", "Collections", Detail.Collections.Count),
-        ("schema", "Schema", null),
-        ("regions", "Regions", ActiveRegions.Count),
-        ("backups", "Backups", Detail.Backups.Count),
-        ("connect", "Connect", null),
-        ("danger", "Danger", null),
-    ];
+    private IReadOnlyDictionary<string, int> Counts => new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        ["collections"] = Detail.Collections.Count,
+        ["regions"] = ActiveRegions.Count,
+        ["backups"] = Detail.Backups.Count,
+    };
 
     private string SelectCollectionSchema(string collectionName) =>
         $"if ({DashboardNav.PlainClick}) {{ $_dbTab = 'schema'; }} {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";
 
-    private const string SelectTab =
-        "const id = el.getAttribute('aria-controls'); $_dbTab = id.slice(3); history.replaceState(history.state, '', '#' + id)";
+    private const string OpenSchema =
+        "$_dbTab = 'schema'; history.replaceState(history.state, '', location.pathname + location.search + '#db-schema')";
 
     private const string TabFromHash =
         "$_dbTab = ['#db-collections', '#database-collections'].includes(location.hash) ? 'collections' "
@@ -457,28 +326,6 @@
         + ": ['#db-backups', '#database-backups'].includes(location.hash) ? 'backups' "
         + ": ['#db-connect', '#database-connect'].includes(location.hash) ? 'connect' "
         + ": ['#db-danger', '#database-danger'].includes(location.hash) ? 'danger' : 'overview'";
-
-    private const string TabKeys =
-        "const bar = el.closest('.ts-subtabs'); if (!bar) return; "
-        + "const tabs = [...bar.querySelectorAll('[role=tab]')], i = tabs.indexOf(evt.target); "
-        + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
-        + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
-
-    private string CreateCollection =>
-        "const field = el.querySelector('#col-quick-field-name'); "
-        + "if ($_createColMode !== 'Schemaless' && field.value.trim()) { field.setCustomValidity('Add this field or clear its name before creating the collection.'); field.reportValidity(); } "
-        + $"else {{ {ConsoleActions.Submit(Model.ActionUrl("collections/create"))} }}";
-
-    private const string AppendQuickField =
-        "const input = document.getElementById('col-quick-field-name'), ta = document.getElementById('col-create-fields'); "
-        + "const name = input.value.trim(); const invalid = msg => { input.setCustomValidity(msg); input.reportValidity(); }; "
-        + "if (!/^[a-z][a-z0-9_]{0,62}$/.test(name) || name === 'id') { invalid('Choose a lowercase field name such as email_address. The name id is reserved.'); return; } "
-        + "ta.dispatchEvent(new Event('input', { bubbles: true })); if (!ta.reportValidity()) return; "
-        + "const arr = ta.value.trim() ? JSON.parse(ta.value) : []; "
-        + "if (arr.some(field => field?.name === name)) { invalid('This field is already in the list. Choose a different name.'); return; } "
-        + "const entry = { name, type: $_quickFieldType }; if ($_quickFieldReq) entry.required = true; if ($_quickFieldUniq) entry.unique = true; "
-        + "arr.push(entry); ta.value = JSON.stringify(arr, null, 2); ta.dispatchEvent(new Event('input', { bubbles: true })); "
-        + "$_quickFieldName = ''; $_quickFieldReq = false; $_quickFieldUniq = false; input.focus();";
 
     private static bool IsFieldIndexed(CollectionDefinition collection, string fieldName) =>
         collection.Indexes.Any(index => index.Fields.Any(field => string.Equals(field, fieldName, StringComparison.Ordinal)));

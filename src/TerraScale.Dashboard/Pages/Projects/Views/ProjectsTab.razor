@@ -120,7 +120,7 @@
             </div>
             <div class="ts-metric-item">
                 <span class="stat-label">@UiIcons.Svg("Search", 14)<span>Step 3 · Query live data</span></span>
-                <span class="muted">Inspect documents in Explorer or stream signed change events to your backend.</span>
+                <span class="muted">Browse documents in each database or stream signed change events to your backend.</span>
             </div>
         </MetricSummaryBar>
     }
@@ -250,7 +250,7 @@
                                         @if (!needsDatabase)
                                         {
                                             <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("explorer", project.Id)" data-on:click="@DashboardNav.Page">
-                                                @UiIcons.Svg("Search", 14) Explorer
+                                                @UiIcons.Svg("Search", 14) Documents
                                             </a>
                                         }
                                         @if (ProjectsModel.CanManageKeys(project))
@@ -322,7 +322,7 @@
                            href="@DashboardTabs.PageUrl("explorer", connect.Id)"
                            data-on:click="@DashboardNav.Page">
                             @UiIcons.Svg("Search", 14)
-                            <span>Open Explorer</span>
+                            <span>Browse documents</span>
                         </a>
                         @if (ProjectsModel.CanManageKeys(connect))
                         {

@@ -199,14 +199,15 @@
     document.addEventListener('click', e => {
       const link = e.target.closest('a.ts-menu-item, a[data-cmdk-item]');
       if (!link?.hash || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const frame = document.getElementById('database-frame-header');
       if (link.hash === '#explorer-insert-drawer') {
-        const explorer = document.querySelector('#database-frame-header a[href]');
-        if (explorer) link.setAttribute('href', explorer.getAttribute('href') + link.hash);
+        if (frame?.dataset.documentsHref) link.setAttribute('href', frame.dataset.documentsHref + link.hash);
       } else if (link.hash === '#databases-create-collection-slideover') {
-        const current = document.querySelector('#explorer-select select[name=db]')?.value;
-        if (current) {
+        const local = document.getElementById('databases-create-collection-slideover');
+        if (local && !local.closest('[inert]')) link.setAttribute('href', location.pathname + location.search + link.hash);
+        else if (frame?.dataset.database) {
           const target = new URL(link.href);
-          target.searchParams.set('db', current);
+          target.searchParams.set('db', frame.dataset.database);
           link.setAttribute('href', target.pathname + target.search + target.hash);
         }
       }

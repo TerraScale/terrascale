@@ -181,7 +181,7 @@
 <p><a href="https://data-star.dev" target="_blank" rel="noopener">Datastar</a> applies server-sent <code>datastar-patch-elements</code> and <code>datastar-patch-signals</code> events to the page. Live fits it in two ways.</p>
 
 <DocsHeadingAnchor Level="3" Id="server-rendered-live-lists" Text="Server-rendered live lists" />
-<p>For lists, keep rendering on your server. A backend endpoint opens a Live query with the <DocsLink Href="/docs/sdk-dotnet#live-queries">.NET SDK</DocsLink>, renders each row as HTML, and turns every <code>LiveChange</code> into the smallest DOM patch. Signals that only the page reads, such as counts and status, use a <code>_</code> prefix so Datastar never sends them back with requests. This is how the TerraScale console Explorer streams documents.</p>
+<p>For lists, keep rendering on your server. A backend endpoint opens a Live query with the <DocsLink Href="/docs/sdk-dotnet#live-queries">.NET SDK</DocsLink>, renders each row as HTML, and turns every <code>LiveChange</code> into the smallest DOM patch. Signals that only the page reads, such as counts and status, use a <code>_</code> prefix so Datastar never sends them back with requests. This is how the Documents tab in the TerraScale console streams documents.</p>
 <ApiParameterTable Caption="Mapping LiveChange events to Datastar patches" Headers="@DatastarPatchHeaders">
     <tr><td><code>LiveReset</code></td><td>Render the whole list, mode <code>outer</code> on the list element</td></tr>
     <tr><td><code>RowInserted</code> with <code>AfterId</code></td><td>Render the row, mode <code>after</code> on <code>#row-{AfterId}</code></td></tr>

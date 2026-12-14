@@ -1,4 +1,5 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
+@using TerraScale.Dashboard.Pages.Databases.Views
 
 <div class="ts-page-fluid ts-wrap-fluid stack"
      data-tab="explorer"
@@ -7,6 +8,45 @@
      data-signals:_explorer-filters-open__ifmissing="@(HasActiveFilter ? "true" : "false")">
     <ErrorBanner Error="@Model.Error" Id="explorer-error" />
 
+    @if (Model.Databases.Count == 0)
+    {
+        @if (Model.Error is not null)
+        {
+            <EmptyState Title="Documents unavailable" Message="Check the error above and reload this view." Icon="Search">
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.State.PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Retry</a>
+            </EmptyState>
+        }
+        else
+        {
+            <EmptyState Title="No databases yet" Message="Start with an empty database or seed sample orders, customers and events." Icon="Database">
+                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", Model.ProjectId) + "#databases-create")" data-on:click="@DashboardNav.Page">Create database</a>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
+            </EmptyState>
+        }
+    }
+    else
+    {
+    <DatabaseFrame ProjectId="@Model.ProjectId"
+                   Database="@Model.State.Database"
+                   Active="@DatabasesRoutes.DocumentsTab"
+                   Collection="@(Model.State.Collection.Length > 0 ? Model.State.Collection : null)"
+                   TierLabel="@(Model.Cold ? StorageText.Tier(StorageTiers.Cold) : null)"
+                   TierTone="@StorageText.TierTone(StorageTiers.Cold)"
+                   Regions="@(CurrentDatabase?.Regions ?? [])">
+        <Actions>
+            @if (CanCreateCollection)
+            {
+                <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>New collection</span>
+                </button>
+            }
+        </Actions>
+        <ChildContent>
+    @if (CanCreateCollection)
+    {
+        <CreateCollectionSlideOver ProjectId="@Model.ProjectId" Database="@Model.State.Database" Action="@Model.ActionUrl("collections/create")" />
+    }
     <MasterDetailLayout Id="explorer-studio" SidebarWidth="248px" AriaLabel="Database and collection explorer" HasSelection="true">
         <MasterContent>
             <ExplorerSidebar Model="@Model" />
@@ -255,25 +295,21 @@
             }
             else if (Model.Error is not null)
             {
-                <EmptyState Title="Explorer unavailable" Message="Check the error above and reload this view." Icon="Search">
+                <EmptyState Title="Documents unavailable" Message="Check the error above and reload this view." Icon="Search">
                     <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.State.PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Retry</a>
-                </EmptyState>
-            }
-            else if (Model.Databases.Count == 0)
-            {
-                <EmptyState Title="No databases yet" Message="Start with an empty database or seed sample orders, customers and events." Icon="Database">
-                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@(DashboardTabs.PageUrl("databases", Model.ProjectId) + "#databases-create")" data-on:click="@DashboardNav.Page">Create database</a>
-                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
                 </EmptyState>
             }
             else
             {
-                <EmptyState Title="@($"No collections in {Model.State.Database}")" Message="Create a collection to start adding and querying documents." Icon="Layers">
-                    <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@CreateCollectionUrl" data-on:click="@DashboardNav.Page">Create collection</a>
+                <EmptyState Title="@($"No collections in {Model.State.Database}")" Message="Create a collection to start adding and querying documents. Schemaless collections accept any JSON." Icon="Layers">
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">Create collection</button>
                 </EmptyState>
             }
         </DetailContent>
     </MasterDetailLayout>
+        </ChildContent>
+    </DatabaseFrame>
+    }
 </div>
 
 @code {
@@ -314,7 +350,9 @@
 
     private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US')";
 
-    private string CreateCollectionUrl => DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database) + "#databases-create-collection-slideover";
+    private DatabaseInfo? CurrentDatabase => Model.Databases.FirstOrDefault(d => string.Equals(d.Name, Model.State.Database, StringComparison.Ordinal));
+
+    private bool CanCreateCollection => !Model.Cold && (Model.Definition is not null || Model.Error is null);
 
     private string HydrateBusy => ExplorerRoutes.Busy(Model.ProjectId, "hydrate", Model.State.Database);
 

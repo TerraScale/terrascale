@@ -1,0 +1,122 @@
+@using TerraScale.Dashboard.Pages.Databases.Models
+@inject DashboardAssets StaticAssets
+
+<div class="ts-db-frame" id="@($"db-workspace-{Database}")" data-database="@Database">
+    <header class="ts-db-frame-head" id="database-frame-header" data-database="@Database" data-documents-href="@DatabasesRoutes.DocumentsUrl(ProjectId, Database, Collection)">
+        <nav class="ts-breadcrumb" aria-label="Breadcrumb">
+            <a href="@DatabasesRoutes.ListUrl(ProjectId)" data-on:click="@DashboardNav.Page">Databases</a>
+            <span aria-hidden="true">/</span>
+            <span class="ts-breadcrumb-current mono" aria-current="page">@Database</span>
+        </nav>
+        <div class="ts-row-between ts-db-frame-title">
+            <div class="ts-row">
+                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 18)</span>
+                <h2 class="card-title mono">@Database</h2>
+                @if (TierLabel is { Length: > 0 } tier)
+                {
+                    <StatusPill Label="@tier" Tone="@TierTone" />
+                }
+                @if (Regions.Count > 0)
+                {
+                    <span class="ts-db-regions" aria-label="Regions">
+                        @foreach (var code in Regions)
+                        {
+                            var meta = RegionCatalog.Resolve(code);
+                            <span class="ts-region-chip" title="@($"{meta.Name}, {meta.Country}")">
+                                @if (meta.FlagPath is { Length: > 0 } flag)
+                                {
+                                    <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
+                                }
+                                @meta.Code.ToUpperInvariant()
+                            </span>
+                        }
+                    </span>
+                }
+            </div>
+            @if (Actions is not null)
+            {
+                <div class="ts-row">@Actions</div>
+            }
+        </div>
+    </header>
+
+    <SubTabBar AriaLabel="Database sections" Id="@($"db-tabs-{Database}")" Class="ts-db-tabs">
+        @foreach (var tab in DatabasesRoutes.FrameTabs)
+        {
+            var url = DatabasesRoutes.TabUrl(ProjectId, Database, tab.Key, Collection);
+            int? count = Counts is not null && Counts.TryGetValue(tab.Key, out var value) ? value : null;
+            @if (InPage && DatabasesRoutes.IsInPage(tab.Key))
+            {
+                var active = $"$_dbTab === '{tab.Key}'";
+                var selected = tab.Key == "overview";
+                <a class="@(selected ? "ts-subtab is-active" : "ts-subtab")" id="@($"tab-db-{tab.Key}")" href="@url"
+                   aria-controls="@($"db-{tab.Key}")"
+                   aria-current="@(selected ? "page" : null)"
+                   data-class:is-active="@active"
+                   data-attr:aria-current="@($"{active} ? 'page' : false")"
+                   data-on:click="@InPageClick(tab.Key)">
+                    @UiIcons.Svg(tab.Icon, 14)
+                    <span>@tab.Label</span>
+                    @if (count is { } total)
+                    {
+                        <span class="ts-tab-count">@total</span>
+                    }
+                </a>
+            }
+            else
+            {
+                var selected = tab.Key == Active;
+                <a class="@(selected ? "ts-subtab is-active" : "ts-subtab")" id="@($"tab-db-{tab.Key}")" href="@url"
+                   aria-current="@(selected ? "page" : null)"
+                   data-on:click="@DashboardNav.Page">
+                    @UiIcons.Svg(tab.Icon, 14)
+                    <span>@tab.Label</span>
+                    @if (count is { } total)
+                    {
+                        <span class="ts-tab-count">@total</span>
+                    }
+                </a>
+            }
+        }
+    </SubTabBar>
+
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string ProjectId { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Database { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Active { get; set; } = "overview";
+
+    [Parameter]
+    public bool InPage { get; set; }
+
+    [Parameter]
+    public string? Collection { get; set; }
+
+    [Parameter]
+    public string? TierLabel { get; set; }
+
+    [Parameter]
+    public string TierTone { get; set; } = DashboardTones.Muted;
+
+    [Parameter]
+    public IReadOnlyList<string> Regions { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyDictionary<string, int>? Counts { get; set; }
+
+    [Parameter]
+    public RenderFragment? Actions { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private static string InPageClick(string key) =>
+        $"if ({DashboardNav.PlainClick}) {{ evt.preventDefault(); $_dbTab = '{key}'; history.replaceState(history.state, '', location.pathname + location.search{(key == "overview" ? string.Empty : $" + '#db-{key}'")}); }}";
+}

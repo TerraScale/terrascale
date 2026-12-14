@@ -21,7 +21,7 @@ public sealed class CreateWebhookActionEndpoint(DashboardTabScopes scopes, Webho
     protected override string ActionPath => "create";
 
     protected override ValueTask<ConsoleCommandOutcome> CommandAsync(DashboardTabScope scope, string projectId, DashboardForm form, CancellationToken cancellationToken) =>
-        WebhooksViewModel.CreateAsync(scope.Client, projectId, new CreateWebhookInput(form["url"], form["description"], Events, form["startDisabled"] != "true"), cancellationToken);
+        WebhooksViewModel.CreateAsync(scope.Client, projectId, new CreateWebhookInput(form["url"], form["description"], Events, form["startDisabled"] != "true", form["database"] is { Length: > 0 } database ? database : null), cancellationToken);
 
     protected override async ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken)
     {

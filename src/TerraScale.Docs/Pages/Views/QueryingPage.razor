@@ -5,7 +5,7 @@
     <a href="#pagination">Page through results</a>
     <a href="#full-text-search">Search by text</a>
 </nav>
-<p>Run a query in Document Explorer and open <strong>Query advisor</strong> to see its elapsed time and suggested indexes. Suggestions use the current filters, ordering and schema to estimate how the query can use indexes; review each suggestion in Schema builder before applying it since extra indexes consume storage and add work to writes.</p>
+<p>Run a query in a database's <strong>Documents</strong> tab in the console and open <strong>Query advisor</strong> to see its elapsed time and suggested indexes. Suggestions use the current filters, ordering and schema to estimate how the query can use indexes; review each suggestion in Schema builder before applying it since extra indexes consume storage and add work to writes.</p>
 <p>Every read, aggregation and search compiles to parameterized SQL against the collection table. With an API key, collection routes share this short prefix:</p>
 <CodeSnippet Title="Short collection route prefix" Language="Text" Code="@QueryingSnippets.S01" Id="querying-code-01" />
 <p>Every route also exists under <code>/projects/{projectId}/databases/{database}/collections/{collection}</code> for user session tokens. Both forms take the same requests and return the same responses; see <DocsLink Href="/docs/data-model#routes-and-credentials">Routes and credentials</DocsLink>.</p>
@@ -273,8 +273,8 @@
 </div>
 <p>SDK streaming helpers: <DocsLink Href="/docs/sdk-dotnet#export-and-import">.NET <code>ExportStreamAsync</code></DocsLink>, <DocsLink Href="/docs/sdk-typescript#export-and-import">TypeScript <code>export()</code></DocsLink>, <DocsLink Href="/docs/sdk-go#export-and-import">Go export</DocsLink> and <DocsLink Href="/docs/sdk-rust#export-and-import">Rust export</DocsLink>.</p>
 
-<DocsHeadingAnchor Level="3" Id="explorer-import-and-export" Text="Explorer import and export" />
-<p>The console Explorer has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 2 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
+<DocsHeadingAnchor Level="3" Id="explorer-import-and-export" Text="Console import and export" />
+<p>The <strong>Documents</strong> tab of each database in the console has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 2 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
 <p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one transaction across any collections in the database. Each committed item uses one database operation. A transaction with three writes uses three operations, even if all three target the same document. If the transaction rolls back, it uses zero.</p>

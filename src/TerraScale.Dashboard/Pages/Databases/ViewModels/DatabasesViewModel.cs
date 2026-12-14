@@ -14,6 +14,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         string projectId,
         string requestedDatabase,
         string requestedCollection,
+        string requestedRange,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
@@ -34,17 +35,41 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             : await DiscoveryAsync(sdk, cancellationToken);
         return await listedTask switch
         {
-            IReadOnlyList<DatabaseInfo> databases => new DatabasesModel(
-                projectId,
-                databases,
-                await DetailAsync(sdk, projectId, DashboardSelection.RequestedOrFirst(databases, requestedDatabase, static d => d.Name), requestedCollection, cancellationToken),
-                actionError,
-                now,
-                trigger,
-                known,
-                knownRegions),
+            IReadOnlyList<DatabaseInfo> databases => databases.Any(d => string.Equals(d.Name, requestedDatabase, StringComparison.Ordinal))
+                ? new DatabasesModel(projectId, databases, await DetailAsync(sdk, projectId, requestedDatabase, requestedCollection, DatabasesRoutes.RangeOf(requestedRange), cancellationToken), actionError, now, trigger, known, knownRegions)
+                : new DatabasesModel(projectId, databases, null, actionError, now, trigger, known, knownRegions) { Cards = await CardsAsync(sdk, projectId, databases, cancellationToken) },
             ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, known, knownRegions),
         };
+    }
+
+    private static async Task<IReadOnlyList<DatabaseCard>> CardsAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        IReadOnlyList<DatabaseInfo> databases,
+        CancellationToken cancellationToken)
+    {
+        var cards = new DatabaseCard[databases.Count];
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, databases.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
+            async (index, ct) =>
+            {
+                var info = databases[index];
+                var storageTask = sdk.Database(projectId, info.Name).GetStorageAsync(ct);
+                var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, AnalyticsRange.LastDay, info.Name, ct);
+                var storage = await storageTask switch
+                {
+                    DatabaseStorageStatus status => status,
+                    ApiFailure => null,
+                };
+                var analytics = await analyticsTask switch
+                {
+                    ProjectAnalytics result => result,
+                    ApiFailure => null,
+                };
+                cards[index] = new DatabaseCard(info, storage, analytics);
+            });
+        return cards;
     }
 
     private async ValueTask<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
@@ -217,20 +242,17 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         };
     }
 
-    private static async Task<DatabaseDetail?> DetailAsync(
+    private static async Task<DatabaseDetail> DetailAsync(
         TerraScaleClient sdk,
         string projectId,
-        string? database,
+        string database,
         string requestedCollection,
+        string range,
         CancellationToken cancellationToken)
     {
-        if (database is null)
-        {
-            return null;
-        }
-
         var db = sdk.Database(projectId, database);
         var backupsTask = db.GetBackupListAsync(cancellationToken);
+        var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, new AnalyticsRange(range), database, cancellationToken);
         var probe = await DatabaseTiers.ProbeAsync(db, cancellationToken);
         var (storage, storageError, cold) = probe switch
         {
@@ -251,6 +273,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             ApiFailure failure => ((IReadOnlyList<BackupInfo>)[], (BackupSchedule?)null, DashboardErrorMapper.Map(failure)),
         };
         var selected = DashboardSelection.RequestedOrFirst(collections, requestedCollection, static c => c.Name);
+        var (analytics, analyticsError) = AnalyticsOf(await analyticsTask);
         return new DatabaseDetail(
             database,
             storage,
@@ -261,8 +284,19 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             backups,
             schedule,
             backupsError,
-            collections.FirstOrDefault(c => string.Equals(c.Name, selected, StringComparison.Ordinal)));
+            collections.FirstOrDefault(c => string.Equals(c.Name, selected, StringComparison.Ordinal)))
+        {
+            Range = range,
+            Analytics = analytics,
+            AnalyticsError = analyticsError,
+        };
     }
+
+    private static (ProjectAnalytics? Analytics, DashboardError? Error) AnalyticsOf(GetAnalyticsOutcome outcome) => outcome switch
+    {
+        ProjectAnalytics result => (result, null),
+        ApiFailure failure => (null, DashboardErrorMapper.Map(failure)),
+    };
 
     private static (IReadOnlyList<CollectionDefinition> Items, DashboardError? Error) CollectionsOf(ListCollectionsOutcome outcome) => outcome switch
     {

@@ -1,38 +1,130 @@
-<div class="ts-stack">
-    <MetricSummaryBar Id="database-metrics" AriaLabel="@($"Summary metrics for {Detail.Name}")">
-        <div class="ts-metric-item">
-            <span class="stat-label">Active storage</span>
-            <strong class="stat-value">@(Detail.Storage is { } active ? DashboardFormat.Bytes(active.LocalBytes) : "—")</strong>
-            <span class="stat-sub">Database size</span>
-        </div>
-        <div class="ts-metric-item">
-            <span class="stat-label">Raw snapshot</span>
-            <strong class="stat-value">@(Detail.Storage is { } raw ? DashboardFormat.Bytes(raw.RawBytes) : "—")</strong>
-            <span class="stat-sub">Uncompressed</span>
-        </div>
-        <div class="ts-metric-item">
-            <span class="stat-label">Compressed</span>
-            <strong class="stat-value">@(Detail.Storage is { } comp ? DashboardFormat.Bytes(comp.CompressedBytes) : "—")</strong>
-            <span class="stat-sub">@(Detail.Storage is { } ratio ? $"Ratio {StorageText.Ratio(ratio.RawBytes, ratio.CompressedBytes)}" : "No snapshot yet")</span>
-        </div>
-        <div class="ts-metric-item">
-            <span class="stat-label">Collections</span>
-            <strong class="stat-value">@DashboardFormat.Count(Detail.Collections.Count)</strong>
-            <span class="stat-sub">@(Detail.Cold ? "Cold storage" : "Active schema")</span>
-        </div>
-        <div class="ts-metric-item">
-            <span class="stat-label">Backups</span>
-            <strong class="stat-value">@DashboardFormat.Count(Detail.Backups.Count)</strong>
-            <span class="stat-sub">@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Scheduled" : "Manual")</span>
-        </div>
-    </MetricSummaryBar>
+@using TerraScale.Dashboard.Pages.Analytics.Models
+@inject DashboardAssets StaticAssets
 
-    <section class="ts-section-flat ts-stack" id="database-storage" data-database="@Detail.Name">
-        <div class="ts-row-between">
-            <div>
-                <h3 class="card-title">Storage &amp; tiering</h3>
-                <p class="card-sub">Reads by ID can leave this database cold. Queries and writes bring it back to active storage. Hydrate now to inspect collections immediately.</p>
+<div class="ts-db-overview" id="database-overview" data-database="@Detail.Name" data-range="@Detail.Range">
+    <div class="ts-row-between">
+        <div class="ts-stack-xs">
+            <h3 class="card-title">Activity</h3>
+            <p class="card-sub">@($"Operations, latency and storage for {Detail.Name} over the last {Detail.Range}.")</p>
+        </div>
+        <RangeSegmentedControl AriaLabel="Time range" Id="database-range">
+            @foreach (var range in DatabasesRoutes.Ranges)
+            {
+                <a class="@(range == Detail.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                   aria-current="@(range == Detail.Range ? "page" : null)"
+                   data-range-option="@range"
+                   href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range)"
+                   data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range))">@range</a>
+            }
+        </RangeSegmentedControl>
+    </div>
+
+    <ErrorBanner Error="@Detail.AnalyticsError" Id="database-analytics-error" />
+
+    <div class="ts-db-kpis" id="database-metrics" role="list" aria-label="@($"Summary metrics for {Detail.Name}")">
+        <div role="listitem">
+            <StatCard Label="Operations" Value="@DashboardFormat.Count(Requests)" Icon="LineChart" Subtitle="@OperationsSubtitle" Tone="@DashboardTones.Accent" Id="database-kpi-operations" />
+        </div>
+        <div role="listitem">
+            <StatCard Label="Error rate" Value="@(Requests > 0 ? AnalyticsRoutes.ErrorRate(ErrorRate) : "—")" Icon="CircleAlert" Subtitle="@ErrorSubtitle" Tone="@(ErrorRate >= 0.05 ? DashboardTones.Danger : DashboardTones.Muted)" Id="database-kpi-errors" />
+        </div>
+        <div role="listitem">
+            <StatCard Label="p95 latency" Value="@(HasLatency ? AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95) : "—")" Icon="Activity" Subtitle="@(HasLatency ? $"p50 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P50)} · p99 {AnalyticsRoutes.Milliseconds(Totals.LatencyMs.P99)}" : "No timed requests yet")" Id="database-kpi-latency" />
+        </div>
+        <div role="listitem">
+            <StatCard Label="Storage" Value="@StorageValue" Icon="HardDrive" Subtitle="@StorageSubtitle" Id="database-kpi-storage" />
+        </div>
+    </div>
+
+    <div class="ts-db-dash">
+        @if (Charts is { } charts)
+        {
+            <div class="ts-db-span-2">
+                <SvgChart Id="database-operations-chart"
+                          Title="Operations"
+                          Summary="@($"{DashboardFormat.Count(Requests)} in {Detail.Range}")"
+                          Kind="@(new StackedBarChart())"
+                          Height="200"
+                          Labels="@charts.Labels"
+                          Times="@charts.Times"
+                          Series="@OperationSeries(charts)"
+                          ZeroSeriesMessage="No operations in this range">
+                    <HeaderMeta>
+                        @if (charts.PeakRequests > 0)
+                        {
+                            <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} · {charts.PeakTime}")" />
+                        }
+                    </HeaderMeta>
+                </SvgChart>
             </div>
+        }
+        else
+        {
+            <section class="ts-db-tile ts-db-span-2" id="database-operations-empty">
+                <EmptyState Title="No operations yet" Message="@($"Reads, writes and queries against {Detail.Name} appear here.")" Icon="Activity" Flush="true" Compact="true">
+                    @if (Detail.Collections.Count > 0)
+                    {
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections[0].Name)" data-on:click="@DashboardNav.Page">Browse documents</a>
+                    }
+                </EmptyState>
+            </section>
+        }
+
+        <section class="ts-db-tile" id="database-region-tile" aria-labelledby="database-region-title">
+            <header class="ts-db-tile-head">
+                <h4 class="ts-db-tile-title" id="database-region-title">Regions</h4>
+                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "regions")" data-on:click="@OpenTab("regions")">Details</a>
+            </header>
+            <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowCards="false" ShowPinLabels="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
+            <ul class="ts-db-region-list">
+                @foreach (var (code, index) in DisplayRegions.Select(static (code, index) => (code, index)))
+                {
+                    var meta = RegionCatalog.Resolve(code);
+                    var placed = ActiveRegions.Count > 0;
+                    <li>
+                        <RegionFlag Meta="@meta" />
+                        <span class="ts-db-region-name">@meta.Name</span>
+                        <span class="mono muted">@meta.Code.ToUpperInvariant()</span>
+                        <span class="ts-db-region-role">@(placed ? (index == 0 ? "Primary" : "Replica") : "Plan default")</span>
+                    </li>
+                }
+            </ul>
+        </section>
+
+        @if (Charts is { } latency && HasLatency)
+        {
+            <div class="ts-db-span-2">
+                <SvgChart Id="database-latency-chart"
+                          Title="Latency"
+                          Summary="@($"p95 {AnalyticsRoutes.Milliseconds(Totals!.LatencyMs.P95)}")"
+                          Kind="@(new LineChart())"
+                          Height="180"
+                          Labels="@latency.Labels"
+                          Times="@latency.Times"
+                          Series="@latency.Latency"
+                          FormatValue="@AnalyticsRoutes.Milliseconds"
+                          ZeroSeriesMessage="No timed requests in this range" />
+            </div>
+        }
+
+        <section class="ts-db-tile" id="database-storage" aria-labelledby="database-storage-title">
+            <header class="ts-db-tile-head">
+                <h4 class="ts-db-tile-title" id="database-storage-title">Storage</h4>
+                @if (Detail.Storage is { } tier)
+                {
+                    <StatusPill Label="@StorageText.Tier(tier.Tier)" Tone="@StorageText.TierTone(tier.Tier)" />
+                }
+            </header>
+            <ErrorBanner Error="@Detail.StorageError" />
+            @if (Detail.Storage is { } storage)
+            {
+                <BreakdownBarList Items="@StorageBreakdown(storage)" EmptyMessage="No data stored yet." />
+                <dl class="ts-db-tile-meta">
+                    <div><dt>Compression</dt><dd class="mono">@(storage.RawBytes > 0 ? StorageText.Ratio(storage.RawBytes, storage.CompressedBytes) : "—")</dd></div>
+                    <div><dt>Last sequence</dt><dd class="mono">@DashboardFormat.Count(storage.LastSeq)</dd></div>
+                    <div><dt>Backups</dt><dd>@Model.BackupScheduleText(Detail)</dd></div>
+                </dl>
+            }
             <div class="ts-row">
                 @if (DatabasesModel.CanHydrate(Detail.Storage))
                 {
@@ -48,75 +140,71 @@
                     <SubmitButton Busy="@Model.Busy("evict", Detail.Name)" Class="btn btn-secondary btn-sm" Disabled="@(!DatabasesModel.CanEvict(Detail.Storage))" Title="@Detail.EvictHint">Move to cold storage</SubmitButton>
                 </form>
             </div>
-        </div>
-
-        <ErrorBanner Error="@Detail.StorageError" />
-
-        @if (Detail.Storage is { } storage)
-        {
-            <div class="ts-row">
-                <StatusPill Label="@StorageText.Tier(storage.Tier)" Tone="@StorageText.TierTone(storage.Tier)" />
-                <StatusPill Label="@(storage.TieringEnabled ? "Tiering enabled" : "Tiering disabled")" Tone="@(storage.TieringEnabled ? DashboardTones.Ok : DashboardTones.Muted)" ShowDot="false" />
-            </div>
-
-            <KeyValueMetaRow AriaLabel="Storage metadata">
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Database key</dt>
-                    <dd class="mono">@storage.DatabaseKey</dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Last sequence</dt>
-                    <dd class="mono">@DashboardFormat.Count(storage.LastSeq)</dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Restore epoch</dt>
-                    <dd class="mono">@DashboardFormat.Count(storage.RestoreEpoch)</dd>
-                </div>
-                @if (storage.LastEvictedAt is { } evictedAt)
-                {
-                    <div class="ts-kv-item">
-                        <dt class="stat-label">Last evicted</dt>
-                        <dd class="mono"><time datetime="@evictedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(evictedAt)</time></dd>
-                    </div>
-                }
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Backup policy</dt>
-                    <dd>@Model.BackupScheduleText(Detail)</dd>
-                </div>
-            </KeyValueMetaRow>
-        }
-    </section>
-
-    @if (ActiveRegions.Count > 0)
-    {
-        <section class="ts-section-flat ts-stack">
-            <div class="ts-row-between">
-                <div>
-                    <h3 class="card-title">Region placement</h3>
-                    <p class="card-sub">Active nodes serving reads and replicating writes for <span class="mono">@Detail.Name</span>.</p>
-                </div>
-                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" aria-controls="db-regions" data-on:click="@SelectTabExpression">
-                    @UiIcons.Svg("Globe", 14)
-                    <span>Inspect regions</span>
-                </button>
-            </div>
-            <RegionMap Regions="@RegionItems" Bleed="true" Compact="false" ShowCards="false" ShowPinLabels="true" AriaLabel="@($"Region placement for {Detail.Name}")" />
-            <KeyValueMetaRow AriaLabel="Region placement summary">
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Primary region</dt>
-                    <dd class="mono">@PrimaryRegionLabel</dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Active replicas</dt>
-                    <dd class="mono">@DashboardFormat.Count(Math.Max(0, ActiveRegions.Count - 1))</dd>
-                </div>
-                <div class="ts-kv-item">
-                    <dt class="stat-label">Backup anchor</dt>
-                    <dd>São Paulo (<code class="mono">gru</code>)</dd>
-                </div>
-            </KeyValueMetaRow>
         </section>
-    }
+
+        <section class="ts-db-tile" id="database-top-operations" aria-labelledby="database-top-title">
+            <header class="ts-db-tile-head">
+                <h4 class="ts-db-tile-title" id="database-top-title">Top operations</h4>
+                <span class="muted mono">@Detail.Range</span>
+            </header>
+            <BreakdownBarList Items="@EndpointBreakdown" EmptyMessage="No operations in this range." />
+        </section>
+
+        <section class="ts-db-tile" id="database-collections-tile" aria-labelledby="database-collections-title">
+            <header class="ts-db-tile-head">
+                <h4 class="ts-db-tile-title" id="database-collections-title">Collections</h4>
+                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "collections")" data-on:click="@OpenTab("collections")">@($"All {Detail.Collections.Count}")</a>
+            </header>
+            @if (Detail.Cold)
+            {
+                <p class="muted">Collections stay hidden while the database is in cold storage.</p>
+            }
+            else if (Detail.Collections.Count == 0)
+            {
+                <EmptyState Title="No collections yet" Message="Schemaless collections accept any JSON document." Icon="Layers" Flush="true" Compact="true">
+                    @if (Detail.Browsable)
+                    {
+                        <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId">
+                            @UiIcons.Svg("Plus", 14)
+                            <span>New collection</span>
+                        </button>
+                    }
+                </EmptyState>
+            }
+            else
+            {
+                <ul class="ts-db-collection-list">
+                    @foreach (var collection in Detail.Collections.Take(6))
+                    {
+                        <li>
+                            <a class="ts-db-collection-link" href="@Model.ExplorerUrl(Detail.Name, collection.Name)" data-on:click="@DashboardNav.Page">
+                                @UiIcons.Svg("Table", 14)
+                                <span class="mono truncate">@collection.Name</span>
+                            </a>
+                            <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
+
+        <section class="ts-db-tile" id="database-backups-tile" aria-labelledby="database-backups-title">
+            <header class="ts-db-tile-head">
+                <h4 class="ts-db-tile-title" id="database-backups-title">Backups</h4>
+                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups")" data-on:click="@OpenTab("backups")">Manage</a>
+            </header>
+            <ErrorBanner Error="@Detail.BackupsError" />
+            <div class="ts-db-figure">
+                <strong class="stat-value tabular-nums">@DashboardFormat.Count(Detail.Backups.Count)</strong>
+                <span class="muted">@(Detail.Backups.Count == 1 ? "snapshot" : "snapshots")</span>
+            </div>
+            <dl class="ts-db-tile-meta">
+                <div><dt>Latest</dt><dd class="mono">@(LatestBackup is { } latest ? DashboardFormat.Date(latest.CreatedAt) : "None yet")</dd></div>
+                <div><dt>Size</dt><dd class="mono">@(LatestBackup is { } sized ? DashboardFormat.Bytes(sized.CompressedBytes) : "—")</dd></div>
+                <div><dt>Schedule</dt><dd>@(DatabasesModel.BackupScheduleEnabled(Detail) ? "Automatic" : "Manual")</dd></div>
+            </dl>
+        </section>
+    </div>
 </div>
 
 @code {
@@ -132,20 +220,82 @@
     [Parameter, EditorRequired]
     public IReadOnlyList<RegionMap.RegionMapItem> RegionItems { get; set; } = [];
 
-    [Parameter, EditorRequired]
-    public string SelectTabExpression { get; set; } = string.Empty;
+    private AnalyticsTotals? Totals => Detail.Analytics?.Totals;
 
-    private string PrimaryRegionLabel
+    private long Requests => Totals?.Requests ?? 0;
+
+    private double ErrorRate => Totals?.ErrorRate ?? 0d;
+
+    private bool HasLatency => Totals is { Requests: > 0, LatencyMs.P95: > 0 };
+
+    private AnalyticsCharts? Charts => Detail.Analytics is { Series.Count: > 0 } analytics && Requests > 0
+        ? new AnalyticsCharts(analytics.Series, Detail.Range)
+        : null;
+
+    private BackupInfo? LatestBackup => Detail.Backups.OrderByDescending(static backup => backup.CreatedAt).FirstOrDefault();
+
+    private IReadOnlyList<string> DisplayRegions => ActiveRegions.Count > 0
+        ? ActiveRegions
+        : [.. Model.Regions.Select(static peer => peer.Region).Take(1)];
+
+    private string OperationsSubtitle => Totals is { } totals && totals.Requests > 0
+        ? $"{DashboardFormat.Compact(totals.Status2xx)} ok · {DashboardFormat.Compact(totals.Status4xx + totals.Status5xx)} failed"
+        : $"Last {Detail.Range}";
+
+    private string ErrorSubtitle => Totals is { } totals && totals.Requests > 0
+        ? $"{DashboardFormat.Compact(totals.Status4xx)} 4xx · {DashboardFormat.Compact(totals.Status5xx)} 5xx"
+        : "No requests yet";
+
+    private string StorageValue => Detail.Storage switch
     {
-        get
-        {
-            if (ActiveRegions.Count == 0)
-            {
-                return "Plan default";
-            }
+        null => "—",
+        { Tier: StorageTiers.Cold } cold => DashboardFormat.Bytes(cold.CompressedBytes),
+        { } hot => DashboardFormat.Bytes(hot.LocalBytes),
+    };
 
-            var meta = RegionCatalog.Resolve(ActiveRegions[0]);
-            return $"{meta.Name} ({meta.Code})";
+    private string StorageSubtitle => Detail.Storage switch
+    {
+        null => "Status unavailable",
+        { Tier: StorageTiers.Cold } => "Compressed in cold storage",
+        { RawBytes: > 0 } hot => $"Snapshot {DashboardFormat.Bytes(hot.CompressedBytes)} compressed",
+        { } => "Active storage",
+    };
+
+    private static IReadOnlyList<ChartSeries> OperationSeries(AnalyticsCharts charts)
+    {
+        var requests = charts.Requests[0].Values;
+        var errors = charts.Errors[0].Values;
+        var ok = new double[requests.Count];
+        for (var i = 0; i < ok.Length; i++)
+        {
+            ok[i] = Math.Max(0d, requests[i] - errors[i]);
         }
+
+        return [new ChartSeries("Succeeded", ok, DashboardTones.Accent), new ChartSeries("Failed", errors, DashboardTones.Danger)];
     }
+
+    private static IReadOnlyList<BreakdownBarItem> StorageBreakdown(DatabaseStorageStatus storage)
+    {
+        var total = Math.Max(Math.Max(storage.LocalBytes, storage.RawBytes), 1L);
+        return
+        [
+            new BreakdownBarItem("Active", DashboardFormat.Bytes(storage.LocalBytes), Share(storage.LocalBytes, total), Tone: DashboardTones.Accent),
+            new BreakdownBarItem("Snapshot", DashboardFormat.Bytes(storage.RawBytes), Share(storage.RawBytes, total), "Uncompressed", "sky"),
+            new BreakdownBarItem("Compressed", DashboardFormat.Bytes(storage.CompressedBytes), Share(storage.CompressedBytes, total), "Cold storage size", "teal"),
+        ];
+    }
+
+    private IReadOnlyList<BreakdownBarItem> EndpointBreakdown => Detail.Analytics is { Endpoints.Count: > 0 } analytics && Requests > 0
+        ? [.. analytics.Endpoints.OrderByDescending(static endpoint => endpoint.Requests).Take(5).Select(endpoint => new BreakdownBarItem(
+            endpoint.EndpointGroup,
+            DashboardFormat.Compact(endpoint.Requests),
+            Share(endpoint.Requests, Requests),
+            endpoint.Errors > 0 ? $"{DashboardFormat.Compact(endpoint.Errors)} failed" : null,
+            DashboardTones.Accent))]
+        : [];
+
+    private static double Share(long part, long total) => total > 0 ? Math.Clamp((double)part / total * 100d, 0d, 100d) : 0d;
+
+    private static string OpenTab(string key) =>
+        $"if ({DashboardNav.PlainClick}) {{ evt.preventDefault(); $_dbTab = '{key}'; history.replaceState(history.state, '', location.pathname + location.search + '#db-{key}'); }}";
 }

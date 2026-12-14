@@ -15,6 +15,12 @@ public sealed record DatabaseDetail(
     DashboardError? BackupsError,
     CollectionDefinition? Selected = null)
 {
+    public string Range { get; init; } = DatabasesRoutes.DefaultRange;
+
+    public ProjectAnalytics? Analytics { get; init; }
+
+    public DashboardError? AnalyticsError { get; init; }
+
     public bool Browsable => !Cold && CollectionsError is null;
 
     public string? EvictHint => Storage switch
@@ -23,6 +29,22 @@ public sealed record DatabaseDetail(
         { TieringEnabled: false } => "Cold storage is unavailable.",
         { } storage when storage.Tier == StorageTiers.Cold => "Already in cold storage.",
         { } => null,
+    };
+}
+
+public sealed record DatabaseCard(DatabaseInfo Info, DatabaseStorageStatus? Storage, ProjectAnalytics? Analytics)
+{
+    public long Requests => Analytics?.Totals.Requests ?? 0;
+
+    public double ErrorRate => Analytics?.Totals.ErrorRate ?? 0d;
+
+    public IReadOnlyList<double> Series => Analytics?.Series.Select(static bucket => (double)bucket.Requests).ToArray() ?? [];
+
+    public long? Bytes => Storage switch
+    {
+        null => null,
+        { Tier: StorageTiers.Cold } cold => cold.CompressedBytes,
+        { } hot => hot.LocalBytes,
     };
 }
 
@@ -36,6 +58,11 @@ public sealed record DatabasesModel(
     bool? BackupsEnabled,
     IReadOnlyList<string>? AvailableRegions = null)
 {
+    public IReadOnlyList<DatabaseCard> Cards { get; init; } = [];
+
+    public DatabaseInfo? Info(string database) =>
+        Databases.FirstOrDefault(d => string.Equals(d.Name, database, StringComparison.Ordinal));
+
     public IReadOnlyList<RegionPeer> Regions =>
         (AvailableRegions ?? []).Select(static code => new RegionPeer(code, RegionCatalog.Resolve(code).Name, string.Empty, string.Empty)).ToArray();
 
@@ -159,8 +186,7 @@ public sealed record DatabasesModel(
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([DatabasesRoutes.Key, ProjectId, action, .. keys]);
 
-    public string ExplorerUrl(string database, string? collection) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl("explorer", ProjectId), ("db", database), ("col", collection));
+    public string ExplorerUrl(string database, string? collection) => DatabasesRoutes.DocumentsUrl(ProjectId, database, collection);
 
     public string BackupDownloadUrl(string database, string backupId) =>
         $"/projects/{Uri.EscapeDataString(ProjectId)}/databases/{Uri.EscapeDataString(database)}/backups/{Uri.EscapeDataString(backupId)}/download";

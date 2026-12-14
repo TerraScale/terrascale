@@ -10,16 +10,24 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         string projectId,
         string? selectedId,
         string? before,
+        string? database,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var client = sdk.Webhooks(projectId);
-        var (webhooks, error) = UnwrapList(await client.ListAsync(cancellationToken));
+        var (all, error) = UnwrapList(await client.ListAsync(cancellationToken));
+        IReadOnlyList<WebhookInfo> webhooks = database is null
+            ? all
+            : [.. all.Where(webhook => string.Equals(webhook.Database, database, StringComparison.Ordinal))];
         var chosen = webhooks.FirstOrDefault(webhook => string.Equals(webhook.Id, selectedId, StringComparison.Ordinal));
         var selected = chosen ?? (webhooks.Count > 0 ? webhooks[0] : null);
         var deliveries = await LoadDeliveriesAsync(client, projectId, selected, chosen is null ? null : before, cancellationToken);
-        return new WebhooksTabModel(projectId, webhooks, error, deliveries, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
+        return new WebhooksTabModel(projectId, webhooks, error, deliveries with { Database = database }, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+        {
+            Database = database,
+            ProjectWideCount = all.Count(static webhook => webhook.Database is null && webhook.Events.Any(static name => WebhooksRoutes.DatabaseEvents.Contains(name, StringComparer.Ordinal))),
+        };
     }
 
     public static async ValueTask<ConsoleCommandOutcome> CreateAsync(
@@ -40,7 +48,12 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new ConsoleInvalid("Events required", "Subscribe to at least one event.");
         }
 
-        var request = new CreateWebhookRequest(input.Url, input.Events, input.Description.Length > 0 ? input.Description : null, input.Enabled);
+        if (input.Database is not null && !input.Events.All(name => WebhooksRoutes.DatabaseEvents.Contains(name, StringComparer.Ordinal)))
+        {
+            return new ConsoleInvalid("Database events only", "Database webhooks can subscribe to document, collection, backup and database.deleted events.");
+        }
+
+        var request = new CreateWebhookRequest(input.Url, input.Events, input.Description.Length > 0 ? input.Description : null, input.Enabled, input.Database);
         return await sdk.Webhooks(projectId).CreateAsync(request, cancellationToken) switch
         {
             CreatedWebhookResponse created => new ConsoleRevealed(

@@ -1,0 +1,49 @@
+<svg class="ts-db-spark" viewBox="@($"0 0 {Width} {Height}")" preserveAspectRatio="none" role="img" aria-label="@Label">
+    @if (Line.Length > 0)
+    {
+        <path class="ts-db-spark-area" d="@Area" />
+        <path class="ts-db-spark-line" d="@Line" vector-effect="non-scaling-stroke" />
+    }
+    else
+    {
+        <line class="ts-db-spark-flat" x1="0" x2="@Width" y1="@(Height - 1)" y2="@(Height - 1)" vector-effect="non-scaling-stroke" />
+    }
+</svg>
+
+@code {
+    private const int Width = 200;
+    private const int Height = 44;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<double> Values { get; set; } = [];
+
+    [Parameter]
+    public string Label { get; set; } = "Operations trend";
+
+    private string Line { get; set; } = string.Empty;
+
+    private string Area { get; set; } = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        Line = string.Empty;
+        Area = string.Empty;
+        var max = Values.Count > 1 ? Values.Max() : 0d;
+        if (max <= 0d)
+        {
+            return;
+        }
+
+        var step = (double)Width / (Values.Count - 1);
+        var points = new string[Values.Count];
+        for (var i = 0; i < Values.Count; i++)
+        {
+            var x = (i * step).ToString("0.##", CultureInfo.InvariantCulture);
+            var y = (Height - 2 - (Values[i] / max * (Height - 6))).ToString("0.##", CultureInfo.InvariantCulture);
+            points[i] = $"{x},{y}";
+        }
+
+        Line = "M" + string.Join(" L", points);
+        Area = $"{Line} L{Width},{Height} L0,{Height} Z";
+    }
+}

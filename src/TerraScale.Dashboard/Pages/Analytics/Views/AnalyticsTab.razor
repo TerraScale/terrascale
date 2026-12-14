@@ -40,7 +40,7 @@
     {
         <EmptyState Id="analytics-unavailable"
                     Title="Metrics unavailable"
-                    Message="We could not load analytics for this window. Retry or inspect your collections in Document Explorer."
+                    Message="We could not load analytics for this window. Retry, or browse your collections from Databases."
                     Icon="LineChart">
             <a class="ts-btn ts-btn-primary btn btn-primary" href="@Model.CurrentUrl" data-on:click="@DashboardNav.Page">Retry</a>
             <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@Model.ExplorerUrl" data-on:click="@DashboardNav.Page">Open Explorer</a>
@@ -276,8 +276,8 @@
             .Where(static value => value.Length > 0));
 
     private string EmptyTrafficMessage => Model.Database is { } database
-        ? $"No requests or data transfer were recorded for database {database}. Switch to a wider time range or run a query in Document Explorer."
-        : "Send a query from Document Explorer or follow the quickstart to see request volume, latency, and bandwidth here.";
+        ? $"No requests or data transfer were recorded for database {database}. Switch to a wider time range or run a query from its Documents tab."
+        : "Run a query from a database's Documents tab or follow the quickstart to see request volume, latency, and bandwidth here.";
 
     private string LatencyDetail => Model.HasLatency
         ? $"p50 {AnalyticsRoutes.Milliseconds(Model.P50)} · p99 {AnalyticsRoutes.Milliseconds(Model.P99)}"

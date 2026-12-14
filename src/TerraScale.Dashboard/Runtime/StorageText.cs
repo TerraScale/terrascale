@@ -6,7 +6,7 @@ public static class StorageText
 {
     public static IReadOnlyList<FieldType> FieldTypes { get; } = Enum.GetValues<FieldType>();
 
-    public static IReadOnlyList<CollectionMode> Modes { get; } = [CollectionMode.Schema, CollectionMode.Hybrid, CollectionMode.Schemaless];
+    public static IReadOnlyList<CollectionMode> Modes { get; } = [CollectionMode.Schemaless, CollectionMode.Hybrid, CollectionMode.Schema];
 
     public static IReadOnlyList<OnDeleteAction> DeleteActions { get; } = Enum.GetValues<OnDeleteAction>();
 

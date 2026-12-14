@@ -1,37 +1,15 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
 
 <div class="ts-section-flat stack">
-    <form method="get" action="@DashboardTabs.PageUrl(ExplorerRoutes.Key, null)" class="stack-sm" id="explorer-select" data-on:submit__prevent="@SelectSubmit">
-        <input type="hidden" name="projectId" value="@Model.ProjectId" />
-        <label class="ts-label" for="explorer-db-select">Database</label>
-        @if (Model.Databases.Count > 0)
-        {
-            <select class="ts-select select input-sm" id="explorer-db-select" name="db" aria-label="Database" data-on:change="@DatabaseChange">
-                @foreach (var database in Model.Databases)
-                {
-                    <option value="@database.Name" selected="@(database.Name == Model.State.Database)">@database.Name</option>
-                }
-            </select>
-        }
-        else
-        {
-            <span class="muted">@(Model.Error is null ? "No databases yet" : "Database list unavailable")</span>
-        }
-        @if (Model.Collections.Count > 0)
-        {
-            <input type="hidden" name="col" value="@Model.State.Collection" />
-        }
-    </form>
-
     <div class="stack-sm">
         <div class="row-between">
             <span class="ts-label">@(CanOpenSchema ? $"Collections ({Model.Collections.Count})" : "Collections")</span>
             @if (CanOpenSchema)
             {
-                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@CreateCollectionUrl" title="Create collection" aria-label="Create collection" data-on:click="@DashboardNav.Page">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" title="Create collection" aria-label="Create collection" data-slideover-open="@DatabasesRoutes.CreateCollectionSlideOverId" aria-haspopup="dialog">
                     @UiIcons.Svg("Plus", 14)
                     <span>New</span>
-                </a>
+                </button>
             }
         </div>
         @if (Model.Collections.Count > 0)
@@ -72,16 +50,10 @@
 
     private bool CanOpenSchema => Model.Databases.Count > 0 && !Model.Cold && (Model.Definition is not null || Model.Error is null);
 
-    private string CreateCollectionUrl => DatabasesRoutes.SelectUrl(Model.ProjectId, Model.State.Database) + "#databases-create-collection-slideover";
-
     private string SelectUrl(string database, string collection) => ExplorerState.Initial(database, collection).PageUrl(Model.ProjectId);
 
     private string SelectClick(string database, string collection) =>
         DashboardNav.InTab(ExplorerState.Initial(database, collection).FragmentUrl(Model.ProjectId));
-
-    private const string DatabaseChange = "el.form.elements.col && (el.form.elements.col.value = ''); el.form.requestSubmit()";
-
-    private static readonly string SelectSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(ExplorerRoutes.Key, null));
 
     private static string FieldFilterClick(string fieldName) =>
         $"$_explorerFiltersOpen = true; if ($_explorerView !== 'grid' && $_explorerView !== 'cards' && $_explorerView !== 'query') $_explorerView = 'grid'; "
