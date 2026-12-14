@@ -157,7 +157,7 @@
         <section class="ts-db-tile" id="database-collections-tile" aria-labelledby="database-collections-title">
             <header class="ts-db-tile-head">
                 <h4 class="ts-db-tile-title" id="database-collections-title">Collections</h4>
-                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "collections")" data-on:click="@OpenTab("collections")">@($"All {Detail.Collections.Count}")</a>
+                <a class="ts-db-tile-link" href="@Model.ExplorerUrl(Detail.Name, Detail.Collections.FirstOrDefault()?.Name)" data-on:click="@DashboardNav.Page">@($"All {Detail.Collections.Count}")</a>
             </header>
             @if (Detail.Cold)
             {

@@ -27,7 +27,6 @@ public static class DatabasesRoutes
     [
         new("overview", "Overview", "LayoutDashboard"),
         new(DocumentsTab, "Documents", "Table"),
-        new("collections", "Collections", "Layers"),
         new("schema", "Schema", "Sliders"),
         new(WebhooksTab, "Webhooks", "RadioTower"),
         new("backups", "Backups", "Archive"),

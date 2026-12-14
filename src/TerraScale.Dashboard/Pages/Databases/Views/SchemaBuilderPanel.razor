@@ -51,10 +51,17 @@
                     <span class="stat-label">Editing collection</span>
                     <StatusPill Label="@StorageText.ModeLabel(selected.Mode)" Tone="@StorageText.ModeTone(selected.Mode)" ShowDot="false" />
                 </div>
-                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, selected.Name)" data-on:click="@DashboardNav.Page">
-                    @UiIcons.Svg("Search", 14)
-                    <span>Explore documents</span>
-                </a>
+                <div class="ts-row">
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.ExplorerUrl(Detail.Name, selected.Name)" data-on:click="@DashboardNav.Page">
+                        @UiIcons.Svg("Search", 14)
+                        <span>Explore documents</span>
+                    </a>
+                    <form action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, selected.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("collections/drop"), $"Collection '{selected.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
+                        <input type="hidden" name="db" value="@Detail.Name" />
+                        <input type="hidden" name="collection" value="@selected.Name" />
+                        <SubmitButton Busy="@Model.Busy("drop-collection", Detail.Name, selected.Name)" Class="btn btn-danger btn-sm">Drop collection</SubmitButton>
+                    </form>
+                </div>
             </div>
             <div class="ts-row" role="navigation" aria-label="Switch collection">
                 @foreach (var col in Detail.Collections)

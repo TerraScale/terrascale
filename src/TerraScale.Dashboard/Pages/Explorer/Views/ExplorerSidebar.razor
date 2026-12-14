@@ -27,9 +27,9 @@
                         <div class="ts-studio-fields">
                             @foreach (var field in collection.Fields)
                             {
-                                <button type="button" class="ts-studio-node" aria-label="@($"Filter by {field.Name} ({field.Type})")" title="@($"Filter by {field.Name}")" data-on:click="@FieldFilterClick(field.Name)">
+                                <button type="button" class="ts-studio-field" aria-label="@($"Filter by {field.Name} ({field.Type})")" title="@($"Filter by {field.Name}")" data-on:click="@FieldFilterClick(field.Name)">
                                     <span class="mono truncate">@field.Name</span>
-                                    <span class="muted">@field.Type</span>
+                                    <span class="ts-studio-field-type">@field.Type</span>
                                 </button>
                             }
                         </div>

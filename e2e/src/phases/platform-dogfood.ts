@@ -176,7 +176,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(remembered, 200, "remembered platform project");
     ok(remembered.text.includes("db=system"), "system is selectable");
     const database = await tab("databases", "&db=system&col=users");
-    ok(database.includes("mail_outbox") && !database.includes("database-danger-delete") && !database.includes("Drop collection"), "open the protected system database");
+    ok(database.includes("TerraScale manages the schema for <strong>users</strong>") && !database.includes("database-danger-delete") && !database.includes("Drop collection"), "open the protected system database");
     ok((await tab("keys")).includes("API keys are disabled") && !(await tab("team")).includes("Invite member"), "platform access cannot be delegated");
     ok((await tab("explorer", "&db=system&col=users")).includes(PLATFORM_OWNER_EMAIL), "owner can browse system users");
     ok((await tab("auth", "&section=login-page")).includes('name="console" value="1"'), "project Auth edits the console login page");
