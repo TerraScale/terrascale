@@ -68,12 +68,12 @@ public sealed partial class DocumentEngine
         {
             ArgumentNullException.ThrowIfNull(request);
             if (!_schemas.TryGetValue(name, out var schema)) { return new CollectionNotFound(name); }
-            return CompileAggregate(schema, request, _schemas) switch
+            if (PrepareAggregateSql(schema, request, _schemas, out _, out _, out _) is { } failure)
             {
-                EngineValidationFailure failure => failure,
-                AggregatePlan { GroupParts.Count: > 0 } => new AggregateResponse([]),
-                AggregatePlan => EmptyAggregate(request),
-            };
+                return failure;
+            }
+
+            return request.GroupBy is { Count: > 0 } ? new AggregateResponse([]) : EmptyAggregate(request);
         }
 
         private static AggregateResponse EmptyAggregate(AggregateRequest request)

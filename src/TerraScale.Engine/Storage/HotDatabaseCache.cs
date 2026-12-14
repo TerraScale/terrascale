@@ -151,16 +151,8 @@ public sealed class HotDatabaseCache
             return null;
         }
 
-        if (_isSystemTime)
-        {
-            slot.TouchIfStale(_timeProvider);
-        }
-        else
-        {
-            slot.Touch(_timeProvider.GetTimestamp());
-        }
-
-        if (!ReferenceEquals(Volatile.Read(ref _lruHead), slot))
+        var shouldPromote = _isSystemTime ? slot.TouchIfStale(_timeProvider) : TouchNonSystem(slot);
+        if (shouldPromote && !ReferenceEquals(Volatile.Read(ref _lruHead), slot))
         {
             lock (_lock)
             {
@@ -169,6 +161,12 @@ public sealed class HotDatabaseCache
         }
 
         return slot;
+    }
+
+    private bool TouchNonSystem(DbLeaseSlot slot)
+    {
+        slot.Touch(_timeProvider.GetTimestamp());
+        return true;
     }
 
     public DbLeaseSlot? TryEnterMaintenanceReader(string databaseKey)

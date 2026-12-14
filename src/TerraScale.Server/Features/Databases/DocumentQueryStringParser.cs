@@ -12,7 +12,10 @@ public readonly union DocumentQueryParseOutcome(QueryRequest, DocumentQueryInval
 
 public readonly union DocumentSearchParseOutcome(SearchRequest, DocumentQueryInvalid);
 
-public sealed record DocumentReadOptions(IReadOnlyList<IncludeSpec>? Include, IReadOnlyList<string>? Select);
+public sealed record DocumentReadOptions(IReadOnlyList<IncludeSpec>? Include, IReadOnlyList<string>? Select)
+{
+    public static readonly DocumentReadOptions Empty = new(null, null);
+}
 
 public readonly union DocumentReadParseOutcome(DocumentReadOptions, DocumentQueryInvalid);
 
@@ -49,6 +52,18 @@ public static class DocumentQueryStringParser
     public static DocumentQueryParseOutcome ParseQuery(ListDocumentsRequest query)
     {
         ArgumentNullException.ThrowIfNull(query);
+        if (string.IsNullOrEmpty(query.Cursor)
+            && string.IsNullOrEmpty(query.Sort)
+            && string.IsNullOrEmpty(query.Include)
+            && string.IsNullOrEmpty(query.Select)
+            && string.IsNullOrEmpty(query.Where))
+        {
+            return new QueryRequest(
+                Limit: query.Limit ?? 50,
+                Offset: query.Offset ?? 0,
+                IncludeTotal: query.IncludeTotal ?? true);
+        }
+
         var request = new QueryRequest();
         request = request with
         {
@@ -117,6 +132,11 @@ public static class DocumentQueryStringParser
     public static DocumentReadParseOutcome ParseRead(GetDocumentRequest query)
     {
         ArgumentNullException.ThrowIfNull(query);
+        if (string.IsNullOrEmpty(query.Include) && string.IsNullOrEmpty(query.Select))
+        {
+            return DocumentReadOptions.Empty;
+        }
+
         IReadOnlyList<IncludeSpec>? include = null;
         IReadOnlyList<string>? select = null;
         var invalid = Optional(query.Include, raw => CollectIncludes(raw, value => include = value))

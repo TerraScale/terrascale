@@ -25,13 +25,31 @@ public sealed class RequestQuotaGuard(
             return next(context);
         }
 
-        var pathProjectId = route.HasProjectId ? route.PathValue.AsSpan(1)[route.ProjectId].ToString() : null;
-        return EnforceQuotaAsync(context, pathProjectId, route.IsBatchWrite);
+        string? pathProjectId = null;
+        if (route.HasProjectId)
+        {
+            pathProjectId = request.RouteValues.TryGetValue("projectId", out var rv) && rv is string existing && existing.Length > 0
+                ? existing
+                : route.PathValue.AsSpan(1)[route.ProjectId].ToString();
+        }
+
+        var accessTask = auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
+        if (!accessTask.IsCompletedSuccessfully)
+        {
+            return EnforceQuotaAfterAccessAsync(context, accessTask, route.IsBatchWrite);
+        }
+
+        return ContinueAfterAccess(context, accessTask.Result, route.IsBatchWrite);
     }
 
-    private async Task EnforceQuotaAsync(HttpContext context, string? pathProjectId, bool batch)
+    private async Task EnforceQuotaAfterAccessAsync(HttpContext context, ValueTask<ProjectAccessOutcome> pendingAccess, bool batch)
     {
-        var access = await auth.DecideProjectAccessAsync(context, pathProjectId, context.RequestAborted);
+        var access = await pendingAccess;
+        await ContinueAfterAccess(context, access, batch);
+    }
+
+    private Task ContinueAfterAccess(HttpContext context, ProjectAccessOutcome access, bool batch)
+    {
         var project = access switch
         {
             AuthorizedProjectAccess granted => granted.Project,
@@ -39,43 +57,118 @@ public sealed class RequestQuotaGuard(
         };
         if (project is null || PlatformIdentity.IsPlatformProject(project.Id))
         {
-            await next(context);
-            return;
+            return next(context);
         }
 
-        var quota = await store.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, context.RequestAborted);
+        var quotaTask = store.CheckMonthlyRequestQuotaAsync(project.OwnerId, project.Id, context.RequestAborted);
+        if (!quotaTask.IsCompletedSuccessfully)
+        {
+            return EnforceQuotaAfterQuotaAsync(context, project, quotaTask, batch);
+        }
+
+        return ContinueAfterQuota(context, project, quotaTask.Result, batch);
+    }
+
+    private async Task EnforceQuotaAfterQuotaAsync(HttpContext context, ProjectInfo project, ValueTask<QuotaCheckOutcome> pendingQuota, bool batch)
+    {
+        var quota = await pendingQuota;
+        await ContinueAfterQuota(context, project, quota, batch);
+    }
+
+    private Task ContinueAfterQuota(HttpContext context, ProjectInfo project, QuotaCheckOutcome quota, bool batch)
+    {
         var rejection = PlanQuotaHttp.QuotaDenial(quota, project.Id, logger);
         if (rejection is null && IsStorageWriteRequest(context.Request))
         {
-            var storage = await store.CheckStorageQuotaCachedAsync(project.OwnerId, context.RequestAborted);
-            rejection = PlanQuotaHttp.QuotaDenial(storage, project.Id, logger);
+            var storageTask = store.CheckStorageQuotaCachedAsync(project.OwnerId, context.RequestAborted);
+            if (!storageTask.IsCompletedSuccessfully)
+            {
+                return EnforceQuotaAfterStorageAsync(context, project, quota, storageTask, batch);
+            }
+
+            rejection = PlanQuotaHttp.QuotaDenial(storageTask.Result, project.Id, logger);
         }
 
+        return FinalizeQuotaDecision(context, project, quota, rejection, batch);
+    }
+
+    private async Task EnforceQuotaAfterStorageAsync(
+        HttpContext context,
+        ProjectInfo project,
+        QuotaCheckOutcome quota,
+        ValueTask<QuotaCheckOutcome> pendingStorage,
+        bool batch)
+    {
+        var storage = await pendingStorage;
+        var rejection = PlanQuotaHttp.QuotaDenial(storage, project.Id, logger);
+        await FinalizeQuotaDecision(context, project, quota, rejection, batch);
+    }
+
+    private Task FinalizeQuotaDecision(HttpContext context, ProjectInfo project, QuotaCheckOutcome quota, AccessDenied? rejection, bool batch)
+    {
         if (rejection is null && quota is QuotaAvailable available)
         {
             if (batch)
             {
-                if (available.Operations is { } operations
-                    && !await operations.RefillAsync(project.Id, TerraScale.Engine.DocumentEngine.MaxBulkDocuments, context.RequestAborted))
+                if (available.Operations is { } operations)
                 {
-                    rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+                    var refill = operations.RefillAsync(project.Id, TerraScale.Engine.DocumentEngine.MaxBulkDocuments, context.RequestAborted);
+                    if (!refill.IsCompletedSuccessfully)
+                    {
+                        return FinalizeBatchQuotaSlowAsync(context, project, operations, refill);
+                    }
+
+                    if (!refill.Result)
+                    {
+                        rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+                    }
                 }
+
                 context.Features.Set(available.Operations);
             }
-            else
+            else if (available.Operations is { } allowance && context.Features.Get<OperationAllowance>() is null)
             {
-                rejection = PlanQuotaHttp.QuotaDenial(await OperationAllowance.ReserveSingleAsync(context, project.Id, quota), project.Id, logger);
+                if (allowance.TryReserve(1))
+                {
+                    context.Features.Set(allowance);
+                }
+                else
+                {
+                    return FinalizeSingleQuotaSlowAsync(context, project, quota);
+                }
             }
         }
 
+        return CompleteQuotaDecision(context, rejection);
+    }
+
+    private async Task FinalizeBatchQuotaSlowAsync(HttpContext context, ProjectInfo project, OperationAllowance operations, ValueTask<bool> pendingRefill)
+    {
+        AccessDenied? rejection = null;
+        if (!await pendingRefill)
+        {
+            rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+        }
+
+        context.Features.Set(operations);
+        await CompleteQuotaDecision(context, rejection);
+    }
+
+    private async Task FinalizeSingleQuotaSlowAsync(HttpContext context, ProjectInfo project, QuotaCheckOutcome quota)
+    {
+        var rejection = PlanQuotaHttp.QuotaDenial(await OperationAllowance.ReserveSingleAsync(context, project.Id, quota), project.Id, logger);
+        await CompleteQuotaDecision(context, rejection);
+    }
+
+    private Task CompleteQuotaDecision(HttpContext context, AccessDenied? rejection)
+    {
         if (rejection is not { } denied)
         {
-            await next(context);
-            return;
+            return next(context);
         }
 
         context.Response.Headers.CacheControl = "no-store";
-        await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
+        return RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
     }
 
     private static bool IsStorageWriteRequest(HttpRequest request)

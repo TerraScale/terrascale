@@ -92,7 +92,7 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         var acceptEncoding = request.Headers.AcceptEncoding;
         if (acceptEncoding.Count == 0
             || HttpMethods.IsHead(request.Method)
-            || IsUncompressedRoute(request.Path)
+            || IsUncompressedRoute(request.Method, request.Path)
             || request.Headers.ContainsKey("Upgrade")
             || (HttpMethods.IsConnect(request.Method) && context.WebSockets.IsWebSocketRequest))
         {
@@ -103,9 +103,11 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         {
             return ThresholdCompressionKind.None;
         }
+
+        var preferGzip = IsApiDataPath(request.Path);
         if (acceptEncoding.Count == 1 && acceptEncoding[0] is { } single && !single.Contains(';', StringComparison.Ordinal))
         {
-            return SelectSimpleEncoding(single.AsSpan());
+            return SelectSimpleEncoding(single.AsSpan(), preferGzip);
         }
 
         double brWeight = -1;
@@ -128,12 +130,33 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             return ThresholdCompressionKind.None;
         }
 
-        return effectiveBr >= effectiveGzip ? ThresholdCompressionKind.Brotli : ThresholdCompressionKind.Gzip;
+        return preferGzip
+            ? effectiveGzip >= effectiveBr ? ThresholdCompressionKind.Gzip : ThresholdCompressionKind.Brotli
+            : effectiveBr >= effectiveGzip ? ThresholdCompressionKind.Brotli : ThresholdCompressionKind.Gzip;
     }
 
-    private static ThresholdCompressionKind SelectSimpleEncoding(ReadOnlySpan<char> header)
+    private static ThresholdCompressionKind SelectSimpleEncoding(ReadOnlySpan<char> header, bool preferGzip)
     {
         var fallback = ThresholdCompressionKind.None;
+        if (preferGzip)
+        {
+            foreach (var range in header.Split(','))
+            {
+                var token = header[range].Trim();
+                if (token.Equals("gzip", StringComparison.OrdinalIgnoreCase) || token.SequenceEqual("*"))
+                {
+                    return ThresholdCompressionKind.Gzip;
+                }
+
+                if (token.Equals("br", StringComparison.OrdinalIgnoreCase))
+                {
+                    fallback = ThresholdCompressionKind.Brotli;
+                }
+            }
+
+            return fallback;
+        }
+
         foreach (var range in header.Split(','))
         {
             var token = header[range].Trim();
@@ -224,7 +247,15 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
             && (value.Length == 2 || value[2] == '/');
     }
 
-    private static bool IsUncompressedRoute(PathString path)
+    private static bool IsApiDataPath(PathString path)
+    {
+        var value = path.Value;
+        return value is not null
+            && (value.StartsWith("/databases/", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsUncompressedRoute(string method, PathString path)
     {
         var value = path.Value;
         if (string.IsNullOrEmpty(value))
@@ -235,7 +266,13 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         if (value.Equals("/discovery", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/ready", StringComparison.OrdinalIgnoreCase)
             || value.Equals("/health", StringComparison.OrdinalIgnoreCase)
-            || value.EndsWith("/download", StringComparison.OrdinalIgnoreCase))
+            || value.EndsWith("/download", StringComparison.OrdinalIgnoreCase)
+            || value.EndsWith("/count", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (HttpMethods.IsDelete(method) && !value.EndsWith("/bulk/delete", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }

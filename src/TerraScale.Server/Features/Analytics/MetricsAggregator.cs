@@ -5,7 +5,9 @@ namespace TerraScale.Server.Features.Analytics;
 public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeProvider)
 {
     private const long StaleAfterSeconds = 120;
+    private const long MinuteCacheWindowMs = 250;
 
+    private readonly bool _isSystemTime = ReferenceEquals(timeProvider, TimeProvider.System);
     private readonly ConcurrentDictionary<MetricBucketKey, Bucket> _buckets = new();
     private readonly Lock _pendingGate = new();
     private Dictionary<string, List<Bucket>> _pending = new(StringComparer.Ordinal);
@@ -20,6 +22,8 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private long _bucketCount;
     private long _droppedRecords;
     private long _recordedRequests;
+    private long _cachedMinuteTick = long.MinValue;
+    private long _cachedMinuteEpoch;
     private BillingMonth? _period;
 
     internal Func<string, string, OriginUsage, bool>? QueueUsage { get; set; }
@@ -47,9 +51,29 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         long rowsWritten = 0,
         long operations = 1)
     {
-        var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
+        var minute = CurrentMinuteEpoch();
         var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region);
         Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut, new OriginUsage(operations, rowsRead, rowsWritten, 0, bytesIn, bytesOut));
+    }
+
+    private long CurrentMinuteEpoch()
+    {
+        if (!_isSystemTime)
+        {
+            return AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
+        }
+
+        var tick = Environment.TickCount64;
+        var cachedTick = Volatile.Read(ref _cachedMinuteTick);
+        if (cachedTick != long.MinValue && unchecked((ulong)(tick - cachedTick)) < MinuteCacheWindowMs)
+        {
+            return Volatile.Read(ref _cachedMinuteEpoch);
+        }
+
+        var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
+        Volatile.Write(ref _cachedMinuteEpoch, minute);
+        Volatile.Write(ref _cachedMinuteTick, tick);
+        return minute;
     }
 
     internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)
@@ -64,25 +88,45 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         var elapsed = Math.Max(0, latencyUs);
         while (Resolve(key) is { } bucket)
         {
-            lock (bucket.Gate)
+            if (Volatile.Read(ref bucket.Retired) != 0)
             {
-                if (bucket.Retired) { continue; }
-                CountBillable(bucket.Billing, usage);
-                var totals = Pending(bucket);
-                totals.Requests += requests;
-                if (statusCode is >= 200 and < 300) { totals.Status2xx += requests; }
-                else if (statusCode is >= 400 and < 500) { totals.Status4xx += requests; }
-                else if (statusCode >= 500) { totals.Status5xx += requests; }
-                totals.BytesIn += Math.Max(0, bytesIn);
-                totals.BytesOut += Math.Max(0, bytesOut);
-                if (timed)
-                {
-                    totals.LatencySumUs += elapsed;
-                    totals.MaxLatencyUs = Math.Max(totals.MaxLatencyUs, elapsed);
-                    totals.Histogram[LatencyHistogram.IndexFor(elapsed)]++;
-                }
+                continue;
             }
 
+            Interlocked.Increment(ref bucket.InFlight);
+            if (Volatile.Read(ref bucket.Retired) != 0)
+            {
+                Interlocked.Decrement(ref bucket.InFlight);
+                continue;
+            }
+
+            try
+            {
+                Interlocked.Add(ref bucket.Requests, requests);
+                if (statusCode is >= 200 and < 300) { Interlocked.Add(ref bucket.Status2xx, requests); }
+                else if (statusCode is >= 400 and < 500) { Interlocked.Add(ref bucket.Status4xx, requests); }
+                else if (statusCode >= 500) { Interlocked.Add(ref bucket.Status5xx, requests); }
+                if (bytesIn > 0) { Interlocked.Add(ref bucket.BytesIn, bytesIn); }
+                if (bytesOut > 0) { Interlocked.Add(ref bucket.BytesOut, bytesOut); }
+                if (timed)
+                {
+                    if (elapsed > 0)
+                    {
+                        Interlocked.Add(ref bucket.LatencySumUs, elapsed);
+                        UpdateMax(ref bucket.MaxLatencyUs, elapsed);
+                    }
+
+                    Interlocked.Increment(ref bucket.Histogram[LatencyHistogram.IndexFor(elapsed)]);
+                }
+
+                EnqueuePendingBucket(bucket);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref bucket.InFlight);
+            }
+
+            CountBillable(bucket.Billing, usage);
             Interlocked.Add(ref _recordedRequests, requests);
             return;
         }
@@ -101,18 +145,49 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     {
         while (Resolve(delta.Key) is { } bucket)
         {
-            lock (bucket.Gate)
+            if (Volatile.Read(ref bucket.Retired) != 0)
             {
-                if (bucket.Retired) { continue; }
-                if (!restoring)
+                continue;
+            }
+
+            Interlocked.Increment(ref bucket.InFlight);
+            if (Volatile.Read(ref bucket.Retired) != 0)
+            {
+                Interlocked.Decrement(ref bucket.InFlight);
+                continue;
+            }
+
+            try
+            {
+                var totals = delta.Totals;
+                if (totals.Requests != 0) { Interlocked.Add(ref bucket.Requests, totals.Requests); }
+                if (totals.Status2xx != 0) { Interlocked.Add(ref bucket.Status2xx, totals.Status2xx); }
+                if (totals.Status4xx != 0) { Interlocked.Add(ref bucket.Status4xx, totals.Status4xx); }
+                if (totals.Status5xx != 0) { Interlocked.Add(ref bucket.Status5xx, totals.Status5xx); }
+                if (totals.BytesIn != 0) { Interlocked.Add(ref bucket.BytesIn, totals.BytesIn); }
+                if (totals.BytesOut != 0) { Interlocked.Add(ref bucket.BytesOut, totals.BytesOut); }
+                if (totals.LatencySumUs != 0) { Interlocked.Add(ref bucket.LatencySumUs, totals.LatencySumUs); }
+                if (totals.MaxLatencyUs > 0) { UpdateMax(ref bucket.MaxLatencyUs, totals.MaxLatencyUs); }
+                for (var i = 0; i < MetricTotals.HistogramBuckets; i++)
                 {
-                    CountBillable(bucket.Billing, UsageOf(delta));
-                    Interlocked.Add(ref _recordedRequests, delta.Totals.Requests);
+                    var count = totals.Histogram[i];
+                    if (count != 0) { Interlocked.Add(ref bucket.Histogram[i], count); }
                 }
 
-                Pending(bucket).Add(delta.Totals);
-                return;
+                EnqueuePendingBucket(bucket);
             }
+            finally
+            {
+                Interlocked.Decrement(ref bucket.InFlight);
+            }
+
+            if (!restoring)
+            {
+                CountBillable(bucket.Billing, UsageOf(delta));
+                Interlocked.Add(ref _recordedRequests, delta.Totals.Requests);
+            }
+
+            return;
         }
 
         if (!restoring) { CountBillable(BillingFor(delta.Key), UsageOf(delta)); }
@@ -122,9 +197,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private static OriginUsage UsageOf(MetricDelta delta) =>
         new(delta.Totals.Requests, 0, 0, 0, delta.Totals.BytesIn, delta.Totals.BytesOut);
 
-    private MetricTotals Pending(Bucket bucket)
+    private void EnqueuePendingBucket(Bucket bucket)
     {
-        if (bucket.Totals is { } totals) { return totals; }
+        if (Volatile.Read(ref bucket.Queued) != 0 || Interlocked.Exchange(ref bucket.Queued, 1) != 0)
+        {
+            return;
+        }
+
         lock (_pendingGate)
         {
             if (!_pending.TryGetValue(bucket.Key.ProjectId, out var list))
@@ -134,8 +213,21 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
             list.Add(bucket);
         }
+    }
 
-        return bucket.Totals = new MetricTotals();
+    private static void UpdateMax(ref long target, long candidate)
+    {
+        var current = Volatile.Read(ref target);
+        while (candidate > current)
+        {
+            var prev = Interlocked.CompareExchange(ref target, candidate, current);
+            if (prev == current)
+            {
+                return;
+            }
+
+            current = prev;
+        }
     }
 
     public IReadOnlyList<BillableDelta> DrainBillable()
@@ -165,10 +257,11 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         var drained = new List<BillableDelta>(pending.Count);
         foreach (var counter in pending)
         {
-            lock (counter.Gate)
+            Interlocked.Exchange(ref counter.Queued, 0);
+            var usage = counter.Drain();
+            if (usage != default)
             {
-                drained.Add(new BillableDelta(counter.Key.ProjectId, counter.Key.Period, counter.Value));
-                counter.Value = default;
+                drained.Add(new BillableDelta(counter.Key.ProjectId, counter.Key.Period, usage));
             }
         }
 
@@ -192,14 +285,10 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private void CountBillable(BillableCounter? counter, OriginUsage usage)
     {
         if (counter is null || usage == default) { return; }
-        lock (counter.Gate)
+        counter.Add(usage);
+        if (Volatile.Read(ref counter.Queued) == 0 && Interlocked.Exchange(ref counter.Queued, 1) == 0)
         {
-            if (counter.Value == default)
-            {
-                lock (_pendingGate) { _pendingBilling.Add(counter); }
-            }
-
-            counter.Value = counter.Value.Add(usage);
+            lock (_pendingGate) { _pendingBilling.Add(counter); }
         }
     }
 
@@ -241,16 +330,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         {
             foreach (var bucket in buckets)
             {
-                lock (bucket.Gate)
+                Interlocked.Exchange(ref bucket.Queued, 0);
+                if (bucket.DrainTotals() is { } totals)
                 {
-                    if (bucket.Totals is { IsEmpty: false } totals)
-                    {
-                        drained.Add(new MetricDelta(bucket.Key, totals));
-                    }
-
-                    bucket.Totals = null;
-                    stale |= bucket.Key.MinuteEpoch < cutoff;
+                    drained.Add(new MetricDelta(bucket.Key, totals));
                 }
+
+                stale |= bucket.Key.MinuteEpoch < cutoff;
             }
         }
 
@@ -266,14 +352,29 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     {
         foreach (var (key, bucket) in _buckets)
         {
-            if (key.MinuteEpoch >= cutoff) { continue; }
-            lock (bucket.Gate)
+            if (key.MinuteEpoch >= cutoff
+                || Volatile.Read(ref bucket.Queued) != 0
+                || Volatile.Read(ref bucket.InFlight) != 0
+                || !bucket.IsEmpty())
             {
-                if (bucket.Totals is null && _buckets.TryRemove(new KeyValuePair<MetricBucketKey, Bucket>(key, bucket)))
-                {
-                    bucket.Retired = true;
-                    Interlocked.Decrement(ref _bucketCount);
-                }
+                continue;
+            }
+
+            if (Interlocked.CompareExchange(ref bucket.Retired, 1, 0) != 0)
+            {
+                continue;
+            }
+
+            if (Volatile.Read(ref bucket.InFlight) == 0
+                && Volatile.Read(ref bucket.Queued) == 0
+                && bucket.IsEmpty()
+                && _buckets.TryRemove(new KeyValuePair<MetricBucketKey, Bucket>(key, bucket)))
+            {
+                Interlocked.Decrement(ref _bucketCount);
+            }
+            else
+            {
+                Volatile.Write(ref bucket.Retired, 0);
             }
         }
     }
@@ -305,14 +406,9 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
                 continue;
             }
 
-            lock (bucket.Gate)
+            if (bucket.SnapshotTotals() is { } copy)
             {
-                if (bucket.Totals is { IsEmpty: false } totals)
-                {
-                    var copy = new MetricTotals();
-                    copy.Add(totals);
-                    snapshot.Add(new MetricDelta(key, copy));
-                }
+                snapshot.Add(new MetricDelta(key, copy));
             }
         }
 
@@ -410,18 +506,149 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     private sealed class Bucket(MetricBucketKey key, BillableCounter? billing)
     {
-        public readonly Lock Gate = new();
         public readonly MetricBucketKey Key = key;
         public readonly BillableCounter? Billing = billing;
-        public MetricTotals? Totals;
-        public bool Retired;
+        public readonly long[] Histogram = new long[MetricTotals.HistogramBuckets];
+        public long Requests;
+        public long Status2xx;
+        public long Status4xx;
+        public long Status5xx;
+        public long BytesIn;
+        public long BytesOut;
+        public long LatencySumUs;
+        public long MaxLatencyUs;
+        public int InFlight;
+        public int Queued;
+        public int Retired;
+
+        public bool IsEmpty()
+        {
+            if (Volatile.Read(ref Requests) != 0
+                || Volatile.Read(ref BytesIn) != 0
+                || Volatile.Read(ref BytesOut) != 0
+                || Volatile.Read(ref LatencySumUs) != 0)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < Histogram.Length; i++)
+            {
+                if (Volatile.Read(ref Histogram[i]) != 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        public MetricTotals? DrainTotals()
+        {
+            var req = Interlocked.Exchange(ref Requests, 0);
+            var s2 = Interlocked.Exchange(ref Status2xx, 0);
+            var s4 = Interlocked.Exchange(ref Status4xx, 0);
+            var s5 = Interlocked.Exchange(ref Status5xx, 0);
+            var bin = Interlocked.Exchange(ref BytesIn, 0);
+            var bout = Interlocked.Exchange(ref BytesOut, 0);
+            var lat = Interlocked.Exchange(ref LatencySumUs, 0);
+            var max = Interlocked.Exchange(ref MaxLatencyUs, 0);
+            var hasHist = false;
+            Span<long> hist = stackalloc long[MetricTotals.HistogramBuckets];
+            for (var i = 0; i < hist.Length; i++)
+            {
+                var v = Interlocked.Exchange(ref Histogram[i], 0);
+                hist[i] = v;
+                hasHist |= v != 0;
+            }
+
+            if (req == 0 && bin == 0 && bout == 0 && lat == 0 && !hasHist)
+            {
+                return null;
+            }
+
+            var totals = new MetricTotals
+            {
+                Requests = req,
+                Status2xx = s2,
+                Status4xx = s4,
+                Status5xx = s5,
+                BytesIn = bin,
+                BytesOut = bout,
+                LatencySumUs = lat,
+                MaxLatencyUs = max,
+            };
+            hist.CopyTo(totals.Histogram);
+            return totals;
+        }
+
+        public MetricTotals? SnapshotTotals()
+        {
+            var req = Volatile.Read(ref Requests);
+            var s2 = Volatile.Read(ref Status2xx);
+            var s4 = Volatile.Read(ref Status4xx);
+            var s5 = Volatile.Read(ref Status5xx);
+            var bin = Volatile.Read(ref BytesIn);
+            var bout = Volatile.Read(ref BytesOut);
+            var lat = Volatile.Read(ref LatencySumUs);
+            var max = Volatile.Read(ref MaxLatencyUs);
+            var hasHist = false;
+            Span<long> hist = stackalloc long[MetricTotals.HistogramBuckets];
+            for (var i = 0; i < hist.Length; i++)
+            {
+                var v = Volatile.Read(ref Histogram[i]);
+                hist[i] = v;
+                hasHist |= v != 0;
+            }
+
+            if (req == 0 && bin == 0 && bout == 0 && lat == 0 && !hasHist)
+            {
+                return null;
+            }
+
+            var totals = new MetricTotals
+            {
+                Requests = req,
+                Status2xx = s2,
+                Status4xx = s4,
+                Status5xx = s5,
+                BytesIn = bin,
+                BytesOut = bout,
+                LatencySumUs = lat,
+                MaxLatencyUs = max,
+            };
+            hist.CopyTo(totals.Histogram);
+            return totals;
+        }
     }
 
     private sealed class BillableCounter(BillableKey key)
     {
         public readonly BillableKey Key = key;
-        public readonly Lock Gate = new();
-        public OriginUsage Value;
+        public long Requests;
+        public long RowsRead;
+        public long RowsWritten;
+        public long Frames;
+        public long BytesIn;
+        public long BytesOut;
+        public int Queued;
+
+        public void Add(OriginUsage usage)
+        {
+            if (usage.Requests != 0) { Interlocked.Add(ref Requests, usage.Requests); }
+            if (usage.RowsRead != 0) { Interlocked.Add(ref RowsRead, usage.RowsRead); }
+            if (usage.RowsWritten != 0) { Interlocked.Add(ref RowsWritten, usage.RowsWritten); }
+            if (usage.Frames != 0) { Interlocked.Add(ref Frames, usage.Frames); }
+            if (usage.BytesIn != 0) { Interlocked.Add(ref BytesIn, usage.BytesIn); }
+            if (usage.BytesOut != 0) { Interlocked.Add(ref BytesOut, usage.BytesOut); }
+        }
+
+        public OriginUsage Drain() => new(
+            Interlocked.Exchange(ref Requests, 0),
+            Interlocked.Exchange(ref RowsRead, 0),
+            Interlocked.Exchange(ref RowsWritten, 0),
+            Interlocked.Exchange(ref Frames, 0),
+            Interlocked.Exchange(ref BytesIn, 0),
+            Interlocked.Exchange(ref BytesOut, 0));
     }
 
     private sealed class ListenerSubscription(MetricsAggregator owner, Action<string> listener) : IDisposable

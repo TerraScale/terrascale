@@ -52,8 +52,16 @@ internal static class FilterJson
         return Parse(document.RootElement);
     }
 
-    public static FilterNode? Parse(JsonElement element) =>
-        element.ValueKind == JsonValueKind.Null ? null : ParseNode(element, 0, new Budget());
+    public static FilterNode? Parse(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        var budget = new Budget();
+        return ParseNode(element, 0, ref budget);
+    }
 
     public static void Write(Utf8JsonWriter writer, FilterNode node)
     {
@@ -102,14 +110,14 @@ internal static class FilterJson
         writer.WriteEndObject();
     }
 
-    private static FilterNode ParseNode(JsonElement element, int depth, Budget budget)
+    private static FilterNode ParseNode(JsonElement element, int depth, ref Budget budget)
     {
         if (element.ValueKind != JsonValueKind.Object)
         {
             throw new JsonException("Each filter must be a JSON object.");
         }
 
-        return IsCanonical(element) ? ParseCanonical(element, depth, budget) : ParseShorthand(element, depth, budget);
+        return IsCanonical(element) ? ParseCanonical(element, depth, ref budget) : ParseShorthand(element, depth, ref budget);
     }
 
     private static bool IsCanonical(JsonElement element)
@@ -128,7 +136,7 @@ internal static class FilterJson
         return hasOp;
     }
 
-    private static FilterNode ParseCanonical(JsonElement element, int depth, Budget budget)
+    private static FilterNode ParseCanonical(JsonElement element, int depth, ref Budget budget)
     {
         budget.Enter(depth);
         var op = FilterOperator.And;
@@ -154,7 +162,7 @@ internal static class FilterJson
             }
             else if (Is(property.Name, "children"))
             {
-                children = item.ValueKind == JsonValueKind.Null ? null : ParseList(item, "children", depth + 1, budget);
+                children = item.ValueKind == JsonValueKind.Null ? null : ParseList(item, "children", depth + 1, ref budget);
             }
             else if (Is(property.Name, "relationName"))
             {
@@ -162,7 +170,7 @@ internal static class FilterJson
             }
             else
             {
-                relationFilter = item.ValueKind == JsonValueKind.Null ? null : ParseNode(item, depth + 1, budget);
+                relationFilter = item.ValueKind == JsonValueKind.Null ? null : ParseNode(item, depth + 1, ref budget);
             }
         }
 
@@ -185,7 +193,7 @@ internal static class FilterJson
         _ => throw new JsonException($"Filter '{name}' must be a string."),
     };
 
-    private static List<FilterNode> ParseList(JsonElement element, string name, int depth, Budget budget)
+    private static List<FilterNode> ParseList(JsonElement element, string name, int depth, ref Budget budget)
     {
         if (element.ValueKind != JsonValueKind.Array)
         {
@@ -195,42 +203,47 @@ internal static class FilterJson
         var nodes = new List<FilterNode>(element.GetArrayLength());
         foreach (var item in element.EnumerateArray())
         {
-            nodes.Add(ParseNode(item, depth, budget));
+            nodes.Add(ParseNode(item, depth, ref budget));
         }
 
         return nodes;
     }
 
-    private static FilterNode ParseShorthand(JsonElement element, int depth, Budget budget)
+    private static FilterNode ParseShorthand(JsonElement element, int depth, ref Budget budget)
     {
-        var properties = element.EnumerateObject().ToArray();
-        if (properties.Length == 0)
+        var enumerator = element.EnumerateObject();
+        if (!enumerator.MoveNext())
         {
             budget.Enter(depth);
             return new FilterNode(FilterOperator.And, Children: []);
         }
 
-        if (properties.Length == 1)
+        var first = enumerator.Current;
+        if (!enumerator.MoveNext())
         {
-            return ParseEntry(properties[0], depth, budget);
+            return ParseEntry(first, depth, ref budget);
         }
 
         budget.Enter(depth);
-        var children = new List<FilterNode>(properties.Length);
-        foreach (var property in properties)
+        var children = new List<FilterNode>(4)
         {
-            children.Add(ParseEntry(property, depth + 1, budget));
+            ParseEntry(first, depth + 1, ref budget),
+            ParseEntry(enumerator.Current, depth + 1, ref budget),
+        };
+        while (enumerator.MoveNext())
+        {
+            children.Add(ParseEntry(enumerator.Current, depth + 1, ref budget));
         }
 
         return new FilterNode(FilterOperator.And, Children: children);
     }
 
-    private static FilterNode ParseEntry(JsonProperty property, int depth, Budget budget)
+    private static FilterNode ParseEntry(JsonProperty property, int depth, ref Budget budget)
     {
         var name = property.Name;
         if (name.StartsWith('$'))
         {
-            return ParseLogical(name, property.Value, depth, budget);
+            return ParseLogical(name, property.Value, depth, ref budget);
         }
 
         if (string.IsNullOrWhiteSpace(name))
@@ -241,16 +254,16 @@ internal static class FilterJson
         var value = property.Value;
         return value.ValueKind switch
         {
-            JsonValueKind.Object => ParseOperators(name, value, depth, budget),
+            JsonValueKind.Object => ParseOperators(name, value, depth, ref budget),
             JsonValueKind.Array => throw new JsonException(
                 $"Filter field '{name}' cannot take a bare array; use {{\"in\":[...]}} or {{\"arrayContains\":...}} instead."),
             JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null =>
-                Leaf(FilterOperator.Eq, name, value, depth, budget),
+                Leaf(FilterOperator.Eq, name, value, depth, ref budget),
             _ => throw new JsonException($"Filter field '{name}' has an unsupported value."),
         };
     }
 
-    private static FilterNode ParseLogical(string name, JsonElement value, int depth, Budget budget)
+    private static FilterNode ParseLogical(string name, JsonElement value, int depth, ref Budget budget)
     {
         if (Is(name, "$and") || Is(name, "$or"))
         {
@@ -260,7 +273,7 @@ internal static class FilterJson
             }
 
             budget.Enter(depth);
-            var children = ParseList(value, name, depth + 1, budget);
+            var children = ParseList(value, name, depth + 1, ref budget);
             return new FilterNode(Is(name, "$and") ? FilterOperator.And : FilterOperator.Or, Children: children);
         }
 
@@ -272,18 +285,18 @@ internal static class FilterJson
             }
 
             budget.Enter(depth);
-            return new FilterNode(FilterOperator.Not, Children: [ParseNode(value, depth + 1, budget)]);
+            return new FilterNode(FilterOperator.Not, Children: [ParseNode(value, depth + 1, ref budget)]);
         }
 
         if (Is(name, "$relation"))
         {
-            return ParseRelationObject(value, depth, budget);
+            return ParseRelationObject(value, depth, ref budget);
         }
 
         throw new JsonException($"Unknown filter operator '{name}'. Supported logical operators: {SupportedLogicalOperators}.");
     }
 
-    private static FilterNode ParseRelationObject(JsonElement value, int depth, Budget budget)
+    private static FilterNode ParseRelationObject(JsonElement value, int depth, ref Budget budget)
     {
         if (value.ValueKind != JsonValueKind.Object)
         {
@@ -316,49 +329,54 @@ internal static class FilterJson
         }
 
         budget.Enter(depth);
-        var filter = where is { ValueKind: not JsonValueKind.Null } nested ? ParseNode(nested, depth + 1, budget) : null;
+        var filter = where is { ValueKind: not JsonValueKind.Null } nested ? ParseNode(nested, depth + 1, ref budget) : null;
         return new FilterNode(FilterOperator.Relation, RelationName: relationName, RelationFilter: filter);
     }
 
-    private static FilterNode ParseOperators(string field, JsonElement value, int depth, Budget budget)
+    private static FilterNode ParseOperators(string field, JsonElement value, int depth, ref Budget budget)
     {
-        var operators = value.EnumerateObject().ToArray();
-        if (operators.Length == 0)
+        var enumerator = value.EnumerateObject();
+        if (!enumerator.MoveNext())
         {
             throw new JsonException(
                 $"Filter field '{field}' needs at least one operator, for example {{\"eq\":1}}. Supported operators: {SupportedFieldOperators}.");
         }
 
-        if (operators.Length == 1)
+        var first = enumerator.Current;
+        if (!enumerator.MoveNext())
         {
-            return ParseOperator(field, operators[0], depth, budget);
+            return ParseOperator(field, first, depth, ref budget);
         }
 
         budget.Enter(depth);
-        var children = new List<FilterNode>(operators.Length);
-        foreach (var property in operators)
+        var children = new List<FilterNode>(4)
         {
-            children.Add(ParseOperator(field, property, depth + 1, budget));
+            ParseOperator(field, first, depth + 1, ref budget),
+            ParseOperator(field, enumerator.Current, depth + 1, ref budget),
+        };
+        while (enumerator.MoveNext())
+        {
+            children.Add(ParseOperator(field, enumerator.Current, depth + 1, ref budget));
         }
 
         return new FilterNode(FilterOperator.And, Children: children);
     }
 
-    private static FilterNode ParseOperator(string field, JsonProperty property, int depth, Budget budget)
+    private static FilterNode ParseOperator(string field, JsonProperty property, int depth, ref Budget budget)
     {
         var key = property.Name.StartsWith('$') ? property.Name[1..] : property.Name;
         if (Is(key, "relation"))
         {
-            return ParseFieldRelation(field, property.Value, depth, budget);
+            return ParseFieldRelation(field, property.Value, depth, ref budget);
         }
 
         return FieldOperators.TryGetValue(key, out var op)
-            ? Leaf(op, field, property.Value, depth, budget)
+            ? Leaf(op, field, property.Value, depth, ref budget)
             : throw new JsonException(
                 $"Unknown operator '{property.Name}' on filter field '{field}'. Supported operators: {SupportedFieldOperators}.");
     }
 
-    private static FilterNode ParseFieldRelation(string field, JsonElement value, int depth, Budget budget)
+    private static FilterNode ParseFieldRelation(string field, JsonElement value, int depth, ref Budget budget)
     {
         if (value.ValueKind is JsonValueKind.True or JsonValueKind.Null)
         {
@@ -372,10 +390,10 @@ internal static class FilterJson
         }
 
         budget.Enter(depth);
-        return new FilterNode(FilterOperator.Relation, RelationName: field, RelationFilter: ParseNode(value, depth + 1, budget));
+        return new FilterNode(FilterOperator.Relation, RelationName: field, RelationFilter: ParseNode(value, depth + 1, ref budget));
     }
 
-    private static FilterNode Leaf(FilterOperator op, string field, JsonElement value, int depth, Budget budget)
+    private static FilterNode Leaf(FilterOperator op, string field, JsonElement value, int depth, ref Budget budget)
     {
         budget.Enter(depth);
         return new FilterNode(op, field, value.Clone());
@@ -383,9 +401,9 @@ internal static class FilterJson
 
     private static bool Is(string name, string expected) => string.Equals(name, expected, StringComparison.OrdinalIgnoreCase);
 
-    private sealed class Budget
+    private struct Budget
     {
-        private int nodes;
+        private int _nodes;
 
         public void Enter(int depth)
         {
@@ -394,7 +412,7 @@ internal static class FilterJson
                 throw new JsonException($"Filter nesting depth exceeds limit of {QueryLimits.MaxFilterDepth}.");
             }
 
-            if (++nodes > QueryLimits.MaxFilterNodes)
+            if (++_nodes > QueryLimits.MaxFilterNodes)
             {
                 throw new JsonException($"Filter exceeds the maximum of {QueryLimits.MaxFilterNodes} nodes.");
             }

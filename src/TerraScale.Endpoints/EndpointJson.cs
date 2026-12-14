@@ -83,20 +83,62 @@ internal static class EndpointJson
             || contentType.Equals(JsonContentType, StringComparison.OrdinalIgnoreCase)
             || contentType.Equals("application/json;charset=utf-8", StringComparison.OrdinalIgnoreCase));
 
-    internal static async ValueTask<Bound<TRequest>> ReadBodyAsync<TRequest>(
+    internal static ValueTask<Bound<TRequest>> ReadBodyAsync<TRequest>(
         HttpContext context,
         JsonTypeInfo<TRequest> typeInfo,
         CancellationToken cancellationToken)
     {
         if (!IsUtf8JsonContentType(context.Request.ContentType) && !context.Request.HasJsonContentType())
         {
-            return new UnsupportedMediaType("Expected a JSON request body.");
+            return ValueTask.FromResult<Bound<TRequest>>(new UnsupportedMediaType("Expected a JSON request body."));
         }
 
-        return await ReadJsonAsync(context, typeInfo, cancellationToken).ConfigureAwait(false);
+        return ReadJsonAsync(context, typeInfo, cancellationToken);
     }
 
-    internal static async ValueTask<Bound<TRequest>> ReadJsonAsync<TRequest>(
+    internal static ValueTask<Bound<TRequest>> ReadJsonAsync<TRequest>(
+        HttpContext context,
+        JsonTypeInfo<TRequest> typeInfo,
+        CancellationToken cancellationToken)
+    {
+        if (context.Request.ContentLength is > 0 && IsUtf8JsonContentType(context.Request.ContentType))
+        {
+            var reader = context.Request.BodyReader;
+            if (reader.TryRead(out var readResult))
+            {
+                if (readResult.IsCompleted && !readResult.IsCanceled && readResult.Buffer.IsSingleSegment)
+                {
+                    var span = readResult.Buffer.FirstSpan;
+                    TRequest? fastRequest;
+                    try
+                    {
+                        fastRequest = JsonSerializer.Deserialize(span, typeInfo);
+                    }
+                    catch (JsonException)
+                    {
+                        return ValueTask.FromResult<Bound<TRequest>>(new Validation("The JSON request body is invalid."));
+                    }
+                    catch (Exception exception) when (IsConverterFailure(exception))
+                    {
+                        return ValueTask.FromResult<Bound<TRequest>>(new Validation("The JSON request body is invalid."));
+                    }
+                    finally
+                    {
+                        reader.AdvanceTo(readResult.Buffer.End);
+                    }
+
+                    return ValueTask.FromResult<Bound<TRequest>>(
+                        fastRequest is null ? new Validation("A JSON request body is required.") : fastRequest);
+                }
+
+                reader.AdvanceTo(readResult.Buffer.Start);
+            }
+        }
+
+        return ReadJsonSlowAsync(context, typeInfo, cancellationToken);
+    }
+
+    private static async ValueTask<Bound<TRequest>> ReadJsonSlowAsync<TRequest>(
         HttpContext context,
         JsonTypeInfo<TRequest> typeInfo,
         CancellationToken cancellationToken)

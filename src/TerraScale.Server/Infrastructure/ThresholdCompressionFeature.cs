@@ -174,9 +174,19 @@ internal sealed class ThresholdCompressionFeature(
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
         ReleaseBuffer();
+        if (_compressorWriter is null && _compressorStream is null)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        return DisposeCompressorAsync();
+    }
+
+    private async ValueTask DisposeCompressorAsync()
+    {
         if (_compressorWriter is { } writer)
         {
             _compressorWriter = null;

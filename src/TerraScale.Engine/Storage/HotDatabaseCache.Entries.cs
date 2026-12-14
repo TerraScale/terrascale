@@ -70,8 +70,9 @@ public sealed class DbLeaseSlot
 {
     private const int NotHotBit = 1 << 30;
     private const int ReaderCountMask = NotHotBit - 1;
-    private const int MaxRawPool = 8;
+    private const int MaxRawPool = 32;
     private const int RawPoolMask = MaxRawPool - 1;
+    private const int RawSlotWaitTimeoutMs = 50;
     private const int MaxLiveOverflow = 3;
 
     [ThreadStatic]
@@ -92,6 +93,9 @@ public sealed class DbLeaseSlot
     private int _overflowCount;
     private readonly Lock _poolLock = new();
     private readonly RawHotEntry?[] _rawPool = new RawHotEntry?[MaxRawPool];
+    private readonly object _rawWaitGate = new();
+    private int _rawActive;
+    private int _rawWaiters;
     private RawHotEntry? _rawWriter;
     private KeyedGatePool.GateEntry? _pinnedGate;
     private CollectionHistoryCache? _collectionHistories;
@@ -532,6 +536,55 @@ public sealed class DbLeaseSlot
         return s - 1;
     }
 
+    internal bool TryAcquireRawSlot()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _rawActive);
+            if (current >= MaxRawPool) { break; }
+            if (Interlocked.CompareExchange(ref _rawActive, current + 1, current) == current) { return true; }
+        }
+        return TryAcquireRawSlotContended();
+    }
+
+    private bool TryAcquireRawSlotContended()
+    {
+        var deadline = Environment.TickCount64 + RawSlotWaitTimeoutMs;
+        Interlocked.Increment(ref _rawWaiters);
+        try
+        {
+            while (true)
+            {
+                var current = Volatile.Read(ref _rawActive);
+                if (current < MaxRawPool)
+                {
+                    if (Interlocked.CompareExchange(ref _rawActive, current + 1, current) == current) { return true; }
+                    continue;
+                }
+                var remaining = (int)(deadline - Environment.TickCount64);
+                if (remaining <= 0) { return false; }
+                var entered = false;
+                try
+                {
+                    Monitor.Enter(_rawWaitGate, ref entered);
+                    if (Volatile.Read(ref _rawActive) < MaxRawPool) { continue; }
+                    _ = Monitor.Wait(_rawWaitGate, remaining);
+                }
+                finally { if (entered) { Monitor.Exit(_rawWaitGate); } }
+            }
+        }
+        finally { Interlocked.Decrement(ref _rawWaiters); }
+    }
+
+    internal void ReleaseRawSlot()
+    {
+        Interlocked.Decrement(ref _rawActive);
+        if (Volatile.Read(ref _rawWaiters) <= 0) { return; }
+        var entered = false;
+        try { Monitor.Enter(_rawWaitGate, ref entered); Monitor.Pulse(_rawWaitGate); }
+        finally { if (entered) { Monitor.Exit(_rawWaitGate); } }
+    }
+
     internal bool TryPopRawLive([NotNullWhen(true)] out RawHotEntry? entry)
     {
         var start = GetRawPoolStart();
@@ -584,6 +637,7 @@ public sealed class DbLeaseSlot
             entry.Dispose();
         }
 
+        ReleaseRawSlot();
         ExitReader();
     }
 
@@ -620,14 +674,17 @@ public sealed class DbLeaseSlot
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void TouchIfStale(TimeProvider timeProvider)
+    internal bool TouchIfStale(TimeProvider timeProvider)
     {
         var tick = Environment.TickCount;
-        if (tick != _lastTouchTick)
+        if (unchecked((uint)(tick - _lastTouchTick)) >= 1000u)
         {
             _lastTouchTick = tick;
             Interlocked.Exchange(ref _lastAccessTimestamp, timeProvider.GetTimestamp());
+            return true;
         }
+
+        return false;
     }
 
     internal void SetDiskBytes(long bytes) => Interlocked.Exchange(ref _diskBytes, bytes);

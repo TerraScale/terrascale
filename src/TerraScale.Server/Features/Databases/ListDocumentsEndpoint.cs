@@ -18,47 +18,166 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
         Produces<QueryResponse>(StatusCodes.Status200OK);
     }
 
-    public override async ValueTask<IResult> HandleAsync(ListDocumentsRequest request, CancellationToken cancellationToken)
+    public override ValueTask<IResult> HandleAsync(ListDocumentsRequest request, CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
-        var access = await dbAccess.AuthorizeDocumentReadAsync(HttpContext, cancellationToken);
-        return access switch
+        var accessTask = dbAccess.AuthorizeDocumentReadAsync(HttpContext, cancellationToken);
+        if (accessTask.IsCompletedSuccessfully)
         {
-            AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            return HandleAuthorizedAsync(accessTask.Result, request, collection, cancellationToken);
+        }
+
+        return HandleAfterAccessAsync(accessTask, request, collection, cancellationToken);
+    }
+
+    private async ValueTask<IResult> HandleAfterAccessAsync(
+        ValueTask<DatabaseReadAccessOutcome> pendingAccess,
+        ListDocumentsRequest request,
+        string collection,
+        CancellationToken cancellationToken) =>
+        await HandleAuthorizedAsync(await pendingAccess, request, collection, cancellationToken);
+
+    private ValueTask<IResult> HandleAuthorizedAsync(
+        DatabaseReadAccessOutcome access,
+        ListDocumentsRequest request,
+        string collection,
+        CancellationToken cancellationToken) =>
+        access switch
+        {
+            AccessDenied denied => ValueTask.FromResult(RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message)),
             AuthorizedDocumentRead db => DocumentQueryStringParser.ParseQuery(request) switch
             {
-                DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                QueryRequest query => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
-                {
-                    ApiServiceUnavailable unavailable => unavailable,
-                    LiveDatabaseRead => await QueryAsync(db, collection, query, cancellationToken),
-                    TemplateDatabaseRead template => TemplateReadResults.Query(HttpContext, template.Query(collection, query)),
-                },
+                DocumentQueryInvalid invalid => ValueTask.FromResult(RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message)),
+                QueryRequest query => ResolveAndQueryAsync(db, collection, query, cancellationToken),
             },
         };
+
+    private ValueTask<IResult> ResolveAndQueryAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest query,
+        CancellationToken cancellationToken)
+    {
+        var resolveTask = reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken);
+        if (resolveTask.IsCompletedSuccessfully)
+        {
+            return FinishResolveAndQueryAsync(resolveTask.Result, db, collection, query, cancellationToken);
+        }
+
+        return ResolveAndQuerySlowAsync(resolveTask, db, collection, query, cancellationToken);
     }
 
-    private async ValueTask<IResult> QueryAsync(AuthorizedDocumentRead db, string collection, QueryRequest request, CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(db.EngineKey, collection, request, cancellationToken);
-        return res switch
+    private async ValueTask<IResult> ResolveAndQuerySlowAsync(
+        ValueTask<TenantReadOutcome> pendingResolve,
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest query,
+        CancellationToken cancellationToken) =>
+        await FinishResolveAndQueryAsync(await pendingResolve, db, collection, query, cancellationToken);
+
+    private ValueTask<IResult> FinishResolveAndQueryAsync(
+        TenantReadOutcome resolved,
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest query,
+        CancellationToken cancellationToken) =>
+        resolved switch
         {
-            QueryResponse resp => FormatSuccess(await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include), resp),
+            ApiServiceUnavailable unavailable => ValueTask.FromResult<IResult>(unavailable),
+            LiveDatabaseRead => QueryAsync(db, collection, query, cancellationToken),
+            TemplateDatabaseRead template => ValueTask.FromResult(TemplateReadResults.Query(HttpContext, template.Query(collection, query))),
+        };
+
+    private ValueTask<IResult> QueryAsync(AuthorizedDocumentRead db, string collection, QueryRequest request, CancellationToken cancellationToken)
+    {
+        var buf = DirectJson.RentAsyncBuffer();
+        var readTask = engine.WriteQueryJsonAsync(db.EngineKey, collection, request, buf, cancellationToken);
+        if (readTask.IsCompletedSuccessfully)
+        {
+            return FinishQuerySyncOrTagsAsync(db, collection, request, readTask.Result, buf, cancellationToken);
+        }
+
+        return FinishQueryAsync(db, collection, request, readTask, buf, cancellationToken);
+    }
+
+    private async ValueTask<IResult> FinishQueryAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest request,
+        ValueTask<DirectJsonReadOutcome> pendingRead,
+        PooledUtf8Buffer buf,
+        CancellationToken cancellationToken)
+    {
+        DirectJsonReadOutcome res;
+        try
+        {
+            res = await pendingRead;
+        }
+        catch
+        {
+            buf.Dispose();
+            throw;
+        }
+
+        return await FinishQuerySyncOrTagsAsync(db, collection, request, res, buf, cancellationToken);
+    }
+
+    private ValueTask<IResult> FinishQuerySyncOrTagsAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest request,
+        DirectJsonReadOutcome res,
+        PooledUtf8Buffer buf,
+        CancellationToken cancellationToken)
+    {
+        if (res is DirectJsonWritten written)
+        {
+            if (!db.EdgeCacheable)
+            {
+                HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: written.ItemCount));
+                return ValueTask.FromResult(DirectJson.RawUtf8(buf));
+            }
+
+            return FinishEdgeCacheableAsync(db, collection, request, written.ItemCount, buf, cancellationToken);
+        }
+
+        buf.Dispose();
+        return ValueTask.FromResult(res switch
+        {
+            DirectJsonWritten => throw new InvalidOperationException(),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
             StorageFailure s => RequestAuth.MapEngineError(s),
-        };
+        });
     }
 
-    private IResult FormatSuccess(string[]? tags, QueryResponse resp)
+    private async ValueTask<IResult> FinishEdgeCacheableAsync(
+        AuthorizedDocumentRead db,
+        string collection,
+        QueryRequest request,
+        int count,
+        PooledUtf8Buffer buf,
+        CancellationToken cancellationToken)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: resp.Items.Count));
+        string[]? tags;
+        try
+        {
+            tags = await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include);
+        }
+        catch
+        {
+            buf.Dispose();
+            throw;
+        }
+
+        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
         if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
-            return DirectJson.Query(resp);
+            return DirectJson.RawUtf8(buf);
         }
 
-        return DirectJson.CacheableQuery(resp, config, tags);
+        return DirectJson.CacheableRawUtf8(buf, config, tags);
     }
 }

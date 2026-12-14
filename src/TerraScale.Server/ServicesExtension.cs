@@ -50,9 +50,16 @@ public static class ServicesExtension
         {
             ArgumentNullException.ThrowIfNull(config);
             ArgumentNullException.ThrowIfNull(security);
+            ThreadPool.GetMinThreads(out var curWorker, out var curIo);
+            var minThreads = Math.Max(16, Environment.ProcessorCount * 8);
+            ThreadPool.SetMinThreads(Math.Max(curWorker, minThreads), Math.Max(curIo, minThreads));
             builder.WebHost.UseStaticWebAssets();
             builder.WebHost.UseUrls([.. config.ListenUrls]);
-            builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes);
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.AddServerHeader = false;
+                options.Limits.MaxRequestBodySize = RequestBodyLimits.GlobalBytes;
+            });
             builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit =
                 Math.Max(Hosting.HostingLimits.MaxComponentBytes, RequestBodyLimits.UploadBytes(security.MaxObjectBytes)));
             builder.Services.Configure<HostOptions>(options => options.ShutdownTimeout = TimeSpan.FromSeconds(25));
@@ -74,9 +81,7 @@ public static class ServicesExtension
             ConfigureLogging(builder);
             if (telemetry.IsEnabled)
             {
-                var accessor = new HttpContextAccessor();
-                builder.Services.AddSingleton<IHttpContextAccessor>(accessor);
-                var scrubber = new SentryEventScrubber(accessor);
+                var scrubber = new SentryEventScrubber(accessor: null, config: config);
                 builder.WebHost.UseSentry(options =>
                 {
                     options.Dsn = telemetry.Dsn;
@@ -478,15 +483,10 @@ public static class ServicesExtension
             ArgumentNullException.ThrowIfNull(config);
             var timeProvider = app.Services.GetRequiredService<TimeProvider>();
             app.UseForwardedHeaders();
-            app.UseTerraScaleRequestIdentity(() => Ulid.NewUlid(timeProvider.GetUtcNow()).ToString(), null);
+            app.UseTerraScaleRequestIdentity(() => FastRequestId.NewString(timeProvider.GetUtcNow().ToUnixTimeMilliseconds()), null);
             app.UseMiddleware<CrashBarrier>();
             app.UseMiddleware<ShutdownDrainMiddleware>();
             app.UseHostedApps();
-            if (app.Services.GetRequiredService<TelemetryConfig>().IsEnabled)
-            {
-                app.UseMiddleware<TelemetryScopeMiddleware>();
-            }
-
             app.UseMiddleware<HttpHardeningMiddleware>();
             if (config.AllowedOrigins.Count > 0)
             {

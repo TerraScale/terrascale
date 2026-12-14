@@ -181,7 +181,7 @@ public sealed class PushReplicationBatchEndpoint(
 
     private async ValueTask<ReplicationPushBatchItemResult> ApplySingleItemAsync(
         string sourceNode,
-        PlatformStoreLayout sourceLayout,
+        string? sourceLayout,
         ReplicationPushBatchItem item,
         CancellationToken cancellationToken)
     {

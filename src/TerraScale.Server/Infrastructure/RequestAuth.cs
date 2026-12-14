@@ -32,15 +32,22 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
             return ValueTask.FromResult(hit.Identity);
         }
 
-        var token = ExtractToken(context);
-        if (token is null)
+        ValueTask<CallerIdentity> authTask;
+        if (TryExtractBearerTokenSpan(context, out var bearerSpan))
+        {
+            authTask = systemStore.AuthenticateBearerSpanAsync(bearerSpan, cancellationToken);
+        }
+        else if (context.Request.Cookies.TryGetValue(SessionCookieName, out var cookie) && cookie.Length > 0)
+        {
+            authTask = systemStore.AuthenticateBearerAsync(cookie, cancellationToken);
+        }
+        else
         {
             CallerIdentity missing = new UnauthorizedCaller("Missing authentication credentials.");
             context.Items[CallerItem] = new CachedCaller(missing);
             return ValueTask.FromResult(missing);
         }
 
-        var authTask = systemStore.AuthenticateBearerAsync(token, cancellationToken);
         if (authTask.IsCompletedSuccessfully)
         {
             var caller = authTask.Result;
@@ -65,44 +72,79 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         context.Items.Remove(AccessItem);
     }
 
-    public async ValueTask<ProjectAccessOutcome> AuthorizeProjectAsync(
+    public ValueTask<ProjectAccessOutcome> AuthorizeProjectAsync(
         HttpContext context,
         string projectId,
         CancellationToken cancellationToken)
     {
-        var access = await DecideProjectAccessAsync(context, projectId, cancellationToken);
-        return access switch
+        var accessTask = DecideProjectAccessAsync(context, projectId, cancellationToken);
+        if (accessTask.IsCompletedSuccessfully)
+        {
+            return ValueTask.FromResult(FinishAuthorizeProject(context, accessTask.Result));
+        }
+
+        return FinishAuthorizeProjectSlowAsync(context, accessTask);
+    }
+
+    private static async ValueTask<ProjectAccessOutcome> FinishAuthorizeProjectSlowAsync(
+        HttpContext context,
+        ValueTask<ProjectAccessOutcome> pending) =>
+        FinishAuthorizeProject(context, await pending);
+
+    private static ProjectAccessOutcome FinishAuthorizeProject(HttpContext context, ProjectAccessOutcome access) =>
+        access switch
         {
             AuthorizedProjectAccess granted => Stamp(context, granted),
             AccessDenied denied => denied,
         };
-    }
 
-    private async ValueTask<ProjectAccessOutcome> EvaluateProjectAccessAsync(
+    private ValueTask<ProjectAccessOutcome> EvaluateProjectAccessAsync(
         HttpContext context,
         string projectId,
         CancellationToken cancellationToken)
     {
-        var caller = await ResolveCallerAsync(context, cancellationToken);
+        var callerTask = ResolveCallerAsync(context, cancellationToken);
+        if (callerTask.IsCompletedSuccessfully)
+        {
+            return EvaluateProjectAccessForCallerAsync(context, projectId, callerTask.Result, cancellationToken);
+        }
+
+        return EvaluateProjectAccessSlowAsync(context, projectId, callerTask, cancellationToken);
+    }
+
+    private async ValueTask<ProjectAccessOutcome> EvaluateProjectAccessSlowAsync(
+        HttpContext context,
+        string projectId,
+        ValueTask<CallerIdentity> pendingCaller,
+        CancellationToken cancellationToken) =>
+        await EvaluateProjectAccessForCallerAsync(context, projectId, await pendingCaller, cancellationToken);
+
+    private ValueTask<ProjectAccessOutcome> EvaluateProjectAccessForCallerAsync(
+        HttpContext context,
+        string projectId,
+        CallerIdentity caller,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrEmpty(projectId))
         {
-            return await AuthorizeInferredProjectAsync(context, caller, cancellationToken);
+            return AuthorizeInferredProjectAsync(context, caller, cancellationToken);
         }
 
         var rule = ProjectAccessPolicy.For(context);
         return caller switch
         {
-            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
-            AuthenticatedApiKey key when key.ProjectId != projectId =>
-                new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project.")),
-            AuthenticatedApiKey when rule.SessionOnly => SessionRequired(),
-            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => InsufficientScope(missing),
-            AuthenticatedApiKey => await LookupProjectForKeyAsync(projectId, cancellationToken),
-            AuthenticatedUser user => await LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, cancellationToken),
+            UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
+                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason))),
+            AuthenticatedApiKey key when key.ProjectId != projectId => ValueTask.FromResult<ProjectAccessOutcome>(
+                new AccessDenied(StatusCodes.Status403Forbidden, new ApiError("forbidden", "API key does not have access to this project."))),
+            AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired()),
+            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing)),
+            AuthenticatedApiKey => LookupProjectForKeyAsync(projectId, cancellationToken),
+            AuthenticatedUser user => LookupProjectForUserAsync(projectId, user.UserId, rule.MinimumRole, cancellationToken),
         };
     }
 
-    private async ValueTask<ProjectAccessOutcome> AuthorizeInferredProjectAsync(
+    private ValueTask<ProjectAccessOutcome> AuthorizeInferredProjectAsync(
         HttpContext context,
         CallerIdentity caller,
         CancellationToken cancellationToken)
@@ -110,15 +152,16 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         var rule = ProjectAccessPolicy.For(context);
         return caller switch
         {
-            UnauthorizedCaller u => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason)),
-            AuthenticatedUser => new AccessDenied(
+            UnauthorizedCaller u => ValueTask.FromResult<ProjectAccessOutcome>(
+                new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError("unauthorized", u.Reason))),
+            AuthenticatedUser => ValueTask.FromResult<ProjectAccessOutcome>(new AccessDenied(
                 StatusCodes.Status403Forbidden,
                 new ApiError(
                     "api_key_required",
-                    "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session.")),
-            AuthenticatedApiKey when rule.SessionOnly => SessionRequired(),
-            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => InsufficientScope(missing),
-            AuthenticatedApiKey key => await LookupProjectForKeyAsync(key.ProjectId, cancellationToken),
+                    "Routes without /projects/{projectId} require an API key scoped to one project. Use /projects/{projectId}/... with a user session."))),
+            AuthenticatedApiKey when rule.SessionOnly => ValueTask.FromResult<ProjectAccessOutcome>(SessionRequired()),
+            AuthenticatedApiKey key when MissingScope(rule, key) is { } missing => ValueTask.FromResult<ProjectAccessOutcome>(InsufficientScope(missing)),
+            AuthenticatedApiKey key => LookupProjectForKeyAsync(key.ProjectId, cancellationToken),
         };
     }
 
@@ -151,6 +194,26 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     {
         MarkAuthorizedProject(context, granted.Project.Id);
         return granted;
+    }
+
+    internal static bool TryExtractBearerTokenSpan(HttpContext context, out ReadOnlySpan<char> token)
+    {
+        var authValues = context.Request.Headers.Authorization;
+        if (authValues.Count == 0)
+        {
+            token = default;
+            return false;
+        }
+
+        var raw = authValues.Count == 1 ? authValues[0] : authValues.ToString();
+        if (raw is not { Length: > 7 } || !raw.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            token = default;
+            return false;
+        }
+
+        token = raw.AsSpan(7).Trim();
+        return token.Length > 0;
     }
 
     public static string? ExtractBearerToken(HttpContext context)

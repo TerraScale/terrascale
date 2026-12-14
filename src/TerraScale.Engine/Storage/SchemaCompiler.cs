@@ -473,7 +473,7 @@ internal static class SchemaCompiler
     public static string BuildCreateFtsSql(string collectionName)
     {
         var fts = Identifiers.Quote(Identifiers.FtsTable(collectionName));
-        return $"CREATE VIRTUAL TABLE IF NOT EXISTS {fts} USING fts5(doc_id UNINDEXED, content);";
+        return $"CREATE VIRTUAL TABLE IF NOT EXISTS {fts} USING fts5(doc_id UNINDEXED, content, prefix='2 3 4');";
     }
 
     public static string BuildDropTableSql(string collectionName)

@@ -92,11 +92,14 @@ internal sealed class CompiledSimpleQueryPlan(
     public int OffsetParamIndex { get; } = offsetParamIndex;
 }
 
+internal readonly record struct SimpleAggregateFilterKey(int Count, int F0, int F1, int F2, int F3, uint OpFlags);
+
 internal sealed class CompiledSimpleAggregatePlan(
-    string sql, string[] outputNames, byte[][] keyPrefixesUtf8, bool[] isBool, string[] groupBy, AggregateMetric[] metrics)
+    string sql, string[] outputNames, byte[][] keyPrefixesUtf8, bool[] isBool, string[] groupBy, AggregateMetric[] metrics, SimpleAggregateFilterKey filterKey)
 {
     private readonly string[] _groupBy = groupBy;
     private readonly AggregateMetric[] _metrics = metrics;
+    private readonly SimpleAggregateFilterKey _filterKey = filterKey;
     private readonly bool _isDefaultCount = metrics.Length == 1
         && metrics[0].Function == AggregateFunction.Count
         && metrics[0].Field is null
@@ -107,8 +110,9 @@ internal sealed class CompiledSimpleAggregatePlan(
     public byte[][] KeyPrefixesUtf8 { get; } = keyPrefixesUtf8;
     public bool[] IsBool { get; } = isBool;
 
-    internal bool Matches(IReadOnlyList<string>? groupBy, IReadOnlyList<AggregateMetric>? metrics)
+    internal bool Matches(IReadOnlyList<string>? groupBy, IReadOnlyList<AggregateMetric>? metrics, in SimpleAggregateFilterKey filterKey)
     {
+        if (_filterKey != filterKey) { return false; }
         var gCount = groupBy?.Count ?? 0;
         if (gCount != _groupBy.Length) { return false; }
         for (var i = 0; i < gCount; i++) { if (!string.Equals(groupBy![i], _groupBy[i], StringComparison.Ordinal)) { return false; } }
@@ -178,6 +182,7 @@ internal sealed class CompiledCollection
     public string FtsUpsertPositionalSql { get; }
     public string SearchNoWherePositionalSql { get; }
     public string SearchNoWhereZeroOffsetPositionalSql { get; }
+    public string SearchCountNoWherePositionalSql { get; }
     public string? ExportSelectSqlExpr { get; }
     public bool ExportHasExtraColumn { get; }
     public IReadOnlyList<DeleteChildEdge> DeleteChildren { get; }
@@ -262,8 +267,9 @@ internal sealed class CompiledCollection
         FtsDeletePositionalSql = $"DELETE FROM {QuotedFtsTable} WHERE rowid = ?1;";
         FtsUpsertSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (@rowid, @id, @content);";
         FtsUpsertPositionalSql = $"INSERT OR REPLACE INTO {QuotedFtsTable} (rowid, doc_id, content) VALUES (?1, ?2, ?3);";
-        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2 OFFSET ?3;";
-        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM {QuotedFtsTable} f INNER JOIN {QuotedTable} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id WHERE {QuotedFtsTable} MATCH ?1 ORDER BY f.rank ASC LIMIT ?2;";
+        SearchNoWherePositionalSql = $"SELECT {SelectColumnsT0} FROM (SELECT rowid AS _rid, rank AS _rank FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1 ORDER BY rank ASC LIMIT ?2 OFFSET ?3) f INNER JOIN {QuotedTable} t0 ON t0.rowid = f._rid ORDER BY f._rank ASC, f._rid ASC;";
+        SearchNoWhereZeroOffsetPositionalSql = $"SELECT {SelectColumnsT0} FROM (SELECT rowid AS _rid, rank AS _rank FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1 ORDER BY rank ASC LIMIT ?2) f INNER JOIN {QuotedTable} t0 ON t0.rowid = f._rid ORDER BY f._rank ASC, f._rid ASC;";
+        SearchCountNoWherePositionalSql = $"SELECT COUNT(*) FROM {QuotedFtsTable} WHERE {QuotedFtsTable} MATCH ?1;";
         ExportSelectSqlExpr = BuildExportSelectSqlExpr(schema, QuotedFieldColumns, HasRealFields);
         ExportHasExtraColumn = schema.Mode == CollectionMode.Hybrid;
     }
@@ -296,48 +302,32 @@ internal sealed class CompiledCollection
         }
     }
 
-    private static bool IsSimpleAggregateEligible(AggregateRequest r) =>
-        r.Where is null && (r.GroupBy?.Count ?? 0) <= MaxSimpleAggregateGroupBy && (r.Metrics?.Count ?? 0) <= MaxSimpleAggregateMetrics;
-
-    internal bool TryGetSimpleAggregatePlan(AggregateRequest request, [NotNullWhen(true)] out CompiledSimpleAggregatePlan? plan)
+    internal bool TryMatchSimpleAggregate(
+        AggregateRequest request, [NotNullWhen(true)] out CompiledSimpleAggregatePlan? plan, out int filterCount,
+        out SimpleScalarValue v0, out SimpleScalarValue v1, out SimpleScalarValue v2, out SimpleScalarValue v3)
     {
-        if (!IsSimpleAggregateEligible(request)) { plan = null; return false; }
+        plan = null; filterCount = 0; v0 = v1 = v2 = v3 = default;
+        if ((request.GroupBy?.Count ?? 0) > MaxSimpleAggregateGroupBy || (request.Metrics?.Count ?? 0) > MaxSimpleAggregateMetrics) { return false; }
+        if (!TryMatchSimpleFilter(request.Where, out filterCount, out var f0, out var f1, out var f2, out var f3, out var opFlags, out v0, out v1, out v2, out v3)) { return false; }
+        var filterKey = new SimpleAggregateFilterKey(filterCount, f0, f1, f2, f3, opFlags);
         var groupBy = request.GroupBy;
         var metrics = request.Metrics;
-        if (Volatile.Read(ref _lastSimpleAggregate) is { } last && last.Matches(groupBy, metrics)) { plan = last; return true; }
+        if (Volatile.Read(ref _lastSimpleAggregate) is { } last && last.Matches(groupBy, metrics, filterKey)) { plan = last; return true; }
         var plans = Volatile.Read(ref _simpleAggregatePlans);
-        for (var i = 0; i < plans.Length; i++)
-        {
-            if (plans[i].Matches(groupBy, metrics)) { Volatile.Write(ref _lastSimpleAggregate, plans[i]); plan = plans[i]; return true; }
-        }
-        plan = null;
-        return false;
-    }
-
-    internal CompiledSimpleAggregatePlan? GetOrAddSimpleAggregatePlan(AggregateRequest request)
-    {
-        if (TryGetSimpleAggregatePlan(request, out var existing)) { return existing; }
-        if (!IsSimpleAggregateEligible(request) || BuildSimpleAggregatePlan(request.GroupBy, request.Metrics) is not { } built) { return null; }
+        for (var i = 0; i < plans.Length; i++) { if (plans[i].Matches(groupBy, metrics, filterKey)) { Volatile.Write(ref _lastSimpleAggregate, plans[i]); plan = plans[i]; return true; } }
+        if (BuildSimpleAggregatePlan(groupBy, metrics, filterKey) is not { } built) { return false; }
         lock (_simpleAggregateLock)
         {
             var current = _simpleAggregatePlans;
-            for (var i = 0; i < current.Length; i++)
-            {
-                if (current[i].Matches(request.GroupBy, request.Metrics)) { Volatile.Write(ref _lastSimpleAggregate, current[i]); return current[i]; }
-            }
-            if (current.Length < MaxSimpleAggregatePlans)
-            {
-                var next = new CompiledSimpleAggregatePlan[current.Length + 1];
-                current.CopyTo(next, 0);
-                next[current.Length] = built;
-                Volatile.Write(ref _simpleAggregatePlans, next);
-            }
+            for (var i = 0; i < current.Length; i++) { if (current[i].Matches(groupBy, metrics, filterKey)) { Volatile.Write(ref _lastSimpleAggregate, current[i]); plan = current[i]; return true; } }
+            if (current.Length < MaxSimpleAggregatePlans) { var next = new CompiledSimpleAggregatePlan[current.Length + 1]; current.CopyTo(next, 0); next[current.Length] = built; Volatile.Write(ref _simpleAggregatePlans, next); }
             Volatile.Write(ref _lastSimpleAggregate, built);
-            return built;
+            plan = built;
+            return true;
         }
     }
 
-    private CompiledSimpleAggregatePlan? BuildSimpleAggregatePlan(IReadOnlyList<string>? groupBy, IReadOnlyList<AggregateMetric>? metrics)
+    private CompiledSimpleAggregatePlan? BuildSimpleAggregatePlan(IReadOnlyList<string>? groupBy, IReadOnlyList<AggregateMetric>? metrics, SimpleAggregateFilterKey filterKey)
     {
         var gCount = groupBy?.Count ?? 0;
         var hasMetrics = metrics is { Count: > 0 };
@@ -356,13 +346,11 @@ internal sealed class CompiledCollection
             var field = groupBy![i];
             if (string.IsNullOrWhiteSpace(field) || ContainsOutputName(outputNames, i, field)) { return null; }
             if (SchemaCompiler.ResolveFieldExpression(Schema, field, "t0") is not FieldExpression expr) { return null; }
-            outputNames[i] = field;
-            cachedGroupBy[i] = field;
+            outputNames[i] = field; cachedGroupBy[i] = field;
             isBool[i] = QueryCompiler.DeclaredType(Schema, field) == FieldType.Bool;
             keyPrefixes[i] = BuildKeyPrefixUtf8(JsonEncodedText.Encode(field).EncodedUtf8Bytes, i == 0);
             if (i > 0) { selectSb.Append(", "); groupSb!.Append(", "); }
-            selectSb.Append(expr.Sql);
-            groupSb!.Append(expr.Sql);
+            selectSb.Append(expr.Sql); groupSb!.Append(expr.Sql);
         }
 
         for (var i = 0; i < mCount; i++)
@@ -372,8 +360,7 @@ internal sealed class CompiledCollection
             if (!hasMetrics)
             {
                 if (ContainsOutputName(outputNames, colIdx, "count")) { return null; }
-                cachedMetrics[0] = DefaultCountMetric;
-                outputNames[colIdx] = "count";
+                cachedMetrics[0] = DefaultCountMetric; outputNames[colIdx] = "count";
                 keyPrefixes[colIdx] = BuildKeyPrefixUtf8("count"u8, colIdx == 0);
                 selectSb.Append("COUNT(*)");
                 continue;
@@ -398,13 +385,10 @@ internal sealed class CompiledCollection
         }
 
         selectSb.Append(" FROM ").Append(QuotedTable).Append(" t0");
-        if (groupSb is not null)
-        {
-            var groupClause = groupSb.ToString();
-            selectSb.Append(" GROUP BY ").Append(groupClause).Append(" ORDER BY ").Append(groupClause);
-        }
+        AppendSimpleWhere(selectSb, filterKey.Count, filterKey.F0, filterKey.F1, filterKey.F2, filterKey.F3, filterKey.OpFlags);
+        if (groupSb is not null) { var groupClause = groupSb.ToString(); selectSb.Append(" GROUP BY ").Append(groupClause).Append(" ORDER BY ").Append(groupClause); }
         selectSb.Append(" LIMIT ").Append(QueryLimits.MaxAggregateRows + 1).Append(';');
-        return new CompiledSimpleAggregatePlan(selectSb.ToString(), outputNames, keyPrefixes, isBool, cachedGroupBy, cachedMetrics);
+        return new CompiledSimpleAggregatePlan(selectSb.ToString(), outputNames, keyPrefixes, isBool, cachedGroupBy, cachedMetrics, filterKey);
     }
 
     private static bool ContainsOutputName(string[] names, int count, string candidate)
@@ -413,35 +397,49 @@ internal sealed class CompiledCollection
         return false;
     }
 
+    private bool TryMatchSimpleFilter(
+        FilterNode? where, out int filterCount, out int f0, out int f1, out int f2, out int f3, out uint opFlags,
+        out SimpleScalarValue v0, out SimpleScalarValue v1, out SimpleScalarValue v2, out SimpleScalarValue v3)
+    {
+        filterCount = 0; f0 = f1 = f2 = f3 = 0; opFlags = 0; v0 = v1 = v2 = v3 = default;
+        if (where is null) { return true; }
+        uint op0 = 0, op1 = 0, op2 = 0, op3 = 0;
+        if (where.Op == FilterOperator.And)
+        {
+            if (where.Children is { Count: > 0 } children)
+            {
+                if (children.Count > 4) { return false; }
+                filterCount = children.Count;
+                if (!TryMatchSimpleLeaf(children[0], out f0, out op0, out v0)
+                    || (filterCount > 1 && !TryMatchSimpleLeaf(children[1], out f1, out op1, out v1))
+                    || (filterCount > 2 && !TryMatchSimpleLeaf(children[2], out f2, out op2, out v2))
+                    || (filterCount > 3 && !TryMatchSimpleLeaf(children[3], out f3, out op3, out v3))) { return false; }
+            }
+        }
+        else { filterCount = 1; if (!TryMatchSimpleLeaf(where, out f0, out op0, out v0)) { return false; } }
+        opFlags = op0 | (op1 << 3) | (op2 << 6) | (op3 << 9);
+        return true;
+    }
+
+    private void AppendSimpleWhere(StringBuilder sb, int filterCount, int f0, int f1, int f2, int f3, uint opFlags)
+    {
+        if (filterCount <= 0) { return; }
+        sb.Append(" WHERE ");
+        AppendSimplePredicate(sb, f0, opFlags & 0x7u, 1);
+        if (filterCount > 1) { sb.Append(" AND "); AppendSimplePredicate(sb, f1, (opFlags >> 3) & 0x7u, 2); }
+        if (filterCount > 2) { sb.Append(" AND "); AppendSimplePredicate(sb, f2, (opFlags >> 6) & 0x7u, 3); }
+        if (filterCount > 3) { sb.Append(" AND "); AppendSimplePredicate(sb, f3, (opFlags >> 9) & 0x7u, 4); }
+    }
+
     public bool TryMatchSimpleQuery(
         QueryRequest request, [NotNullWhen(true)] out CompiledSimpleQueryPlan? plan, out int filterCount,
         out SimpleScalarValue v0, out SimpleScalarValue v1, out SimpleScalarValue v2, out SimpleScalarValue v3)
     {
         plan = null;
-        filterCount = 0;
-        v0 = v1 = v2 = v3 = default;
-        int f0 = 0, f1 = 0, f2 = 0, f3 = 0;
-        uint op0 = 0, op1 = 0, op2 = 0, op3 = 0;
-
-        if (request.Where is { } where)
+        if ((request.IncludeTotal && request.Offset != 0)
+            || !TryMatchSimpleFilter(request.Where, out filterCount, out var f0, out var f1, out var f2, out var f3, out var opFlags, out v0, out v1, out v2, out v3))
         {
-            if (where.Op == FilterOperator.And)
-            {
-                if (where.Children is { Count: > 0 } children)
-                {
-                    if (children.Count > 4) { return false; }
-                    filterCount = children.Count;
-                    if (!TryMatchSimpleLeaf(children[0], out f0, out op0, out v0)
-                        || (filterCount > 1 && !TryMatchSimpleLeaf(children[1], out f1, out op1, out v1))
-                        || (filterCount > 2 && !TryMatchSimpleLeaf(children[2], out f2, out op2, out v2))
-                        || (filterCount > 3 && !TryMatchSimpleLeaf(children[3], out f3, out op3, out v3))) { return false; }
-                }
-            }
-            else { filterCount = 1; if (!TryMatchSimpleLeaf(where, out f0, out op0, out v0)) { return false; } }
-        }
-
-        if (request.IncludeTotal && (request.Offset != 0 || filterCount > 1 || (filterCount == 1 && (op0 != 0 || !IsIndexed(f0)))))
-        {
+            filterCount = 0; v0 = v1 = v2 = v3 = default;
             return false;
         }
 
@@ -456,7 +454,7 @@ internal sealed class CompiledCollection
         }
 
         var flags = (uint)filterCount | ((uint)sortCount << 3) | ((request.Offset == 0 ? 1u : 0u) << 5)
-            | (op0 << 6) | (op1 << 9) | (op2 << 12) | (op3 << 15) | ((sort0Desc ? 1u : 0u) << 18) | ((sort1Desc ? 1u : 0u) << 19);
+            | (opFlags << 6) | ((sort0Desc ? 1u : 0u) << 18) | ((sort1Desc ? 1u : 0u) << 19);
         plan = GetOrCreateSimpleQueryPlan(new SimpleQueryPlanKey(f0, f1, f2, f3, s0, s1, flags, request.IncludeTotal));
         return true;
     }
@@ -506,14 +504,7 @@ internal sealed class CompiledCollection
         if (keyColumnOrdinals is null) { for (var i = 0; i < keys.Length; i++) { sb.Append(", ").Append(keys[i].Sql); } }
         var sourceStart = sb.Length;
         sb.Append(" FROM ").Append(QuotedTable).Append(" t0");
-        if (filterCount > 0)
-        {
-            sb.Append(" WHERE ");
-            AppendSimplePredicate(sb, key.Field0, (key.Flags >> 6) & 0x7u, 1);
-            if (filterCount > 1) { sb.Append(" AND "); AppendSimplePredicate(sb, key.Field1, (key.Flags >> 9) & 0x7u, 2); }
-            if (filterCount > 2) { sb.Append(" AND "); AppendSimplePredicate(sb, key.Field2, (key.Flags >> 12) & 0x7u, 3); }
-            if (filterCount > 3) { sb.Append(" AND "); AppendSimplePredicate(sb, key.Field3, (key.Flags >> 15) & 0x7u, 4); }
-        }
+        AppendSimpleWhere(sb, filterCount, key.Field0, key.Field1, key.Field2, key.Field3, (key.Flags >> 6) & 0xFFFu);
         if (key.IncludeTotal)
         {
             var source = sb.ToString(sourceStart, sb.Length - sourceStart);
@@ -541,9 +532,6 @@ internal sealed class CompiledCollection
     }
 
     private static int ResolveSortOrdinal(int fieldIdx) => fieldIdx switch { -1 => 0, -2 => 1, -3 => 2, _ => 3 + fieldIdx };
-
-    private bool IsIndexed(int field) =>
-        field == -1 || Schema.Fields[field].Unique || Schema.Indexes.Any(index => index.Fields is [var first, ..] && first == Schema.Fields[field].Name);
 
     private SortKey ResolveSortKey(int fieldIdx, bool descending) => fieldIdx switch
     {

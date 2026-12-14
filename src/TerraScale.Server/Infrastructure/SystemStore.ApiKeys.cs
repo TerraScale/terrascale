@@ -422,7 +422,7 @@ public sealed partial class SystemStore
         }
 
         TrackKeyUsage(key.KeyId, key.LastUsedAt, now);
-        return new AuthenticatedApiKey(key.KeyId, key.ProjectId, key.Name, key.Scopes, key.Prefix);
+        return key.Identity;
     }
 
     private void TrackKeyUsage(string keyId, DateTimeOffset? storedLastUsed, DateTimeOffset now)

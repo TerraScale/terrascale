@@ -24,8 +24,8 @@ public sealed partial class DocumentEngine
         if (ValidateSearchRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
 
         var singleStatement = request.Include is not { Count: > 0 } && (!request.IncludeTotal || request.Offset == 0);
-        if (singleStatement && !cancellationToken.IsCancellationRequested
-            && request.Where is null && !request.IncludeTotal && request.Select is not { Count: > 0 })
+        if (request.Include is not { Count: > 0 } && !cancellationToken.IsCancellationRequested
+            && request.Where is null && request.Select is not { Count: > 0 })
         {
             Span<byte> ftsStack = stackalloc byte[1024];
             if (TryBuildSafeFtsQueryUtf8(request.Query, ftsStack, out var ftsLen, out var ftsTokens))
@@ -38,13 +38,13 @@ public sealed partial class DocumentEngine
                         if (rawHotFast.Slot.Catalog is { } fastCatalog)
                         {
                             if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<QueryDocumentsOutcome>(new CollectionNotFound(collectionName)); }
-                            if (ftsLen == 0) { return ValueTask.FromResult<QueryDocumentsOutcome>(new QueryResponse([], -1, request.Limit, request.Offset)); }
+                            if (ftsLen == 0) { return ValueTask.FromResult<QueryDocumentsOutcome>(new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset)); }
                             if (BeginFastDeadline(rawHotFast.Handle, rawHotFast.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                             {
                                 var ended = false;
                                 try
                                 {
-                                    var result = ExecuteSearchNoWhereFastSync(rawHotFast.Handle, rawHotFast.State, fastCompiled, ftsStack.Slice(0, ftsLen), request.Limit, request.Offset);
+                                    var result = ExecuteSearchNoWhereFastSync(rawHotFast.Handle, rawHotFast.State, fastCompiled, ftsStack.Slice(0, ftsLen), request.Limit, request.Offset, request.IncludeTotal, manageTx: request.IncludeTotal);
                                     ended = true;
                                     if (EndFastDeadline(rawHotFast.State)) { return ValueTask.FromResult<QueryDocumentsOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
                                     if (result is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueryDocumentsOutcome>(cancellationToken); }
@@ -101,7 +101,6 @@ public sealed partial class DocumentEngine
         {
             if (ftsTokens > QueryLimits.MaxSearchTokens) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(SearchTokensExceededMessage)); }
             if (request.Where is null
-                && !request.IncludeTotal
                 && request.Select is not { Count: > 0 }
                 && request.Include is not { Count: > 0 }
                 && !cancellationToken.IsCancellationRequested
@@ -112,7 +111,7 @@ public sealed partial class DocumentEngine
                     if (rawHot.Slot.Catalog is { } fastCatalog)
                     {
                         if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
-                        if (ftsLen == 0) { return ValueTask.FromResult(WriteQueryResponseDirectOutcome(destination, new QueryResponse([], -1, request.Limit, request.Offset))); }
+                        if (ftsLen == 0) { return ValueTask.FromResult(WriteQueryResponseDirectOutcome(destination, new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset))); }
                         if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
                             && fastCompiled.Schema.Fields.Count > 0
                             && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
@@ -120,7 +119,7 @@ public sealed partial class DocumentEngine
                             var ended = false;
                             try
                             {
-                                var direct = WriteSearchNoWhereFastJsonSync(rawHot.Handle, rawHot.State, fastCompiled, ftsStack.Slice(0, ftsLen), request.Limit, request.Offset, destination);
+                                var direct = WriteSearchNoWhereFastJsonSync(rawHot.Handle, rawHot.State, fastCompiled, ftsStack.Slice(0, ftsLen), request.Limit, request.Offset, request.IncludeTotal, destination);
                                 ended = true;
                                 if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<DirectJsonReadOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
                                 if (direct is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<DirectJsonReadOutcome>(cancellationToken); }
@@ -151,8 +150,13 @@ public sealed partial class DocumentEngine
     }
 
     private static DirectJsonReadOutcome WriteSearchNoWhereFastJsonSync(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, IBufferWriter<byte> destination)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, bool includeTotal, IBufferWriter<byte> destination)
     {
+        if (includeTotal)
+        {
+            return WriteSearchNoWhereFastWithTotalJsonSync(db, state, compiled, ftsQueryUtf8, limit, offset, destination);
+        }
+
         var sql = offset == 0 ? compiled.SearchNoWhereZeroOffsetPositionalSql : compiled.SearchNoWherePositionalSql;
         var useFastStep = state is { HasProgressHandler: false };
         if (state is { IsExclusiveHot: true })
@@ -180,6 +184,118 @@ public sealed partial class DocumentEngine
             finally { if (added) { stmt.DangerousRelease(); } }
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private static DirectJsonReadOutcome WriteSearchNoWhereFastWithTotalJsonSync(
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, IBufferWriter<byte> destination)
+    {
+        if (!TryBeginDeferredRaw(db, state, out var txFail)) { return txFail; }
+        try
+        {
+            var sql = offset == 0 ? compiled.SearchNoWhereZeroOffsetPositionalSql : compiled.SearchNoWherePositionalSql;
+            var useFastStep = state is { HasProgressHandler: false };
+            int itemCount;
+            if (state is { IsExclusiveHot: true })
+            {
+                if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
+                var resetDone = false;
+                try
+                {
+                    var rowsFail = WriteSearchItemsDirectUtf8Core(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, useFastStep, destination, out itemCount, out resetDone);
+                    if (rowsFail is { } err) { return err; }
+                }
+                finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
+            }
+            else
+            {
+                if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
+                var healthy = false;
+                var wasReset = false;
+                try
+                {
+                    var stmt = lease.Stmt!;
+                    var pStmt = lease.StmtPtr;
+                    var added = false;
+                    try
+                    {
+                        if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                        var rowsFail = WriteSearchItemsDirectUtf8Core(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, useFastStep, destination, out itemCount, out wasReset);
+                        if (rowsFail is { } err) { return err; }
+                        healthy = true;
+                    }
+                    finally { if (added) { stmt.DangerousRelease(); } }
+                }
+                finally { lease.Return(healthy, alreadyReset: wasReset); }
+            }
+
+            long total;
+            if (itemCount < limit && (offset == 0 || itemCount > 0))
+            {
+                total = (long)offset + itemCount;
+            }
+            else if (!TryExecuteScalarInt64Utf8ParamRaw(db, state, compiled.SearchCountNoWherePositionalSql, ftsQueryUtf8, isStaticSafe: true, out total, out var countErr))
+            {
+                return countErr;
+            }
+
+            var dst = destination.GetSpan(96);
+            var pos = 0;
+            QueryResponseJsonConverter.WritePageMetadata(destination, ref dst, ref pos, total, limit, offset);
+            StoredDocumentJsonConverter.EnsureSpan(destination, ref dst, ref pos, 1);
+            dst[pos++] = (byte)'}';
+            destination.Advance(pos);
+            return new DirectJsonWritten(itemCount);
+        }
+        finally
+        {
+            SqliteRaw.RollbackQuietlyRaw(db, state);
+        }
+    }
+
+    private static StorageFailure? WriteSearchItemsDirectUtf8Core(
+        sqlite3 db, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset,
+        sqlite3_stmt stmt, nint pStmt, bool useFastStep, IBufferWriter<byte> destination, out int itemCount, out bool resetDone)
+    {
+        itemCount = 0;
+        resetDone = false;
+        var head = destination.GetSpan(16);
+        "{\"items\":["u8.CopyTo(head);
+        destination.Advance(10);
+        int rc;
+        if (pStmt != 0)
+        {
+            _ = NativeSqlite.BindUtf8Static(pStmt, 1, ftsQueryUtf8);
+            _ = NativeSqlite.BindInt64(pStmt, 2, limit);
+            if (offset != 0) { _ = NativeSqlite.BindInt64(pStmt, 3, offset); }
+            while ((rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) == raw.SQLITE_ROW)
+            {
+                if (itemCount > 0) { var comma = destination.GetSpan(1); comma[0] = (byte)','; destination.Advance(1); }
+                if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, stmt, pStmt, destination))
+                {
+                    StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt, pStmt));
+                }
+                itemCount++;
+            }
+            if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; return null; }
+        }
+        else
+        {
+            raw.sqlite3_bind_text(stmt, 1, ftsQueryUtf8);
+            raw.sqlite3_bind_int64(stmt, 2, limit);
+            if (offset != 0) { raw.sqlite3_bind_int64(stmt, 3, offset); }
+            while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
+            {
+                if (itemCount > 0) { var comma = destination.GetSpan(1); comma[0] = (byte)','; destination.Advance(1); }
+                if (!DocumentCodec.TryWriteRowDirectUtf8(compiled, stmt, 0, destination))
+                {
+                    StoredDocumentJsonConverter.WriteDocumentUtf8(destination, DocumentCodec.ReadRowRaw(compiled, stmt));
+                }
+                itemCount++;
+            }
+            if (rc == raw.SQLITE_DONE) { resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; return null; }
+        }
+
+        return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
     }
 
     private static DirectJsonReadOutcome WriteSearchNoWhereFastJsonCore(
@@ -241,9 +357,9 @@ public sealed partial class DocumentEngine
     {
         if (!catalog.TryGetCollection(collectionName, out var compiled)) { return new CollectionNotFound(collectionName); }
         if (ftsQuery.Length == 0) { return new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset); }
-        if (request.Where is null && !request.IncludeTotal && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 })
+        if (request.Where is null && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 })
         {
-            return ExecuteSearchNoWhereFastSync(db, state, compiled, ftsQuery, request.Limit, request.Offset);
+            return ExecuteSearchNoWhereFastSync(db, state, compiled, ftsQuery, request.Limit, request.Offset, request.IncludeTotal, manageTx: request.IncludeTotal);
         }
 
         var schema = compiled.Schema;
@@ -262,46 +378,63 @@ public sealed partial class DocumentEngine
     }
 
     private static QueryDocumentsOutcome ExecuteSearchNoWhereFastSync(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, string ftsQuery, int limit, int offset)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, string ftsQuery, int limit, int offset, bool includeTotal = false, bool manageTx = false)
     {
         Span<byte> stackBuf = stackalloc byte[1024];
         if (ftsQuery.Length <= 340 && Utf8.FromUtf16(ftsQuery, stackBuf, out _, out var written) == OperationStatus.Done)
         {
-            return ExecuteSearchNoWhereFastSync(db, state, compiled, stackBuf.Slice(0, written), limit, offset, isStaticSafe: true);
+            return ExecuteSearchNoWhereFastSync(db, state, compiled, stackBuf.Slice(0, written), limit, offset, includeTotal, manageTx, isStaticSafe: true);
         }
-        return ExecuteSearchNoWhereFastSync(db, state, compiled, Encoding.UTF8.GetBytes(ftsQuery), limit, offset, isStaticSafe: false);
+        return ExecuteSearchNoWhereFastSync(db, state, compiled, Encoding.UTF8.GetBytes(ftsQuery), limit, offset, includeTotal, manageTx, isStaticSafe: false);
     }
 
     private static QueryDocumentsOutcome ExecuteSearchNoWhereFastSync(
-        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, bool isStaticSafe = true)
+        sqlite3 db, RawHandleState? state, CompiledCollection compiled, ReadOnlySpan<byte> ftsQueryUtf8, int limit, int offset, bool includeTotal = false, bool manageTx = false, bool isStaticSafe = true)
     {
-        var sql = offset == 0 ? compiled.SearchNoWhereZeroOffsetPositionalSql : compiled.SearchNoWherePositionalSql;
-        var useFastStep = state is { HasProgressHandler: false };
-        if (state is { IsExclusiveHot: true })
-        {
-            if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
-            var resetDone = false;
-            try { return ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, isStaticSafe, useFastStep, out resetDone); }
-            finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
-        }
-        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
-        var healthy = false;
-        var wasReset = false;
+        if (manageTx && !TryBeginDeferredRaw(db, state, out var txFail)) { return txFail; }
         try
         {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            var added = false;
-            try
+            var sql = offset == 0 ? compiled.SearchNoWhereZeroOffsetPositionalSql : compiled.SearchNoWherePositionalSql;
+            var useFastStep = state is { HasProgressHandler: false };
+            QueryDocumentsOutcome outcome;
+            if (state is { IsExclusiveHot: true })
             {
-                if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
-                var outcome = ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, isStaticSafe, useFastStep, out wasReset);
-                healthy = outcome is QueryResponse;
-                return outcome;
+                if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr)); }
+                var resetDone = false;
+                try { outcome = ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, isStaticSafe, useFastStep, out resetDone); }
+                finally { if (!resetDone) { SqliteRaw.EvictExclusiveStatement(state, sql); } }
             }
-            finally { if (added) { stmt.DangerousRelease(); } }
+            else
+            {
+                if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
+                var healthy = false;
+                var wasReset = false;
+                try
+                {
+                    var stmt = lease.Stmt!;
+                    var pStmt = lease.StmtPtr;
+                    var added = false;
+                    try
+                    {
+                        if (pStmt == 0 && NativeSqlite.IsAvailable) { stmt.DangerousAddRef(ref added); pStmt = stmt.DangerousGetHandle(); }
+                        outcome = ExecuteSearchNoWhereFastCore(db, compiled, ftsQueryUtf8, limit, offset, stmt, pStmt, isStaticSafe, useFastStep, out wasReset);
+                        healthy = outcome is QueryResponse;
+                    }
+                    finally { if (added) { stmt.DangerousRelease(); } }
+                }
+                finally { lease.Return(healthy, alreadyReset: wasReset); }
+            }
+
+            if (!includeTotal || outcome is not QueryResponse resp) { return outcome; }
+            long total;
+            if (resp.Items.Count < limit && (offset == 0 || resp.Items.Count > 0)) { total = (long)offset + resp.Items.Count; }
+            else if (!TryExecuteScalarInt64Utf8ParamRaw(db, state, compiled.SearchCountNoWherePositionalSql, ftsQueryUtf8, isStaticSafe, out total, out var countErr)) { return countErr; }
+            return new QueryResponse(resp.Items, total, limit, offset);
         }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
+        finally
+        {
+            if (manageTx) { SqliteRaw.RollbackQuietlyRaw(db, state); }
+        }
     }
 
     private static QueryDocumentsOutcome ExecuteSearchNoWhereFastCore(
@@ -371,12 +504,12 @@ public sealed partial class DocumentEngine
 
         if (ftsQuery.Length == 0) { return new QueryResponse([], request.IncludeTotal ? 0 : -1, request.Limit, request.Offset); }
 
-        if (compiled is not null && request.Where is null && !request.IncludeTotal
+        if (compiled is not null && request.Where is null
             && request.Select is not { Count: > 0 } && request.Include is not { Count: > 0 })
         {
             cancellationToken.ThrowIfCancellationRequested();
             var db = SqliteRaw.GetHandle(scope.Conn);
-            return ExecuteSearchNoWhereFastSync(db, SqliteAdapter.GetPooledHandleState(db), compiled, ftsQuery, request.Limit, request.Offset);
+            return ExecuteSearchNoWhereFastSync(db, SqliteAdapter.GetPooledHandleState(db), compiled, ftsQuery, request.Limit, request.Offset, request.IncludeTotal, manageTx: false);
         }
 
         var whereOutcome = QueryCompiler.CompileWhere(schema, request.Where, schemas, "t0");
@@ -390,7 +523,7 @@ public sealed partial class DocumentEngine
     private readonly record struct SearchPlan(CollectionDefinition Schema, CompiledCollection? Compiled, string FtsQuery, CompiledWhere? Where)
     {
         public string Fts => Compiled?.QuotedFtsTable ?? Identifiers.Quote(Identifiers.FtsTable(Schema.Name));
-        public string Source => $"{Fts} f INNER JOIN {Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(Schema.Name))} t0 ON t0.rowid = f.rowid AND t0.id = f.doc_id";
+        public string Source => $"{Fts} f INNER JOIN {Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(Schema.Name))} t0 ON t0.rowid = f.rowid";
         public string Predicate => Where is { } where ? $"{Fts} MATCH @_fts AND ({where.Sql})" : $"{Fts} MATCH @_fts";
         public List<(string Name, object? Value)> Parameters(int extra)
         {
@@ -464,7 +597,9 @@ public sealed partial class DocumentEngine
                 INNER JOIN {table} t0 ON t0.rowid = _ts_m._rid
                 ORDER BY _ts_m._rank ASC, _ts_m._rid ASC;
                 """
-            : $"SELECT {selectCols} FROM {plan.Source} WHERE {plan.Predicate} ORDER BY f.rank ASC LIMIT @_limit OFFSET @_offset;";
+            : plan.Where is null
+                ? $"SELECT {selectCols} FROM (SELECT rowid AS _rid, rank AS _rank FROM {plan.Fts} WHERE {plan.Fts} MATCH @_fts ORDER BY rank ASC LIMIT @_limit OFFSET @_offset) f INNER JOIN {table} t0 ON t0.rowid = f._rid ORDER BY f._rank ASC, f._rid ASC;"
+                : $"SELECT {selectCols} FROM {plan.Source} WHERE {plan.Predicate} ORDER BY f.rank ASC LIMIT @_limit OFFSET @_offset;";
 
         if (SqliteRaw.RentStatement(db, state, sql, out var lease) is { } prepErr) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr)); }
         var healthy = false;

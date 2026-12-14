@@ -111,7 +111,7 @@ public sealed class ReplicationBookmarkMiddleware(
             }
         }
 
-        if (IsReadOnlyRequest(context.Request) || (!hasBookmarkHeader && !coordinator.HasPeersConfigured))
+        if (IsReadOnlyRequest(context.Request))
         {
             return next(context);
         }
@@ -156,7 +156,7 @@ public sealed class ReplicationBookmarkMiddleware(
             return;
         }
 
-        if (IsReadOnlyRequest(context.Request) || (!hasBookmarkHeader && !coordinator.HasPeersConfigured))
+        if (IsReadOnlyRequest(context.Request))
         {
             await next(context);
             return;

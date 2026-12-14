@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
@@ -20,6 +21,13 @@ public sealed partial class SystemStore(
     AuthFailures authFailures,
     ServerConfig config) : IServerInitializer, IDisposable
 {
+    private const int MaxCachedEngineKeys = 32_768;
+
+    private sealed record EngineKeyEntry(string ProjectId, string DatabaseName, string Key);
+
+    private static readonly ConcurrentDictionary<(string ProjectId, string DatabaseName), string> EngineKeyCache = new();
+    private static EngineKeyEntry? _lastEngineKey;
+
     private readonly KeyedGatePool _ownerProjectGates = new();
     private readonly KeyedGatePool _projectDatabaseGates = new();
 
@@ -332,19 +340,63 @@ public sealed partial class SystemStore(
 
     public ValueTask<CallerIdentity> AuthenticateBearerAsync(string token, CancellationToken cancellationToken)
     {
-        var tokenHash = crypto.HashToken(token);
-        var cached = authCache.FindCredential(tokenHash);
-        return cached switch
+        var digest = AuthTokenDigest.Compute(token.AsSpan());
+        var fast = authCache.FindFastCredential(digest);
+        if (fast is CachedApiKey fastKey)
         {
-            CachedApiKey key => ValueTask.FromResult(AdmitApiKey(key)),
-            CachedSession session => ValueTask.FromResult(AdmitSession(session)),
-            UnknownApiKey unknown => ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason)),
-            UnknownSession unknown => ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason)),
-            CredentialNotCached => ResolveCredentialAsync(token, tokenHash, cancellationToken),
-        };
+            return ValueTask.FromResult(AdmitApiKey(fastKey));
+        }
+
+        if (fast is CachedSession fastSession)
+        {
+            return ValueTask.FromResult(AdmitSession(fastSession));
+        }
+
+        return AuthenticateBearerSlowAsync(token, digest, cancellationToken);
     }
 
-    private async ValueTask<CallerIdentity> ResolveCredentialAsync(string token, string tokenHash, CancellationToken cancellationToken)
+    internal ValueTask<CallerIdentity> AuthenticateBearerSpanAsync(ReadOnlySpan<char> token, CancellationToken cancellationToken)
+    {
+        var digest = AuthTokenDigest.Compute(token);
+        var fast = authCache.FindFastCredential(digest);
+        if (fast is CachedApiKey fastKey)
+        {
+            return ValueTask.FromResult(AdmitApiKey(fastKey));
+        }
+
+        if (fast is CachedSession fastSession)
+        {
+            return ValueTask.FromResult(AdmitSession(fastSession));
+        }
+
+        return AuthenticateBearerSlowAsync(token.ToString(), digest, cancellationToken);
+    }
+
+    private ValueTask<CallerIdentity> AuthenticateBearerSlowAsync(string token, AuthTokenDigest digest, CancellationToken cancellationToken)
+    {
+        var epoch = authCache.Epoch;
+        var tokenHash = crypto.HashToken(token);
+        var cached = authCache.FindCredential(tokenHash);
+        switch (cached)
+        {
+            case CachedApiKey key:
+                authCache.RememberFastCredential(digest, tokenHash, key, epoch);
+                return ValueTask.FromResult(AdmitApiKey(key));
+            case CachedSession session:
+                authCache.RememberFastCredential(digest, tokenHash, session, epoch);
+                return ValueTask.FromResult(AdmitSession(session));
+            case UnknownApiKey unknown:
+                return ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason));
+            case UnknownSession unknown:
+                return ValueTask.FromResult<CallerIdentity>(new UnauthorizedCaller(unknown.Reason));
+            case CredentialNotCached:
+                return ResolveCredentialAsync(token, tokenHash, digest, cancellationToken);
+        }
+
+        throw new UnreachableException();
+    }
+
+    private async ValueTask<CallerIdentity> ResolveCredentialAsync(string token, string tokenHash, AuthTokenDigest digest, CancellationToken cancellationToken)
     {
         var epoch = authCache.Epoch;
         if (token.StartsWith("ts_key_", StringComparison.Ordinal))
@@ -352,7 +404,7 @@ public sealed partial class SystemStore(
             var key = await ResolveApiKeyAsync(token, tokenHash, cancellationToken);
             return key switch
             {
-                CachedApiKey found => AdmitApiKey(authCache.RememberCredential(tokenHash, found, epoch)),
+                CachedApiKey found => RememberAndAdmitApiKey(digest, tokenHash, found, epoch),
                 UnknownApiKey unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, epoch).Reason),
                 UnauthorizedCaller failure => failure,
             };
@@ -361,17 +413,55 @@ public sealed partial class SystemStore(
         var session = await ResolveSessionAsync(token, tokenHash, cancellationToken);
         return session switch
         {
-            CachedSession found => AdmitSession(authCache.RememberCredential(tokenHash, found, epoch)),
+            CachedSession found => RememberAndAdmitSession(digest, tokenHash, found, epoch),
             UnknownSession unknown => new UnauthorizedCaller(authCache.RememberCredential(tokenHash, unknown, epoch).Reason),
             UnauthorizedCaller failure => failure,
         };
     }
 
+    private CallerIdentity RememberAndAdmitApiKey(in AuthTokenDigest digest, string tokenHash, CachedApiKey found, AuthCacheEpoch epoch)
+    {
+        var remembered = authCache.RememberCredential(tokenHash, found, epoch);
+        authCache.RememberFastCredential(digest, tokenHash, remembered, epoch);
+        return AdmitApiKey(remembered);
+    }
+
+    private CallerIdentity RememberAndAdmitSession(in AuthTokenDigest digest, string tokenHash, CachedSession found, AuthCacheEpoch epoch)
+    {
+        var remembered = authCache.RememberCredential(tokenHash, found, epoch);
+        authCache.RememberFastCredential(digest, tokenHash, remembered, epoch);
+        return AdmitSession(remembered);
+    }
+
     public static string ProjectDbKey(string projectId, string databaseName) =>
         $"p_{projectId}_{databaseName}";
 
-    public static string ResolveEngineKey(string projectId, string databaseName) =>
-        PlatformStorage.ResolveEngineKey(projectId, databaseName);
+    public static string ResolveEngineKey(string projectId, string databaseName)
+    {
+        var last = Volatile.Read(ref _lastEngineKey);
+        if (last is not null
+            && string.Equals(last.ProjectId, projectId, StringComparison.Ordinal)
+            && string.Equals(last.DatabaseName, databaseName, StringComparison.Ordinal))
+        {
+            return last.Key;
+        }
+
+        if (EngineKeyCache.TryGetValue((projectId, databaseName), out var cached))
+        {
+            Volatile.Write(ref _lastEngineKey, new EngineKeyEntry(projectId, databaseName, cached));
+            return cached;
+        }
+
+        if (EngineKeyCache.Count >= MaxCachedEngineKeys)
+        {
+            EngineKeyCache.Clear();
+        }
+
+        var created = PlatformStorage.ResolveEngineKey(projectId, databaseName);
+        var stored = EngineKeyCache.GetOrAdd((projectId, databaseName), created);
+        Volatile.Write(ref _lastEngineKey, new EngineKeyEntry(projectId, databaseName, stored));
+        return stored;
+    }
 
     public async ValueTask<AuthUserByEmailOutcome> FindUserByEmailAsync(string email, CancellationToken cancellationToken)
     {

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
@@ -6,9 +7,11 @@ using Sentry;
 
 namespace TerraScale.Server.Infrastructure;
 
-public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
+public sealed partial class SentryEventScrubber(IHttpContextAccessor? accessor = null, ServerConfig? config = null)
 {
     public const string Filtered = "[Filtered]";
+
+    private static readonly SearchValues<char> ScrubTriggerChars = SearchValues.Create(":=_\"bB");
 
     private static readonly PropertyInfo? LogMessageProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Message));
     private static readonly PropertyInfo? LogTemplateProperty = typeof(SentryLog).GetProperty(nameof(SentryLog.Template));
@@ -70,6 +73,12 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
             return null;
         }
 
+        if (config is not null)
+        {
+            sentryEvent.SetTag("region", config.Region);
+            sentryEvent.SetTag("node", config.Node);
+        }
+
         ScrubRequest(sentryEvent.Request);
         ScrubMessage(sentryEvent.Message);
         if (sentryEvent.SentryExceptions is { } exceptions)
@@ -110,6 +119,12 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
     public SentryTransaction? BeforeSendTransaction(SentryTransaction transaction, SentryHint hint)
     {
         ArgumentNullException.ThrowIfNull(transaction);
+        if (config is not null)
+        {
+            transaction.SetTag("region", config.Region);
+            transaction.SetTag("node", config.Node);
+        }
+
         ScrubRequest(transaction.Request);
         transaction.Description = ScrubText(transaction.Description);
         foreach (var (key, value) in transaction.Data.ToList())
@@ -244,17 +259,46 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
             return text;
         }
 
-        var withoutUrls = UrlPattern().Replace(text, static match => ScrubUrl(match.Value));
-        var withoutBearer = BearerPattern().Replace(withoutUrls, static match => match.Groups["scheme"].Value + " " + Filtered);
-        var withoutPrefixed = PrefixedSecretPattern().Replace(withoutBearer, static match => match.Groups["prefix"].Value + Filtered);
-        var withoutJson = JsonKeyValuePattern().Replace(withoutPrefixed, static match =>
-            IsSecretParameter(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
-                ? match.Groups["head"].Value + Filtered + "\""
-                : match.Value);
-        return KeyValuePattern().Replace(withoutJson, static match =>
-            IsSecretParameter(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
-                ? match.Groups["key"].Value + match.Groups["sep"].Value + Filtered
-                : match.Value);
+        var span = text.AsSpan();
+        if (!span.ContainsAny(ScrubTriggerChars))
+        {
+            return text;
+        }
+
+        var current = text;
+        if (current.AsSpan().Contains("://", StringComparison.Ordinal))
+        {
+            current = UrlPattern().Replace(current, static match => ScrubUrl(match.Value));
+        }
+
+        if (current.AsSpan().Contains("bearer", StringComparison.OrdinalIgnoreCase)
+            || current.AsSpan().Contains("basic", StringComparison.OrdinalIgnoreCase))
+        {
+            current = BearerPattern().Replace(current, static match => match.Groups["scheme"].Value + " " + Filtered);
+        }
+
+        if (current.AsSpan().Contains('_'))
+        {
+            current = PrefixedSecretPattern().Replace(current, static match => match.Groups["prefix"].Value + Filtered);
+        }
+
+        if (current.AsSpan().Contains('"') && current.AsSpan().Contains(':'))
+        {
+            current = JsonKeyValuePattern().Replace(current, static match =>
+                IsSecretParameter(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
+                    ? match.Groups["head"].Value + Filtered + "\""
+                    : match.Value);
+        }
+
+        if (current.AsSpan().IndexOfAny('=', ':') >= 0)
+        {
+            current = KeyValuePattern().Replace(current, static match =>
+                IsSecretParameter(match.Groups["key"].Value) && !string.Equals(match.Groups["value"].Value, Filtered, StringComparison.Ordinal)
+                    ? match.Groups["key"].Value + match.Groups["sep"].Value + Filtered
+                    : match.Value);
+        }
+
+        return current;
     }
 
     [return: NotNullIfNotNull(nameof(url))]
@@ -392,7 +436,10 @@ public sealed partial class SentryEventScrubber(IHttpContextAccessor accessor)
     }
 
     private bool IsClientDisconnect(Exception? exception) =>
-        exception is OperationCanceledException && accessor.HttpContext is { RequestAborted.IsCancellationRequested: true };
+        exception is OperationCanceledException oce
+        && (accessor is not null
+            ? accessor.HttpContext is { RequestAborted.IsCancellationRequested: true }
+            : oce.CancellationToken.IsCancellationRequested);
 
     private static void ScrubRequest(SentryRequest request)
     {

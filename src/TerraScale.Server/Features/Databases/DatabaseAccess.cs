@@ -156,7 +156,7 @@ public sealed class DatabaseAccess(
             || (rule.KeyScope == ApiKeyScopes.Admin && rule.Route.StartsWith("/databases/{database}/collections", StringComparison.Ordinal));
     }
 
-    public async ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadAsync(HttpContext context, CancellationToken cancellationToken)
+    public ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
         var projectId = RouteValue(context, "projectId");
@@ -168,13 +168,15 @@ public sealed class DatabaseAccess(
         {
             if (edgeAuthValues.Count != 1)
             {
-                return DenyNoStore(context, StatusCodes.Status401Unauthorized, "malformed_edge_auth", "Edge auth header is malformed.");
+                return ValueTask.FromResult<DatabaseReadAccessOutcome>(
+                    DenyNoStore(context, StatusCodes.Status401Unauthorized, "malformed_edge_auth", "Edge auth header is malformed."));
             }
 
             return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, context.Request.Path.Value ?? string.Empty) switch
             {
-                EdgeAuthInvalid invalid => DenyNoStore(context, StatusCodes.Status401Unauthorized, invalid.Code, invalid.Reason),
-                EdgeAuthVerified verified => await ResolveEdgeReadDatabaseAsync(context, verified.ProjectId, databaseName, cancellationToken),
+                EdgeAuthInvalid invalid => ValueTask.FromResult<DatabaseReadAccessOutcome>(
+                    DenyNoStore(context, StatusCodes.Status401Unauthorized, invalid.Code, invalid.Reason)),
+                EdgeAuthVerified verified => ResolveEdgeReadDatabaseAsync(context, verified.ProjectId, databaseName, cancellationToken),
             };
         }
 
@@ -183,24 +185,41 @@ public sealed class DatabaseAccess(
             var expectedProjectId = string.IsNullOrEmpty(projectId) ? null : projectId;
             return edgeReadToken.VerifyToken(bearer, expectedProjectId, EdgeReadToken.ReadScope) switch
             {
-                EdgeReadTokenClaims claims => await ResolveEdgeReadDatabaseAsync(context, claims.ProjectId, databaseName, cancellationToken),
-                EdgeReadTokenInvalid invalid => DenyNoStore(
+                EdgeReadTokenClaims claims => ResolveEdgeReadDatabaseAsync(context, claims.ProjectId, databaseName, cancellationToken),
+                EdgeReadTokenInvalid invalid => ValueTask.FromResult<DatabaseReadAccessOutcome>(DenyNoStore(
                     context,
                     invalid.Code is "project_mismatch" or "insufficient_scope"
                         ? StatusCodes.Status403Forbidden
                         : StatusCodes.Status401Unauthorized,
                     invalid.Code,
-                    invalid.Reason),
+                    invalid.Reason)),
             };
         }
 
-        var access = await AuthorizeAsync(context, cancellationToken);
-        return access switch
+        var accessTask = AuthorizeAsync(context, cancellationToken);
+        if (accessTask.IsCompletedSuccessfully)
         {
-            AccessDenied denied => DenyNoStore(context, denied),
-            AuthorizedDatabase db => await CompleteCredentialReadAsync(context, db, cancellationToken),
-        };
+            return CompleteAuthorizeDocumentReadAsync(context, accessTask.Result, cancellationToken);
+        }
+
+        return AuthorizeDocumentReadSlowAsync(context, accessTask, cancellationToken);
     }
+
+    private async ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadSlowAsync(
+        HttpContext context,
+        ValueTask<DatabaseAccessOutcome> pendingAccess,
+        CancellationToken cancellationToken) =>
+        await CompleteAuthorizeDocumentReadAsync(context, await pendingAccess, cancellationToken);
+
+    private ValueTask<DatabaseReadAccessOutcome> CompleteAuthorizeDocumentReadAsync(
+        HttpContext context,
+        DatabaseAccessOutcome access,
+        CancellationToken cancellationToken) =>
+        access switch
+        {
+            AccessDenied denied => ValueTask.FromResult<DatabaseReadAccessOutcome>(DenyNoStore(context, denied)),
+            AuthorizedDatabase db => CompleteCredentialReadAsync(context, db, cancellationToken),
+        };
 
     private ValueTask<DatabaseReadAccessOutcome> CompleteCredentialReadAsync(
         HttpContext context,
@@ -391,17 +410,50 @@ public sealed class DatabaseAccess(
         string databaseName,
         CancellationToken cancellationToken)
     {
-        if (!PlatformIdentity.IsProtectedDatabase(project.Id, databaseName)
-            && TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
+        if (!PlatformIdentity.IsProtectedDatabase(project.Id, databaseName))
         {
-            return stashed.Tenant is null
-                ? ValueTask.FromResult<DatabaseAccessOutcome>(
-                    new AuthorizedDatabase(project, stashed, SystemStore.ResolveEngineKey(project.Id, stashed.Name)))
-                : AuthorizeTenantAsync(context, project, stashed, cancellationToken);
+            if (TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
+            {
+                return stashed.Tenant is null
+                    ? ValueTask.FromResult<DatabaseAccessOutcome>(
+                        new AuthorizedDatabase(project, stashed, SystemStore.ResolveEngineKey(project.Id, stashed.Name)))
+                    : AuthorizeTenantAsync(context, project, stashed, cancellationToken);
+            }
+
+            var lookupTask = systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
+            if (lookupTask.IsCompletedSuccessfully)
+            {
+                return MapDatabaseLookupAsync(context, project, lookupTask.Result, cancellationToken);
+            }
+
+            return FinishDatabaseLookupAsync(context, project, lookupTask, cancellationToken);
         }
 
         return ResolveDatabaseSlowAsync(context, project, databaseName, cancellationToken);
     }
+
+    private async ValueTask<DatabaseAccessOutcome> FinishDatabaseLookupAsync(
+        HttpContext context,
+        ProjectInfo project,
+        ValueTask<DatabaseLookupOutcome> pending,
+        CancellationToken cancellationToken) =>
+        await MapDatabaseLookupAsync(context, project, await pending, cancellationToken);
+
+    private ValueTask<DatabaseAccessOutcome> MapDatabaseLookupAsync(
+        HttpContext context,
+        ProjectInfo project,
+        DatabaseLookupOutcome lookup,
+        CancellationToken cancellationToken) =>
+        lookup switch
+        {
+            DatabaseInfo db when db.Tenant is not null => AuthorizeTenantAsync(context, project, db, cancellationToken),
+            DatabaseInfo db => ValueTask.FromResult<DatabaseAccessOutcome>(
+                new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name))),
+            SystemNotFound nf => ValueTask.FromResult<DatabaseAccessOutcome>(
+                new AccessDenied(StatusCodes.Status404NotFound, new ApiError("database_not_found", nf.Message))),
+            SystemStorageError s => ValueTask.FromResult<DatabaseAccessOutcome>(
+                new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message))),
+        };
 
     private async ValueTask<DatabaseAccessOutcome> ResolveDatabaseSlowAsync(
         HttpContext context,

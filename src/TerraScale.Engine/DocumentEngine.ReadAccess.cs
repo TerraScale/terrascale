@@ -222,7 +222,7 @@ public sealed partial class DocumentEngine
     {
         if (_hot.TryEnterReader(databaseKey) is { } slot)
         {
-            if (slot.Catalog is not null)
+            if (slot.Catalog is not null && slot.TryAcquireRawSlot())
             {
                 if (slot.TryPopRawLive(out var entry))
                 {
@@ -235,6 +235,8 @@ public sealed partial class DocumentEngine
                     lease = new FastRawLease(slot, opened);
                     return true;
                 }
+
+                slot.ReleaseRawSlot();
             }
 
             slot.ExitReader();
@@ -278,6 +280,254 @@ public sealed partial class DocumentEngine
 
     internal static bool EndFastDeadline(RawHandleState? state) =>
         state?.EndDeadline() ?? false;
+
+    private const string BeginDeferredSql = "BEGIN DEFERRED;";
+
+    internal static bool TryBeginDeferredRaw(sqlite3 db, RawHandleState? state, out StorageFailure failure)
+    {
+        if (state is { IsExclusiveHot: true })
+        {
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, BeginDeferredSql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr)
+            {
+                failure = bErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr));
+                return false;
+            }
+
+            var rc = pStmt != 0
+                ? (state.HasProgressHandler ? NativeSqlite.Step(pStmt) : NativeSqlite.StepFast(pStmt))
+                : raw.sqlite3_step(stmt);
+            var resetOk = rc == raw.SQLITE_DONE && (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
+            if (!resetOk)
+            {
+                SqliteRaw.EvictExclusiveStatement(state, BeginDeferredSql);
+                if (rc != raw.SQLITE_DONE)
+                {
+                    var mapped = SqliteRaw.MapError(db, rc);
+                    failure = mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+                    return false;
+                }
+            }
+
+            failure = default;
+            return true;
+        }
+
+        if (SqliteRaw.RentStatement(db, state, BeginDeferredSql, out var lease, skipClearBindings: true) is { } prepErr)
+        {
+            failure = prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            return false;
+        }
+
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            var rc = pStmt != 0 ? NativeSqlite.Step(pStmt) : raw.sqlite3_step(stmt);
+            if (rc != raw.SQLITE_DONE)
+            {
+                var mapped = SqliteRaw.MapError(db, rc);
+                failure = mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+                return false;
+            }
+
+            wasReset = (pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt)) == raw.SQLITE_OK;
+            healthy = wasReset;
+            failure = default;
+            return true;
+        }
+        finally
+        {
+            lease.Return(healthy, alreadyReset: wasReset);
+        }
+    }
+
+    internal static bool TryExecuteScalarInt64NamedRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        string sql,
+        IReadOnlyList<(string Name, object? Value)> parameters,
+        out long value,
+        out StorageFailure failure)
+    {
+        value = 0;
+        failure = default;
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: parameters.Count == 0) is { } prepErr)
+        {
+            failure = prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            return false;
+        }
+
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            if (parameters.Count > 0)
+            {
+                SqliteRaw.BindNamedParameters(stmt, pStmt, parameters);
+            }
+
+            var useFastStep = state is { HasProgressHandler: false };
+            int rc;
+            if (pStmt != 0)
+            {
+                rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+                if (rc == raw.SQLITE_ROW)
+                {
+                    value = NativeSqlite.ColumnInt64(pStmt, 0);
+                    wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                    healthy = wasReset;
+                    return true;
+                }
+
+                if (rc == raw.SQLITE_DONE)
+                {
+                    wasReset = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                    healthy = wasReset;
+                    return true;
+                }
+            }
+            else
+            {
+                rc = raw.sqlite3_step(stmt);
+                if (rc == raw.SQLITE_ROW)
+                {
+                    value = raw.sqlite3_column_int64(stmt, 0);
+                    wasReset = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
+                    healthy = wasReset;
+                    return true;
+                }
+
+                if (rc == raw.SQLITE_DONE)
+                {
+                    wasReset = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
+                    healthy = wasReset;
+                    return true;
+                }
+            }
+
+            var mapped = SqliteRaw.MapError(db, rc);
+            failure = mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+            return false;
+        }
+        finally
+        {
+            lease.Return(healthy, alreadyReset: wasReset);
+        }
+    }
+
+    internal static bool TryExecuteScalarInt64Utf8ParamRaw(
+        sqlite3 db,
+        RawHandleState? state,
+        string sql,
+        ReadOnlySpan<byte> param1Utf8,
+        bool isStaticSafe,
+        out long value,
+        out StorageFailure failure)
+    {
+        value = 0;
+        failure = default;
+        var useFastStep = state is { HasProgressHandler: false };
+        if (state is { IsExclusiveHot: true })
+        {
+            if (SqliteRaw.BorrowExclusiveStatement(db, state, sql, out var stmt, out var pStmt, skipClearBindings: true) is { } bErr)
+            {
+                failure = bErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(bErr));
+                return false;
+            }
+
+            var resetDone = false;
+            try
+            {
+                return StepScalarInt64Utf8(db, stmt, pStmt, param1Utf8, isStaticSafe, useFastStep, out value, out failure, out resetDone);
+            }
+            finally
+            {
+                if (!resetDone)
+                {
+                    SqliteRaw.EvictExclusiveStatement(state, sql);
+                }
+            }
+        }
+
+        if (SqliteRaw.RentStatement(db, state, sql, out var lease, skipClearBindings: true) is { } prepErr)
+        {
+            failure = prepErr is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(prepErr));
+            return false;
+        }
+
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var ok = StepScalarInt64Utf8(db, lease.Stmt!, lease.StmtPtr, param1Utf8, isStaticSafe, useFastStep, out value, out failure, out wasReset);
+            healthy = ok && wasReset;
+            return ok;
+        }
+        finally
+        {
+            lease.Return(healthy, alreadyReset: wasReset);
+        }
+    }
+
+    private static bool StepScalarInt64Utf8(
+        sqlite3 db,
+        sqlite3_stmt stmt,
+        nint pStmt,
+        ReadOnlySpan<byte> param1Utf8,
+        bool isStaticSafe,
+        bool useFastStep,
+        out long value,
+        out StorageFailure failure,
+        out bool resetDone)
+    {
+        value = 0;
+        failure = default;
+        resetDone = false;
+        int rc;
+        if (pStmt != 0)
+        {
+            if (isStaticSafe) { _ = NativeSqlite.BindUtf8Static(pStmt, 1, param1Utf8); }
+            else { _ = NativeSqlite.BindUtf8(pStmt, 1, param1Utf8); }
+            rc = useFastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                value = NativeSqlite.ColumnInt64(pStmt, 0);
+                resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                return true;
+            }
+
+            if (rc == raw.SQLITE_DONE)
+            {
+                resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK;
+                return true;
+            }
+        }
+        else
+        {
+            raw.sqlite3_bind_text(stmt, 1, param1Utf8);
+            rc = raw.sqlite3_step(stmt);
+            if (rc == raw.SQLITE_ROW)
+            {
+                value = raw.sqlite3_column_int64(stmt, 0);
+                resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
+                return true;
+            }
+
+            if (rc == raw.SQLITE_DONE)
+            {
+                resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK;
+                return true;
+            }
+        }
+
+        var mapped = SqliteRaw.MapError(db, rc);
+        failure = mapped is SqliteBusy b ? StorageFailure.Busy(b.Detail) : new StorageFailure(SqliteRaw.ExtractErrorDetail(mapped));
+        return false;
+    }
 
     private async ValueTask<OpenExistingOutcome> OpenExistingAsync(string databaseKey, CancellationToken cancellationToken)
     {

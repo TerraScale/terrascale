@@ -1,7 +1,51 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Projects.Members;
 
 namespace TerraScale.Server.Infrastructure;
+
+internal readonly record struct AuthTokenDigest(ulong A, ulong B, ulong C, ulong D)
+{
+    public static AuthTokenDigest Compute(ReadOnlySpan<char> token)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        var maxBytes = Encoding.UTF8.GetMaxByteCount(token.Length);
+        if (maxBytes <= 512)
+        {
+            Span<byte> utf8 = stackalloc byte[maxBytes];
+            var written = Encoding.UTF8.GetBytes(token, utf8);
+            SHA256.HashData(utf8[..written], hash);
+            utf8[..written].Clear();
+        }
+        else
+        {
+            var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+            try
+            {
+                var written = Encoding.UTF8.GetBytes(token, rented);
+                SHA256.HashData(rented.AsSpan(0, written), hash);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(rented.AsSpan(0, maxBytes));
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        return new AuthTokenDigest(
+            BinaryPrimitives.ReadUInt64LittleEndian(hash[0..8]),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash[8..16]),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash[16..24]),
+            BinaryPrimitives.ReadUInt64LittleEndian(hash[24..32]));
+    }
+
+    public override int GetHashCode() => HashCode.Combine(A, B, C, D);
+}
 
 public sealed record CachedApiKey(
     string KeyId,
@@ -10,7 +54,10 @@ public sealed record CachedApiKey(
     ApiKeyScopes Scopes,
     string? Prefix,
     DateTimeOffset? ExpiresAt,
-    DateTimeOffset? LastUsedAt);
+    DateTimeOffset? LastUsedAt)
+{
+    internal AuthenticatedApiKey Identity { get; } = new(KeyId, ProjectId, Name, Scopes, Prefix);
+}
 
 public sealed record CachedSession(string SessionId, string UserId, string Email, string Name, DateTimeOffset ExpiresAt);
 
@@ -28,7 +75,7 @@ public readonly union CredentialProbe(CachedApiKey, CachedSession, UnknownApiKey
 
 public sealed partial class AuthCache : IDisposable
 {
-    public static readonly TimeSpan MaxEntryAge = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan MaxEntryAge = TimeSpan.FromMinutes(5);
 
     private const int MaxCredentials = 20_000;
     private const int MaxUnknownCredentials = 10_000;
@@ -36,10 +83,14 @@ public sealed partial class AuthCache : IDisposable
     private const int MaxDatabases = 20_000;
     private const int MaxMemberships = 20_000;
 
+    private readonly record struct FastCredentialEntry(KnownCredential Credential, long Stamp, long Generation, long SessionGeneration);
+
     private readonly TimeProvider _timeProvider;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, string> _sessionHashes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _userSessionHashes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AuthTokenDigest> _hashToFastDigest = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<AuthTokenDigest, FastCredentialEntry> _fastCredentials = new();
     private readonly BoundedMap<string, KnownCredential> _credentials;
     private readonly BoundedMap<string, UnknownApiKey> _unknownKeys = new(MaxUnknownCredentials, StringComparer.Ordinal);
     private readonly BoundedMap<string, UnknownSession> _unknownSessions = new(MaxUnknownCredentials, StringComparer.Ordinal);
@@ -57,7 +108,7 @@ public sealed partial class AuthCache : IDisposable
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(timeProvider);
         _timeProvider = timeProvider;
-        _credentials = new(MaxCredentials, StringComparer.Ordinal, ForgetSessionHash);
+        _credentials = new(MaxCredentials, StringComparer.Ordinal, OnCredentialEvicted);
         _subscriptions =
         [
             engine.AddLocalCommitListener(batch => OnCommitted(batch, remote: false)),
@@ -72,6 +123,45 @@ public sealed partial class AuthCache : IDisposable
         Volatile.Read(ref _sessionGeneration),
         Volatile.Read(ref _unknownSessionGeneration),
         Volatile.Read(ref _unknownKeyGeneration));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal CredentialProbe FindFastCredential(in AuthTokenDigest digest)
+    {
+        if (_fastCredentials.TryGetValue(digest, out var entry)
+            && entry.Generation == Volatile.Read(ref _generation)
+            && (entry.Credential is not CachedSession || entry.SessionGeneration == Volatile.Read(ref _sessionGeneration))
+            && _timeProvider.GetElapsedTime(entry.Stamp, _timeProvider.GetTimestamp()) < MaxEntryAge)
+        {
+            return entry.Credential switch
+            {
+                CachedApiKey key => key,
+                CachedSession session => session,
+            };
+        }
+
+        return new CredentialNotCached();
+    }
+
+    internal void RememberFastCredential(in AuthTokenDigest digest, string tokenHash, KnownCredential credential, AuthCacheEpoch epoch)
+    {
+        var now = _timeProvider.GetTimestamp();
+        lock (_gate)
+        {
+            if (epoch.All != _generation || (credential is CachedSession && epoch.Sessions != _sessionGeneration))
+            {
+                return;
+            }
+
+            if (_fastCredentials.Count >= MaxCredentials)
+            {
+                _fastCredentials.Clear();
+                _hashToFastDigest.Clear();
+            }
+
+            _fastCredentials[digest] = new FastCredentialEntry(credential, now, _generation, _sessionGeneration);
+            _hashToFastDigest[tokenHash] = digest;
+        }
+    }
 
     public CredentialProbe FindCredential(string tokenHash)
     {
@@ -211,6 +301,16 @@ public sealed partial class AuthCache : IDisposable
                 map.Set(key, value, now);
             }
         }
+    }
+
+    private void OnCredentialEvicted(string tokenHash, KnownCredential credential)
+    {
+        if (_hashToFastDigest.Remove(tokenHash, out var digest))
+        {
+            _fastCredentials.TryRemove(digest, out _);
+        }
+
+        ForgetSessionHash(tokenHash, credential);
     }
 
     private void ForgetSessionHash(string tokenHash, KnownCredential credential)

@@ -189,7 +189,7 @@ public sealed partial class DocumentEngine
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<QueryDocumentsOutcome>(new EngineValidationFailure(invalid)); }
 
         var singleStatement = !request.IncludeTotal && request.Include is not { Count: > 0 };
-        if (singleStatement && !cancellationToken.IsCancellationRequested)
+        if (request.Include is not { Count: > 0 } && !cancellationToken.IsCancellationRequested)
         {
             if (TryRentFastRawHandle(databaseKey, out var rawHot))
             {
@@ -211,7 +211,7 @@ public sealed partial class DocumentEngine
                     }
                 }
             }
-            if (TryRentHotConnection(databaseKey, out var hot)) { return QueryWithHotAsync(hot, databaseKey, collectionName, request, cancellationToken); }
+            if (singleStatement && TryRentHotConnection(databaseKey, out var hot)) { return QueryWithHotAsync(hot, databaseKey, collectionName, request, cancellationToken); }
         }
 
         return QuerySlowAsync(databaseKey, collectionName, request, singleStatement, cancellationToken);
@@ -222,10 +222,7 @@ public sealed partial class DocumentEngine
     {
         if (ValidateQueryRequest(collectionName, request) is { } invalid) { return ValueTask.FromResult<DirectJsonReadOutcome>(new EngineValidationFailure(invalid)); }
 
-        if (request.Cursor is null
-            && (!request.IncludeTotal || request.Offset == 0)
-            && request.Select is not { Count: > 0 }
-            && request.Include is not { Count: > 0 }
+        if (request.Include is not { Count: > 0 }
             && !cancellationToken.IsCancellationRequested
             && TryRentFastRawHandle(databaseKey, out var rawHot))
         {
@@ -234,15 +231,31 @@ public sealed partial class DocumentEngine
                 if (rawHot.Slot.Catalog is { } fastCatalog)
                 {
                     if (!fastCatalog.TryGetCollection(collectionName, out var fastCompiled)) { return ValueTask.FromResult<DirectJsonReadOutcome>(new CollectionNotFound(collectionName)); }
-                    if (fastCompiled.Schema.Mode != CollectionMode.Schemaless
-                        && fastCompiled.Schema.Fields.Count > 0
-                        && fastCompiled.TryMatchSimpleQuery(request, out var plan, out var filterCount, out var v0, out var v1, out var v2, out var v3)
-                        && BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
+                    if (BeginFastDeadline(rawHot.Handle, rawHot.State, SqliteAdapter.ReadCommandTimeout, cancellationToken))
                     {
                         var ended = false;
                         try
                         {
-                            var direct = WriteFastSimpleQueryJsonSync(rawHot.Handle, rawHot.State, fastCompiled, plan, request, filterCount, v0, v1, v2, v3, destination);
+                            DirectJsonReadOutcome direct;
+                            if (request.Cursor is null
+                                && (!request.IncludeTotal || request.Offset == 0)
+                                && request.Select is not { Count: > 0 }
+                                && fastCompiled.Schema.Mode != CollectionMode.Schemaless
+                                && fastCompiled.Schema.Fields.Count > 0
+                                && fastCompiled.TryMatchSimpleQuery(request, out var plan, out var filterCount, out var v0, out var v1, out var v2, out var v3))
+                            {
+                                direct = WriteFastSimpleQueryJsonSync(rawHot.Handle, rawHot.State, fastCompiled, plan, request, filterCount, v0, v1, v2, v3, destination);
+                            }
+                            else
+                            {
+                                direct = ExecuteQueryHotSync(rawHot.Handle, rawHot.State, fastCatalog, collectionName, request) switch
+                                {
+                                    QueryResponse resp => WriteQueryResponseDirectOutcome(destination, resp),
+                                    CollectionNotFound nf => nf,
+                                    EngineValidationFailure v => v,
+                                    StorageFailure f => f,
+                                };
+                            }
                             ended = true;
                             if (EndFastDeadline(rawHot.State)) { return ValueTask.FromResult<DirectJsonReadOutcome>(StorageFailure.TimedOut(SqliteAdapter.ReadCommandTimeout)); }
                             if (direct is StorageFailure && cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<DirectJsonReadOutcome>(cancellationToken); }
@@ -507,22 +520,24 @@ public sealed partial class DocumentEngine
         int rc;
         List<StoredDocument> docs;
         object?[]? lastKeys;
+        long total;
         if (pStmt != 0)
         {
             Span<byte> bindScratch = stackalloc byte[512];
             BindSimpleQueryNative(pStmt, plan, request, filterCount, v0, v1, v2, v3, bindScratch);
-            rc = DocumentCodec.ReadRowsBatchRaw(compiled.Schema, compiled, null, stmt, pStmt, request.Limit, request.Limit, plan.KeyOrdinal, plan.KeyCount, null, out docs, out lastKeys, out _, plan.KeyColumnOrdinals, useFastStep: useFastStep);
+            rc = DocumentCodec.ReadRowsBatchRaw(compiled.Schema, compiled, null, stmt, pStmt, request.Limit, request.Limit, plan.KeyOrdinal, plan.KeyCount, plan.TotalOrdinal, out docs, out lastKeys, out total, plan.KeyColumnOrdinals, useFastStep: useFastStep);
             if (rc == raw.SQLITE_DONE) { resetDone = NativeSqlite.Reset(pStmt) == raw.SQLITE_OK; }
         }
         else
         {
             BindSimpleQueryManaged(stmt, plan, request, filterCount, v0, v1, v2, v3);
-            rc = DocumentCodec.ReadRowsBatchRaw(compiled.Schema, compiled, null, stmt, request.Limit, request.Limit, plan.KeyOrdinal, plan.KeyCount, plan.KeyColumnOrdinals, null, out docs, out lastKeys, out _);
+            rc = DocumentCodec.ReadRowsBatchRaw(compiled.Schema, compiled, null, stmt, request.Limit, request.Limit, plan.KeyOrdinal, plan.KeyCount, plan.KeyColumnOrdinals, plan.TotalOrdinal, out docs, out lastKeys, out total);
             if (rc == raw.SQLITE_DONE) { resetDone = raw.sqlite3_reset(stmt) == raw.SQLITE_OK; }
         }
         if (rc != raw.SQLITE_DONE) { return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc))); }
         var nextCursor = lastKeys is not null ? DocumentCodec.EncodeCursorFast(plan.CursorPrefixUtf8, lastKeys) : null;
-        return new QueryResponse(docs, -1, request.Limit, request.Offset, nextCursor);
+        var resolvedTotal = plan.TotalOrdinal is null ? -1L : (docs.Count > 0 ? total : 0L);
+        return new QueryResponse(docs, resolvedTotal, request.Limit, request.Offset, nextCursor);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -570,13 +585,36 @@ public sealed partial class DocumentEngine
         var compiledPlan = CompileQueryPlan(compiled.Schema, compiled, request, schemas);
         if (compiledPlan is EngineValidationFailure invalid) { return invalid; }
         var plan = compiledPlan switch { QueryPlan p => p, EngineValidationFailure => default };
-        var fetched = ExecutePagedQueryPlan(db, state, plan, request, schemas, out var projection);
-        if (fetched is StorageFailure fetchFailure) { return fetchFailure; }
-        var paged = fetched switch { PagedRows p => p, StorageFailure => new PagedRows([], null) };
-        var nextCursor = paged.LastKeys is not null ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys) : null;
-        var alreadyProjected = projection is not null && !projection.NeedsPostSelectFilter;
-        var items = alreadyProjected ? paged.Docs : ProjectSelect(paged.Docs, request.Select, request.Include);
-        return new QueryResponse(items, -1, request.Limit, request.Offset, nextCursor);
+        var manageTx = request.IncludeTotal;
+        if (manageTx && !TryBeginDeferredRaw(db, state, out var txFail)) { return txFail; }
+        try
+        {
+            var fetched = ExecutePagedQueryPlan(db, state, plan, request, schemas, out var projection);
+            if (fetched is StorageFailure fetchFailure) { return fetchFailure; }
+            var paged = fetched switch { PagedRows p => p, StorageFailure => new PagedRows([], null) };
+
+            long total = -1;
+            if (request.IncludeTotal)
+            {
+                var canDeriveTotal = request.Cursor is null && paged.Docs.Count < request.Limit && (request.Offset == 0 || paged.Docs.Count > 0);
+                if (canDeriveTotal) { total = (long)request.Offset + paged.Docs.Count; }
+                else
+                {
+                    var table = plan.Compiled?.QuotedTable ?? Identifiers.Quote(Identifiers.CollectionTable(plan.Schema.Name));
+                    var countSql = request.Where is null ? $"SELECT COUNT(*) FROM {table};" : $"SELECT COUNT(*) FROM {table} t0 WHERE {plan.Where.Sql};";
+                    if (!TryExecuteScalarInt64NamedRaw(db, state, countSql, plan.Where.Parameters, out total, out var countErr)) { return countErr; }
+                }
+            }
+
+            var nextCursor = paged.LastKeys is not null ? QueryCompiler.EncodeCursor(plan.Keys, paged.LastKeys) : null;
+            var alreadyProjected = projection is not null && !projection.NeedsPostSelectFilter;
+            var items = alreadyProjected ? paged.Docs : ProjectSelect(paged.Docs, request.Select, request.Include);
+            return new QueryResponse(items, total, request.Limit, request.Offset, nextCursor);
+        }
+        finally
+        {
+            if (manageTx) { SqliteRaw.RollbackQuietlyRaw(db, state); }
+        }
     }
 
     private static CompileQueryPlanOutcome CompileQueryPlan(
