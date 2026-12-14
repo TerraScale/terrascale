@@ -516,6 +516,7 @@ pub struct WebhookInfo {
     pub description: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub database: Option<String>,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -531,6 +532,7 @@ pub struct CreatedWebhookResponse {
     pub description: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub database: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -701,7 +703,7 @@ redacted_debug!(RawLoginResponse { user, mfa_required } secret { token, challeng
 redacted_debug!(MfaSetup {  } secret { secret, otpauth_uri, recovery_codes });
 redacted_debug!(CreatedApiKeyResponse { key } secret { secret });
 redacted_debug!(CreatedProjectInviteResponse { invite } secret { token, accept_url });
-redacted_debug!(CreatedWebhookResponse { id, project_id, url, secret_prefix, events, enabled, description, created_at, updated_at } secret { secret });
+redacted_debug!(CreatedWebhookResponse { id, project_id, url, secret_prefix, events, enabled, description, created_at, updated_at, database } secret { secret });
 redacted_debug!(RotatedWebhookSecretResponse { id, secret_prefix, previous_secret_expires_at } secret { secret });
 redacted_debug!(CreatedOAuthClientResponse { client } secret { client_secret });
 redacted_debug!(OAuthTokenResponse { token_type, expires_in, scope } secret { access_token, refresh_token, id_token });

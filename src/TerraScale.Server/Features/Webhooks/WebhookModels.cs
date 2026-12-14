@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Webhooks;
@@ -64,6 +65,22 @@ public static class WebhookEventTypes
 
     public static IReadOnlyList<string> Document { get; } = [DocumentCreated, DocumentUpdated, DocumentDeleted];
 
+    public static IReadOnlyList<string> DatabaseScoped { get; } =
+    [
+        DocumentCreated,
+        DocumentUpdated,
+        DocumentDeleted,
+        CollectionCreated,
+        CollectionDeleted,
+        BackupCompleted,
+        BackupFailed,
+        BackupRestored,
+        BackupDeleted,
+        DatabaseDeleted,
+    ];
+
+    public static bool IsDatabaseScoped(string eventType) => DatabaseScoped.Contains(eventType, StringComparer.Ordinal);
+
     public static bool IsSubscribable(string eventType) => Accepted.Contains(eventType, StringComparer.Ordinal);
 }
 
@@ -80,13 +97,19 @@ public static class WebhookDeliveryStatus
     public static bool IsOpen(string status) => status is Pending or Retrying;
 }
 
-public sealed record CreateWebhookRequest(string Url, IReadOnlyList<string> Events, string? Description = null, bool Enabled = true);
+public sealed record CreateWebhookRequest(
+    string Url,
+    IReadOnlyList<string> Events,
+    string? Description = null,
+    bool Enabled = true,
+    string? Database = null);
 
 public sealed record UpdateWebhookRequest(
     string? Url = null,
     IReadOnlyList<string>? Events = null,
     bool? Enabled = null,
-    string? Description = null);
+    string? Description = null,
+    string? Database = null);
 
 public sealed record WebhookInfo(
     string Id,
@@ -97,7 +120,8 @@ public sealed record WebhookInfo(
     bool Enabled,
     string? Description,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Database = null);
 
 public sealed record CreatedWebhookResponse(
     string Id,
@@ -109,7 +133,8 @@ public sealed record CreatedWebhookResponse(
     bool Enabled,
     string? Description,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Database = null);
 
 public sealed record WebhookListResponse(IReadOnlyList<WebhookInfo> Webhooks);
 
@@ -184,12 +209,17 @@ public sealed record WebhookRecord(
 
     public long LastWriteHlc { get; init; }
 
+    public string? Database { get; init; }
+
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
+
+    public bool Receives(string eventType, string? database) =>
+        Subscribes(eventType) && (Database is null || string.Equals(Database, database, StringComparison.Ordinal));
 
     public long ListeningSince(string eventType) =>
         ListeningHlc is { } map && map.TryGetValue(eventType, out var since) ? since : LastWriteHlc;
 
-    public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt);
+    public WebhookInfo ToInfo() => new(Id, ProjectId, Url, SecretPrefix, Events, Enabled, Description, CreatedAt, UpdatedAt, Database);
 }
 
 public sealed record WebhookDeliveryRecord(
@@ -264,6 +294,8 @@ public readonly record struct WebhookInvalid(string Message);
 
 public readonly record struct WebhookNotFound(string Message);
 
+public readonly record struct WebhookDatabaseNotFound(string Message);
+
 public readonly record struct WebhookLimitExceeded(string Message);
 
 public readonly record struct WebhookStorageFailure(string Message);
@@ -296,7 +328,7 @@ public readonly union SsrfCheckOutcome(SsrfAllowed, SsrfBlocked);
 
 public readonly union SsrfResolveOutcome(SsrfResolved, SsrfBlocked);
 
-public readonly union WebhookCreateOutcome(CreatedWebhookResponse, WebhookInvalid, WebhookLimitExceeded, WebhookStorageFailure);
+public readonly union WebhookCreateOutcome(CreatedWebhookResponse, WebhookInvalid, WebhookDatabaseNotFound, WebhookLimitExceeded, WebhookStorageFailure);
 
 public readonly union WebhookLookupOutcome(WebhookInfo, WebhookNotFound, WebhookStorageFailure);
 

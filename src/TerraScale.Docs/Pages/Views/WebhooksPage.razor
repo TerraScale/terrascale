@@ -1,6 +1,7 @@
 <h1>Webhooks</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
     <a href="#events">Choose events</a>
+    <a href="#database-webhooks">Watch one database</a>
     <a href="#test">Test delivery</a>
     <a href="#verify-signatures">Verify signatures</a>
     <a href="#redeliver">Retry</a>
@@ -32,7 +33,7 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/webhooks</code></td><td><code>CreateWebhookRequest</code></td><td><code>201</code> with the one-time <code>secret</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/webhooks</code></td><td></td><td><code>{ "webhooks": WebhookInfo[] }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}</code></td><td></td><td><code>WebhookInfo</code></td></tr>
-    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}</code></td><td>Any of <code>url</code>, <code>events</code>, <code>enabled</code>, <code>description</code></td><td><code>WebhookInfo</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}</code></td><td>Any of <code>url</code>, <code>events</code>, <code>enabled</code>, <code>description</code>; <code>database</code> cannot change</td><td><code>WebhookInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}</code></td><td></td><td><code>{ "id": "...", "deleted": true }</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}/test</code></td><td></td><td>Sends a <code>webhook.ping</code> now and returns its <code>WebhookDeliveryInfo</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/webhooks/{webhookId}/rotate-secret</code></td><td></td><td><code>{ "id", "secret", "secretPrefix", "previousSecretExpiresAt" }</code></td></tr>
@@ -76,6 +77,16 @@
     <tr><td><code>billing.updated</code></td><td>The account plan or status changes</td><td><code>userId</code>, <code>planSlug</code>, <code>status</code></td></tr>
 </ApiParameterTable>
 <p>Documents larger than 64 KiB are sent without <code>document</code> and with <code>truncated: true</code>; fetch them by id instead. The test endpoint sends <code>webhook.ping</code> with <code>webhookId</code> and <code>message</code>; it cannot be subscribed to.</p>
+
+<DocsHeadingAnchor Level="2" Id="database-webhooks" Text="Database webhooks" />
+<p>A webhook watches the whole project unless you set <code>database</code> when you create it. A database webhook gets events from that one database only. Use one to keep a search index or cache in sync with one database's documents, to tell a service when a collection is created or dropped, or to alert when that database's backups fail.</p>
+<CodeSnippet Title="Request: create a database webhook" Language="Shell" Code="@WebhooksSnippets.S06" Id="webhooks-code-06" />
+<ul>
+    <li>A database webhook can subscribe to <code>document.created</code>, <code>document.updated</code>, <code>document.deleted</code>, <code>collection.created</code>, <code>collection.deleted</code>, the four <code>backup.*</code> events and <code>database.deleted</code>. Any other event returns <code>400 validation_error</code>, on create and on update.</li>
+    <li>The database must exist in the project; otherwise create returns <code>404 database_not_found</code>.</li>
+    <li>The database cannot be changed later. To watch another database, create a new webhook and delete the old one.</li>
+    <li>Every webhook response includes <code>database</code>, which is <code>null</code> for project-wide webhooks. Test pings work the same for both.</li>
+</ul>
 
 <DocsHeadingAnchor Level="2" Id="payload" Text="Payload" />
 <p>Every delivery is a <code>POST</code> with a JSON envelope:</p>
@@ -131,11 +142,12 @@
 
 <DocsHeadingAnchor Level="2" Id="errors" Text="Errors" />
 <ApiParameterTable Caption="Webhook error codes" Headers="@ErrorCauseHeaders">
-    <tr><td><code>400</code></td><td><code>validation_error</code></td><td>Bad URL, blocked target, unknown event or description too long</td></tr>
+    <tr><td><code>400</code></td><td><code>validation_error</code></td><td>Bad URL, blocked target, unknown event, description too long, invalid database name, an event a database webhook cannot subscribe to, or a change to <code>database</code></td></tr>
     <tr><td><code>400</code></td><td><code>invalid_limit</code></td><td><code>limit</code> is not a positive integer</td></tr>
     <tr><td><code>403</code></td><td><code>insufficient_scope</code></td><td>API key without the <code>admin</code> scope</td></tr>
     <tr><td><code>403</code></td><td><code>api_key_required</code></td><td>A user session called a short <code>/webhooks/...</code> route; use <code>/projects/{projectId}/webhooks/...</code></td></tr>
     <tr><td><code>404</code></td><td><code>webhook_not_found</code></td><td>Unknown webhook or delivery id</td></tr>
+    <tr><td><code>404</code></td><td><code>database_not_found</code></td><td>The <code>database</code> given on create does not exist in the project</td></tr>
     <tr><td><code>409</code></td><td><code>webhook_limit_exceeded</code></td><td>The project has reached its maximum number of webhooks</td></tr>
     <tr><td><code>409</code></td><td><code>delivery_in_progress</code></td><td>Redelivering a delivery that has not finished</td></tr>
     <tr><td><code>429</code></td><td><code>webhook_ping_rate_limited</code></td><td>Test pings too frequent</td></tr>

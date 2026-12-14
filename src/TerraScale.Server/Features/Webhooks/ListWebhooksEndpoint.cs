@@ -21,7 +21,7 @@ public sealed class ListWebhooksEndpoint(RequestAuth auth, WebhookService? webho
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
         Summary("List webhooks");
-        Description("Lists the project's webhooks. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Lists the project's webhooks, project-wide and database webhooks alike; each includes its database or null. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<ListWebhooksResult> HandleAsync(CancellationToken cancellationToken)

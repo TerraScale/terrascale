@@ -238,36 +238,42 @@ public sealed partial class WebhookEventBridge(
     {
         FileUploadedEvent uploaded => await QueueForProjectAsync(
             uploaded.ProjectId,
+            null,
             WebhookEventTypes.FileUploaded,
             new FileEventData(uploaded.Bucket, uploaded.Key, uploaded.SizeBytes),
             uploaded.OccurredAt,
             cancellationToken),
         FileDeletedEvent deleted => await QueueForProjectAsync(
             deleted.ProjectId,
+            null,
             WebhookEventTypes.FileDeleted,
             new FileEventData(deleted.Bucket, deleted.Key, null),
             deleted.OccurredAt,
             cancellationToken),
         BackupCompletedEvent backup => await QueueForProjectAsync(
             backup.ProjectId,
+            backup.DatabaseId,
             WebhookEventTypes.BackupCompleted,
             new BackupEventData(backup.DatabaseId, backup.ObjectKey, backup.RawBytes, backup.CompressedBytes, backup.RawSha256),
             backup.OccurredAt,
             cancellationToken),
         BackupFailedEvent failed => await QueueForProjectAsync(
             failed.ProjectId,
+            failed.DatabaseId,
             WebhookEventTypes.BackupFailed,
             new LifecycleEventData(Database: failed.DatabaseId, BackupId: failed.BackupId, Reason: failed.Reason),
             failed.OccurredAt,
             cancellationToken),
         BackupRestoredEvent restored => await QueueForProjectAsync(
             restored.ProjectId,
+            restored.DatabaseId,
             WebhookEventTypes.BackupRestored,
             new LifecycleEventData(Database: restored.DatabaseId, BackupId: restored.BackupId, RestoreEpoch: restored.RestoreEpoch),
             restored.OccurredAt,
             cancellationToken),
         BackupDeletedEvent removed => await QueueForProjectAsync(
             removed.ProjectId,
+            removed.DatabaseId,
             WebhookEventTypes.BackupDeleted,
             new LifecycleEventData(Database: removed.DatabaseId, BackupId: removed.BackupId),
             removed.OccurredAt,
@@ -275,6 +281,7 @@ public sealed partial class WebhookEventBridge(
         BillingUpdatedEvent billing => await QueueBillingAsync(billing, cancellationToken),
         DatabaseDeletedEvent deleted => await QueueForProjectAsync(
             deleted.ProjectId,
+            deleted.DatabaseName,
             WebhookEventTypes.DatabaseDeleted,
             new LifecycleEventData(Database: deleted.DatabaseName),
             deleted.OccurredAt,
@@ -295,6 +302,7 @@ public sealed partial class WebhookEventBridge(
         {
             queued += await QueueForProjectAsync(
                 projectId,
+                null,
                 WebhookEventTypes.BillingUpdated,
                 new BillingEventData(billing.UserId, billing.PlanSlug, billing.Status),
                 billing.OccurredAt,
@@ -312,6 +320,7 @@ public sealed partial class WebhookEventBridge(
 
     private async ValueTask<int> QueueForProjectAsync<TData>(
         string projectId,
+        string? database,
         string eventType,
         TData data,
         DateTimeOffset occurredAt,
@@ -323,19 +332,20 @@ public sealed partial class WebhookEventBridge(
             IReadOnlyList<WebhookRecord> records => records,
             WebhookStorageFailure failure => SkipHooks(failure),
         };
-        if (!AnySubscribes(hooks, [eventType]))
+        if (!hooks.Any(hook => hook.Receives(eventType, database)))
         {
             return 0;
         }
 
         var eventId = WebhookPayloads.NewEventId(occurredAt);
         var payload = WebhookPayloads.Serialize(eventId, eventType, projectId, occurredAt, data);
-        return await QueueAsync(hooks, projectId, eventId, eventType, payload, occurredAt, cancellationToken);
+        return await QueueAsync(hooks, projectId, database, eventId, eventType, payload, occurredAt, cancellationToken);
     }
 
     private async ValueTask<int> QueueAsync(
         IReadOnlyList<WebhookRecord> hooks,
         string projectId,
+        string? database,
         string eventId,
         string eventType,
         string payload,
@@ -343,7 +353,7 @@ public sealed partial class WebhookEventBridge(
         CancellationToken cancellationToken)
     {
         var deliveries = new List<NewWebhookDelivery>();
-        AddDeliveries(deliveries, hooks, projectId, eventId, eventType, payload, occurredAt);
+        AddDeliveries(deliveries, hooks, projectId, database, eventId, eventType, payload, occurredAt);
         return await EnqueueDeliveriesAsync(deliveries, cancellationToken) switch
         {
             WebhookDeliveriesInserted inserted => inserted.Inserted,
@@ -355,6 +365,7 @@ public sealed partial class WebhookEventBridge(
         List<NewWebhookDelivery> deliveries,
         IReadOnlyList<WebhookRecord> hooks,
         string projectId,
+        string? database,
         string eventId,
         string eventType,
         string payload,
@@ -363,7 +374,7 @@ public sealed partial class WebhookEventBridge(
         var now = time.GetUtcNow();
         foreach (var hook in hooks)
         {
-            if (hook.Subscribes(eventType))
+            if (hook.Receives(eventType, database))
             {
                 deliveries.Add(new NewWebhookDelivery(
                     WebhookPayloads.DeliveryIdFor(hook.Id, eventId, occurredAt),

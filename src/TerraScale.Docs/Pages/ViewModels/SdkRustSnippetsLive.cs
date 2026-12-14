@@ -304,6 +304,7 @@ internal static partial class SdkRustSnippets
                     events: vec!["document.created".into(), "document.updated".into(), "document.deleted".into()],
                     description: Some("CRM sync".into()),
                     enabled: None,
+                    database: Some("main".into()),
                 },
                 None,
             )

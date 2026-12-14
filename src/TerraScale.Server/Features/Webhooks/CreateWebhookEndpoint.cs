@@ -26,7 +26,7 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, FeatureGateStore fea
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
         Summary("Create webhook");
-        Description("Subscribes a URL to project events; the signing secret is returned once. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Subscribes a URL to project events; the signing secret is returned once. Set database to an existing database name to receive only that database's document, collection, backup and database.deleted events; other events are rejected for database webhooks and the database cannot be changed later. Omit it to receive events from the whole project. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<CreateWebhookResult> HandleAsync(CreateWebhookRequest request, CancellationToken cancellationToken)
@@ -90,6 +90,7 @@ public sealed class CreateWebhookEndpoint(RequestAuth auth, FeatureGateStore fea
                 AuditTargets.Webhook,
                 response.Id),
             WebhookInvalid invalid => WebhookEndpointSupport.Invalid(invalid),
+            WebhookDatabaseNotFound missing => new ApiNotFound(missing.Message, "database_not_found"),
             WebhookLimitExceeded limit => new ApiConflict(limit.Message, "webhook_limit_exceeded"),
             WebhookStorageFailure failure => WebhookEndpointSupport.StorageError(failure),
         };

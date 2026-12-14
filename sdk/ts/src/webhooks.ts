@@ -39,6 +39,7 @@ export class WebhooksClient {
         events: [...input.events],
         ...(input.description === undefined ? {} : { description: input.description }),
         ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+        ...(input.database === undefined ? {} : { database: input.database }),
       },
       options,
     });

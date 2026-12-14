@@ -21,7 +21,7 @@ public sealed class GetWebhookEndpoint(RequestAuth auth, WebhookService? webhook
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
         Summary("Get webhook");
-        Description("Returns a webhook's URL, events and status. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Returns a webhook's URL, events, status and database (null for project-wide webhooks). Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<GetWebhookResult> HandleAsync(CancellationToken cancellationToken)

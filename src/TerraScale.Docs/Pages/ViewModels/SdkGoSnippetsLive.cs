@@ -405,6 +405,7 @@ internal static partial class SdkGoSnippets
             URL:         "https://example.com/hooks/terrascale",
             Events:      []string{"document.created", "document.updated", "document.deleted"},
             Description: terrascale.Ptr("CRM sync"),
+            Database:    terrascale.Ptr("main"),
         })
         if err != nil {
             return err

@@ -25,6 +25,8 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
 
     public const string SubscribedAtField = "subscribed_at";
 
+    public const string DatabaseField = "database";
+
     public const string DeliveriesCollection = "webhook_deliveries";
 
     public const int MaxUrlLength = WebhookSsrfGuard.MaxUrlLength;
@@ -165,6 +167,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         IReadOnlyList<string> events,
         bool enabled,
         string? description,
+        string? database,
         CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
@@ -183,6 +186,11 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
         if (!string.IsNullOrEmpty(description))
         {
             values["description"] = description;
+        }
+
+        if (!string.IsNullOrEmpty(database))
+        {
+            values[DatabaseField] = database;
         }
 
         if (createdBy is { } author)
@@ -604,6 +612,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             new FieldDefinition(CredentialAuthor.ActorField, FieldType.Text),
             new FieldDefinition(SubscribedAtField, FieldType.Json),
             new FieldDefinition(ListeningField, FieldType.Json),
+            new FieldDefinition(DatabaseField, FieldType.Text, MaxLength: 63),
         ],
         [
             new IndexDefinition("webhooks_project", ["project_id"]),
@@ -675,6 +684,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             document.CreatedAt,
             document.UpdatedAt)
         {
+            Database = SystemDocuments.ReadString(document, DatabaseField),
             PreviousSecretEnc = SystemDocuments.ReadString(document, "previous_secret_enc"),
             PreviousSecretExpiresAt = SystemDocuments.ReadTimestamp(document, "previous_secret_expires_at"),
             CreatedBy = SystemDocuments.ReadString(document, CredentialAttribution.Field),

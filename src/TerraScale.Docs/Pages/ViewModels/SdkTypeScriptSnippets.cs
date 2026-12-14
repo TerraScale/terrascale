@@ -620,7 +620,8 @@ internal static partial class SdkTypeScriptSnippets
           await hooks.create({
             url: 'https://example.com/hooks/terrascale',
             events: ['document.created', 'document.updated', 'backup.completed'],
-            description: 'search indexer'
+            description: 'search indexer',
+            database: 'main'
           })
         )
         console.log(hook.id)

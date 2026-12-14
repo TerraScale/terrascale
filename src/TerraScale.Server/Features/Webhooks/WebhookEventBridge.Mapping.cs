@@ -12,6 +12,12 @@ public readonly union OpLogEventData(DocumentEventData, LifecycleEventData);
 
 public sealed record OpLogWebhookEvent(string EventType, OpLogEventData Data)
 {
+    public string? Database => Data switch
+    {
+        DocumentEventData document => document.Database,
+        LifecycleEventData lifecycle => lifecycle.Database,
+    };
+
     public string Serialize(string eventId, string projectId, DateTimeOffset occurredAt) => Data switch
     {
         DocumentEventData document => WebhookPayloads.Serialize(eventId, EventType, projectId, occurredAt, document),

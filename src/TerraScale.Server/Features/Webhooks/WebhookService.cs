@@ -12,6 +12,7 @@ public sealed class WebhookService(
     WebhookSigner signer,
     WebhookDispatcher dispatcher,
     WebhookConfig config,
+    SystemStore systemStore,
     TimeProvider time) : IDisposable
 {
     public static readonly TimeSpan PreviousSecretGrace = TimeSpan.FromHours(24);
@@ -32,7 +33,11 @@ public sealed class WebhookService(
         var events = NormalizeEvents(request.Events);
         return events switch
         {
-            string[] types => await CreateWithEventsAsync(projectId, request, types, createdBy, cancellationToken),
+            string[] types => WebhookScopes.Normalize(request.Database) switch
+            {
+                WebhookScope scope => await CreateWithEventsAsync(projectId, request, types, scope, createdBy, cancellationToken),
+                WebhookInvalid invalid => invalid,
+            },
             WebhookInvalid invalid => invalid,
         };
     }
@@ -41,13 +46,25 @@ public sealed class WebhookService(
         string projectId,
         CreateWebhookRequest request,
         string[] events,
+        WebhookScope scope,
         CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
+        if (WebhookScopes.CheckEvents(scope, events) is { } invalidEvents)
+        {
+            return invalidEvents;
+        }
+
         var description = NormalizeDescription(request.Description);
         return description switch
         {
-            string text => await CreateCheckedAsync(projectId, request.Url, events, text, request.Enabled, createdBy, cancellationToken),
+            string text => await WebhookScopes.ResolveAsync(systemStore, projectId, scope, cancellationToken) switch
+            {
+                WebhookScope resolved => await CreateCheckedAsync(projectId, request.Url, events, text, request.Enabled, resolved, createdBy, cancellationToken),
+                WebhookInvalid invalid => invalid,
+                WebhookDatabaseNotFound missing => missing,
+                WebhookStorageFailure failure => failure,
+            },
             WebhookInvalid invalid => invalid,
         };
     }
@@ -187,13 +204,14 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
+        WebhookScope scope,
         CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
         var checkedUrl = await guard.ValidateUrlAsync(url, cancellationToken);
         return checkedUrl switch
         {
-            SsrfAllowed allowed => await InsertAsync(projectId, allowed.Uri.AbsoluteUri, events, description, enabled, createdBy, cancellationToken),
+            SsrfAllowed allowed => await InsertAsync(projectId, allowed.Uri.AbsoluteUri, events, description, enabled, scope, createdBy, cancellationToken),
             SsrfBlocked blocked => new WebhookInvalid(blocked.Reason),
         };
     }
@@ -204,6 +222,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
+        WebhookScope scope,
         CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
@@ -215,7 +234,7 @@ public sealed class WebhookService(
             {
                 long count when count >= config.MaxPerProject =>
                     new WebhookLimitExceeded($"Project already has the maximum of {config.MaxPerProject} webhooks."),
-                long => await InsertRecordAsync(projectId, url, events, description, enabled, createdBy, cancellationToken),
+                long => await InsertRecordAsync(projectId, url, events, description, enabled, scope, createdBy, cancellationToken),
                 WebhookStorageFailure failure => failure,
             };
         }
@@ -231,6 +250,7 @@ public sealed class WebhookService(
         string[] events,
         string description,
         bool enabled,
+        WebhookScope scope,
         CredentialAuthor? createdBy,
         CancellationToken cancellationToken)
     {
@@ -242,6 +262,7 @@ public sealed class WebhookService(
             events,
             enabled,
             description.Length == 0 ? null : description,
+            scope.Database,
             createdBy,
             cancellationToken);
         return inserted switch
@@ -256,7 +277,8 @@ public sealed class WebhookService(
                 record.Enabled,
                 record.Description,
                 record.CreatedAt,
-                record.UpdatedAt),
+                record.UpdatedAt,
+                record.Database),
             WebhookNotFound missing => new WebhookStorageFailure(missing.Message),
             WebhookStorageFailure failure => failure,
         };
@@ -268,6 +290,11 @@ public sealed class WebhookService(
         CredentialAuthor? updatedBy,
         CancellationToken cancellationToken)
     {
+        if (WebhookScopes.CheckUnchanged(record, request.Database) is { } immutable)
+        {
+            return immutable;
+        }
+
         var changes = new Dictionary<string, object?>();
         IReadOnlyList<string> subscribed = record.Events;
         if (request.Events is not null)
@@ -275,7 +302,8 @@ public sealed class WebhookService(
             var events = NormalizeEvents(request.Events);
             var invalidEvents = events switch
             {
-                string[] types => Record(changes, "events", subscribed = types),
+                string[] types => WebhookScopes.CheckEvents(new WebhookScope(record.Database), types)?.Message
+                    ?? Record(changes, "events", subscribed = types),
                 WebhookInvalid invalid => invalid.Message,
             };
             if (invalidEvents is not null)

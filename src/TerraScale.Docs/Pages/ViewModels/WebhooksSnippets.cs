@@ -26,7 +26,8 @@ internal static class WebhooksSnippets
           "enabled": true,
           "description": "search indexer",
           "createdAt": "2026-12-03T10:10:00+00:00",
-          "updatedAt": "2026-12-03T10:10:00+00:00"
+          "updatedAt": "2026-12-03T10:10:00+00:00",
+          "database": null
         }
         """;
 
@@ -48,6 +49,18 @@ internal static class WebhooksSnippets
             "truncated": false
           }
         }
+        """;
+
+    public const string S06 = """
+        curl -s -X POST $TS_URL/webhooks \
+          -H "Authorization: Bearer $TS_KEY" \
+          -H 'Content-Type: application/json' \
+          -d '{
+            "url": "https://example.com/hooks/orders-index",
+            "database": "orders",
+            "events": ["document.created", "document.updated", "document.deleted", "backup.failed"],
+            "description": "orders search index"
+          }'
         """;
 
     public const string S05 = """

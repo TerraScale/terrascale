@@ -8,7 +8,8 @@ public sealed record CreateWebhookRequest(
     string Url,
     IReadOnlyList<string> Events,
     string? Description = null,
-    bool? Enabled = null);
+    bool? Enabled = null,
+    string? Database = null);
 
 public sealed record UpdateWebhookRequest(
     string? Url = null,
@@ -28,6 +29,8 @@ public sealed record CreatedWebhookResponse(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
 {
+    public string? Database { get; init; }
+
     private bool PrintMembers(StringBuilder builder) => SdkRedaction.Print(
         builder,
         (nameof(Id), Id),
@@ -39,7 +42,8 @@ public sealed record CreatedWebhookResponse(
         (nameof(Enabled), Enabled),
         (nameof(Description), Description),
         (nameof(CreatedAt), CreatedAt),
-        (nameof(UpdatedAt), UpdatedAt));
+        (nameof(UpdatedAt), UpdatedAt),
+        (nameof(Database), Database));
 }
 
 public sealed record WebhookInfo(
@@ -53,6 +57,8 @@ public sealed record WebhookInfo(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt)
 {
+    public string? Database { get; init; }
+
     [JsonExtensionData]
     public IDictionary<string, JsonElement>? Extra { get; init; }
 }
@@ -126,6 +132,20 @@ public static class WebhookEventTypes
     public const string BillingUpdated = "billing.updated";
 
     public const string Ping = "webhook.ping";
+
+    public static IReadOnlyList<string> DatabaseScoped { get; } =
+    [
+        DocumentCreated,
+        DocumentUpdated,
+        DocumentDeleted,
+        CollectionCreated,
+        CollectionDeleted,
+        BackupCompleted,
+        BackupFailed,
+        BackupRestored,
+        BackupDeleted,
+        DatabaseDeleted,
+    ];
 }
 
 public static class WebhookDeliveryStatuses

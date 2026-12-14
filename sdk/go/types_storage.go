@@ -36,6 +36,7 @@ type CreateWebhookRequest struct {
 	Events      []string `json:"events"`
 	Description *string  `json:"description,omitempty"`
 	Enabled     *bool    `json:"enabled,omitempty"`
+	Database    *string  `json:"database,omitempty"`
 }
 
 type UpdateWebhookRequest struct {
@@ -55,6 +56,7 @@ type WebhookInfo struct {
 	Description  *string  `json:"description,omitempty"`
 	CreatedAt    string   `json:"createdAt"`
 	UpdatedAt    string   `json:"updatedAt"`
+	Database     *string  `json:"database,omitempty"`
 }
 
 type CreatedWebhookResponse struct {
@@ -68,6 +70,7 @@ type CreatedWebhookResponse struct {
 	Description  *string  `json:"description,omitempty"`
 	CreatedAt    string   `json:"createdAt"`
 	UpdatedAt    string   `json:"updatedAt"`
+	Database     *string  `json:"database,omitempty"`
 }
 
 type WebhookDeliveryInfo struct {

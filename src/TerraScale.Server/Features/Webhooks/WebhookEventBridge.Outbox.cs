@@ -574,11 +574,12 @@ public sealed partial class WebhookEventBridge
         DateTimeOffset occurredAt)
     {
         var eventId = $"evt_{entry.OpId}";
-        WebhookRecord[] eligible = [.. hooks.Where(hook => hook.Subscribes(mapped.EventType) && hook.ListeningSince(mapped.EventType) <= entry.Hlc)];
+        var database = mapped.Database;
+        WebhookRecord[] eligible = [.. hooks.Where(hook => hook.Receives(mapped.EventType, database) && hook.ListeningSince(mapped.EventType) <= entry.Hlc)];
         if (eligible.Length > 0)
         {
             var payload = mapped.Serialize(eventId, projectId, occurredAt);
-            AddDeliveries(deliveries, eligible, projectId, eventId, mapped.EventType, payload, occurredAt);
+            AddDeliveries(deliveries, eligible, projectId, database, eventId, mapped.EventType, payload, occurredAt);
         }
     }
 

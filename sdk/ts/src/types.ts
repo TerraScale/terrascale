@@ -652,6 +652,7 @@ export interface CreateWebhookRequest {
   readonly events: readonly string[];
   readonly description?: string;
   readonly enabled?: boolean;
+  readonly database?: string;
 }
 
 export interface UpdateWebhookRequest {
@@ -671,6 +672,7 @@ export interface WebhookInfo {
   readonly description?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly database?: string | null;
 }
 
 export interface CreatedWebhookResponse {
@@ -684,6 +686,7 @@ export interface CreatedWebhookResponse {
   readonly description?: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly database?: string | null;
 }
 
 export interface WebhookDeliveryInfo {

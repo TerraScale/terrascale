@@ -24,7 +24,7 @@ public sealed class UpdateWebhookEndpoint(RequestAuth auth, AuditStore audit, Cr
         AuthenticateInHandler();
         Tags(WebhookEndpointSupport.Tag);
         Summary("Update webhook");
-        Description("Changes a webhook's URL, events, description or enabled flag. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Changes a webhook's URL, events, description or enabled flag. The database of a database webhook cannot be changed, and its events stay limited to document, collection, backup and database.deleted events. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
     }
 
     public override async ValueTask<UpdateWebhookResult> HandleAsync(UpdateWebhookRequest request, CancellationToken cancellationToken)

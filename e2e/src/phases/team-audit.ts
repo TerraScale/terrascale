@@ -92,12 +92,16 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     expectJson(await http.post(`${base}/keys`, { name: "viewer-key" }, { token: viewer.token }), 403, "viewer create key");
     expectJson(await http.post(`${base}/databases/teamdb/collections`, { name: "probe", mode: "Schemaless" }, { token: owner.key }), 201, "owner creates probe collection");
     expectJson(await http.post(`${base}/databases/teamdb/collections/probe/documents`, { id: "p1" }, { token: owner.key }), 201, "owner inserts probe row");
-    const [hook, backup, readKey] = await Promise.all([
-      http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["document.created"], enabled: false }, { token: owner.key }),
+    const [hook, fileHook, backup, readKey] = await Promise.all([
+      http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["document.created"], enabled: false, database: "teamdb" }, { token: owner.key }),
+      http.post(`${base}/webhooks`, { url: "http://127.0.0.1:9/team", events: ["file.uploaded"], enabled: false, database: "teamdb" }, { token: owner.key }),
       http.post(`${base}/databases/teamdb/backups`, { label: "team" }, { token: owner.key }),
       createKey(http, owner, "team-read", ["read"]),
     ]);
-    const hookId = str(expectJson(hook, 201, "owner creates webhook")["id"], "webhook id");
+    const scopedHook = expectJson(hook, 201, "owner creates database webhook");
+    equal(scopedHook["database"], "teamdb", "database webhook scope");
+    equal(errorCode(expectJson(fileHook, 400, "database webhook rejects file events")), "validation_error", "database webhook event code");
+    const hookId = str(scopedHook["id"], "webhook id");
     const backupId = str(expectJson(backup, 201, "owner creates backup")["id"], "backup id");
     const adminReads = [`${base}/databases/teamdb/backups/${backupId}/download`, `${base}/databases/teamdb/backups`, `${base}/webhooks/${hookId}`, `${base}/webhooks`, `${base}/webhooks/${hookId}/deliveries`, `${base}/audit`];
     const lowered = [...adminReads.map((path) => ({ path, token: viewer?.token ?? "", code: "insufficient_role" })), ...adminReads.map((path) => ({ path, token: readKey.secret, code: "insufficient_scope" }))];

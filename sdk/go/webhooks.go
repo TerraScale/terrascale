@@ -57,6 +57,7 @@ type createWebhookBody struct {
 	Events      []string `json:"events"`
 	Description *string  `json:"description,omitempty"`
 	Enabled     *bool    `json:"enabled,omitempty"`
+	Database    *string  `json:"database,omitempty"`
 }
 
 type updateWebhookBody struct {
@@ -77,7 +78,7 @@ func (w *WebhooksClient) Create(ctx context.Context, input CreateWebhookRequest)
 	if events == nil {
 		events = emptyEvents
 	}
-	body := createWebhookBody{URL: input.URL, Events: events, Description: input.Description, Enabled: input.Enabled}
+	body := createWebhookBody{URL: input.URL, Events: events, Description: input.Description, Enabled: input.Enabled, Database: input.Database}
 	return fetchJSON[CreatedWebhookResponse](ctx, w.t, &call{method: http.MethodPost, path: path, json: body})
 }
 

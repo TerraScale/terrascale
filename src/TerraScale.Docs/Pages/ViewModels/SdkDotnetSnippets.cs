@@ -675,7 +675,8 @@ internal static partial class SdkDotnetSnippets
         var hook = await webhooks.CreateAsync(new CreateWebhookRequest(
             "https://example.com/hooks/terrascale",
             ["document.created", "document.updated", "backup.completed"],
-            Description: "search indexer"));
+            Description: "search indexer",
+            Database: "main"));
 
         var createdHook = hook switch
         {
