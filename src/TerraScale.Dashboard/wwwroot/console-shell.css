@@ -166,9 +166,9 @@
   .live-region-progress { display: none; }
   .live-region-loading > .live-region-body { opacity: 1; }
 
-  .workspace-body { padding-top: 0; }
+  .workspace-body:has(.auth-section-layout) { padding-top: 0; }
   .workspace-alerts:not(:has(*)) { display: none; }
-  .workspace-alerts:has(*) { padding-top: 20px; }
+  .workspace-body:has(.auth-section-layout) .workspace-alerts:has(*) { padding-top: 20px; }
 
   .ts-panel-tabs { display: flex; flex-direction: column; gap: 24px; min-width: 0; }
   .ts-panel-tabs-body { min-width: 0; }
