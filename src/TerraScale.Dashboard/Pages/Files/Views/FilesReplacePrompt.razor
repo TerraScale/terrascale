@@ -1,12 +1,12 @@
-<div id="@SlotId" class="ts-callout ts-callout-warn" role="alert" data-replace-slot="true" data-replace-key="@Key">
+<div id="@FilesRoutes.ReplaceSlotId" class="ts-callout ts-callout-warn" role="alert" data-replace-slot="true" data-ignore-morph data-replace-key="@Key">
     <input type="hidden" name="@FilesRoutes.ReplaceField" value="@Key" />
     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
     <div class="ts-callout-body">
-        <strong class="ts-callout-title">Object <span class="mono ts-object-key">@Key</span> already exists in @Bucket</strong>
-        <p class="ts-callout-text">Nothing was uploaded. Replace the stored file or cancel and choose a different key.</p>
+        <strong class="ts-callout-title"><span class="mono ts-object-key">@Key</span> already exists in @Bucket</strong>
+        <p class="ts-callout-text">Nothing was uploaded. Replace the file or choose another path.</p>
         <div class="ts-row">
-            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">Replace existing object</button>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@CancelExpression">Cancel</button>
+            <button type="submit" class="ts-btn ts-btn-danger ts-btn-sm btn btn-danger btn-sm">Replace file</button>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" data-on:click="@CancelExpression">Change path</button>
         </div>
     </div>
 </div>
@@ -18,9 +18,6 @@
     [Parameter, EditorRequired]
     public string Key { get; set; } = string.Empty;
 
-    [Parameter]
-    public string SlotId { get; set; } = FilesRoutes.ReplaceSlotId;
-
     private const string CancelExpression =
-        "const form = el.closest('form'); const slot = el.closest('[data-replace-slot]'); if (slot) { slot.hidden = true; slot.innerHTML = ''; } const keyField = form?.elements?.namedItem('key'); if (keyField && typeof keyField.focus === 'function') keyField.focus();";
+        "const form = el.closest('form'); const slot = el.closest('[data-replace-slot]'); if (slot) { slot.hidden = true; slot.replaceChildren(); } const keyField = form?.elements?.namedItem('key'); if (keyField && typeof keyField.focus === 'function') keyField.focus();";
 }

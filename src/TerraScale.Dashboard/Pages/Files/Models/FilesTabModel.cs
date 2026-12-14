@@ -18,19 +18,8 @@ public sealed record BucketDetailModel(
 
     public bool IsComplete => IsFirstPage && !HasMore;
 
-    public string Scope => Prefix.Length > 0 ? $"under {Prefix}" : $"in {Name}";
-
-    public string CountValue => DashboardFormat.Count(Objects.Count);
-
-    public string CountSubtitle => IsComplete ? $"All objects {Scope}" : $"This page · {(HasMore ? "more pages follow" : "last page")}";
-
-    public string BytesSubtitle => IsComplete ? $"All objects {Scope}" : "This page only";
-
-    public string PageSummary => Objects.Count == 0
-        ? IsFirstPage ? "No objects." : "No objects on this page."
-        : IsComplete
-            ? $"Showing all {DashboardFormat.Count(Objects.Count)} objects sorted by key."
-            : $"Showing {DashboardFormat.Count(Objects.Count)} objects sorted by key ({Objects[0].Key} to {Objects[^1].Key}).{(HasMore ? " More pages follow." : " Last page.")}";
+    public string PageSummary =>
+        $"{DashboardFormat.Count(Objects.Count)} {(Objects.Count == 1 ? "file" : "files")}{(IsComplete ? "" : " on this page")} · {DashboardFormat.Bytes(PageBytes)}";
 }
 
 public sealed record FilesTabModel(

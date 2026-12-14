@@ -14,10 +14,7 @@ public static class FilesRoutes
     public const int ObjectPageSize = 200;
     public const int MaxCursorLength = 1024;
     public const string ReplaceSlotId = "files-upload-replace";
-    public const string SlideOverReplaceSlotId = "files-slideover-upload-replace";
     public const string CreateBucketSlideOverId = "files-create-bucket-slideover";
-    public const string UploadSourceField = "uploadSource";
-    public const string SlideOverSource = "slideover";
     public const string ReplaceField = "replace";
     public const int MaxPrefixLength = 512;
     public const int MaxKeyLength = 512;

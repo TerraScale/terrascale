@@ -142,6 +142,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
 
     public static async ValueTask<FilesCommandOutcome> DeleteBucketAsync(
         FilesClient files,
+        string projectId,
         string bucket,
         CancellationToken cancellationToken)
     {
@@ -154,7 +155,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         var deleted = await files.DeleteBucketAsync(bucket, cancellationToken);
         return deleted switch
         {
-            DeletedResponse => new FilesMutated("Bucket deleted", $"{bucket} was removed."),
+            DeletedResponse => new FilesRedirected(DashboardTabs.PageUrl(FilesRoutes.Key, projectId)),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }
@@ -179,7 +180,7 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         var deleted = await files.DeleteObjectAsync(input.Bucket, input.Key, cancellationToken);
         return deleted switch
         {
-            DeletedResponse => new FilesMutated("Object deleted", $"{input.Key} was removed from {input.Bucket}."),
+            DeletedResponse => new FilesMutated("File deleted", $"{input.Key} was removed from {input.Bucket}."),
             ApiFailure failure => new FilesApiFailed(failure),
         };
     }

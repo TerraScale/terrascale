@@ -1,186 +1,64 @@
-<div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="files" id="files-tab">
-    <ErrorBanner Error="@Model.Error" Id="files-error" />
-
-    <MetricSummaryBar Id="files-metrics" AriaLabel="Storage summary">
-        <div class="ts-metric-item" id="files-buckets">
-            <span class="stat-label">@UiIcons.Svg("FolderOpen", 14) Buckets</span>
-            <strong class="stat-value">@DashboardFormat.Count(Model.Buckets.Count)</strong>
-            <span class="stat-sub">@BucketsSubtitle</span>
-        </div>
-        <div class="ts-metric-item" id="files-objects">
-            <span class="stat-label">@UiIcons.Svg("FileText", 14) Objects</span>
-            <strong class="stat-value">@ObjectsMetricValue</strong>
-            <span class="stat-sub">@ObjectsMetricSubtitle</span>
-        </div>
-        <div class="ts-metric-item" id="files-bytes">
-            <span class="stat-label">@UiIcons.Svg("HardDrive", 14) Storage</span>
-            <strong class="stat-value" title="@StorageExactTitle">@StorageMetricValue</strong>
-            <span class="stat-sub">@StorageMetricSubtitle</span>
-        </div>
-        @if (Model.MaxUploadBytes > 0)
-        {
-            <div class="ts-metric-item" id="files-max-upload">
-                <span class="stat-label">@UiIcons.Svg("UploadCloud", 14) Max file size</span>
-                <strong class="stat-value">@DashboardFormat.Bytes(Model.MaxUploadBytes)</strong>
-                <span class="stat-sub">Per upload</span>
+<div class="ts-page-fluid ts-stack" data-tab="files" id="files-tab">
+    <ErrorBanner Error="@Model.Error" Id="files-error" RetryUrl="@(Model.Buckets.Count == 0 ? DashboardTabs.PageUrl(FilesRoutes.Key, Model.ProjectId) : null)" />
+    @if (!Model.CanWrite && Model.Error is null)
+    {
+        <div class="ts-callout ts-callout-info" role="status">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@(Model.Role == ProjectRoles.Viewer ? "Read-only access" : "Project role unavailable")</strong>
+                <p class="ts-callout-text">@(Model.Role == ProjectRoles.Viewer ? "Ask a project admin for the member role to create buckets, upload or delete files." : "Reload the page to check whether you can modify buckets or files.")</p>
             </div>
-        }
-    </MetricSummaryBar>
-
+        </div>
+    }
     @if (Model.Buckets.Count == 0)
     {
-        <MasterDetailLayout SidebarWidth="280px" AriaLabel="Buckets" HasSelection="false" Id="files-browser">
-            <EmptyContent>
-                <div class="ts-stack" id="files-create">
-                    <EmptyState Title="No buckets yet"
-                                Message="@(Model.CanWrite ? "Create a bucket to organize and store files in this project." : "There are no buckets to browse in this project.")"
-                                Icon="FolderOpen">
-                        @if (Model.CanWrite)
-                        {
-                            <SlideOverForm Id="@FilesRoutes.CreateBucketSlideOverId"
-                                           Title="Create bucket"
-                                           Description="Buckets isolate objects and path prefixes inside this project."
-                                           TriggerLabel="Create bucket"
-                                           TriggerIcon="Plus"
-                                           TriggerClass="ts-btn ts-btn-primary btn btn-primary"
-                                           Action="@Model.ActionUrl("buckets/create")"
-                                           SubmitLabel="Create bucket"
-                                           SubmitExpression="@CreateBucketSubmit">
-                                <FormField Label="Bucket name"
-                                           For="files-create-bucket-name"
-                                           Required="true"
-                                           Hint="Start with a lowercase letter. Use a-z, 0-9, or underscores (up to 63 characters).">
-                                    <input class="ts-input input mono"
-                                           id="files-create-bucket-name"
-                                           name="name"
-                                           placeholder="avatars"
-                                           required
-                                           pattern="[a-z][a-z0-9_]{0,62}"
-                                           maxlength="63"
-                                           autocomplete="off"
-                                           spellcheck="false" />
-                                </FormField>
-                            </SlideOverForm>
-                        }
-                    </EmptyState>
-                    @if (Model.Usage is { } emptyUsage)
-                    {
-                        <UsageMeter Wide="true"
-                                    Label="Project storage"
-                                    Value="@DashboardFormat.Bytes(emptyUsage.StorageBytes)"
-                                    Limit="@(emptyUsage.Limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(emptyUsage.Limits.MaxStorageBytes) : null)"
-                                    Ratio="@Model.StorageQuotaRatio"
-                                    Meta="@StorageSplitMeta(emptyUsage)"
-                                    ExactTitle="@($"{emptyUsage.StorageBytes:N0} bytes")" />
-                    }
-                    @if (!Model.CanWrite)
-                    {
-                        <div class="ts-callout ts-callout-info" role="status">
-                            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
-                            <div class="ts-callout-body">
-                                <strong class="ts-callout-title">@(Model.Role == ProjectRoles.Viewer ? "Read-only access" : "Project role unavailable")</strong>
-                                <p class="ts-callout-text">@(Model.Role == ProjectRoles.Viewer ? "You need the member role or higher to create buckets, upload files, or delete objects." : "Reload the page to check whether you can modify buckets or files.")</p>
-                            </div>
-                        </div>
-                    }
-                </div>
-            </EmptyContent>
-        </MasterDetailLayout>
+        @if (Model.Error is null)
+        {
+            <EmptyState Title="No buckets yet" Icon="FolderOpen" Id="files-create"
+                        Message="@(Model.CanWrite ? "Create your first bucket to store files for this project." : "This project has no files to browse.")">
+                @CreateBucket
+            </EmptyState>
+        }
+        @Storage
     }
     else
     {
-        <MasterDetailLayout SidebarWidth="280px" AriaLabel="Buckets" HasSelection="@(Model.Detail is not null)" Id="files-browser">
-            <MasterContent>
-                <div class="ts-stack">
-                    <section class="ts-card ts-card-flush" id="files-create">
-                        <header class="ts-card-header">
-                            <div class="ts-stack-xs">
-                                <h2 class="card-title" id="files-create-bucket">Buckets</h2>
-                                <span class="muted">@DashboardFormat.Count(Model.Buckets.Count) total</span>
-                            </div>
-                            @if (Model.CanWrite)
-                            {
-                                <SlideOverForm Id="@FilesRoutes.CreateBucketSlideOverId"
-                                               Title="Create bucket"
-                                               Description="Buckets isolate objects and path prefixes inside this project."
-                                               TriggerLabel="New bucket"
-                                               TriggerIcon="Plus"
-                                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
-                                               Action="@Model.ActionUrl("buckets/create")"
-                                               SubmitLabel="Create bucket"
-                                               SubmitExpression="@CreateBucketSubmit">
-                                    <FormField Label="Bucket name"
-                                               For="files-create-bucket-name"
-                                               Required="true"
-                                               Hint="Start with a lowercase letter. Use a-z, 0-9, or underscores (up to 63 characters).">
-                                        <input class="ts-input input mono"
-                                               id="files-create-bucket-name"
-                                               name="name"
-                                               placeholder="avatars"
-                                               required
-                                               pattern="[a-z][a-z0-9_]{0,62}"
-                                               maxlength="63"
-                                               autocomplete="off"
-                                               spellcheck="false" />
-                                    </FormField>
-                                </SlideOverForm>
-                            }
-                        </header>
-                        <div class="ts-card-body">
-                            <nav class="ts-stack-xs" id="buckets-list" aria-label="Buckets">
-                                @foreach (var bucket in Model.Buckets)
-                                {
-                                    var selected = Model.IsSelected(bucket);
-                                    <a id="@($"files-bucket-{Model.ProjectId}-{bucket.Name}")"
-                                       data-bucket="@bucket.Name"
-                                       class="@(selected ? "list-item active" : "list-item")"
-                                       href="@Model.SelectUrl(bucket.Name)"
-                                       aria-current="@(selected ? "page" : null)"
-                                       data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))">
-                                        <span class="ts-media">
-                                            @UiIcons.Svg(selected ? "FolderOpen" : "Folder", 15)
-                                            <span class="mono truncate">@bucket.Name</span>
-                                        </span>
-                                        <span class="muted mono ts-nowrap" title="@DashboardFormat.Date(bucket.CreatedAt)">@bucket.CreatedAt.ToString("MMM d", CultureInfo.InvariantCulture)</span>
-                                    </a>
-                                }
-                            </nav>
-                            @if (!Model.CanWrite)
-                            {
-                                <div class="ts-callout ts-callout-info" role="status">
-                                    <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("ShieldCheck", 18)</span>
-                                    <div class="ts-callout-body">
-                                        <strong class="ts-callout-title">@(Model.Role == ProjectRoles.Viewer ? "Read-only access" : "Project role unavailable")</strong>
-                                        <p class="ts-callout-text">@(Model.Role == ProjectRoles.Viewer ? "You need the member role or higher to create buckets, upload files, or delete objects." : "Reload the page to check whether you can modify buckets or files.")</p>
-                                    </div>
-                                </div>
-                            }
-                        </div>
-                    </section>
-
-                    @if (Model.Usage is { } usage)
-                    {
-                        <UsageMeter Label="Project storage"
-                                    Value="@DashboardFormat.Bytes(usage.StorageBytes)"
-                                    Limit="@(usage.Limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(usage.Limits.MaxStorageBytes) : null)"
-                                    Ratio="@Model.StorageQuotaRatio"
-                                    Meta="@StorageSplitMeta(usage)"
-                                    ExactTitle="@($"{usage.StorageBytes:N0} bytes")" />
-                    }
+        <div id="files-browser" class="files-browser">
+            <aside class="files-buckets" aria-label="Buckets">
+                <div class="files-bucket-heading" id="files-create">
+                    <h2>Buckets <span title="Buckets in this project">@BucketCount</span></h2>
+                    <select class="ts-select" aria-label="Switch bucket" data-on:change="@DashboardNav.SelectedPage">
+                        @foreach (var bucket in Model.Buckets)
+                        {
+                            <option value="@bucket.Name" data-url="@Model.SelectUrl(bucket.Name)" selected="@Model.IsSelected(bucket)">@bucket.Name</option>
+                        }
+                    </select>
+                    @CreateBucket
                 </div>
-            </MasterContent>
-            <DetailContent>
-                @if (Model.Detail is { } detail)
-                {
-                    <BucketObjectsPanel Model="@Model" Detail="@detail" />
-                }
-            </DetailContent>
-            <EmptyContent>
-                <EmptyState Title="Select a bucket"
-                            Message="@(Model.CanWrite ? "Choose a bucket from the sidebar to browse objects and upload files." : "Choose a bucket from the sidebar to browse and download files.")"
-                            Icon="FolderOpen" />
-            </EmptyContent>
-        </MasterDetailLayout>
+                <nav id="buckets-list" aria-label="Project buckets">
+                    @foreach (var bucket in Model.Buckets)
+                    {
+                        var selected = Model.IsSelected(bucket);
+                        <a id="@($"files-bucket-{Model.ProjectId}-{bucket.Name}")"
+                           data-bucket="@bucket.Name" title="@($"{bucket.Name} · Created {DashboardFormat.Date(bucket.CreatedAt)}")"
+                           href="@Model.SelectUrl(bucket.Name)" aria-current="@(selected ? "page" : null)"
+                           data-on:click="@DashboardNav.InTab(Model.FragmentUrl(bucket.Name))">
+                            @UiIcons.Svg(selected ? "FolderOpen" : "Folder", 17)
+                            <span class="truncate">@bucket.Name</span>
+                            @if (selected)
+                            {
+                                @UiIcons.Svg("ChevronRight", 15)
+                            }
+                        </a>
+                    }
+                </nav>
+            </aside>
+            @if (Model.Detail is { } detail)
+            {
+                <BucketObjectsPanel Model="@Model" Detail="@detail" />
+            }
+            @Storage
+        </div>
     }
 </div>
 
@@ -188,32 +66,45 @@
     [Parameter, EditorRequired]
     public FilesTabModel Model { get; set; } = default!;
 
-    private string CreateBucketSubmit => ConsoleActions.Submit(Model.ActionUrl("buckets/create"));
+    private string BucketCount => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
+        ? $"{DashboardFormat.Count(Model.Buckets.Count)} of {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)}"
+        : DashboardFormat.Count(Model.Buckets.Count);
 
-    private string BucketsSubtitle => Model.Usage is { Limits.MaxBucketsPerProject: > 0 } usage
-        ? $"of {DashboardFormat.Count(usage.Limits.MaxBucketsPerProject)} limit"
-        : "In this project";
+    private RenderFragment CreateBucket => @<text>
+        @if (Model.CanWrite)
+        {
+            <SlideOverForm Id="@FilesRoutes.CreateBucketSlideOverId"
+                           Title="Create bucket"
+                           TriggerLabel="@(Model.Buckets.Count == 0 ? "Create bucket" : "New bucket")"
+                           TriggerIcon="Plus"
+                           TriggerClass="@(Model.Buckets.Count == 0 ? "ts-btn ts-btn-primary" : "ts-btn ts-btn-secondary ts-btn-sm")"
+                           Action="@Model.ActionUrl("buckets/create")"
+                           SubmitLabel="Create bucket"
+                           SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
+                <FormField Label="Bucket name" For="files-create-bucket-name" Required="true"
+                           Hint="Start with a lowercase letter. Use lowercase letters, numbers or underscores, up to 63 characters.">
+                    <input class="ts-input mono" id="files-create-bucket-name" name="name" placeholder="avatars" required
+                           pattern="[a-z][a-z0-9_]{0,62}" maxlength="63" autocomplete="off" spellcheck="false" />
+                </FormField>
+            </SlideOverForm>
+        }
+    </text>;
 
-    private string ObjectsMetricValue => Model.Detail is { } detail
-        ? detail.CountValue
-        : DashboardFormat.Count(Model.Usage?.ObjectsCount ?? 0);
-
-    private string ObjectsMetricSubtitle => Model.Detail is { } detail
-        ? detail.CountSubtitle
-        : Model.Usage is not null ? "Across project" : "Select a bucket";
-
-    private string StorageMetricValue => Model.Detail is { } detail
-        ? DashboardFormat.Bytes(detail.PageBytes)
-        : DashboardFormat.Bytes(Model.Usage?.ObjectBytes ?? 0);
-
-    private string StorageMetricSubtitle => Model.Detail is { } detail
-        ? detail.BytesSubtitle
-        : Model.Usage is not null ? "Project objects" : "Select a bucket";
-
-    private string StorageExactTitle => Model.Detail is { } detail
-        ? $"{detail.PageBytes:N0} bytes"
-        : $"{(Model.Usage?.ObjectBytes ?? 0):N0} bytes";
-
-    private static string StorageSplitMeta(ProjectUsage usage) =>
-        $"{DashboardFormat.Bytes(usage.ObjectBytes)} objects · {DashboardFormat.Bytes(usage.DatabaseBytes)} databases · {DashboardFormat.Bytes(usage.BackupBytes)} backups";
+    private RenderFragment Storage => @<text>
+        @if (Model.Usage is { } usage)
+        {
+            <div class="files-storage">
+                <UsageMeter Label="Project storage"
+                            Value="@DashboardFormat.Bytes(usage.StorageBytes)"
+                            Limit="@(usage.Limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(usage.Limits.MaxStorageBytes) : null)"
+                            Ratio="@Model.StorageQuotaRatio"
+                            ExactTitle="@($"{usage.StorageBytes:N0} bytes")" />
+                <dl>
+                    <div><dt>Files</dt><dd>@DashboardFormat.Bytes(usage.ObjectBytes)</dd></div>
+                    <div><dt>Databases</dt><dd>@DashboardFormat.Bytes(usage.DatabaseBytes)</dd></div>
+                    <div><dt>Backups</dt><dd>@DashboardFormat.Bytes(usage.BackupBytes)</dd></div>
+                </dl>
+            </div>
+        }
+    </text>;
 }

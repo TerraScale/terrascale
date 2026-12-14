@@ -611,26 +611,31 @@
         meta.closest('.ts-files-drop').querySelector('input').setCustomValidity('');
       }
     });
+    function dropTarget(e) {
+      if (!e.dataTransfer?.types.includes('Files')) return null;
+      return e.target.closest('.ts-files-drop') || (!modalOpen() && e.target.closest('[data-upload-drawer]'));
+    }
+
     document.addEventListener('dragover', function (e) {
-      var zone = e.target && e.target.closest ? e.target.closest('.ts-files-drop') : null;
-      if (!zone) return;
+      const target = dropTarget(e);
+      if (!target) return;
       e.preventDefault();
-      zone.setAttribute('data-dragging', 'true');
+      target.setAttribute('data-dragging', 'true');
     });
 
     document.addEventListener('dragleave', function (e) {
-      var zone = e.target && e.target.closest ? e.target.closest('.ts-files-drop') : null;
-      if (!zone) return;
-      if (!zone.contains(e.relatedTarget)) {
-        zone.removeAttribute('data-dragging');
-      }
+      const target = e.target.closest('[data-dragging]');
+      if (target && !target.contains(e.relatedTarget)) target.removeAttribute('data-dragging');
     });
 
     document.addEventListener('drop', function (e) {
-      var zone = e.target && e.target.closest ? e.target.closest('.ts-files-drop') : null;
-      if (!zone) return;
+      const target = dropTarget(e);
+      if (!target) return;
       e.preventDefault();
-      zone.removeAttribute('data-dragging');
+      target.removeAttribute('data-dragging');
+      const drawer = document.getElementById(target.dataset.uploadDrawer);
+      if (drawer) openDrawer(drawer);
+      const zone = drawer ? drawer.querySelector('.ts-files-drop') : target;
       var input = zone.querySelector('input[type="file"]');
       var meta = zone.querySelector('[data-drop-meta]');
       var files = e.dataTransfer && e.dataTransfer.files;

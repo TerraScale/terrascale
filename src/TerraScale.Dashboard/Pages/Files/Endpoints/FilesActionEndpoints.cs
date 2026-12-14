@@ -30,43 +30,25 @@ public abstract class FilesActionEndpoint(DashboardTabScopes scopes, FilesViewMo
         }
 
         var render = FilesRenderer.For(viewModel, scope, bucket, FilesRoutes.PrefixOf(view), FilesRoutes.CursorOf(view));
-        var isSlideOver = string.Equals(form[FilesRoutes.UploadSourceField], FilesRoutes.SlideOverSource, StringComparison.Ordinal);
         var outcome = await ExecuteCommandAsync(FilesFor(scope, projectId), projectId, bucket, form, cancellationToken);
         return outcome switch
         {
             FilesRedirected redirected => DatastarResults.Redirect(redirected.Url),
-            FilesMutated mutated when mutated.ResetUpload && isSlideOver =>
-                WorkspaceResponses.Success(mutated.Title, mutated.Message, render)
-                    .Then((writer, ct) => CloseSlideOverAsync(writer, FilesRoutes.UploadSlideOverId(projectId, bucket), ct)),
             FilesMutated mutated => WorkspaceResponses.Success(mutated.Title, mutated.Message, render, mutated.ResetUpload ? FilesRoutes.UploadFormId(projectId, bucket) : null),
             FilesValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
             FilesApiFailed failed => WorkspaceResponses.Failure(failed.Failure, render),
             FilesOverwriteNeeded overwrite => DatastarResults.Stream(async (writer, ct) =>
             {
-                var containerId = isSlideOver
-                    ? FilesRoutes.UploadSlideOverId(projectId, overwrite.Bucket)
-                    : FilesRoutes.UploadFormId(projectId, overwrite.Bucket);
-                var slotId = isSlideOver ? FilesRoutes.SlideOverReplaceSlotId : FilesRoutes.ReplaceSlotId;
                 await writer.PatchComponentAsync<FilesReplacePrompt>(
                     DashboardResponses.Parameters(
                         (nameof(FilesReplacePrompt.Bucket), overwrite.Bucket),
-                        (nameof(FilesReplacePrompt.Key), overwrite.Key),
-                        (nameof(FilesReplacePrompt.SlotId), slotId)),
-                    $"#{containerId} #{slotId}",
+                        (nameof(FilesReplacePrompt.Key), overwrite.Key)),
+                    $"#{FilesRoutes.UploadFormId(projectId, overwrite.Bucket)} #{FilesRoutes.ReplaceSlotId}",
                     DatastarPatchMode.Replace,
                     ct);
                 await DashboardResponses.PatchToastAsync(writer, DashboardTones.Warn, $"{overwrite.Key} already exists in {overwrite.Bucket}. Confirm replacement to overwrite.", "Object exists", ct);
             }),
         };
-    }
-
-    private static ValueTask CloseSlideOverAsync(DatastarWriter writer, string slideOverId, CancellationToken cancellationToken)
-    {
-        var id = DashboardJson.JsString(slideOverId);
-        return writer.ExecuteScriptAsync(
-            $"const d = document.getElementById({id}); if (d) {{ d.querySelector('form')?.reset(); const m = d.querySelector('[data-drop-meta]'); if (m) {{ m.removeAttribute('role'); m.removeAttribute('aria-live'); m.textContent = m.dataset.defaultMeta || ''; }} const s = d.querySelector('[data-replace-slot]'); if (s) {{ s.hidden = true; s.innerHTML = ''; }} if (d.open && typeof d.close === 'function') d.close(); }}",
-            autoRemove: true,
-            cancellationToken);
     }
 
     protected virtual FilesClient FilesFor(DashboardTabScope scope, string projectId) => scope.Client.Files(projectId);
@@ -102,7 +84,7 @@ public sealed class BucketDeleteEndpoint(DashboardTabScopes scopes, FilesViewMod
         string bucket,
         DashboardForm form,
         CancellationToken cancellationToken) =>
-        FilesViewModel.DeleteBucketAsync(files, bucket, cancellationToken);
+        FilesViewModel.DeleteBucketAsync(files, projectId, bucket, cancellationToken);
 }
 
 public sealed class ObjectUploadEndpoint(DashboardTabScopes scopes, DashboardSdkFactory sdk, FilesViewModel viewModel)

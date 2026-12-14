@@ -1,263 +1,171 @@
-<section class="ts-card ts-card-flush" id="bucket-objects" data-bucket="@Detail.Name">
-    <header class="ts-card-header">
-        <div class="ts-stack-xs">
-            <div class="ts-media">
-                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("FolderOpen", 18)</span>
-                <h2 class="card-title mono truncate">@Detail.Name</h2>
-                <CopyPill Value="@Detail.Name" Label="bucket name" />
-            </div>
-            @if (Breadcrumbs.Count > 0)
+<section id="bucket-objects" class="files-panel" data-bucket="@Detail.Name" data-upload-drawer="@(Model.CanWrite ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null)">
+    <header class="files-header">
+        <div class="files-location">
+            <nav class="files-path" aria-label="Object path">
+                @UiIcons.Svg("FolderOpen", 21)
+                <a href="@Model.SelectUrl(Detail.Name)" aria-current="@(Detail.Prefix.Length == 0 ? "page" : null)"
+                   data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@Detail.Name</a>
+                @foreach (var crumb in FilesRoutes.Breadcrumbs(Detail.Prefix))
+                {
+                    @UiIcons.Svg("ChevronRight", 15)
+                    <a class="ts-object-key" href="@Model.PrefixUrl(Detail.Name, crumb.Prefix)"
+                       aria-current="@(crumb.Prefix == Detail.Prefix ? "page" : null)"
+                       data-on:click="@DashboardNav.InTab(Model.PrefixFragmentUrl(Detail.Name, crumb.Prefix))">@crumb.Label</a>
+                }
+            </nav>
+            @if (Detail.Error is null)
             {
-                <nav class="ts-row" aria-label="Object path">
-                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono"
-                       href="@Model.SelectUrl(Detail.Name)"
-                       data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@Detail.Name</a>
-                    @foreach (var crumb in Breadcrumbs)
-                    {
-                        <span class="muted" aria-hidden="true">/</span>
-                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm mono"
-                           href="@Model.PrefixUrl(Detail.Name, crumb.Prefix)"
-                           data-on:click="@DashboardNav.InTab(Model.PrefixFragmentUrl(Detail.Name, crumb.Prefix))">@crumb.Label</a>
-                    }
-                </nav>
+                <span class="files-meta" title="@($"{Detail.PageBytes:N0} bytes")">@Detail.PageSummary</span>
             }
         </div>
-        <div class="ts-row">
+        <div class="files-actions">
             @if (Model.CanWrite)
             {
-                <SlideOverForm Id="@FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name)"
-                               Title="@($"Upload to {Detail.Name}")"
-                               Description="@SlideOverDescription"
-                               TriggerLabel="Upload file"
-                               TriggerIcon="Upload"
-                               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
-                               Action="@Model.ActionUrl("objects/upload")"
-                               SubmitLabel="Upload file"
-                               Encoding="multipart/form-data"
-                               SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))">
-                    <input type="hidden" name="bucket" value="@Detail.Name" />
-                    <input type="hidden" name="prefix" value="@Detail.Prefix" />
-                    <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-                    <input type="hidden" name="@FilesRoutes.UploadSourceField" value="@FilesRoutes.SlideOverSource" />
-                    <label class="ts-files-drop" data-max-bytes="@Model.MaxUploadBytes">
-                        <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
-                        <strong>Drop a file here or click to browse</strong>
-                        <span class="muted" id="@SlideOverDropMetaId" data-drop-meta data-default-meta="@InlineDropHint">@InlineDropHint</span>
-                        <input type="file"
-                               name="file"
-                               required
-                               data-max-bytes="@Model.MaxUploadBytes"
-                               aria-label="Choose file to upload"
-                               aria-describedby="@SlideOverDropMetaId"
-                               data-on:change="@ClearReplaceExpression" />
-                    </label>
-                    <FormField Label="Object key (optional)"
-                               For="@SlideOverKeyInputId"
-                               Hint="@UploadHint">
-                        <input class="ts-input input mono"
-                               id="@SlideOverKeyInputId"
-                               name="key"
-                               placeholder="@KeyPlaceholder"
-                               maxlength="@FilesRoutes.MaxKeyLength"
-                               autocomplete="off"
-                               spellcheck="false"
-                               data-on:input="@ClearReplaceExpression" />
-                    </FormField>
-                    <div id="@FilesRoutes.SlideOverReplaceSlotId" data-replace-slot="true" hidden></div>
-                </SlideOverForm>
-                <form action="@Model.ActionUrl("buckets/delete")"
-                      method="post"
-                      data-indicator="@Model.Busy("delete", Detail.Name)"
-                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{Detail.Name}' and every object inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
-                    <input type="hidden" name="bucket" value="@Detail.Name" />
-                    <SubmitButton Busy="@Model.Busy("delete", Detail.Name)"
-                                  Variant="danger"
-                                  Size="sm"
-                                  Icon="Trash2"
-                                  AriaLabel="@($"Delete bucket {Detail.Name}")">Delete bucket</SubmitButton>
-                </form>
+                <FileUpload Model="@Model" Detail="@Detail" />
             }
+            <details class="ts-quick-create files-options">
+                <summary class="ts-btn ts-btn-secondary ts-btn-icon" title="Bucket actions" aria-label="Bucket actions">@UiIcons.Svg("MoreHorizontal", 18)</summary>
+                <div class="ts-quick-create-menu">
+                    <button type="button" class="ts-btn ts-menu-item" data-copy-value="@Detail.Name">
+                        @UiIcons.Svg("Copy", 16) <span data-copy-label>Copy bucket name</span>
+                    </button>
+                    @if (Model.CanWrite)
+                    {
+                        <hr class="ts-menu-sep" />
+                        <form action="@Model.ActionUrl("buckets/delete")" method="post"
+                              data-indicator="@Model.Busy("delete", Detail.Name)"
+                              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{Detail.Name}' and every file inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
+                            <input type="hidden" name="bucket" value="@Detail.Name" />
+                            <SubmitButton Busy="@Model.Busy("delete", Detail.Name)" Class="ts-btn ts-menu-item files-delete" Icon="Trash2">Delete bucket</SubmitButton>
+                        </form>
+                    }
+                </div>
+            </details>
         </div>
     </header>
 
-    <div class="ts-card-body">
-        @if (Model.CanWrite)
-        {
-            <form action="@Model.ActionUrl("objects/upload")"
-                  method="post"
-                  class="ts-stack-sm"
-                  id="@FilesRoutes.UploadFormId(Model.ProjectId, Detail.Name)"
-                  enctype="multipart/form-data"
-                  data-indicator="@Model.Busy("upload", Detail.Name)"
-                  data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("objects/upload"))"
-                  data-on:reset="@InlineResetExpression">
-                <input type="hidden" name="bucket" value="@Detail.Name" />
-                <input type="hidden" name="prefix" value="@Detail.Prefix" />
-                <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-                <label class="ts-files-drop" data-max-bytes="@Model.MaxUploadBytes">
-                    <span class="ts-files-drop-icon" aria-hidden="true">@UiIcons.Svg("UploadCloud", 20)</span>
-                    <strong>Drop a file here or click to browse</strong>
-                    <span class="muted" id="@InlineDropMetaId" data-drop-meta data-default-meta="@InlineDropHint">@InlineDropHint</span>
-                    <input type="file"
-                           name="file"
-                           required
-                           data-max-bytes="@Model.MaxUploadBytes"
-                           aria-label="Choose file to upload"
-                           aria-describedby="@InlineDropMetaId"
-                           data-on:change="@ClearReplaceExpression" />
-                </label>
-                <FormField Label="Object key (optional)"
-                           For="@InlineKeyInputId"
-                           Hint="@UploadHint">
-                    <div class="inline-form">
-                        <input class="ts-input input mono"
-                               id="@InlineKeyInputId"
-                               name="key"
-                               placeholder="@KeyPlaceholder"
-                               maxlength="@FilesRoutes.MaxKeyLength"
-                               autocomplete="off"
-                               spellcheck="false"
-                               data-on:input="@ClearReplaceExpression" />
-                        <SubmitButton Busy="@Model.Busy("upload", Detail.Name)"
-                                      Variant="primary"
-                                      Size="sm"
-                                      BusyLabel="Uploading…">@UiIcons.Svg("Upload", 14) Upload file</SubmitButton>
-                    </div>
-                </FormField>
-                <div id="@FilesRoutes.ReplaceSlotId" data-replace-slot="true" hidden></div>
-            </form>
-        }
-
-        <ActionToolbar AriaLabel="Filter objects">
-            <LeftContent>
-                <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)"
-                      method="get"
-                      class="inline-form"
-                      id="files-prefix"
-                      role="search"
-                      data-on:submit__prevent="@PrefixSubmit">
+    @if (Detail.Objects.Count > 0 || Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
+    {
+        <div class="files-tools">
+            @if (Detail.Objects.Count > 0)
+            {
+                <TableFilter Id="@FilterSignal" Signal="@FilterSignal" TableId="objects-table"
+                             Placeholder="@(Detail.IsComplete ? "Search files" : "Search this page")" Label="Search loaded files" />
+            }
+            <details class="files-prefix-toggle">
+                <summary class="ts-btn ts-btn-secondary" aria-label="Path prefix" title="Path prefix">@UiIcons.Svg("Filter", 15) <span>Path prefix</span></summary>
+                <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
                     <input type="hidden" name="projectId" value="@Model.ProjectId" />
                     <input type="hidden" name="bucket" value="@Detail.Name" />
-                    <label class="ts-label ts-nowrap" for="@PrefixInputId">Path prefix</label>
-                    <input class="ts-input input input-sm mono"
-                           id="@PrefixInputId"
-                           name="prefix"
-                           value="@Detail.Prefix"
-                           maxlength="@FilesRoutes.MaxPrefixLength"
-                           placeholder="e.g. reports/2026/"
-                           autocomplete="off"
-                           spellcheck="false" />
-                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Apply prefix</button>
-                    @if (Detail.Prefix.Length > 0)
-                    {
-                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
-                           href="@Model.SelectUrl(Detail.Name)"
-                           data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Clear prefix</a>
-                    }
+                    <input class="ts-input mono" aria-label="Path prefix" name="prefix" value="@Detail.Prefix"
+                           maxlength="@FilesRoutes.MaxPrefixLength" placeholder="reports/2026/" autocomplete="off" spellcheck="false" />
+                    <button type="submit" class="ts-btn ts-btn-secondary">Apply</button>
                 </form>
-            </LeftContent>
-            <RightContent>
-                @if (Detail.Objects.Count > 0)
+            </details>
+            @if (Detail.Prefix.Length > 0)
+            {
+                <a class="ts-btn ts-btn-ghost" href="@Model.SelectUrl(Detail.Name)"
+                   data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@UiIcons.Svg("X", 14) Clear prefix</a>
+            }
+        </div>
+    }
+
+    @if (Detail.Error is not null)
+    {
+        <ErrorBanner Error="@Detail.Error" RetryUrl="@Model.PageUrl(Detail, Detail.Cursor)" />
+    }
+    else
+    {
+        <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files"
+                   EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
+            <EmptyActions>
+                @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
                 {
-                    <TableFilter Signal="@FilterSignal"
-                                 TableId="objects-table"
-                                 Placeholder="Search this page…"
-                                 Label="Search loaded objects" />
+                    <a class="ts-btn ts-btn-secondary" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Show all files</a>
                 }
-            </RightContent>
-        </ActionToolbar>
+            </EmptyActions>
+            <Header>
+                <th>Name</th>
+                <th class="files-type">Content type</th>
+                <th class="files-size">Size</th>
+                <th class="files-date">Updated</th>
+                <th class="files-controls"><span class="sr-only">Actions</span></th>
+            </Header>
+            <Row Context="obj">
+                @{
+                    var kind = FileKind(obj.ContentType, obj.Key);
+                    var start = obj.Key.LastIndexOf('/') + 1;
+                    var folder = obj.Key[..start];
+                    var fileName = obj.Key[start..];
+                    var download = Model.DownloadUrl(Detail.Name, obj.Key);
+                    var updated = obj.UpdatedAt.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
+                }
+                <tr id="@Model.Busy("object", Detail.Name, obj.Key)" data-object-key="@obj.Key"
+                    data-filter-text="@DashboardFilter.Text(obj.Key, obj.ContentType)" data-show="@FilterShow">
+                    <td>
+                        <div class="files-entry">
+                            <span class="ts-icon-tile" data-kind="@kind.Kind" aria-hidden="true" title="@obj.ContentType">@UiIcons.Svg(kind.Icon, 17)</span>
+                            <div>
+                                @if (fileName.Length > 64)
+                                {
+                                    <details class="files-long-name">
+                                        <summary title="@obj.Key"><span class="ts-object-key">@fileName</span>@UiIcons.Svg("ChevronDown", 15)</summary>
+                                        <a class="files-name ts-object-key" href="@download" download title="@($"Download {obj.Key}")">@fileName</a>
+                                    </details>
+                                }
+                                else
+                                {
+                                    <a class="files-name ts-object-key" href="@download" download title="@($"Download {obj.Key}")">@fileName</a>
+                                }
+                                @if (folder.Length > 0 && folder != Detail.Prefix)
+                                {
+                                    <a class="files-folder ts-object-key" href="@Model.PrefixUrl(Detail.Name, folder)"
+                                       aria-label="@($"Browse {folder}")" data-on:click="@DashboardNav.InTab(Model.PrefixFragmentUrl(Detail.Name, folder))">@folder</a>
+                                }
+                                <span class="files-meta files-compact">@DashboardFormat.Bytes(obj.SizeBytes) · @updated</span>
+                            </div>
+                        </div>
+                    </td>
+                    <td class="files-type" title="@obj.ContentType">@obj.ContentType</td>
+                    <td class="files-size mono" title="@($"{obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(obj.SizeBytes)</td>
+                    <td class="files-date" title="@DashboardFormat.Date(obj.UpdatedAt)">@updated</td>
+                    <td class="files-controls">
+                        <div class="files-actions">
+                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-value="@Model.PublicDownloadUrl(Detail.Name, obj.Key)"
+                                    title="Copy URL" aria-label="@($"Copy URL for {obj.Key}")">
+                                @UiIcons.Svg("Link", 16)<span data-copy-label class="sr-only">Copy URL</span>
+                            </button>
+                            <a class="ts-btn ts-btn-ghost ts-btn-icon" href="@download" download title="@($"Download {obj.Key}\nSHA-256: {obj.Sha256}")" aria-label="@($"Download {obj.Key}")">@UiIcons.Svg("Download", 16)</a>
+                            @if (Model.CanWrite)
+                            {
+                                <form action="@Model.ActionUrl("objects/delete")" method="post"
+                                      data-indicator="@Model.Busy("delete-object", Detail.Name, obj.Key)"
+                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"File '{obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this file?", "Delete file")">
+                                    <input type="hidden" name="bucket" value="@Detail.Name" />
+                                    <input type="hidden" name="prefix" value="@Detail.Prefix" />
+                                    <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
+                                    <input type="hidden" name="key" value="@obj.Key" />
+                                    <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, obj.Key)" Icon="Trash2"
+                                                  Class="ts-btn ts-btn-icon ts-btn-ghost files-delete" Title="Delete file" AriaLabel="@($"Delete {obj.Key}")" />
+                                </form>
+                            }
+                        </div>
+                    </td>
+                </tr>
+            </Row>
+        </DataTable>
 
-        <ErrorBanner Error="@Detail.Error" />
-    </div>
-
-    <DataTable TItem="ObjectInfo"
-               Items="@Detail.Objects"
-               Id="objects-table"
-               Caption="Objects"
-               Flush="true"
-               EmptyTitle="@EmptyTitle"
-               EmptyMessage="@EmptyMessage"
-               EmptyIcon="FileText">
-        <EmptyActions>
-            @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
-            {
-                <a class="ts-btn ts-btn-secondary ts-btn-sm" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Show all files</a>
-            }
-            else if (Model.CanWrite && Detail.Error is null)
-            {
-                <button type="button" class="ts-btn ts-btn-primary ts-btn-sm" data-slideover-open="@FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name)" aria-haspopup="dialog">Upload first file</button>
-            }
-        </EmptyActions>
-        <Header>
-            <th>Object</th>
-            <th>Content type</th>
-            <th class="ts-grid-cell-num">Size</th>
-            <th>Updated</th>
-            <th>Object URL</th>
-            <th><span class="sr-only">Actions</span></th>
-        </Header>
-        <Row Context="obj">
-            @{
-                var kind = FileKind(obj.ContentType, obj.Key);
-            }
-            <tr id="@Model.Busy("object", Detail.Name, obj.Key)"
-                data-object-key="@obj.Key"
-                data-filter-text="@DashboardFilter.Text(obj.Key, obj.ContentType)"
-                data-show="@FilterShow">
-                <td class="ts-key-col">
-                    <div class="ts-media">
-                        <span class="ts-icon-tile" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 15)</span>
-                        <span class="mono ts-break ts-object-key" title="@($"SHA-256: {obj.Sha256}")">@obj.Key</span>
-                    </div>
-                </td>
-                <td class="muted mono ts-nowrap" title="@obj.ContentType">@obj.ContentType</td>
-                <td class="mono ts-nowrap ts-grid-cell-num" title="@($"{obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(obj.SizeBytes)</td>
-                <td class="muted mono ts-nowrap" title="@DashboardFormat.Date(obj.UpdatedAt)">@obj.UpdatedAt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)</td>
-                <td class="ts-nowrap">
-                    <CopyPill Value="@Model.PublicDownloadUrl(Detail.Name, obj.Key)"
-                              Display="URL"
-                              Label="@($"URL for {obj.Key}")" />
-                </td>
-                <td>
-                    <div class="ts-row-actions">
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm ts-btn-icon btn btn-secondary btn-sm"
-                           href="@Model.DownloadUrl(Detail.Name, obj.Key)"
-                           download
-                           title="@($"Download {obj.Key}")"
-                           aria-label="@($"Download {obj.Key}")">@UiIcons.Svg("Download", 14)</a>
-                        @if (Model.CanWrite)
-                        {
-                            <form action="@Model.ActionUrl("objects/delete")"
-                                  method="post"
-                                  data-indicator="@Model.Busy("delete-object", Detail.Name, obj.Key)"
-                                  data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"Object '{obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this object?", "Delete object")">
-                                <input type="hidden" name="bucket" value="@Detail.Name" />
-                                <input type="hidden" name="prefix" value="@Detail.Prefix" />
-                                <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-                                <input type="hidden" name="key" value="@obj.Key" />
-                                <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, obj.Key)"
-                                              Variant="danger"
-                                              Size="sm"
-                                              AriaLabel="@($"Delete {obj.Key}")">Delete</SubmitButton>
-                            </form>
-                        }
-                    </div>
-                </td>
-            </tr>
-        </Row>
-    </DataTable>
-
-    <footer class="ts-card-footer">
-        <PaginationBar Id="files-pager"
-                       AriaLabel="Object pagination"
-                       Summary="@Detail.PageSummary"
-                       PrevHref="@(!Detail.IsFirstPage ? Model.PageUrl(Detail, null) : null)"
-                       PrevLabel="First page"
-                       PrevOnClick="@(!Detail.IsFirstPage ? DashboardNav.InTab(Model.PageFragmentUrl(Detail, null)) : null)"
-                       NextHref="@(Detail.NextCursor is { Length: > 0 } nextHrefCursor ? Model.PageUrl(Detail, nextHrefCursor) : null)"
-                       NextLabel="Next page"
-                       NextOnClick="@(Detail.NextCursor is { Length: > 0 } nextClickCursor ? DashboardNav.InTab(Model.PageFragmentUrl(Detail, nextClickCursor)) : null)" />
-    </footer>
+        @if (!Detail.IsComplete)
+        {
+            <PaginationBar Id="files-pager" AriaLabel="File pagination"
+                           PrevHref="@(!Detail.IsFirstPage ? Model.PageUrl(Detail, null) : null)"
+                           PrevLabel="First page"
+                           PrevOnClick="@(!Detail.IsFirstPage ? DashboardNav.InTab(Model.PageFragmentUrl(Detail, null)) : null)"
+                           NextHref="@(Detail.HasMore ? Model.PageUrl(Detail, Detail.NextCursor) : null)"
+                           NextLabel="Next page"
+                           NextOnClick="@(Detail.HasMore ? DashboardNav.InTab(Model.PageFragmentUrl(Detail, Detail.NextCursor)) : null)" />
+        }
+    }
 </section>
 
 @code {
@@ -267,53 +175,19 @@
     [Parameter, EditorRequired]
     public BucketDetailModel Detail { get; set; } = default!;
 
-    private const string FilterSignal = "_objectsFilter";
+    private string FilterSignal { get; set; } = string.Empty;
 
-    private const string ClearReplaceExpression =
-        "const slot = el.closest('form')?.querySelector('[data-replace-slot]'); if (slot) { slot.hidden = true; slot.innerHTML = ''; }";
+    protected override void OnParametersSet() => FilterSignal = Model.Busy("filter", Detail.Name, Detail.Prefix, Detail.Cursor);
 
-    private const string InlineResetExpression =
-        "const meta = el.querySelector('[data-drop-meta]'); if (meta) { meta.removeAttribute('role'); meta.removeAttribute('aria-live'); meta.textContent = meta.dataset.defaultMeta || ''; } const slot = el.querySelector('[data-replace-slot]'); if (slot) { slot.hidden = true; slot.innerHTML = ''; }";
-
-    private IReadOnlyList<(string Label, string Prefix)> Breadcrumbs => FilesRoutes.Breadcrumbs(Detail.Prefix);
-
-    private string InlineDropMetaId => $"files-drop-meta-{Detail.Name}";
-
-    private string InlineKeyInputId => $"files-key-input-{Detail.Name}";
-
-    private string SlideOverDropMetaId => $"files-slideover-drop-meta-{Detail.Name}";
-
-    private string SlideOverKeyInputId => $"files-slideover-key-input-{Detail.Name}";
-
-    private string PrefixInputId => $"files-prefix-input-{Detail.Name}";
-
-    private string SlideOverDescription => Model.MaxUploadBytes > 0
-        ? $"Existing objects are never replaced without confirmation. Limit {DashboardFormat.Bytes(Model.MaxUploadBytes)} per file."
-        : "Existing objects are never replaced without confirmation.";
-
-    private string InlineDropHint => Model.MaxUploadBytes > 0
-        ? $"Up to {DashboardFormat.Bytes(Model.MaxUploadBytes)} per file · Existing objects require confirmation before replacing."
-        : "Existing objects require confirmation before replacing.";
-
-    private string EmptyTitle => Detail.Prefix.Length > 0 ? "No objects match this prefix" : "This bucket is empty";
-
-    private string EmptyMessage => Detail.Prefix.Length > 0
-        ? $"No files start with '{Detail.Prefix}'. Clear the prefix filter to see other files."
-        : Model.CanWrite
-            ? "Drop a file into the upload zone above or select Upload file to store objects in this bucket."
-            : "There are no files to download in this bucket.";
-
-    private string KeyPlaceholder => Detail.Prefix.Length > 0
-        ? $"{Detail.Prefix.TrimEnd('/')}/summary.pdf"
-        : "e.g. reports/2026/summary.pdf";
-
-    private string UploadHint => Detail.Prefix.Length > 0
-        ? $"Uploads inside '{Detail.Prefix.TrimEnd('/')}/' unless you enter a custom object key."
-        : "Leave blank to store the file under its original filename.";
-
-    private static readonly string FilterShow = DashboardFilter.Show(FilterSignal);
+    private string FilterShow => DashboardFilter.Show(FilterSignal);
 
     private static readonly string PrefixSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(FilesRoutes.Key, null));
+
+    private string EmptyTitle => !Detail.IsFirstPage ? "No files on this page" : Detail.Prefix.Length > 0 ? "No matching files" : "This bucket is empty";
+
+    private string EmptyMessage => !Detail.IsFirstPage ? "Return to the beginning of this bucket."
+        : Detail.Prefix.Length > 0 ? $"No file paths start with “{Detail.Prefix}”. Try another prefix."
+        : Model.CanWrite ? "Drop a file here or choose Upload file to get started." : "There are no files to download in this bucket.";
 
     private static (string Kind, string Icon) FileKind(string contentType, string key)
     {
@@ -328,7 +202,7 @@
             || lowerKey.EndsWith(".webp", StringComparison.Ordinal)
             || lowerKey.EndsWith(".avif", StringComparison.Ordinal))
         {
-            return ("media", "Image");
+            return ("image", "Image");
         }
 
         if (lowerType.StartsWith("video/", StringComparison.Ordinal) || lowerType.StartsWith("audio/", StringComparison.Ordinal)) return ("media", "Play");
