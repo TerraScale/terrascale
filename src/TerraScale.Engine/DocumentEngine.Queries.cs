@@ -71,8 +71,8 @@ public sealed partial class DocumentEngine
         string databaseKey, string collectionName, string id, IBufferWriter<byte> destination,
         IReadOnlyList<IncludeSpec>? include, IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
-        var cold = include is not { Count: > 0 } && !_hot.IsHot(databaseKey)
-            ? await ReadColdDocumentAsync(databaseKey, collectionName, id, select, cancellationToken).ConfigureAwait(false)
+        var cold = !_hot.IsHot(databaseKey)
+            ? await ReadColdDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false)
             : null;
         var outcome = cold ?? await GetDocumentAsync(databaseKey, collectionName, id, include, select, cancellationToken).ConfigureAwait(false);
         return outcome switch
@@ -261,7 +261,10 @@ public sealed partial class DocumentEngine
     private async ValueTask<DirectJsonReadOutcome> WriteQueryJsonFallbackAsync(
         string databaseKey, string collectionName, QueryRequest request, IBufferWriter<byte> destination, CancellationToken cancellationToken)
     {
-        var outcome = await QueryAsync(databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false);
+        var cold = !_hot.IsHot(databaseKey)
+            ? await ReadColdQueryAsync(databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false)
+            : null;
+        var outcome = cold ?? await QueryAsync(databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false);
         return outcome switch
         {
             QueryResponse resp => WriteQueryResponseDirectOutcome(destination, resp),

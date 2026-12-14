@@ -28,6 +28,14 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
         `insert led_${i}`,
       );
     }
+    expectJson(await http.post(`${base}/collections`, {
+      name: "receipts", mode: "Schema", fields: [{ name: "ledger_id", type: "Ref", refCollection: "ledger", onDelete: "Restrict" }],
+    }, { token }), 201, "create receipts");
+    expectJson(await http.post(`${base}/collections/receipts/documents`, { id: "r1", ledger_id: "led_05" }, { token }), 201, "insert receipt");
+    const receipt = `${base}/collections/receipts/documents/r1?include=ledger`;
+    const expanded = expectJson(await http.get(receipt, { token }), 200, "read related ledger entry");
+    const byIds = { where: { op: "In", field: "id", value: ["led_05", "led_14"] }, select: ["n"], limit: 1 };
+    const page = expectJson(await http.post(`${base}/collections/ledger/query`, byIds, { token }), 200, "query IDs");
     const hot = await snapshot();
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage hot")["tier"], "hot", "initial hot");
     const evicted = expectJson(await http.post(`${base}/evict`, {}, { token }), 200, "POST /evict");
@@ -42,6 +50,8 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     equal(expectJson(projected, 200, "cold projection")["data"], { n: 14 }, "cold projected fields");
     ok(projected.headers.has("cache-tag"), "cold read supports edge invalidation");
     expectStatus(await http.get(`${documents}/missing`, { token }), 404, "cold miss");
+    equal(expectJson(await http.get(receipt, { token }), 200, "cold include"), expanded, "cold related document");
+    equal(expectJson(await http.post(`${base}/collections/ledger/query`, byIds, { token }), 200, "cold IDs"), page, "cold IDs with cursor and total");
     const cold = expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after point reads");
     equal(cold["tier"], "cold", "point reads keep the database cold");
     equal(cold["localBytes"], 0, "point reads leave no local database");

@@ -1,100 +1,145 @@
-using System.Buffers;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
-using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-public readonly record struct SnapshotDocumentsWritten(bool IndependentDeletes);
+public sealed record ColdDocumentLookup(string Id, IReadOnlyList<IncludeSpec>? Include);
 
-public readonly union SnapshotDocumentsOutcome(SnapshotDocumentsWritten, StorageFailure);
+public readonly union ColdReadOperation(ColdDocumentLookup, QueryRequest);
+
+public sealed record ColdReadRequest(string Collection, ColdReadOperation Operation);
+
+public readonly union ColdReadOutcome(GetDocumentOutcome, QueryDocumentsOutcome);
 
 public sealed partial class DocumentEngine
 {
-    private Func<string, string, string, CancellationToken, ValueTask<GetDocumentOutcome?>>? _coldDocumentReader;
+    private Func<string, ColdReadRequest, CancellationToken, ValueTask<ColdReadOutcome?>>? _coldReader;
 
-    public void SetColdDocumentReader(Func<string, string, string, CancellationToken, ValueTask<GetDocumentOutcome?>> reader) =>
-        Volatile.Write(ref _coldDocumentReader, reader);
+    public void SetColdReader(Func<string, ColdReadRequest, CancellationToken, ValueTask<ColdReadOutcome?>> reader) =>
+        Volatile.Write(ref _coldReader, reader);
 
     private async ValueTask<GetDocumentOutcome?> ReadColdDocumentAsync(
-        string databaseKey, string collection, string id, IReadOnlyList<string>? select, CancellationToken cancellationToken)
+        string databaseKey, string collection, string id, IReadOnlyList<IncludeSpec>? include,
+        IReadOnlyList<string>? select, CancellationToken cancellationToken)
     {
-        if (Volatile.Read(ref _coldDocumentReader) is not { } read || !Identifiers.IsValidDatabaseKey(databaseKey)
-            || databaseKey == SystemDatabaseKey || DatabaseExists(databaseKey))
+        var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, new ColdDocumentLookup(id, include)),
+            cancellationToken).ConfigureAwait(false);
+        if (result is not { } read || read is not GetDocumentOutcome outcome)
         {
             return null;
         }
 
-        var result = await read(databaseKey, collection, id, cancellationToken).ConfigureAwait(false);
-        return result is { } outcome && select is { Count: > 0 } ? ProjectSingle(outcome, select, null) : result;
+        return select is { Count: > 0 } ? ProjectSingle(outcome, select, include) : outcome;
     }
 
-    public static async ValueTask<SnapshotDocumentsOutcome> StreamSnapshotDocumentsAsync(
-        string path, Func<string, string, ReadOnlyMemory<byte>, ValueTask<bool>> append, CancellationToken cancellationToken)
+    private async ValueTask<QueryDocumentsOutcome?> ReadColdQueryAsync(
+        string databaseKey, string collection, QueryRequest request, CancellationToken token)
     {
-        var connectionString = new SqliteConnectionStringBuilder
+        var bounded = request.Where switch
         {
-            DataSource = path,
-            Pooling = false,
-            Mode = SqliteOpenMode.ReadOnly,
-        }.ToString();
-        try
+            { Op: FilterOperator.Eq, Field: "id" } => true,
+            { Op: FilterOperator.In, Field: "id", Value: { ValueKind: JsonValueKind.Array } ids } => ids.GetArrayLength() <= 8,
+            null => !request.IncludeTotal && request.Sort is not { Count: > 0 } && request.Offset == 0 && request.Limit <= 16,
+            FilterNode => false,
+        };
+        if (!bounded)
         {
-            await using var connection = new SqliteConnection(connectionString);
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
-            var loaded = await LoadCatalogForSlotAsync(null, connection, null, cancellationToken).ConfigureAwait(false);
-            if (loaded is not CompiledSchemaCatalog catalog)
+            return null;
+        }
+
+        var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, request), token).ConfigureAwait(false);
+        return result is { } read && read is QueryDocumentsOutcome outcome ? outcome : null;
+    }
+
+    private ValueTask<ColdReadOutcome?> TryReadColdAsync(string databaseKey, ColdReadRequest request, CancellationToken token) =>
+        Volatile.Read(ref _coldReader) is { } read && Identifiers.IsValidDatabaseKey(databaseKey)
+            && databaseKey != SystemDatabaseKey && !DatabaseExists(databaseKey)
+                ? read(databaseKey, request, token)
+                : ValueTask.FromResult<ColdReadOutcome?>(null);
+
+    public async ValueTask<ColdReadOutcome?> ReadSnapshotAsync(
+        ColdReadRequest request, long rawBytes, int frameBytes, long expectedEpoch,
+        Func<long, CancellationToken, ValueTask<byte[]?>> fetch, Action<bool> rememberDeletes, CancellationToken token)
+    {
+        if (!SnapshotFile.Available || rawBytes <= 0 || frameBytes <= 0)
+        {
+            return null;
+        }
+
+        var file = new SnapshotFile(rawBytes, frameBytes);
+        CompiledSchemaCatalog? catalog = null;
+        long next = 0;
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            var data = await fetch(next, token).ConfigureAwait(false);
+            if (data is null || data.Length != Math.Min(frameBytes, rawBytes - next * frameBytes) || !file.Frames.TryAdd(next, data))
             {
-                return new StorageFailure("Cannot read the snapshot catalog.");
+                return null;
             }
 
-            var db = SqliteRaw.GetHandle(connection);
-            var buffer = new ArrayBufferWriter<byte>();
-            foreach (var (name, collection) in catalog.Collections.OrderBy(static entry => entry.Key, StringComparer.Ordinal))
+            try
             {
-                var sql = $"SELECT {collection.SelectColumnsT0} FROM {collection.QuotedTable} t0 ORDER BY t0.id COLLATE BINARY;";
-                if (SqliteRaw.Prepare(db, sql, out var stmt) is { } error)
+                using var connection = SnapshotFile.CreateConnection();
+                file.Open(connection);
+                if (catalog is null
+                    && await ReadMetaLongAsync(connection, null, RestoreEpochMetaKey, token).ConfigureAwait(false) is long epoch
+                    && epoch == expectedEpoch
+                    && await LoadCatalogForSlotAsync(null, connection, null, token).ConfigureAwait(false) is CompiledSchemaCatalog loaded
+                    && file.Missing is null)
                 {
-                    return new StorageFailure(SqliteRaw.ExtractErrorDetail(error));
+                    catalog = loaded;
+                    rememberDeletes(!loaded.Schemas.Values.Any(static schema => schema.Fields.Any(static field =>
+                        field is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull })));
                 }
 
-                using (stmt)
+                if (catalog is not null)
                 {
-                    if (!await append(name, string.Empty, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false))
+                    var result = await WithinDeadlineAsync<ColdReadOutcome?>(connection, SqliteAdapter.ReadCommandTimeout,
+                        ct => ExecuteColdReadAsync(new ReadScope(connection, null, ct), request, catalog),
+                        static timeout => null, token).ConfigureAwait(false);
+                    if (file.Missing is null)
                     {
-                        return new StorageFailure("Snapshot index limit exceeded.");
-                    }
-
-                    int rc;
-                    while ((rc = raw.sqlite3_step(stmt)) == raw.SQLITE_ROW)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var document = DocumentCodec.ReadRowRaw(collection, stmt);
-                        buffer.ResetWrittenCount();
-                        StoredDocumentJsonConverter.WriteDocumentUtf8(buffer, document);
-                        if (!await append(name, document.Id, buffer.WrittenMemory).ConfigureAwait(false))
-                        {
-                            return new StorageFailure("Snapshot index limit exceeded.");
-                        }
-                    }
-
-                    if (rc != raw.SQLITE_DONE)
-                    {
-                        return new StorageFailure(SqliteRaw.ExtractErrorDetail(SqliteRaw.MapError(db, rc)));
+                        return result;
                     }
                 }
             }
+            catch (Exception ex) when (ex is SqliteException or JsonException or FormatException or InvalidDataException)
+            {
+                if (file.Missing is null)
+                {
+                    return null;
+                }
+            }
 
-            var independent = !catalog.Schemas.Values.Any(static schema => schema.Fields.Any(static field =>
-                field is { Type: FieldType.Ref, OnDelete: OnDeleteAction.Cascade or OnDeleteAction.SetNull }));
-            return new SnapshotDocumentsWritten(independent);
+            if (file.Missing is not long missing)
+            {
+                return null;
+            }
+
+            next = missing;
         }
-        catch (Exception ex) when (ex is SqliteException or JsonException or FormatException or InvalidDataException)
+
+        return null;
+    }
+
+    private static async ValueTask<ColdReadOutcome?> ExecuteColdReadAsync(
+        ReadScope scope, ColdReadRequest request, CompiledSchemaCatalog catalog)
+    {
+        ColdReadOutcome result = request.Operation switch
         {
-            return new StorageFailure(ex.Message);
-        }
+            ColdDocumentLookup lookup => await ExecuteGetDocumentCatalogAsync(scope, request.Collection,
+                lookup.Id, lookup.Include, null, catalog, scope.Token).ConfigureAwait(false),
+            QueryRequest query => await ExecuteQueryCatalogAsync(scope, request.Collection, query, catalog, scope.Token).ConfigureAwait(false),
+        };
+        return result switch
+        {
+            GetDocumentOutcome doc when doc is StorageFailure => null,
+            QueryDocumentsOutcome query when query is StorageFailure => null,
+            GetDocumentOutcome or QueryDocumentsOutcome => result,
+        };
     }
 }

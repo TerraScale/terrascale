@@ -1,5 +1,5 @@
+using System.Buffers;
 using System.Buffers.Binary;
-using System.IO.Pipelines;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,91 +11,30 @@ using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
 using ZstdSharp;
-using ZstdSharp.Unsafe;
 
 namespace TerraScale.Server.Features.Tiering;
 
 public sealed partial class TieredStorageService
 {
     private const string DocumentSuffix = ".points";
-    private readonly BoundedLruCache<byte[]> _blocks = new(256);
-    private readonly BoundedLruCache<bool> _failedIndexes = new(1024);
+    private readonly BoundedLruCache<byte[]> _blocks = new(16 * 1024 * 1024 / SnapshotRanges.FrameSize);
+    private readonly BoundedLruCache<bool> _independentDeletes = new(1024);
+    private readonly SemaphoreSlim _coldReads = new(8);
     private readonly BoundedLruCache<TieredManifest> _indexedSnapshots = new(1024);
     private readonly KeyedGatePool _fetchGates = new();
 
-    private static string BlockCacheKey(string key, ColdBlock block) => $"{key}:{block.Offset}:{block.Sha256}";
+    private static string BlockCacheKey(string key, SnapshotBlock block) => $"{key}:{block.Offset}:{block.Sha256}";
 
     internal async ValueTask<bool> HasIndependentDeletesAsync(string databaseKey, CancellationToken token) =>
         await _store.GetAsync(databaseKey, token) is DatabaseStorageState { Tier: StorageTier.Cold, S3Key: { } key }
-        && _indexedSnapshots.TryGet(key, out var manifest) && manifest.Documents is { IndependentDeletes: true };
+        && (_independentDeletes.TryGet(key, out var independent) ? independent
+            : _indexedSnapshots.TryGet(key, out var manifest) && manifest.Documents is { IndependentDeletes: true });
 
-    private async ValueTask<ColdDocumentIndex?> UploadDocumentsAsync(string path, string snapshotKey, CancellationToken token)
+    internal async ValueTask<ColdReadOutcome?> ReadColdAsync(
+        ReplicationCoordinator coordinator, string databaseKey, ColdReadRequest request, CancellationToken token)
     {
-        if (!_config.DocumentIndexEnabled)
-        {
-            return null;
-        }
-
-        var key = snapshotKey + DocumentSuffix;
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var pipe = new Pipe(new PipeOptions(pauseWriterThreshold: 1024 * 1024, resumeWriterThreshold: 512 * 1024, useSynchronizationContext: false));
-        using var writer = new ColdDocumentWriter(pipe.Writer, (block, page) => _blocks.Set(BlockCacheKey(key, block), page), stop.Token);
-        var producer = Task.Run(() => writer.BuildAsync(path), CancellationToken.None);
-        var published = false;
-        try
-        {
-            ObjectPutOutcome put;
-            ColdDocumentIndex? index;
-            try
-            {
-                await using var source = pipe.Reader.AsStream(leaveOpen: true);
-                put = await _s3.PutStreamAsync(key, source, new ObjectPutOptions(MaxBytes: _config.MaxSnapshotBytes, SkipSidecar: true), token);
-            }
-            finally
-            {
-                await pipe.Reader.CompleteAsync();
-                if (!producer.IsCompleted)
-                {
-                    await stop.CancelAsync();
-                }
-
-                index = await producer;
-            }
-
-            if (index is not null && put is ObjectPutResult saved && saved.SizeBytes == index.Root.Offset + index.Root.Length)
-            {
-                published = true;
-                return index;
-            }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            await RemoveSnapshotOrEnqueueAsync(snapshotKey, CancellationToken.None);
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ZstdException or JsonException)
-        {
-            LogDocumentIndexError(_logger, ex);
-        }
-        finally
-        {
-            if (!published)
-            {
-                await RemoveSnapshotOrEnqueueAsync(key, CancellationToken.None);
-            }
-        }
-
-        LogDocumentIndexSkipped(_logger);
-        return null;
-    }
-
-    internal async ValueTask<GetDocumentOutcome?> ReadColdDocumentAsync(
-        ReplicationCoordinator coordinator, string databaseKey, string collection, string id, CancellationToken token)
-    {
-        if (!IsEnabled || !_config.DocumentIndexEnabled || !Identifiers.IsValidName(collection)
+        if (!IsEnabled || !_config.DocumentIndexEnabled || !Identifiers.IsValidName(request.Collection)
+            || coordinator.CheckReadGate(databaseKey) is not GateOpen || coordinator.PendingTieFor(databaseKey) is not null
             || await _store.GetAsync(databaseKey, token) is not DatabaseStorageState
                 { Tier: StorageTier.Cold, Legacy: false, S3Key: { } key } state
             || state.NodeId != NodeId || !key.StartsWith($"{NodePrefix(NodeId, databaseKey)}snapshots/", StringComparison.Ordinal))
@@ -109,7 +48,7 @@ public sealed partial class TieredStorageService
             if (!_indexedSnapshots.TryGet(key, out manifest))
             {
                 if (await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, token) is not TieredManifest current
-                    || current.SnapshotKey != key || current.Documents is null)
+                    || current.SnapshotKey != key || (current.Ranges is null && current.Documents is null))
                 {
                     return null;
                 }
@@ -119,29 +58,50 @@ public sealed partial class TieredStorageService
             }
         }
 
-        if (manifest.Documents is not { Levels: >= 1 and <= 6, Root: { } root } index
-            || manifest.EvictedByNode != NodeId || manifest.RawSha256 != state.RawSha256
+        if (manifest.EvictedByNode != NodeId || manifest.RawSha256 != state.RawSha256
             || manifest.LastSeq != state.LastSeq || manifest.Hlc != state.MaxHlc || manifest.RestoreEpoch != state.RestoreEpoch
             || manifest.RawBytes != state.RawBytes || manifest.CompressedBytes != state.CompressedBytes
-            || root.Offset < 0 || root.Offset > _config.MaxSnapshotBytes - root.Length)
+            || manifest.RawBytes <= 0 || manifest.RawBytes > _config.MaxSnapshotBytes
+            || manifest.CompressedBytes <= 0 || manifest.CompressedBytes > _config.MaxSnapshotBytes)
         {
             return null;
         }
 
-        GetDocumentOutcome? result;
+        ColdReadOutcome? result;
+        await _coldReads.WaitAsync(token);
         try
         {
-            result = await LookupAsync(key + DocumentSuffix, index, collection, id, token);
+            if (manifest.Ranges is { FrameBytes: SnapshotRanges.FrameSize, Levels: >= 0 and <= 6, Root: { } top } ranges
+                && top.Offset == manifest.CompressedBytes - top.Length)
+            {
+                result = await _engine.ReadSnapshotAsync(request, manifest.RawBytes, ranges.FrameBytes,
+                    manifest.RestoreEpoch, (number, ct) => ReadFrameAsync(key, ranges, number, manifest.CompressedBytes, ct),
+                    independent => _independentDeletes.Set(key, independent), token);
+            }
+            else if (request.Operation is ColdDocumentLookup { Include: not { Count: > 0 } } lookup
+                && manifest.Documents is { Levels: >= 1 and <= 6, Root: { } root } index
+                && root.Offset >= 0 && root.Offset <= _config.MaxSnapshotBytes - root.Length)
+            {
+                var legacy = await LookupAsync(key + DocumentSuffix, index, request.Collection, lookup.Id, token);
+                result = legacy is { } doc ? (ColdReadOutcome)doc : null;
+            }
+            else
+            {
+                return null;
+            }
         }
         catch (Exception ex) when (ex is IOException or JsonException or ZstdException or InvalidDataException)
         {
             LogDocumentIndexError(_logger, ex);
-            result = null;
+            return null;
+        }
+        finally
+        {
+            _coldReads.Release();
         }
 
         if (result is null)
         {
-            _failedIndexes.Set(key, true);
             return null;
         }
 
@@ -169,6 +129,34 @@ public sealed partial class TieredStorageService
         };
     }
 
+    private async ValueTask<byte[]?> ReadFrameAsync(
+        string key, SnapshotRanges ranges, long number, long total, CancellationToken token)
+    {
+        if (number < 0 || (number >> (ranges.Levels * SnapshotRanges.LevelBits)) != 0)
+        {
+            return null;
+        }
+
+        var block = ranges.Root;
+        for (var level = ranges.Levels - 1; level >= 0; level--)
+        {
+            var slot = (int)((number >> (level * SnapshotRanges.LevelBits)) & (SnapshotRanges.Fanout - 1));
+            if (block.RawLength is <= 0 or > SnapshotRanges.FrameSize
+                || await ReadBlockAsync(key, block, total, token) is not { } page
+                || SnapshotRanges.Child(page, slot) is not { } child || child.Length <= 0
+                || child.Offset > block.Offset - child.Length)
+            {
+                return null;
+            }
+
+            block = child;
+        }
+
+        return block.RawLength is > 0 and <= SnapshotRanges.FrameSize
+            ? await ReadBlockAsync(key, block, total, token)
+            : null;
+    }
+
     private async ValueTask<GetDocumentOutcome?> LookupAsync(
         string key, ColdDocumentIndex index, string collection, string id, CancellationToken token)
     {
@@ -177,7 +165,7 @@ public sealed partial class TieredStorageService
         for (var level = 0; level < index.Levels; level++)
         {
             if (await ReadBlockAsync(key, block, total, token) is not { } page
-                || JsonSerializer.Deserialize<ColdEntry[]>(page, ServerJson.Options) is not { Length: > 0 and <= ColdDocumentWriter.Fanout } entries)
+                || JsonSerializer.Deserialize<ColdEntry[]>(page, ServerJson.Options) is not { Length: > 0 and <= 128 } entries)
             {
                 return null;
             }
@@ -247,9 +235,9 @@ public sealed partial class TieredStorageService
         return new DocumentNotFound(collection, id);
     }
 
-    private async ValueTask<byte[]?> ReadBlockAsync(string key, ColdBlock block, long total, CancellationToken token)
+    private async ValueTask<byte[]?> ReadBlockAsync(string key, SnapshotBlock block, long total, CancellationToken token)
     {
-        if (block.RawLength is < 0 or > ColdDocumentWriter.MaxBlockBytes || block.Length < 1
+        if (block.RawLength is < 0 or > 8 * 1024 * 1024 || block.Length < 1
             || block.Length > Compressor.GetCompressBound(block.RawLength) || block.Offset < 0
             || block.Offset > total - block.Length || block.Sha256 is not { Length: 64 })
         {
@@ -257,8 +245,13 @@ public sealed partial class TieredStorageService
         }
 
         var cacheKey = BlockCacheKey(key, block);
-        using var fetch = await _fetchGates.AcquireAsync(cacheKey, token);
         if (_blocks.TryGet(cacheKey, out var cached))
+        {
+            return cached;
+        }
+
+        using var fetch = await _fetchGates.AcquireAsync(cacheKey, token);
+        if (_blocks.TryGet(cacheKey, out cached))
         {
             return cached;
         }
@@ -276,22 +269,29 @@ public sealed partial class TieredStorageService
             return null;
         }
 
-        var compressed = new byte[block.Length];
-        await reader.Content.ReadExactlyAsync(compressed, token);
-        if (Convert.ToHexStringLower(SHA256.HashData(compressed)) != block.Sha256)
+        var compressed = ArrayPool<byte>.Shared.Rent(block.Length);
+        byte[] bytes;
+        try
         {
-            return null;
+            await reader.Content.ReadExactlyAsync(compressed.AsMemory(0, block.Length), token);
+            var data = compressed.AsSpan(0, block.Length);
+            if (Convert.ToHexStringLower(SHA256.HashData(data)) != block.Sha256)
+            {
+                return null;
+            }
+
+            bytes = GC.AllocateUninitializedArray<byte>(block.RawLength);
+            if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes))
+            {
+                return null;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(compressed);
         }
 
-        var bytes = new byte[block.RawLength];
-        using var decoder = new Decompressor();
-        decoder.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, 23);
-        if (!decoder.TryUnwrap(compressed, bytes, out var written) || written != bytes.Length)
-        {
-            return null;
-        }
-
-        if (bytes.Length <= ColdDocumentWriter.TargetBytes)
+        if (bytes.Length <= SnapshotRanges.FrameSize)
         {
             _blocks.Set(cacheKey, bytes);
         }
@@ -301,7 +301,4 @@ public sealed partial class TieredStorageService
 
     [LoggerMessage(EventId = 7445, Level = LogLevel.Warning, Message = "Cold document index unavailable, using the database snapshot")]
     private static partial void LogDocumentIndexError(ILogger logger, Exception exception);
-
-    [LoggerMessage(EventId = 7446, Level = LogLevel.Warning, Message = "Published a snapshot without a cold document index")]
-    private static partial void LogDocumentIndexSkipped(ILogger logger);
 }

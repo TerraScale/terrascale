@@ -1,4 +1,5 @@
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Storage;
 
@@ -7,6 +8,7 @@ namespace TerraScale.Server.Features.Files;
 public sealed partial class FileStorageWorker(
     FileCatalogStore catalog,
     FileObjectService files,
+    TieredStorageConfig tiering,
     PeerDiscovery discovery,
     TimeProvider timeProvider,
     ILogger<FileStorageWorker> logger) : BackgroundService
@@ -18,7 +20,6 @@ public sealed partial class FileStorageWorker(
     private const int EvictionBatchLimit = 250;
 
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan CacheIdleAge = TimeSpan.FromHours(1);
     private static readonly TimeSpan CatalogMaintenanceInterval = TimeSpan.FromMinutes(10);
 
     private long _nextCatalogMaintenance;
@@ -503,7 +504,7 @@ public sealed partial class FileStorageWorker(
 
     private async ValueTask EvictIdleLocalCacheAsync(CancellationToken cancellationToken)
     {
-        var cutoff = timeProvider.GetUtcNow() - CacheIdleAge;
+        var cutoff = timeProvider.GetUtcNow() - tiering.BlobIdleAfter;
         var listed = await catalog.ListEvictionCandidatesAsync(cutoff, EvictionBatchLimit, cancellationToken);
         var candidates = listed switch
         {

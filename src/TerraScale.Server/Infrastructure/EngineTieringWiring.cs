@@ -33,9 +33,9 @@ public static class EngineTieringWiring
         ArgumentNullException.ThrowIfNull(coordinator);
 
         engine.SetColdHydrator(
-            (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, ct),
+            (databaseKey, destinationPath, ct) => HydrateAsync(tiering, databaseKey, destinationPath, null, ct),
             (hydrated, ct) => tiering.MarkHydratedHotAsync(hydrated.DatabaseKey, ct));
-        engine.SetColdDocumentReader((key, collection, id, ct) => tiering.ReadColdDocumentAsync(coordinator, key, collection, id, ct));
+        engine.SetColdReader((key, request, ct) => tiering.ReadColdAsync(coordinator, key, request, ct));
         engine.AddRemoteApplyListener(batch => SyncRemoteSystemState(backupStore, tiering, coordinator, batch, stopping));
         coordinator.SetColdDatabaseChecker((databaseKey, ct) => CheckLocalColdAsync(tiering, databaseKey, ct));
         coordinator.SetDatabaseRecordChecker((databaseKey, ct) => CheckRecordedAsync(systemStore, databaseKey, ct));
@@ -67,10 +67,11 @@ public static class EngineTieringWiring
         return (IReadOnlyList<ColdDatabaseState>)cold;
     }
 
-    public static async ValueTask<HydrateDbOutcome> HydrateAsync(
+    internal static async ValueTask<HydrateDbOutcome> HydrateAsync(
         TieredStorageService tiering,
         string databaseKey,
         string destinationPath,
+        Action<TierHydrateOutcome>? observe,
         CancellationToken cancellationToken)
     {
         if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
@@ -79,28 +80,23 @@ public static class EngineTieringWiring
         }
 
         var state = await tiering.GetStateAsync(databaseKey, cancellationToken);
-        return state switch
+        if (state is TierStorageFailure stateFailure)
         {
-            DatabaseStorageState { Tier: StorageTier.Cold } => await HydrateFromColdStoreAsync(tiering, databaseKey, destinationPath, coldRecorded: true, cancellationToken),
-            DatabaseStorageState => await HydrateFromColdStoreAsync(tiering, databaseKey, destinationPath, coldRecorded: false, cancellationToken),
-            TierStateMissing => await HydrateFromColdStoreAsync(tiering, databaseKey, destinationPath, coldRecorded: false, cancellationToken),
-            TierStorageFailure failure => new StorageFailure($"Reading the storage tier of '{databaseKey}' failed: {failure.Message}"),
-        };
-    }
+            return new StorageFailure($"Reading the storage tier of '{databaseKey}' failed: {stateFailure.Message}");
+        }
 
-    private static async ValueTask<HydrateDbOutcome> HydrateFromColdStoreAsync(
-        TieredStorageService tiering,
-        string databaseKey,
-        string destinationPath,
-        bool coldRecorded,
-        CancellationToken cancellationToken)
-    {
+        var coldRecorded = state is DatabaseStorageState { Tier: StorageTier.Cold };
         var outcome = await tiering.HydrateUnderEngineLockAsync(databaseKey, destinationPath, cancellationToken);
+        if (coldRecorded && outcome is TierNotInColdStore)
+        {
+            outcome = new TierSnapshotCorrupt(databaseKey, "The recorded cold snapshot manifest is missing.");
+        }
+
+        observe?.Invoke(outcome);
         return outcome switch
         {
             TierHydrated hydrated => new DbHydrated(hydrated.DatabaseKey, hydrated.RawBytes) { RestoreEpoch = hydrated.RestoreEpoch },
             TierAlreadyHot hot => new DbHydrated(hot.DatabaseKey, new FileInfo(hot.Path).Length),
-            TierNotInColdStore when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but its snapshot manifest is missing."),
             TierNotInColdStore => new DbNotInColdStore(databaseKey),
             TierDisabled when coldRecorded => new StorageFailure($"Database '{databaseKey}' is recorded as cold but tiered storage is disabled on this node; configure object storage and TS_TIERED_ENABLED before serving it."),
             TierDisabled => new DbNotInColdStore(databaseKey),

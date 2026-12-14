@@ -57,8 +57,8 @@ public sealed record TieredStorageConfig(
         var hotMax = ParseLong(Read("TS_TIERED_HOT_MAX_BYTES"), DefaultHotMaxBytes, 1);
         var idle = ParseLong(Read("TS_TIERED_IDLE_SECONDS"), DefaultIdleSeconds, MinIdleSeconds);
         var scan = ParseLong(Read("TS_TIERED_SCAN_INTERVAL_SECONDS"), DefaultScanIntervalSeconds, MinScanIntervalSeconds);
-        var blobEnabled = enabled && ParseBool(Read("TS_TIERED_BLOB_ENABLED"), false);
-        var blobIdle = ParseLong(Read("TS_TIERED_BLOB_IDLE_SECONDS"), DefaultBlobIdleSeconds, MinIdleSeconds);
+        var blobEnabled = storage.IsEnabled && ParseBool(Read("TS_TIERED_BLOB_ENABLED"), true);
+        var blobIdle = Math.Min(ParseLong(Read("TS_TIERED_BLOB_IDLE_SECONDS"), DefaultBlobIdleSeconds, MinIdleSeconds), int.MaxValue);
         var maxSnapshot = ParseLong(Read("TS_TIERED_MAX_SNAPSHOT_BYTES"), DefaultMaxSnapshotBytes, 1024);
         var maxLivePinned = ParseLong(Read("TS_LIVE_MAX_PINNED_DATABASES_PER_PROJECT"), DefaultMaxLivePinnedDatabasesPerProject, 0);
         var maxEvictionsPerPass = ParseLong(Read("TS_TIERED_MAX_EVICTIONS_PER_PASS"), DefaultMaxEvictionsPerPass, 1);

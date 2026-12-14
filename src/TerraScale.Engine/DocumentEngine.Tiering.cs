@@ -86,7 +86,12 @@ public sealed partial class DocumentEngine
         Volatile.Write(ref _coldHydrator, hydrator);
     }
 
-    public async ValueTask<EnsureLocalOutcome> EnsureLocalAsync(string databaseKey, CancellationToken cancellationToken = default)
+    public ValueTask<EnsureLocalOutcome> EnsureLocalAsync(string databaseKey, CancellationToken cancellationToken = default) =>
+        EnsureLocalAsync(databaseKey, null, cancellationToken);
+
+    public async ValueTask<EnsureLocalOutcome> EnsureLocalAsync(
+        string databaseKey, Func<string, string, CancellationToken, ValueTask<HydrateDbOutcome>>? fetch,
+        CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDatabaseKey(databaseKey))
         {
@@ -100,7 +105,7 @@ public sealed partial class DocumentEngine
             return new DbAlreadyLocal(databaseKey);
         }
 
-        if (Volatile.Read(ref _coldHydrator) is not { } hydrator)
+        if ((fetch ?? Volatile.Read(ref _coldHydrator)) is not { } hydrator)
         {
             return new DbNotInColdStore(databaseKey);
         }

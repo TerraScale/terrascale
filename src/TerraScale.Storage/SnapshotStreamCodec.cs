@@ -15,7 +15,10 @@ public readonly record struct UploadedSnapshotInfo(
     long CompressedBytes,
     string RawSha256,
     string CompressedSha256,
-    uint? Crc32C);
+    uint? Crc32C)
+{
+    public SnapshotRanges? Ranges { get; init; }
+}
 
 public readonly record struct DecompressedSnapshotInfo(
     string Path,
@@ -34,7 +37,7 @@ public readonly union UploadSnapshotOutcome(UploadedSnapshotInfo, SnapshotCodecE
 
 public readonly union DownloadSnapshotOutcome(DecompressedSnapshotInfo, SnapshotNotFound, SnapshotCorrupt, StorageError);
 
-public sealed class SnapshotStreamCodec
+public sealed partial class SnapshotStreamCodec
 {
     public const int Level = 1;
 
@@ -76,11 +79,16 @@ public sealed class SnapshotStreamCodec
         return stream;
     }
 
+    public static ValueTask<UploadSnapshotOutcome> CompressAndUploadAsync(
+        ObjectStoreClient store, string key, string rawPath, ObjectPutOptions? options = null, CancellationToken cancellationToken = default) =>
+        CompressAndUploadAsync(store, key, rawPath, options, false, cancellationToken);
+
     public static async ValueTask<UploadSnapshotOutcome> CompressAndUploadAsync(
         ObjectStoreClient store,
         string key,
         string rawPath,
-        ObjectPutOptions? options = null,
+        ObjectPutOptions? options,
+        bool seekable,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -92,7 +100,7 @@ public sealed class SnapshotStreamCodec
             return new SnapshotCodecError($"Snapshot source '{rawPath}' does not exist.");
         }
 
-        if (info.Length <= SmallSnapshotFastPathBytes)
+        if (!seekable && info.Length <= SmallSnapshotFastPathBytes)
         {
             return await CompressAndUploadSmallAsync(store, key, rawPath, (int)info.Length, options ?? ObjectPutOptions.Default, cancellationToken)
                 .ConfigureAwait(false);
@@ -105,7 +113,7 @@ public sealed class SnapshotStreamCodec
             resumeWriterThreshold: PipePauseBytes / 2,
             useSynchronizationContext: false));
         var producerTask = Task.Run(
-            () => ProduceCompressedAsync(rawPath, pipe.Writer, linkedCts),
+            () => seekable ? ProduceRangesAsync(rawPath, pipe.Writer, linkedCts) : ProduceCompressedAsync(rawPath, pipe.Writer, linkedCts),
             CancellationToken.None);
 
         ObjectPutOutcome putOutcome;
@@ -143,7 +151,7 @@ public sealed class SnapshotStreamCodec
                 ok.SizeBytes,
                 produced.RawSha256,
                 ok.Sha256,
-                ok.Crc32C),
+                ok.Crc32C) { Ranges = produced.Ranges },
             StorageError err => err,
         };
     }
@@ -435,7 +443,7 @@ public sealed class SnapshotStreamCodec
 
             if (frameSize != ContentSizeUnknown)
             {
-                if (frameSize <= (ulong)maxRawBytes && frameSize <= (ulong)SmallSnapshotFastPathBytes)
+                if (frameSize == (ulong)maxRawBytes && frameSize <= (ulong)SmallSnapshotFastPathBytes)
                 {
                     var rawBuf = ArrayPool<byte>.Shared.Rent(Math.Max(1, (int)frameSize));
                     try
@@ -766,5 +774,5 @@ public sealed class SnapshotStreamCodec
         return chunk[..length].SequenceEqual(SqliteMagic.Slice(start, length));
     }
 
-    private readonly record struct ProducerResult(long RawBytes, string RawSha256, SnapshotCodecError? Error);
+    private readonly record struct ProducerResult(long RawBytes, string RawSha256, SnapshotCodecError? Error, SnapshotRanges? Ranges = null);
 }

@@ -212,7 +212,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
         var manifestRead = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
         if (manifestRead is not TieredManifest manifest
-            || (_config.DocumentIndexEnabled && (manifest.Documents is null || _failedIndexes.TryGet(snapshotKey, out _)))
+            || (_config.DocumentIndexEnabled && manifest.Ranges is null)
             || !string.Equals(manifest.SnapshotKey, snapshotKey, StringComparison.Ordinal)
             || !string.Equals(manifest.RawSha256, rawSha, StringComparison.OrdinalIgnoreCase)
             || manifest.RawBytes != state.RawBytes
@@ -328,14 +328,13 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             snapshotKey,
             rawSnapshotPath,
             new ObjectPutOptions(ContentType: SnapshotContentType, MaxBytes: _config.MaxSnapshotBytes, SkipSidecar: true),
-            cancellationToken);
+            seekable: _config.DocumentIndexEnabled, cancellationToken);
         return uploaded switch
         {
             UploadedSnapshotInfo info => await PublishColdSnapshotAsync(
                 databaseKey,
                 projectId,
                 databaseName,
-                rawSnapshotPath,
                 snapshotKey,
                 info,
                 lastSeq,
@@ -374,7 +373,15 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return new TierNotInColdStore(invalid.DatabaseKey);
         }
 
-        var ensured = await _engine.EnsureLocalAsync(databaseKey, cancellationToken);
+        TierHydrateOutcome? fetched = null;
+        var ensured = await _engine.EnsureLocalAsync(databaseKey,
+            (key, destination, ct) => EngineTieringWiring.HydrateAsync(this, key, destination, result => fetched = result, ct),
+            cancellationToken);
+        if (fetched is { } source && source is TierSnapshotCorrupt or TierSnapshotStale or TierTombstoned)
+        {
+            return source;
+        }
+
         return ensured switch
         {
             DbHydrated hydrated => new TierHydrated(hydrated.DatabaseKey, LocalDatabasePath(databaseKey), hydrated.SizeBytes, 0, string.Empty, 0, 0, hydrated.RestoreEpoch ?? 0),
@@ -389,6 +396,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         DisposeCleanup();
         _snapshotGates.Dispose();
         _fetchGates.Dispose();
+        _coldReads.Dispose();
     }
 
     private TierInvalidDatabase? ValidateDatabaseKey(string databaseKey) => ValidateDatabaseKey(NodeId, databaseKey);
@@ -413,7 +421,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         string databaseKey,
         string projectId,
         string databaseName,
-        string rawSnapshotPath,
         string snapshotKey,
         UploadedSnapshotInfo info,
         long lastSeq,
@@ -449,7 +456,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             evictedAt)
         {
             SnapshotKey = snapshotKey,
-            Documents = await UploadDocumentsAsync(rawSnapshotPath, snapshotKey, cancellationToken),
+            Ranges = info.Ranges,
         };
         var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest, ServerJson.Options);
         var manifestPut = await _s3.PutBytesAsync(
@@ -465,15 +472,10 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         if (manifestFailure is { } failedManifest)
         {
             await RemoveSnapshotOrEnqueueAsync(snapshotKey, cancellationToken);
-            if (manifest.Documents is not null)
-            {
-                await RemoveSnapshotOrEnqueueAsync(snapshotKey + DocumentSuffix, cancellationToken);
-            }
-
             return failedManifest;
         }
 
-        if (manifest.Documents is not null)
+        if (manifest.Ranges is not null)
         {
             _indexedSnapshots.Set(snapshotKey, manifest);
         }
@@ -483,10 +485,11 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
         {
             await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
+            _indexedSnapshots.Remove(stale);
+            _independentDeletes.Remove(stale);
+            _blocks.RemovePrefix(stale + ":");
             if (previous.Documents is not null)
             {
-                _failedIndexes.Remove(stale);
-                _indexedSnapshots.Remove(stale);
                 _blocks.RemovePrefix(stale + DocumentSuffix);
                 await RemoveSnapshotOrEnqueueAsync(stale + DocumentSuffix, cancellationToken);
             }

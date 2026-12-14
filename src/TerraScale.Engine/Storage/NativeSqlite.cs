@@ -34,6 +34,7 @@ internal static unsafe class NativeSqlite
     private static readonly delegate* unmanaged[Cdecl, SuppressGCTransition]<nint, int> _getAutocommit;
 
     public static readonly bool IsAvailable;
+    internal static readonly nint Library;
 
     static NativeSqlite()
     {
@@ -57,6 +58,7 @@ internal static unsafe class NativeSqlite
             return;
         }
 
+        Library = lib;
         if (NativeLibrary.TryGetExport(lib, "sqlite3_step", out var pStep)
             && NativeLibrary.TryGetExport(lib, "sqlite3_reset", out var pReset)
             && NativeLibrary.TryGetExport(lib, "sqlite3_clear_bindings", out var pClearBindings)

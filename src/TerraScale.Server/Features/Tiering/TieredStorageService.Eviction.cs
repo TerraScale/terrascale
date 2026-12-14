@@ -316,21 +316,8 @@ public sealed partial class TieredStorageService
         }
     }
 
-    private bool IsInCooldown(string databaseKey, DateTimeOffset now)
-    {
-        if (!_evictionCooldowns.TryGetValue(databaseKey, out var entry))
-        {
-            return false;
-        }
-
-        if (entry.RetryAfter > now)
-        {
-            return true;
-        }
-
-        _evictionCooldowns.TryRemove(new KeyValuePair<string, EvictionCooldown>(databaseKey, entry));
-        return false;
-    }
+    private bool IsInCooldown(string databaseKey, DateTimeOffset now) =>
+        _evictionCooldowns.TryGetValue(databaseKey, out var entry) && entry.RetryAfter > now;
 
     private void RecordCooldown(string databaseKey, bool isConflict)
     {
@@ -345,7 +332,7 @@ public sealed partial class TieredStorageService
             _ => new EvictionCooldown(now + (isConflict ? ConflictBaseCooldown : FailureBaseCooldown), 1),
             (_, prev) =>
             {
-                var failures = Math.Min(prev.Failures + 1, 8);
+                var failures = now - prev.RetryAfter > FailureMaxCooldown ? 1 : Math.Min(prev.Failures + 1, 8);
                 var baseDelay = isConflict ? ConflictBaseCooldown : FailureBaseCooldown;
                 var maxDelay = isConflict ? ConflictMaxCooldown : FailureMaxCooldown;
                 var scaledSeconds = Math.Min(maxDelay.TotalSeconds, baseDelay.TotalSeconds * Math.Pow(2, failures - 1));

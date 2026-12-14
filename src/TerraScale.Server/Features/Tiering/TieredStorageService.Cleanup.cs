@@ -352,6 +352,9 @@ public sealed partial class TieredStorageService
 
     private async ValueTask<TierPurgeOutcome> DeletePrefixAsync(string prefix, CancellationToken cancellationToken)
     {
+        _blocks.RemovePrefix(prefix);
+        _indexedSnapshots.RemovePrefix(prefix);
+        _independentDeletes.RemovePrefix(prefix);
         var deleted = 0;
         string? previousFirst = null;
         for (var page = 0; page < MaxPurgePages; page++)

@@ -1,3 +1,5 @@
+using TerraScale.Storage;
+
 namespace TerraScale.Server.Features.Tiering;
 
 public static class StorageTier
@@ -56,6 +58,8 @@ public sealed record TieredManifest(
     public string? SnapshotKey { get; init; }
 
     public ColdDocumentIndex? Documents { get; init; }
+
+    public SnapshotRanges? Ranges { get; init; }
 }
 
 public sealed record DatabaseStorageState(

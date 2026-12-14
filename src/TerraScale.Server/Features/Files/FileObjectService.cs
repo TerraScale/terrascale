@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Tiering;
 using TerraScale.Storage;
 
 namespace TerraScale.Server.Features.Files;
@@ -179,6 +180,7 @@ public sealed partial class FileObjectService : IDisposable
         FileCatalogStore catalog,
         ObjectStoreClient sharedClient,
         ServerConfig serverConfig,
+        TieredStorageConfig tiering,
         TimeProvider timeProvider,
         ILogger<FileObjectService> logger)
     {
@@ -191,7 +193,7 @@ public sealed partial class FileObjectService : IDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         _cacheDirectory = Path.GetFullPath(Path.Combine(serverConfig.DataDirectory, "files-cache"));
-        MaxCacheBytes = ParseMaxCacheBytes();
+        MaxCacheBytes = tiering.BlobEnabled ? ParseMaxCacheBytes() : 0;
 
         if (sharedClient.IsEnabled)
         {
@@ -342,7 +344,7 @@ public sealed partial class FileObjectService : IDisposable
     {
         ArgumentNullException.ThrowIfNull(obj);
 
-        if (IsRemoteEnabled)
+        if (IsRemoteEnabled && MaxCacheBytes > 0)
         {
             var cachedOutcome = await TryOpenCachedAsync(obj, range, cancellationToken);
             if (cachedOutcome is { } cachedResult)
