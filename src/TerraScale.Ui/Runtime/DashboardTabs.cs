@@ -6,7 +6,9 @@ public sealed record DashboardTab(string Key, string Label, string Section, stri
 
 public static class DashboardTabs
 {
-    public const string DefaultKey = "projects";
+    public const string DefaultKey = "overview";
+    public const string ProjectsKey = "projects";
+    public const string ConnectAnchor = "#overview-connect";
     public const string Team = "team";
     public const string TargetId = "ts-tab";
     public const string TargetSelector = "#ts-tab";
@@ -36,8 +38,8 @@ public static class DashboardTabs
 
     public static IReadOnlyList<DashboardTab> All { get; } =
     [
-        new("projects", "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false),
-        new("connect", "Connect", WorkspaceSection, "Terminal", "Connection details and SDK setup for the selected project.", true, Live: false),
+        new(DefaultKey, "Overview", WorkspaceSection, "LayoutDashboard", "Traffic, resources, recent activity and connection details for the selected project.", false, Live: false),
+        new(ProjectsKey, "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false),
         new("databases", "Databases", WorkspaceSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
         new("explorer", "Document Explorer", WorkspaceSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
         new("apps", "Apps", WorkspaceSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),

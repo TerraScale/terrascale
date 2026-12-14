@@ -26,7 +26,7 @@ public sealed record TeamTabModel(
 
     public IReadOnlyList<string> AssignableRoles => IsOwner ? TeamRoutes.OwnerAssignableRoles : TeamRoutes.AdminAssignableRoles;
 
-    public static string ProjectsUrl => DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null);
+    public static string ProjectsUrl => DashboardTabs.PageUrl(DashboardTabs.ProjectsKey, null);
 
     public string BillingUrl => DashboardTabs.PageUrl("billing", ProjectId);
 

@@ -1,0 +1,221 @@
+<div class="stack-lg" data-tab="overview" id="overview-tab" data-project="@Model.ProjectId"
+     data-signals="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
+    <SectionHeader Id="overview-header" Level="2" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
+        <Actions>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")" target="_blank" rel="noopener">Quickstart @UiIcons.Svg("ExternalLink", 13)</a>
+            @if (Model.CanManage)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) New API key</a>
+            }
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Open Explorer</a>
+        </Actions>
+    </SectionHeader>
+
+    <KeyValueMetaRow Id="overview-identity" AriaLabel="Project identity">
+        <div class="ts-kv-item">
+            <dt class="stat-label">Project ID</dt>
+            <dd><CopyPill Value="@Model.ProjectId" Label="project id" /></dd>
+        </div>
+        <div class="ts-kv-item">
+            <dt class="stat-label">Your role</dt>
+            <dd>@Model.RoleLabel</dd>
+        </div>
+        <div class="ts-kv-item">
+            <dt class="stat-label">Created</dt>
+            <dd class="mono tabular-nums"><time datetime="@Model.Project.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(Model.Project.CreatedAt)</time></dd>
+        </div>
+    </KeyValueMetaRow>
+
+    <SubTabBar AriaLabel="Overview sections" Id="overview-tabs">
+        @foreach (var (key, label) in Tabs)
+        {
+            var selected = key == "summary";
+            var active = $"$_overviewTab === '{key}'";
+            <button type="button" role="tab" id="@($"tab-overview-{key}")" aria-controls="@($"overview-{key}")"
+                    aria-selected="@(selected ? "true" : "false")"
+                    class="@(selected ? "ts-subtab is-active" : "ts-subtab")"
+                    tabindex="@(selected ? "0" : "-1")"
+                    data-class:is-active="@active"
+                    data-attr:aria-selected="@($"{active} ? 'true' : 'false'")"
+                    data-attr:tabindex="@($"{active} ? '0' : '-1'")"
+                    data-on:click="@SelectTab"
+                    data-on:keydown="@TabKeys">
+                <span>@label</span>
+            </button>
+        }
+    </SubTabBar>
+
+    <div id="overview-summary" class="stack-lg" role="tabpanel" aria-labelledby="tab-overview-summary" tabindex="0" data-show="$_overviewTab === 'summary'">
+        @if (!Model.SetupComplete && Model.Steps.Count > 0)
+        {
+            <section class="ts-section-flat" id="overview-setup" aria-labelledby="overview-setup-heading">
+                <header class="ts-card-header">
+                    <div class="stack-xs">
+                        <h3 class="card-title" id="overview-setup-heading">Get started</h3>
+                        <p class="card-sub">Finish these steps to serve your first live request.</p>
+                    </div>
+                    <span class="muted tabular-nums" id="overview-setup-progress">@($"{Model.StepsDone} of {Model.Steps.Count} done")</span>
+                </header>
+                <ol class="ts-overview-steps">
+                    @for (var index = 0; index < Model.Steps.Count; index++)
+                    {
+                        var step = Model.Steps[index];
+                        <li class="@(step.Done ? "ts-overview-step is-done" : "ts-overview-step")" id="@step.Id" data-done="@(step.Done ? "true" : "false")">
+                            <span class="ts-overview-step-mark" aria-hidden="true">
+                                @if (step.Done)
+                                {
+                                    @UiIcons.Svg("Check", 14)
+                                }
+                                else
+                                {
+                                    @((index + 1).ToString(CultureInfo.InvariantCulture))
+                                }
+                            </span>
+                            <div class="stack-xs">
+                                <strong class="ts-overview-step-title">@step.Title<span class="sr-only">@(step.Done ? " (done)" : string.Empty)</span></strong>
+                                <span class="muted">@step.Description</span>
+                            </div>
+                            @if (!step.Done)
+                            {
+                                @if (step.InPage)
+                                {
+                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@step.Href">@step.ActionLabel</a>
+                                }
+                                else
+                                {
+                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@step.Href" data-on:click="@DashboardNav.Page">@step.ActionLabel</a>
+                                }
+                            }
+                        </li>
+                    }
+                </ol>
+            </section>
+        }
+
+        <section class="ts-section-flat" id="overview-traffic" aria-labelledby="overview-traffic-heading">
+            <header class="ts-card-header">
+                <div class="stack-xs">
+                    <h3 class="card-title" id="overview-traffic-heading">Last 24 hours</h3>
+                    <p class="card-sub">Requests served for this project across every region.</p>
+                </div>
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.AnalyticsUrl" data-on:click="@DashboardNav.Page">View analytics @UiIcons.Svg("ArrowRight", 13)</a>
+            </header>
+            @if (Model.TrafficError is { } trafficError)
+            {
+                <ErrorBanner Error="@trafficError" Id="overview-traffic-error" />
+            }
+            <MetricSummaryBar Id="overview-metrics" AriaLabel="Traffic in the last 24 hours">
+                <div class="ts-metric-item" id="overview-requests">
+                    <span class="stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
+                    <strong class="stat-value tabular-nums">@Model.RequestsDisplay</strong>
+                    <span class="stat-sub">@(Model.Requests > 0 ? "Across all databases" : "No requests yet")</span>
+                </div>
+                <div class="@($"ts-metric-item stat-{Model.ErrorTone}")" id="overview-errors">
+                    <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Error rate</span></span>
+                    <strong class="stat-value tabular-nums">@Model.ErrorRateDisplay</strong>
+                    <span class="stat-sub tabular-nums">@Model.ErrorsDetail</span>
+                </div>
+                <div class="ts-metric-item" id="overview-latency">
+                    <span class="stat-label">@UiIcons.Svg("Clock", 14)<span>p95 latency</span></span>
+                    <strong class="stat-value tabular-nums">@Model.LatencyDisplay</strong>
+                    <span class="stat-sub tabular-nums">@Model.LatencyDetail</span>
+                </div>
+                <div class="ts-metric-item" id="overview-storage">
+                    <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Stored data</span></span>
+                    <strong class="stat-value tabular-nums">@Model.StoredDisplay</strong>
+                    <span class="stat-sub tabular-nums">@Model.StoredDetail</span>
+                </div>
+            </MetricSummaryBar>
+        </section>
+
+        <section class="ts-section-flat" id="overview-resources" aria-labelledby="overview-resources-heading">
+            <header class="ts-card-header">
+                <div class="stack-xs">
+                    <h3 class="card-title" id="overview-resources-heading">Resources</h3>
+                    <p class="card-sub">Everything this project holds. Open one to manage it.</p>
+                </div>
+            </header>
+            <div class="grid-3 ts-overview-resources">
+                @foreach (var resource in Model.Resources)
+                {
+                    <StatCard Id="@resource.Id"
+                              Label="@resource.Label"
+                              Value="@resource.Count.Display"
+                              Subtitle="@resource.Count.Detail"
+                              Icon="@resource.Icon"
+                              Href="@resource.Href"
+                              OnClickExpression="@DashboardNav.Page" />
+                }
+            </div>
+        </section>
+
+        <section class="ts-section-flat" id="overview-activity" aria-labelledby="overview-activity-heading">
+            <header class="ts-card-header">
+                <div class="stack-xs">
+                    <h3 class="card-title" id="overview-activity-heading">Recent activity</h3>
+                    <p class="card-sub">The latest changes to members, keys, databases, buckets and webhooks.</p>
+                </div>
+                @if (Model.CanViewActivity)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.TeamAuditUrl" data-on:click="@DashboardNav.Page">Full audit log @UiIcons.Svg("ArrowRight", 13)</a>
+                }
+            </header>
+            @if (!Model.CanViewActivity)
+            {
+                <p class="muted" id="overview-activity-restricted">Project owners and admins can see recent changes here and in Team &amp; Audit.</p>
+            }
+            else if (Model.ActivityError is { } activityError)
+            {
+                <ErrorBanner Error="@activityError" Id="overview-activity-error" />
+            }
+            else if (Model.Activity.Count == 0)
+            {
+                <p class="muted" id="overview-activity-empty">No changes yet. Creating a database, key or bucket adds an entry here.</p>
+            }
+            else
+            {
+                <ul class="ts-overview-feed">
+                    @foreach (var entry in Model.Activity)
+                    {
+                        <li class="ts-overview-feed-row" data-audit-id="@entry.Id">
+                            <time class="muted mono tabular-nums ts-nowrap" datetime="@entry.CreatedAt.ToString("O", CultureInfo.InvariantCulture)">@DashboardFormat.Date(entry.CreatedAt)</time>
+                            <Badge Tone="@OverviewModel.AuditTone(entry.Action)" Mono="true" Text="@entry.Action" />
+                            <span class="ts-overview-feed-actor">
+                                <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(entry.ActorId)" aria-hidden="true">@RegionCatalog.InitialOf(entry.ActorLabel)</span>
+                                <span class="truncate">@entry.ActorLabel</span>
+                            </span>
+                            <span class="muted mono truncate">@($"{entry.TargetType} · {entry.TargetId}")</span>
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
+    </div>
+
+    <div id="overview-connect" role="tabpanel" aria-labelledby="tab-overview-connect" tabindex="0" data-show="$_overviewTab === 'connect'" style="display: none">
+        <OverviewConnectPanel Project="@Model.Project" />
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public OverviewModel Model { get; set; } = default!;
+
+    private static readonly (string Key, string Label)[] Tabs =
+    [
+        ("summary", "Overview"),
+        ("connect", "Connect"),
+    ];
+
+    private const string SelectTab =
+        "const id = el.getAttribute('aria-controls'); $_overviewTab = id.slice(9); history.replaceState(history.state, '', '#' + id)";
+
+    private static readonly string TabFromHash =
+        $"$_overviewTab = ['{DashboardTabs.ConnectAnchor}', '#connect'].includes(location.hash) ? 'connect' : 'summary'";
+
+    private const string TabKeys =
+        "const bar = el.closest('.ts-subtabs'); if (!bar) return; "
+        + "const tabs = [...bar.querySelectorAll('[role=tab]')], i = tabs.indexOf(evt.target); "
+        + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
+        + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
+}

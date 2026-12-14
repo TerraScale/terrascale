@@ -11,6 +11,8 @@ namespace TerraScale.Dashboard.Pages.Shell.Endpoints;
 
 public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
+    private const string LegacyConnectKey = "connect";
+
     public override void Configure()
     {
         Get("/app/{tab?}");
@@ -23,6 +25,12 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
     {
         HttpContext.Response.Headers.CacheControl = "no-store";
         var tabKey = DashboardUrls.Route(HttpContext, "tab");
+        if (string.Equals(tabKey, LegacyConnectKey, StringComparison.Ordinal))
+        {
+            var projectId = DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery);
+            return Results.Redirect(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, projectId) + DashboardTabs.ConnectAnchor);
+        }
+
         var tab = tabKey.Length == 0 ? DashboardTabs.Default : DashboardTabs.Find(tabKey);
         if (tab is null)
         {
@@ -51,7 +59,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
                 "Project unavailable", "This project no longer exists or you no longer have access.",
                 StatusCodes.Status404NotFound, DashboardTones.Warn, ApiErrorCodes.ProjectNotFound);
             var message = state.ProjectsError is null
-                ? new ShellMessageModel("Choose another project", error, DashboardUrls.AppHome, "Open Projects")
+                ? new ShellMessageModel("Choose another project", error, DashboardTabs.PageUrl(DashboardTabs.ProjectsKey, null), "Open Projects")
                 : new ShellMessageModel("Could not load projects", error, DashboardUrls.CurrentPathAndQuery(HttpContext), "Try again");
             return RenderMessage(message, state.ProjectsError is null ? StatusCodes.Status404NotFound : StatusCodes.Status503ServiceUnavailable);
         }

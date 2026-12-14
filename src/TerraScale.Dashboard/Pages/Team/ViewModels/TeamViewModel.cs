@@ -119,7 +119,7 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         return await sdk.Projects.RemoveMemberAsync(projectId, input.UserId, cancellationToken: cancellationToken) switch
         {
             RemovedMemberResponse when string.Equals(input.UserId, currentUserId, StringComparison.Ordinal) =>
-                new ConsoleRedirected(DashboardTabs.PageUrl(DashboardTabs.DefaultKey, null)),
+                new ConsoleRedirected(DashboardTabs.PageUrl(DashboardTabs.ProjectsKey, null)),
             RemovedMemberResponse removed => new ConsoleApplied(null, DashboardTones.Ok, RemovedMessage(removed), "Member removed"),
             ApiFailure failure => new ConsoleApiFailed(failure),
         };

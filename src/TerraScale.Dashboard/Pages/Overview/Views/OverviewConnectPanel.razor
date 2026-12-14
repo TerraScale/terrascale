@@ -1,0 +1,19 @@
+@inject DashboardOptions Options
+<div class="stack" id="connect-tab">
+    <QuickConnectPanel ProjectId="@Project.Id" Id="projects-quick-connect" />
+    <details id="projects-mcp-connect" class="ts-disclosure" data-preserve-attr="open">
+        <summary class="ts-disclosure-summary">
+            <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+            <span class="card-title">MCP client configuration</span>
+            <span class="muted ts-meta-text">Connect Claude, Cursor, or any MCP client</span>
+        </summary>
+        <div class="ts-disclosure-body">
+            <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Project.Id" />
+        </div>
+    </details>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ProjectInfo Project { get; set; } = default!;
+}

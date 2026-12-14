@@ -671,6 +671,24 @@
   .analytics-guide { flex-wrap: wrap; gap: 6px 16px; font-size: var(--ts-t-label); }
   #analytics-endpoints th[aria-sort="descending"]::after { content: " ↓"; color: var(--ts-accent); }
   [data-tab="analytics"] .stat-sub { white-space: normal; }
+  .ts-overview-steps, .ts-overview-feed { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .ts-overview-step {
+    display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center;
+    padding: 12px 0; border-top: 1px solid var(--ts-line);
+  }
+  .ts-overview-step:first-child, .ts-overview-feed-row:first-child { border-top: 0; }
+  .ts-overview-step-mark {
+    display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--ts-line-strong); border-radius: var(--ts-r-pill);
+    color: var(--ts-muted); font-family: var(--ts-font-mono); font-size: var(--ts-t-label); font-variant-numeric: tabular-nums;
+  }
+  .ts-overview-step.is-done .ts-overview-step-mark { border-color: transparent; background: var(--ts-ok-soft); color: var(--ts-ok); }
+  .ts-overview-step-title { font-weight: var(--ts-w-medium); color: var(--ts-ink); }
+  .ts-overview-step.is-done .ts-overview-step-title { color: var(--ts-muted); }
+  .ts-overview-feed-row {
+    display: grid; grid-template-columns: auto auto minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; align-items: center;
+    padding: 10px 0; border-top: 1px solid var(--ts-line);
+  }
+  .ts-overview-feed-actor { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
   @media (min-width: 641px) {
     .ts-billing-hero .card > .row-between, .ts-billing-hero .ts-card > .row-between {
@@ -735,6 +753,9 @@
   }
 
   @media (max-width: 640px) {
+    .ts-overview-step { grid-template-columns: 28px minmax(0, 1fr); }
+    .ts-overview-step > .ts-btn { grid-column: 2; justify-self: start; }
+    .ts-overview-feed-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
     .ts-slideover-header, .ts-slideover-body, .ts-slideover-footer { padding: 14px 16px; }
     .ts-slideover-footer { flex-wrap: wrap; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
     .ts-quick-create-menu { position: fixed; top: 62px; right: 12px; }
