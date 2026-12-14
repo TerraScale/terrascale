@@ -1,4 +1,4 @@
-<main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression">
+<main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression" hidden="@Pending" data-effect="@(Pending ? RevealExpression : null)">
     <header class="workspace-header" id="ts-header">
         <div class="ts-topbar-left">
             <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-mobile-nav-btn sidebar-toggle" aria-controls="ts-sidebar" aria-expanded="false" aria-label="Toggle navigation menu" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
@@ -88,15 +88,7 @@
                         </div>
                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)">Retry now</a>
                     </div>
-                    <div class="tab-loading" aria-busy="true" data-show="@($"!${DashboardTabs.FailedSignal}")">
-                        <div class="skeleton skeleton-title"></div>
-                        <div class="grid-3">
-                            <div class="skeleton skeleton-card"></div>
-                            <div class="skeleton skeleton-card"></div>
-                            <div class="skeleton skeleton-card"></div>
-                        </div>
-                        <div class="skeleton skeleton-table"></div>
-                    </div>
+                    <div class="tab-loading" aria-busy="true"></div>
                 }
             </LiveRegion>
         </div>
@@ -137,6 +129,17 @@
 
     public static readonly string InertExpression = $"${DashboardConfirm.OpenSignal} || ${DashboardTabs.DialogSignal}";
 
+    public static readonly string RevealExpression =
+        $"${DashboardTabs.LoadingSignal} || !el.hidden || (document.getElementById({DashboardJson.JsString(DashboardTabs.LeavingMainId)})?.remove(), el.hidden = false, location.hash || window.scrollTo(0, 0))";
+
+    public static readonly string StageScript =
+        $"(() => {{ const current = document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}), leaving = document.getElementById({DashboardJson.JsString(DashboardTabs.LeavingMainId)}); "
+        + "if (current && current.hidden && leaving) { current.remove(); return; } "
+        + "leaving?.remove(); if (!current) return; "
+        + "current.querySelectorAll('.live-region-link, .live-region-poll').forEach(node => node.remove()); "
+        + "current.querySelectorAll('[id]').forEach(node => node.removeAttribute('id')); "
+        + $"current.id = {DashboardJson.JsString(DashboardTabs.LeavingMainId)}; }})();";
+
     [Parameter]
     public DashboardUser? User { get; set; }
 
@@ -166,6 +169,9 @@
 
     [Parameter]
     public bool PlatformOwner { get; set; }
+
+    [Parameter]
+    public bool Pending { get; set; }
 
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 

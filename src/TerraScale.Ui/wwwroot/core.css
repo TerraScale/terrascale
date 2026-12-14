@@ -398,7 +398,6 @@
       transform: none;
     }
 
-    .skeleton,
     .live-region-progress::after,
     .live-row:has(> [data-row-flash]),
     .btn.is-loading::before,

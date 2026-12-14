@@ -29,11 +29,8 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
             [DashboardTabs.LiveSignal] = false,
             [DashboardLiveFeed.PausedSignal] = false,
             [DashboardTabs.FailedSignal] = false,
+            [DashboardTabs.LoadingSignal] = !needsProject,
         };
-        if (needsProject)
-        {
-            signals[DashboardTabs.LoadingSignal] = false;
-        }
 
         return new ShellNavigationModel(
             tab,

@@ -292,7 +292,8 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       expectStatus(nav, 200, "GET /app/_/navigate");
       ok((nav.headers.get("content-type") ?? "").startsWith("text/event-stream"), "navigate content-type");
       ok(nav.text.includes('"_tab":"databases"'), "navigate patches _tab signal");
-      ok(/event: datastar-patch-elements\ndata: selector #ts-main\n/.test(nav.text), "navigate patches #ts-main");
+      ok(nav.text.split("\n\n").some((block) => block.includes("event: datastar-patch-elements") && block.includes("data: selector #ts-main-leaving\n") && block.includes("data: mode after\n")), "navigate stages the next #ts-main after the current view");
+      ok(/<main id="ts-main"[^>]* hidden[ >]/.test(nav.text), "navigate keeps the next view hidden until its first frame arrives");
       const signals = (total: number) => (e: SseEvent) => e.event === "datastar-patch-signals" && e.data.includes(`"_explorerLiveTotal":${total}`);
       const sync = (e: SseEvent) => e.event === "datastar-patch-elements" && e.data.includes("window.tsLiveList.sync(");
       const initial = await live.next("initial rows staged", (e) => e.event === "datastar-patch-elements" && lines(e).includes("selector #explorer-documents-incoming"));

@@ -2363,23 +2363,6 @@
     margin-top: 4px;
   }
 
-  .skeleton {
-    border-radius: var(--ts-r-md);
-    background: linear-gradient(90deg, var(--ts-surface) 0%, var(--ts-surface-raised) 50%, var(--ts-surface) 100%);
-    background-size: 200% 100%;
-    animation: skeleton-shimmer 1.4s ease-in-out infinite;
-  }
-
-  .skeleton-title { width: 240px; height: 22px; }
-  .skeleton-card { height: 96px; }
-  .skeleton-table { height: 220px; }
-
-  .tab-loading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ts-s-4);
-  }
-
   .chart {
     container-type: inline-size;
     display: flex;
@@ -4157,11 +4140,6 @@
   @keyframes slideover-in {
     from { opacity: 0; transform: translateX(24px); }
     to { opacity: 1; transform: translateX(0); }
-  }
-
-  @keyframes skeleton-shimmer {
-    0% { background-position: 100% 0; }
-    100% { background-position: -100% 0; }
   }
 
   @keyframes ts-spin {

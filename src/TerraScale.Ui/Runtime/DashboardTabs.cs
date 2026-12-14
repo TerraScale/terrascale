@@ -30,6 +30,8 @@ public static class DashboardTabs
     public const string DialogSignal = "_modalOpen";
     public const string MainId = "ts-main";
     public const string MainSelector = "#ts-main";
+    public const string LeavingMainId = "ts-main-leaving";
+    public const string LeavingMainSelector = "#ts-main-leaving";
     public const string LinkId = "ts-tab-link";
     public const string LinkSelector = "#ts-tab-link";
     public const string NavigateRoute = "/app/_/navigate";

@@ -115,6 +115,11 @@
     [Parameter]
     public bool PlatformOwner { get; set; }
 
+    private bool StartsLoading =>
+        StreamUrl.Length > 0
+        && (!(Tab.ProjectScoped || Tab.Key == DashboardTabs.DefaultKey)
+            || Projects.Any(project => string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)));
+
     private string Signals
     {
         get
@@ -124,7 +129,7 @@
                 [DashboardTabs.LiveSignal] = false,
                 [DashboardLiveFeed.PausedSignal] = false,
                 [DashboardTabs.NavSignal] = false,
-                [DashboardTabs.LoadingSignal] = false,
+                [DashboardTabs.LoadingSignal] = StartsLoading,
                 [DashboardTabs.FailedSignal] = false,
                 [DashboardTabs.DialogSignal] = false,
                 [DashboardTabs.ProjectSignal] = ActiveProjectId ?? string.Empty,

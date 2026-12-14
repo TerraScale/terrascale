@@ -62,11 +62,13 @@ public sealed class AppNavigationEndpoint(DashboardSession session, DashboardSdk
             (nameof(WorkspaceMain.ProjectsError), navigation.State.ProjectsError),
             (nameof(WorkspaceMain.Summary), navigation.State.Summary),
             (nameof(WorkspaceMain.PlatformOwner), navigation.State.PlatformOwner),
-            (nameof(WorkspaceMain.StreamUrl), navigation.StreamUrl));
+            (nameof(WorkspaceMain.StreamUrl), navigation.StreamUrl),
+            (nameof(WorkspaceMain.Pending), true));
         return DatastarResults.Stream(async (writer, ct) =>
         {
+            await writer.ExecuteScriptAsync(WorkspaceMain.StageScript, autoRemove: true, ct);
             await writer.PatchSignalsAsync(DashboardResponses.Signals(navigation.Signals), cancellationToken: ct);
-            await writer.PatchComponentAsync<WorkspaceMain>(main, DashboardTabs.MainSelector, DatastarPatchMode.Outer, ct);
+            await writer.PatchComponentAsync<WorkspaceMain>(main, DashboardTabs.LeavingMainSelector, DatastarPatchMode.After, ct);
             await writer.ExecuteScriptAsync($"document.title = {navigation.PageTitle};", autoRemove: true, ct);
         });
     }
