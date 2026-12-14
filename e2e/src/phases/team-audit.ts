@@ -29,7 +29,7 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
   let viewer: Person | undefined;
   let base = "";
 
-  await step("invite viewer, reject wrong account, accept and list shared project", async () => {
+  await step("preview and accept a project invite with the invited account", async () => {
     const seen = new Set<string>();
     owner = await createTenant(http, "team_owner", "teamdb", true);
     const verifyToken = linkToken(await waitForMail(ctx.mailDir, owner.email, "Verify", seen), "/verify-email");
@@ -44,18 +44,38 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
     equal(field(invite, "invite.role", "invite"), "viewer", "invite role");
     const token = str(invite["token"], "invite.token");
     ok(str(invite["acceptUrl"], "invite.acceptUrl").includes(`/invites/accept?token=${encodeURIComponent(token)}`), "acceptUrl carries token");
-    const anonymous = await http.get(`/invites/accept?token=${encodeURIComponent(token)}`, { redirect: "manual" });
+    const acceptPath = `/invites/accept?token=${encodeURIComponent(token)}`;
+    const previewPath = "/projects/invites/preview";
+    const expiresAt = str(field(invite, "invite.expiresAt", "invite"), "invite expiry");
+    const anonymous = await http.get(acceptPath, { redirect: "manual" });
     expectStatus(anonymous, 302, "anonymous accept page");
     ok((anonymous.headers.get("location") ?? "").startsWith("/login?next="), "accept page redirects to login");
-    const page = await http.get(`/invites/accept?token=${encodeURIComponent(token)}`, { headers: { cookie: `ts_session=${viewer.token}` } });
+    expectJson(await http.post(previewPath, { token }), 401, "anonymous API preview");
+    expectJson(await http.post(previewPath, { token }, { token: owner.key }), 403, "project key cannot preview");
+    const preview = await http.post(previewPath, { token }, { token: viewer.token });
+    equal(expectJson(preview, 200, "preview"), { projectName: "team_owner", role: "viewer", expiresAt }, "invitation details");
+    equal(preview.headers.get("cache-control"), "no-store", "invitation details are not cached");
+    const page = await http.get(acceptPath, { headers: { cookie: `ts_session=${viewer.token}` } });
     expectStatus(page, 200, "accept page");
     equal(page.headers.get("x-frame-options"), "DENY", "accept page frame protection");
     ok(page.text.includes('action="/invites/accept"'), "accept page posts back");
+    ok(page.text.includes(">team_owner</strong>") && page.text.includes(">Viewer</dd>") && page.text.includes("<time datetime="), "accept page shows project, role and expiry");
+    const before = expectJson(await http.get(`${base}/members`, { token: owner.userToken }), 200, "team after preview");
+    equal(arr(before["members"], "members after preview").length, 1, "preview leaves membership unchanged");
+    equal(arr(before["invites"], "invites after preview").length, 1, "preview leaves invitation pending");
+    const deniedPreview = expectJson(await http.post(previewPath, { token }, { token: intruder.token }), 403, "wrong account preview");
+    equal(errorCode(deniedPreview), "invite_email_mismatch", "wrong account preview code");
+    const deniedPage = await http.get(acceptPath, { headers: { cookie: `ts_session=${intruder.token}` } });
+    expectStatus(deniedPage, 403, "wrong account accept page");
+    const switchAccount = deniedPage.text.match(/<form [^>]*action="\/logout"[^>]*>[^]*?<\/form>/)?.[0] ?? "";
+    ok(switchAccount.includes(`name="next" value="${acceptPath}"`), "switching accounts returns to the invitation");
+    ok(!deniedPage.text.includes('action="/invites/accept"') && !deniedPage.text.includes("team_owner") && !deniedPage.text.replace(switchAccount, "").includes(token), "wrong account only gets the invite link for switching accounts");
     const hijack = expectJson(await http.post("/projects/invites/accept", { token }, { token: intruder.token }), 403, "wrong account accept");
     equal(errorCode(hijack), "invite_email_mismatch", "hijack code");
     const joined = expectJson(await http.post("/projects/invites/accept", { token }, { token: viewer.token }), 200, "viewer accepts");
     equal(joined, { projectId: owner.projectId, role: "viewer" }, "accept response");
     expectJson(await http.post("/projects/invites/accept", { token }, { token: viewer.token }), 404, "invite is single use");
+    expectJson(await http.post(previewPath, { token }, { token: viewer.token }), 404, "accepted invite cannot be previewed");
     const listed = arr(expectJson(await http.get("/projects", { token: viewer.token }), 200, "viewer GET /projects")["items"], "viewer projects");
     const shared = listed.map((item, i) => obj(item, `projects[${i}]`)).find((item) => item["id"] === owner?.projectId);
     equal(shared?.["role"], "viewer", "shared project role");

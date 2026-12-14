@@ -103,4 +103,4 @@ public sealed record TeamTabModel(
     }
 }
 
-public sealed record AcceptInviteModel(DashboardUser? User, string Token, DashboardError? Error);
+public sealed record AcceptInviteModel(DashboardUser? User, string Token, ProjectInvitePreview? Preview, DashboardError? Error);

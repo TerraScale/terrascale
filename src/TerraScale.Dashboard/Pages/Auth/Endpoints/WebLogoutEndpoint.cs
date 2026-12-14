@@ -22,7 +22,9 @@ public sealed class WebLogoutEndpoint(DashboardSdkFactory sdk) : EndpointWithout
             HttpContext.Response.Headers["X-TerraScale-Session-Revoked"] = revoked ? "true" : "false";
         }
 
+        var form = HttpContext.Request.HasFormContentType ? await DashboardForm.ReadAsync(HttpContext, cancellationToken) : null;
+        var next = form is null ? DashboardUrls.AppHome : DashboardUrls.SafeNext(form["next"]);
         DashboardSession.SignOut(HttpContext);
-        return AuthRenderer.SeeOther(DashboardUrls.Login);
+        return AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next));
     }
 }

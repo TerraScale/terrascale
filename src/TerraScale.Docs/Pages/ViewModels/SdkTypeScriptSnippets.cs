@@ -5,9 +5,7 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkTypeScriptSnippets
 {
     public const string S01 = """
-        npm --prefix sdk/ts ci
-        npm --prefix sdk/ts run build
-        cd sdk/ts && npm pack
+        cd sdk/ts && bun install --frozen-lockfile && bun pm pack
         """;
 
     public const string S02 = """
@@ -703,17 +701,17 @@ internal static partial class SdkTypeScriptSnippets
     [
         new("npm", "Shell", """
             git clone https://github.com/TerraScale/terrascale.git
-            (cd terrascale/sdk/ts && npm ci && npm pack)
+            (cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)
             npm install ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
             """),
         new("pnpm", "Shell", """
             git clone https://github.com/TerraScale/terrascale.git
-            (cd terrascale/sdk/ts && npm ci && npm pack)
+            (cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)
             pnpm add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
             """),
         new("bun", "Shell", """
             git clone https://github.com/TerraScale/terrascale.git
-            (cd terrascale/sdk/ts && npm ci && npm pack)
+            (cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)
             bun add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
             """),
     ];

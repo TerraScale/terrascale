@@ -47,7 +47,7 @@
       return {plan,error:'Storage exceeds this plan’s limit. Reduce storage or choose a larger plan.'}
     }
     if(extra&&!enterprise&&plan.value!=='pro'){
-      return {plan,error:'This plan has a fixed request limit. Upgrade to Pro for extra requests.'}
+      return {plan,error:'This plan has a fixed monthly limit on database operations. Upgrade to Pro for extra operations.'}
     }
     if((enterprise&&!storageRate)||(extra&&!rate)){
       return {plan,error:'Usage rates unavailable. Check plan pricing before estimating.'}
@@ -59,7 +59,7 @@
     }
     const cents=Number(base)+Math.round((requestMicrocents+storageMicrocents)/1000000)
     const lines=[money(base)+' base']
-    if(enterprise||extra)lines.push(money(requestMicrocents/1000000)+' requests')
+    if(enterprise||extra)lines.push(money(requestMicrocents/1000000)+' for database operations')
     lines.push(enterprise?money(storageMicrocents/1000000)+' storage':'storage included')
     const note=extra&&!enterprise?' Requires an opt-in Pro cap of at least '+money(Math.ceil(requestMicrocents/1000000))+' this UTC month.':''
     return {plan,cents,detail:lines.join(' + ')+'.'+note}
@@ -193,7 +193,7 @@
     if(plan&&plan.included>0){
       const share=total/plan.included
       use.hidden=false
-      out('use-label').textContent='Origin requests used on '+plan.text+' ('+count(plan.included)+' included)'
+      out('use-label').textContent='Database operations used on '+plan.text+' ('+count(plan.included)+' included)'
       out('use').textContent=share<0.001&&total?'<0.1%':Math.round(share*1000)/10+'%'
       use.dataset.level=share>=1?(plan.value==='pro'?'warn':'over'):share>=.8?'warn':'ok'
       useBar.style.transform='scaleX('+Math.min(1,share)+')'

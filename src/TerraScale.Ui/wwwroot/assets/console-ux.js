@@ -213,6 +213,7 @@
       const section = document.getElementById(link.hash.slice(1));
       const drawer = section?.matches('dialog.ts-slideover') ? section : section?.querySelector('dialog.ts-slideover');
       if (!drawer || link.pathname !== location.pathname || drawer.closest('[inert]')) return;
+      if (new URL(link.href).searchParams.get('projectId') !== new URL(location.href).searchParams.get('projectId')) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       link.closest('dialog')?.close();
@@ -453,10 +454,10 @@
   }
 
   const focusHashes = ['#projects-create', '#projects-seed', '#feature-create-section'];
-  var pendingHash = '';
+  var pendingSectionUrl = '';
 
   function requestSection() {
-    pendingHash = location.hash;
+    pendingSectionUrl = location.hash ? location.href : '';
     requestAnimationFrame(syncSection);
   }
 
@@ -476,19 +477,33 @@
       if (current && tab.getAttribute('aria-current') !== 'location') tab.setAttribute('aria-current', 'location');
       else if (!current) tab.removeAttribute('aria-current');
     });
-    if (!section || pendingHash !== hash || section.closest('[inert], [aria-busy="true"]')) return;
+    if (pendingSectionUrl !== location.href) {
+      pendingSectionUrl = '';
+      return;
+    }
+    const region = document.getElementById('ts-tab');
+    if (!region || region.closest('[inert], [aria-busy="true"]') || region.querySelector('.tab-loading')) return;
+    if (!section) {
+      pendingSectionUrl = '';
+      if (hash === '#databases-create-collection-slideover' || hash === '#explorer-insert-drawer') {
+        history.replaceState(history.state, '', location.pathname + location.search);
+        region.querySelector('.ts-detail-pane .ts-empty-actions :is(a, button)')?.focus();
+      }
+      return;
+    }
+    if (section.closest('[inert], [aria-busy="true"]')) return;
     const drawer = section.matches('dialog.ts-slideover') ? section
       : ['#databases-create', '#files-create'].includes(hash) ? section.querySelector('dialog.ts-slideover') : null;
     if (drawer) {
       if (modalOpen()) return;
-      pendingHash = '';
+      pendingSectionUrl = '';
       history.replaceState(history.state, '', location.pathname + location.search);
       openDrawer(drawer);
       return;
     }
     if (!focusHashes.includes(hash)) {
       if (active) section.scrollIntoView({ block: 'start' });
-      pendingHash = '';
+      pendingSectionUrl = '';
       return;
     }
     var fields = section.querySelectorAll('#projects-seed-heading, input:enabled:not([type="hidden"])');
@@ -498,7 +513,7 @@
         details.open = true;
       }
       if (!field.getClientRects().length || getComputedStyle(field).visibility !== 'visible') continue;
-      pendingHash = '';
+      pendingSectionUrl = '';
       section.scrollIntoView({ block: 'start' });
       field.focus({ preventScroll: true });
       return;
@@ -506,6 +521,12 @@
   }
 
   function initMenusAndTabs() {
+    const project = document.getElementById('ts-main')?.dataset.project;
+    const url = new URL(location.href);
+    if (project && !url.searchParams.get('projectId')) {
+      url.searchParams.set('projectId', project);
+      history.replaceState(history.state, '', url);
+    }
     window.addEventListener('hashchange', requestSection);
     window.addEventListener('popstate', requestSection);
     requestSection();

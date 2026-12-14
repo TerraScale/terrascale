@@ -52,6 +52,16 @@
         <div class="@($"ts-page-container {PageWidthClass}")">
             <div id="ts-alerts" class="workspace-alerts">
                 <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
+                @if (User is { Info.EmailVerified: false } && Tab.Key != "account")
+                {
+                    <div class="ts-callout ts-callout-warn" role="status" id="verify-before-setup">
+                        <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("Mail", 18)</span>
+                        <div class="ts-callout-body">
+                            <strong class="ts-callout-title">Verify your email before creating credentials</strong>
+                            <p class="ts-callout-text">First verification revokes earlier API keys, removes OAuth apps and disables webhooks you created. <a href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-on:click="@DashboardNav.Page">Resend the email in Account</a></p>
+                        </div>
+                    </div>
+                }
                 <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
             </div>
             <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">

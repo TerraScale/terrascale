@@ -16,7 +16,6 @@ public sealed partial class BillingStore : IServerInitializer
     private const string LastEventIdField = "last_stripe_event_id";
     private const string LastEventTypeField = "last_stripe_event_type";
     private const string CompactedField = "compacted";
-    private const string MaxMembersField = "max_members_per_project";
 
     private sealed record PlanSeed(string Slug, string Name, long MonthlyPriceCents, string? StripePriceId, PlanLimits Limits);
 
@@ -36,9 +35,7 @@ public sealed partial class BillingStore : IServerInitializer
                 new FieldDefinition("max_buckets_per_project", FieldType.Whole, Required: true, Min: 1),
                 new FieldDefinition("max_storage_bytes", FieldType.Whole, Required: true, Min: 0),
                 new FieldDefinition("max_monthly_requests", FieldType.Whole, Required: true, Min: 0),
-                new FieldDefinition(MaxMembersField, FieldType.Whole, Min: 0),
             ]), cancellationToken);
-        await EnsureFieldAsync(PlansCol, new FieldDefinition(MaxMembersField, FieldType.Whole, Min: 0), cancellationToken);
 
         await EnsureCollectionAsync(new CreateCollectionRequest(
             SubscriptionsCol,
@@ -187,20 +184,12 @@ public sealed partial class BillingStore : IServerInitializer
 
     private PlanSeed[] DefaultPlans() =>
     [
-        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(1, 5, 5, 5_368_709_120L, 3_000_000L, 0)),
-        new PlanSeed("hobby", "Hobby", HobbyPriceCents, NullIfEmpty(config.Stripe.HobbyPriceId), new PlanLimits(4, 10, 10, 10_737_418_240L, 10_000_000L, 3)),
-        new PlanSeed("enterprise", "Enterprise", 99_900, NullIfEmpty(config.Stripe.EnterprisePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 0L, 100)),
-        new PlanSeed("pro", "Pro", 2900, NullIfEmpty(config.Stripe.ProPriceId), new PlanLimits(20, 20, 20, 53_687_091_200L, 100_000_000L, DefaultMaxMembers("pro"))),
-        new PlanSeed("scale", "Scale", 9900, NullIfEmpty(config.Stripe.ScalePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L, DefaultMaxMembers("scale"))),
+        new PlanSeed(FreePlanSlug, "Free", 0, null, new PlanLimits(1, 5, 5, 5_368_709_120L, 3_000_000L)),
+        new PlanSeed("hobby", "Hobby", HobbyPriceCents, NullIfEmpty(config.Stripe.HobbyPriceId), new PlanLimits(4, 10, 10, 10_737_418_240L, 10_000_000L)),
+        new PlanSeed("enterprise", "Enterprise", 99_900, NullIfEmpty(config.Stripe.EnterprisePriceId), new PlanLimits(100, -1, 100, 536_870_912_000L, 0L)),
+        new PlanSeed("pro", "Pro", 2900, NullIfEmpty(config.Stripe.ProPriceId), new PlanLimits(20, -1, 20, 53_687_091_200L, 100_000_000L)),
+        new PlanSeed("scale", "Scale", 9900, NullIfEmpty(config.Stripe.ScalePriceId), new PlanLimits(100, 100, 100, 536_870_912_000L, 50_000_000L)),
     ];
-
-    private static int DefaultMaxMembers(string slug) => slug switch
-    {
-        "pro" => 15,
-        FreePlanSlug => 0,
-        "enterprise" or "scale" => 100,
-        _ => 3,
-    };
 
     private async ValueTask EnsureCollectionAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
     {
@@ -300,11 +289,10 @@ public sealed partial class BillingStore : IServerInitializer
         writer.WriteString("currency", "usd");
         writer.WriteString("stripe_price_id", seed.StripePriceId);
         writer.WriteNumber("max_projects", seed.Limits.MaxProjects);
-        writer.WriteNumber("max_databases_per_project", seed.Limits.MaxDatabasesPerProject);
+        writer.WriteNumber("max_databases_per_project", seed.Limits.MaxDatabasesPerProject < 0 ? int.MaxValue : seed.Limits.MaxDatabasesPerProject);
         writer.WriteNumber("max_buckets_per_project", seed.Limits.MaxBucketsPerProject);
         writer.WriteNumber("max_storage_bytes", seed.Limits.MaxStorageBytes);
         writer.WriteNumber("max_monthly_requests", seed.Limits.MaxMonthlyRequests);
-        writer.WriteNumber(MaxMembersField, seed.Limits.MaxMembersPerProject);
     }
 
     private async ValueTask<string?> InsertPlanAsync(PlanSeed seed, CancellationToken cancellationToken)

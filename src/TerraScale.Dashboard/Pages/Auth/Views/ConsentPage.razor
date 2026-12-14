@@ -53,6 +53,7 @@
         </form>
     </div>
     <form class="auth-footer" method="post" action="@DashboardUrls.Logout">
+        <input type="hidden" name="next" value="@DashboardUrls.Append("/oauth/consent", "request", Model.View.RequestToken)" />
         <span>Wrong account?</span>
         <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Switch account</button>
     </form>

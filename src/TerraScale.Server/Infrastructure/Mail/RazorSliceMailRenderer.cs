@@ -17,17 +17,17 @@ public sealed class RazorSliceMailRenderer : IMailRenderer
         ProjectInviteMail invite => RenderProjectInviteAsync(invite, cancellationToken),
         PlanActivatedMail activated => RenderPlanActivatedAsync(activated, cancellationToken),
         RequestThresholdMail usage => RenderBillingNoticeAsync(usage.To, new BillingNoticeSliceModel(
-            $"You've reached {usage.Percent}% of your TerraScale origin request allowance",
+            $"You've reached {usage.Percent}% of your TerraScale database operation allowance",
             $"Review your {usage.PlanName} usage for {usage.Period} UTC.",
             $"{usage.Percent}% reached",
             MailBannerTone.Warning,
             ResolveRecipientName(usage.RecipientName, usage.To),
-            $"Your projects have used {usage.Used:N0} of {usage.Limit:N0} included origin requests this month. " +
+            $"Your projects have used {usage.Used:N0} of {usage.Limit:N0} included database operations this month. " +
             (usage.PlanName switch
             {
-                "Hobby" => "Upgrade to Pro for more requests or wait for the next UTC month.",
-                "Pro" => "Requests stop at the limit unless you set a cap for this UTC month. Stripe automatically bills extra requests at $0.75 per million up to that cap.",
-                _ => "Upgrade for more requests or wait for the next UTC month.",
+                "Hobby" => "Upgrade to Pro for more operations or wait for the next UTC month.",
+                "Pro" => "Database operations stop at the limit unless you set a cap for this UTC month. Stripe automatically bills extra operations at $0.75 per million up to that cap.",
+                _ => "Upgrade for more operations or wait for the next UTC month.",
             }),
             usage.PlanName,
             null,

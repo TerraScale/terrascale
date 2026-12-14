@@ -107,7 +107,7 @@
 <ApiParameterTable Caption="Live stream lifecycle events" Headers="@LifecycleHeaders">
     <tr><td><StatusPill Label="error" Tone="warn" /></td><td><code>{ "q": "open", "code", "message", "retryable" }</code></td><td>One query failed. The stream and other queries keep running; the query recovers with a new <code>live</code> delta once fixed</td></tr>
     <tr><td><StatusPill Label="revoked" Tone="danger" /></td><td><code>{ "reason": "api_key_revoked" }</code> or <code>"session_revoked"</code></td><td>Credentials were revoked, rotated or lost access. The stream ends; do not reconnect with them</td></tr>
-    <tr><td><StatusPill Label="closed" Tone="danger" /></td><td><code>{ "reason": "database_deleted" }</code>, <code>"project_deleted"</code> or <code>"quota_exceeded"</code></td><td>The database or project is gone, or the monthly request quota is used up. The stream ends</td></tr>
+    <tr><td><StatusPill Label="closed" Tone="danger" /></td><td><code>{ "reason": "database_deleted" }</code>, <code>"project_deleted"</code> or <code>"quota_exceeded"</code></td><td>The database or project is gone, or the monthly database operations allowance is used up. The stream ends</td></tr>
     <tr><td><StatusPill Label="shutdown" Tone="info" /></td><td><code>{ "reason": "server_shutting_down" }</code> with <code>retry: 5000</code></td><td>The stream is closing. Reconnect with <a href="#resume">resume</a></td></tr>
 </ApiParameterTable>
 <p>Per-query <code>error</code> codes are <code>invalid_spec</code>, <code>invalid_query</code>, <code>collection_not_found</code>, <code>limit_exceeded</code> and <code>storage_failure</code> (the only retryable one). A <code>: heartbeat</code> comment arrives every 20 seconds.</p>
@@ -140,7 +140,7 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Metering and capacity</strong>
-        <p>Live streams share subscriber limits with raw change streams. Frames are tracked separately in <DocsLink Href="/docs/auth-and-billing#quotas">usage</DocsLink> and do not consume monthly origin requests.</p>
+        <p>Live streams share subscriber limits with raw change streams. Frames are tracked separately in <DocsLink Href="/docs/auth-and-billing#quotas">usage</DocsLink> and use none of the database operations allowance.</p>
     </div>
 </div>
 

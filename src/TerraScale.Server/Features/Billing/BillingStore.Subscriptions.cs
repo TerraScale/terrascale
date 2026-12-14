@@ -367,10 +367,12 @@ public sealed partial class BillingStore
             .ThenBy(static state => state.SubscriptionId, StringComparer.Ordinal)
             .ToArray();
         var granting = ordered.Where(static state => state.Plan is not null && GrantsPaidPlan(MapStripeStatus(state.Status))).ToArray();
-        var shown = granting.FirstOrDefault()
+        var effective = granting.FirstOrDefault()
+            ?? ordered.FirstOrDefault(static state => state.Plan is not null && state.Status == PastDueStatus);
+        var shown = effective
             ?? ordered.FirstOrDefault(static state => state.Plan is not null && BlocksCheckout(MapStripeStatus(state.Status)) && MapStripeStatus(state.Status) != IncompleteStatus)
             ?? ordered.FirstOrDefault(static state => state.Plan is not null && MapStripeStatus(state.Status) == IncompleteStatus);
-        return new Derived(granting.FirstOrDefault(), shown, granting, ordered);
+        return new Derived(effective, shown, granting, ordered);
     }
 
     private static Dictionary<string, PlanInfo> PlansById(IReadOnlyList<PlanInfo> plans) =>

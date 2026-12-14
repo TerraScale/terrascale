@@ -12,7 +12,7 @@
              Previous="@PreviousDoc"
              Next="@NextDoc"
              SignedIn="@SignedIn">
-    <p>These Terms of Service (“Terms”) govern your access to and use of TerraScale, including the <a href="/">TerraScale console</a>, the TerraScale API, the .NET, TypeScript, Go, and Rust SDKs, and the documentation (together, the “Service”).</p>
+    <p>These Terms of Service (“Terms”) govern your access to and use of TerraScale, including the <a href="@DashboardUrls.AppHome">TerraScale console</a>, the TerraScale API, the .NET, TypeScript, Go, and Rust SDKs, and the documentation (together, the “Service”).</p>
     <p>By creating an account, generating an API key, or otherwise using the Service, you agree to these Terms. If you use the Service on behalf of an organization, you confirm that you are authorized to accept these Terms for it, and “you” refers to that organization.</p>
 
     <LegalSection Id="service" Number="1" Title="The Service">
@@ -43,10 +43,10 @@
 
     <LegalSection Id="billing" Number="4" Title="Plans, quotas, billing, and cancellation">
         <ul>
-            <li>Each plan sets quotas such as projects, databases, buckets, storage, and monthly requests. The current limits are shown on the <a href="/#pricing">pricing section</a> and in the console. Requests that exceed a quota return <code>402 plan_limit_exceeded</code> until you upgrade or usage falls below the limit.</li>
-            <li>Monthly plan fees are billed in advance through Stripe. Stripe automatically adds usage for a completed UTC calendar month to the next subscription invoice. Each origin request to fill or refresh a CDN cache counts toward usage. All repeat reads served entirely from the cache are free. A single region may have multiple caches. Prices exclude taxes unless stated otherwise, and Stripe may collect applicable taxes.</li>
-            <li>Free and Hobby have fixed request limits. Hobby customers must upgrade to Pro for extra requests. Pro includes 100 million origin requests per UTC month. By authorizing a spending cap, you agree to pay $0.75 per million additional origin requests, prorated to actual usage up to your cap. The cap expires at month end. Stopping early leaves charges already incurred due.</li>
-            <li>Enterprise costs $999 per month plus $0.65 per million origin requests from the first request and $0.80 per GiB-month of storage, measured hourly, unless your service agreement specifies different terms.</li>
+            <li>Each plan sets quotas such as projects, databases, buckets, storage, and monthly database operations. The current limits are shown on the <a href="/#pricing">pricing section</a> and in the console. Requests that exceed a quota return <code>402 plan_limit_exceeded</code> until you upgrade or usage falls below the limit.</li>
+            <li>Monthly plan fees are billed in advance through Stripe. Stripe automatically adds usage for a completed UTC calendar month to the next subscription invoice. Each database request counts as one operation, including a bulk request or a request that fills or refreshes a CDN cache. CDN hits and non-database tasks count as zero operations. Prices exclude taxes unless stated otherwise, and Stripe may collect applicable taxes.</li>
+            <li>Free includes 3 million database operations per UTC month and Hobby includes 10 million. Both limits are fixed. Hobby customers must upgrade to Pro for more operations. Pro includes 100 million database operations per UTC month. By authorizing a spending cap, you agree to pay $0.75 per million additional database operations, prorated to actual usage up to your cap. The cap expires at month end. Stopping early leaves charges already incurred due.</li>
+            <li>Enterprise costs $999 per month plus $0.65 per million database operations from the first operation and $0.80 per GiB-month of storage, measured hourly, unless your service agreement specifies different terms.</li>
             <li>You can upgrade, downgrade, or cancel at any time from the <a href="/app/billing">Billing page</a> or the Stripe customer portal. Cancellation takes effect at the end of the current billing period, and your account then returns to the Free plan.</li>
             <li>Except where required by law, payments are non-refundable and we do not provide credits for partial periods.</li>
             <li>If a payment fails, we may retry it and, after reasonable notice, downgrade the account to the Free plan.</li>
@@ -62,7 +62,7 @@
     <LegalSection Id="availability" Number="6" Title="Backups, availability, and limitation of liability">
         <ul>
             <li>We replicate data across regions and offer manual and, where enabled, scheduled backups. Backups are a safety net, not a guarantee: you remain responsible for keeping copies of Customer Data that you cannot afford to lose, for example by downloading backups or exporting data through the API.</li>
-            <li>We aim for high availability and publish live service and region health on the <a href="@DashboardUrls.RegionHealth">region health status page</a>. Unless a separate written service level agreement applies to your account, the Service is provided “as is” and “as available”, without warranties of any kind, to the extent permitted by law.</li>
+            <li>We aim for high availability and publish live service and region health on the <a href="@DashboardUrls.Status">region health status page</a>. Unless a separate written service level agreement applies to your account, the Service is provided “as is” and “as available”, without warranties of any kind, to the extent permitted by law.</li>
             <li>To the extent permitted by law, neither party is liable for indirect, incidental, special, consequential, or punitive damages, or for lost profits, revenue, or data. Our total liability arising out of these Terms in any 12-month period is limited to the amounts you paid us for the Service during that period.</li>
             <li>Nothing in these Terms limits liability that cannot be limited by law, including for fraud, gross negligence, or willful misconduct.</li>
         </ul>

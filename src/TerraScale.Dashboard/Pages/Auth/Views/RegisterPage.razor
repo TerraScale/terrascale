@@ -5,7 +5,7 @@
     </HeaderAction>
     <ChildContent>
         <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" DividerText="or" />
-        <form class="ts-stack stack" method="post" action="@DashboardUrls.Register" data-signals="{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+        <form class="ts-stack stack" method="post" action="@DashboardUrls.Register" data-signals="{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             <input type="hidden" name="next" value="@Model.Next" />
             <FormField Label="Name" For="register-name">

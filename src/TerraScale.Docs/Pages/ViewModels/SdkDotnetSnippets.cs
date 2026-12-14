@@ -631,7 +631,8 @@ internal static partial class SdkDotnetSnippets
 
         Console.WriteLine(await client.Billing.GetProjectUsageAsync(projectId) switch
         {
-            ProjectUsage usage => $"{usage.MonthlyRequests}/{usage.Limits.MaxMonthlyRequests} requests",
+            ProjectUsage { Limits.MaxMonthlyRequests: > 0 } usage => $"{usage.MonthlyRequests}/{usage.Limits.MaxMonthlyRequests} database operations",
+            ProjectUsage usage => $"{usage.MonthlyRequests} database operations",
             ApiFailure failure => failure.Code,
         });
 

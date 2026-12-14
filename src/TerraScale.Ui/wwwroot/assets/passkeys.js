@@ -9,6 +9,8 @@
 
   document.querySelectorAll('[data-passkey-login]').forEach(function (button) {
     button.hidden = false;
+    var hint = document.getElementById('passkey-hint');
+    if (hint) hint.hidden = false;
   });
 
   function b64uToBytes(value) {
@@ -57,7 +59,7 @@
       });
       var opt = await optRes.json();
       if (!optRes.ok) {
-        setStatus(statusEl, 'Could not start passkey sign-in.', true);
+        setStatus(statusEl, opt.message || 'Could not start passkey sign-in.', true);
         return;
       }
       var publicKey = {
@@ -96,7 +98,7 @@
       });
       var verify = await verifyRes.json();
       if (!verifyRes.ok) {
-        setStatus(statusEl, 'Passkey sign-in failed.', true);
+        setStatus(statusEl, verify.message || 'Passkey sign-in failed.', true);
         return;
       }
       window.location.assign(verify.redirect || next);

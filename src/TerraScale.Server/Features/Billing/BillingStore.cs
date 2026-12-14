@@ -229,11 +229,10 @@ public sealed partial class BillingStore(
                 OptionalString(data, "stripe_price_id"),
                 new PlanLimits(
                     ToInt(projects),
-                    ToInt(databases),
+                    databases == int.MaxValue ? -1 : ToInt(databases),
                     ToInt(buckets),
                     storage,
-                    requests,
-                    OptionalLong(data, MaxMembersField) is { } members ? ToInt(members) : DefaultMaxMembers(slug)).ForPlan(slug))
+                    requests).ForPlan(slug))
             : null;
 
     private static string? OptionalString(IReadOnlyDictionary<string, JsonElement> data, string field) =>

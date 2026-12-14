@@ -120,6 +120,7 @@ namespace TerraScale.Sdk;
 [JsonSerializable(typeof(CreatedProjectInviteResponse))]
 [JsonSerializable(typeof(AcceptProjectInviteRequest))]
 [JsonSerializable(typeof(AcceptedProjectInviteResponse))]
+[JsonSerializable(typeof(ProjectInvitePreview))]
 [JsonSerializable(typeof(UpdateProjectMemberRequest))]
 [JsonSerializable(typeof(ProjectMemberRoleResponse))]
 [JsonSerializable(typeof(RemovedMemberResponse))]

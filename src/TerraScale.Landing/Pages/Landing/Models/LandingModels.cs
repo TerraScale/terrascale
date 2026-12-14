@@ -18,7 +18,9 @@ public sealed record LandingPageModel(
 
     public string PrimaryLabel => SignedIn ? "Open console" : "Create free account";
 
-    public string BillingHref => SignedIn ? DashboardTabs.PageUrl("billing", null) : DashboardUrls.Register;
+    public string BillingHref => SignedIn
+        ? DashboardTabs.PageUrl("billing", null)
+        : DashboardUrls.WithNext(DashboardUrls.Register, DashboardTabs.PageUrl("billing", null));
 
     public string ReadinessCommand => $"curl -fsS -o /dev/null -w '%{{http_code}}\\n' \"{PublicUri.GetLeftPart(UriPartial.Authority)}/ready\"";
 }

@@ -445,7 +445,7 @@
     ];
 
     private string SelectCollectionSchema(string collectionName) =>
-        $"$_dbTab = 'schema'; history.replaceState(history.state, '', '#db-schema'); {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";
+        $"if ({DashboardNav.PlainClick}) {{ $_dbTab = 'schema'; }} {DashboardNav.InTab(Model.FragmentUrl(Detail.Name, collectionName))}";
 
     private const string SelectTab =
         "const id = el.getAttribute('aria-controls'); $_dbTab = id.slice(3); history.replaceState(history.state, '', '#' + id)";

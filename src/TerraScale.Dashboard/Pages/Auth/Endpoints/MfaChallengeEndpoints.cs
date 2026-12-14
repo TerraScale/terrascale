@@ -18,9 +18,9 @@ public sealed class MfaChallengePageEndpoint : EndpointWithoutRequest<IResult>
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var next = AuthRequest.NextFrom(HttpContext);
-        return ValueTask.FromResult(DashboardCookies.Read(HttpContext, DashboardCookies.MfaChallenge) is null
+        return ValueTask.FromResult(AuthRequest.ReadMfa(HttpContext, next) is not { } challenge
             ? AuthRenderer.SeeOther(DashboardUrls.WithNext(DashboardUrls.Login, next))
-            : AuthRenderer.MfaChallenge(new MfaChallengePageModel(next)));
+            : AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next)));
     }
 }
 
@@ -52,8 +52,8 @@ public sealed class MfaChallengeSubmitEndpoint(DashboardSdkFactory sdk) : Endpoi
         return outcome switch
         {
             AuthSignedIn signedIn => Complete(signedIn),
-            MfaChallengeExpired expired => Expired(expired, next),
-            AuthFailed failed => AuthRenderer.MfaChallenge(new MfaChallengePageModel(next, failed.Error)),
+            MfaChallengeExpired expired => Expired(expired, challenge.Next),
+            AuthFailed failed => AuthRenderer.MfaChallenge(new MfaChallengePageModel(challenge.Next, failed.Error)),
         };
     }
 

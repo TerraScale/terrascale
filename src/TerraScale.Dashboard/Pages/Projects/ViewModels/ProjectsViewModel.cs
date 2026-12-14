@@ -48,7 +48,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
         return await sdk.Projects.CreateAsync(name, cancellationToken) switch
         {
             ProjectInfo project => new ProjectRedirected(
-                onboarding ? DashboardTabs.PageUrl("databases", project.Id) : ProjectsRoutes.PageUrl(project.Id),
+                onboarding ? DashboardTabs.PageUrl("databases", project.Id) + "#databases-create" : ProjectsRoutes.PageUrl(project.Id),
                 project.Id,
                 false),
             ApiFailure failure => new ProjectFailed(null, DashboardErrorMapper.Map(failure)),

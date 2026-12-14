@@ -11,7 +11,7 @@
                         <p class="ts-hint field-hint">Open the link in this browser to return to where you left off.</p>
                     }
                     <p class="ts-hint field-hint">Use the newest link within 10 minutes. If it hasn’t arrived, check your spam folder.</p>
-                    <form class="ts-stack-sm stack-sm" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+                    <form class="ts-stack-sm stack-sm" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
                         <input type="hidden" name="step" value="prepare" />
                         <input type="hidden" name="next" value="@Model.Next" />
                         <input type="hidden" name="email" value="@Model.Email" />
@@ -35,7 +35,7 @@ else
     <AuthLayout PageTitle="Sign-in link · TerraScale" Heading="@(Model.Token is { Length: > 0 } ? "Finish signing in" : "Email a sign-in link")" Subtitle="@(Model.Token is { Length: > 0 } ? "Confirm below to complete your sign-in to TerraScale." : "Open the link in this browser within 10 minutes. You can use it once.")" ShowAside="false">
         @if (Model.Token is { Length: > 0 })
         {
-            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <input type="hidden" name="token" value="@Model.Token" />
                 <input type="hidden" name="next" value="@Model.Next" />
@@ -51,7 +51,7 @@ else
         }
         else
         {
-            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_emailError: false, _busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMagic" data-signals="{_emailError: false, _busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <input type="hidden" name="next" value="@Model.Next" />
                 <FormField Label="Email" For="login-email">

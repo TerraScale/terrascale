@@ -162,18 +162,6 @@ public sealed partial class BillingStore
             return traffic is BillingStorageError errorResult ? errorResult : new BillingStorageError("Usage measurement failed.");
         }
 
-        var personal = await PersonalProjectAsync(account.Subscription.UserId, cancellationToken);
-        var personalId = personal switch
-        {
-            string id => id,
-            BillingNotFound => null,
-            BillingStorageError => null,
-        };
-        if (personal is BillingStorageError error)
-        {
-            return error;
-        }
-
         var items = new List<ProjectUsageResponse>(projectIds.Length);
         foreach (var projectId in projectIds)
         {
@@ -189,7 +177,7 @@ public sealed partial class BillingStore
                 project.TotalBytes,
                 ToInt(keyCounts.GetValueOrDefault(projectId)),
                 usage.Requests,
-                personalId == projectId ? account.Effective.Limits with { MaxMembersPerProject = 0 } : account.Effective.Limits,
+                account.Effective.Limits,
                 account.Subscription.Status,
                 account.Effective.Slug,
                 project.Files.TotalBytes,

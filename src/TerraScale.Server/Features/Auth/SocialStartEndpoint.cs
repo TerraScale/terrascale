@@ -33,22 +33,22 @@ public sealed class SocialStartEndpoint(AuthPageStore pages, AuthStore authStore
         var returnUrl = AuthHttp.QueryValue(HttpContext, "returnUrl") ?? AuthHttp.QueryValue(HttpContext, "next");
         if (returnUrl is not null && !AuthHttp.IsSafeReturnUrl(returnUrl))
         {
-            return RequestAuth.ErrorResult(
+            return SocialRecovery.Render(HttpContext, RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,
                 "invalid_return_url",
-                "returnUrl and next must be a relative path starting with a single '/'.");
+                "returnUrl and next must be a relative path starting with a single '/'."));
         }
 
         var currentAccount = AuthHttp.QueryValue(HttpContext, "currentAccount");
         if (HttpContext.Request.Query.ContainsKey("currentAccount") && currentAccount is not ("true" or "false"))
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "currentAccount must be true or false.");
+            return SocialRecovery.Render(HttpContext, RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "currentAccount must be true or false."), returnUrl);
         }
 
         var accountSettings = AuthHttp.SessionCookie(HttpContext) is not null
             && (returnUrl == "/app/account" || returnUrl?.StartsWith("/app/account?", StringComparison.Ordinal) == true);
         var resolved = social.ResolveProvider(provider);
-        return resolved switch
+        var result = resolved switch
         {
             SocialProviderReady ready when currentAccount == "true" || accountSettings =>
                 await AccountAccess.WithUserAsync(auth, HttpContext, user => StartAsync(ready.Provider, returnUrl, user.UserId, cancellationToken), cancellationToken),
@@ -56,6 +56,7 @@ public sealed class SocialStartEndpoint(AuthPageStore pages, AuthStore authStore
             SocialProviderUnsupported unsupported => Unsupported(unsupported),
             SocialProviderNotConfigured notConfigured => NotConfigured(notConfigured),
         };
+        return SocialRecovery.Render(HttpContext, result, returnUrl);
     }
 
     private async ValueTask<IResult> StartAsync(string provider, string? returnUrl, string? expectedUserId, CancellationToken cancellationToken)

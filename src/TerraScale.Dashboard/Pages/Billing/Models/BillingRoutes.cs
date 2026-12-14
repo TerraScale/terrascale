@@ -57,7 +57,7 @@ public static class BillingRoutes
         ["incomplete_expired"] = "Expired",
     };
 
-    public static bool GrantsPlan(string status) => status is ActiveStatus or "trialing";
+    public static bool GrantsPlan(string status) => status is ActiveStatus or "trialing" or "past_due";
 
     public static bool IsPaymentPending(string status) => string.Equals(status, "incomplete", StringComparison.Ordinal);
 

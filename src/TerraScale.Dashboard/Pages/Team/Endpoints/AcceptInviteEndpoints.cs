@@ -14,9 +14,35 @@ internal static class AcceptInviteRenderer
         RazorResults.Page<AcceptInvitePage>(
             DashboardResponses.Parameters((nameof(AcceptInvitePage.Model), model)),
             statusCode);
+
+    public static void Protect(HttpContext context)
+    {
+        DashboardResponses.ApplyFrameProtection(context);
+        context.Response.Headers["Referrer-Policy"] = "strict-origin";
+    }
+
+    public static async ValueTask<IResult> PreviewAsync(
+        TerraScaleClient client,
+        DashboardUser user,
+        string token,
+        CancellationToken cancellationToken,
+        InviteAcceptFailed? acceptFailure = null) =>
+        await client.Projects.PreviewInviteAsync(token, cancellationToken) switch
+        {
+            ProjectInvitePreview preview => Page(new AcceptInviteModel(user, token, preview, acceptFailure?.Error), acceptFailure?.StatusCode ?? StatusCodes.Status200OK),
+            ApiFailure failure => FailedPreview(user, token, PreviewError(failure)),
+        };
+
+    private static RazorComponentResult<AcceptInvitePage> FailedPreview(DashboardUser user, string token, DashboardError error) =>
+        Page(new AcceptInviteModel(user, token, null, error), error.StatusCode);
+
+    private static DashboardError PreviewError(ApiFailure failure) =>
+        failure.Code == ApiErrorCodes.InviteNotFound
+            ? new DashboardError("Invite unavailable", "This invite is invalid, expired, or already used. Ask a project admin for a new invite.", StatusCodes.Status404NotFound, DashboardTones.Warn, failure.Code)
+            : DashboardErrorMapper.Map(failure);
 }
 
-public sealed class AcceptInvitePageEndpoint(DashboardSession session) : EndpointWithoutRequest<IResult>
+public sealed class AcceptInvitePageEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -28,18 +54,18 @@ public sealed class AcceptInvitePageEndpoint(DashboardSession session) : Endpoin
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        DashboardResponses.ApplyFrameProtection(HttpContext);
+        AcceptInviteRenderer.Protect(HttpContext);
         var token = TeamRoutes.TokenOf(DashboardUrls.Query(HttpContext, TeamRoutes.TokenField));
         if (token.Length == 0)
         {
-            return AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, TeamRoutes.MissingTokenError()), StatusCodes.Status400BadRequest);
+            return AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, null, TeamRoutes.MissingTokenError()), StatusCodes.Status400BadRequest);
         }
 
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
-            DashboardUser user => AcceptInviteRenderer.Page(new AcceptInviteModel(user, token, null)),
+            DashboardUser user => await AcceptInviteRenderer.PreviewAsync(sdk.ForToken(HttpContext, user.Token), user, token, cancellationToken),
             DashboardAnonymous => Results.Redirect(DashboardUrls.LoginFor(TeamRoutes.AcceptInviteReturnPath(token))),
-            DashboardUnavailable unavailable => AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, DashboardErrorMapper.Map(unavailable.Failure)), StatusCodes.Status503ServiceUnavailable),
+            DashboardUnavailable unavailable => AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, null, DashboardErrorMapper.Map(unavailable.Failure)), StatusCodes.Status503ServiceUnavailable),
         };
     }
 }
@@ -56,19 +82,19 @@ public sealed class AcceptInviteSubmitEndpoint(DashboardSession session, Dashboa
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        DashboardResponses.ApplyFrameProtection(HttpContext);
+        AcceptInviteRenderer.Protect(HttpContext);
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
         var token = TeamRoutes.TokenOf(form[TeamRoutes.TokenField]);
         if (token.Length == 0)
         {
-            return AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, TeamRoutes.MissingTokenError()), StatusCodes.Status400BadRequest);
+            return AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, null, TeamRoutes.MissingTokenError()), StatusCodes.Status400BadRequest);
         }
 
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await AcceptAsync(user, token, cancellationToken),
             DashboardAnonymous => Results.Redirect(DashboardUrls.LoginFor(TeamRoutes.AcceptInviteReturnPath(token))),
-            DashboardUnavailable unavailable => AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, DashboardErrorMapper.Map(unavailable.Failure)), StatusCodes.Status503ServiceUnavailable),
+            DashboardUnavailable unavailable => AcceptInviteRenderer.Page(new AcceptInviteModel(null, string.Empty, null, DashboardErrorMapper.Map(unavailable.Failure)), StatusCodes.Status503ServiceUnavailable),
         };
     }
 
@@ -76,7 +102,7 @@ public sealed class AcceptInviteSubmitEndpoint(DashboardSession session, Dashboa
         await TeamViewModel.AcceptInviteAsync(sdk.ForToken(HttpContext, user.Token), token, cancellationToken) switch
         {
             InviteAccepted accepted => Joined(accepted),
-            InviteAcceptFailed failed => AcceptInviteRenderer.Page(new AcceptInviteModel(user, token, failed.Error), failed.StatusCode),
+            InviteAcceptFailed failed => await AcceptInviteRenderer.PreviewAsync(sdk.ForToken(HttpContext, user.Token), user, token, cancellationToken, failed),
         };
 
     private IResult Joined(InviteAccepted accepted)

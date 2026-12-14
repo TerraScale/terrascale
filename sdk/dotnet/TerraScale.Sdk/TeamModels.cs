@@ -47,6 +47,8 @@ public sealed record AcceptProjectInviteRequest(string Token)
 
 public sealed record AcceptedProjectInviteResponse(string ProjectId, string Role);
 
+public sealed record ProjectInvitePreview(string ProjectName, string Role, DateTimeOffset ExpiresAt);
+
 public sealed record UpdateProjectMemberRequest(string Role);
 
 public sealed record ProjectMemberRoleResponse(string ProjectId, string UserId, string Role);
@@ -97,6 +99,11 @@ public readonly union InviteMemberOutcome(CreatedProjectInviteResponse, ApiFailu
 public readonly union AcceptInviteOutcome(AcceptedProjectInviteResponse, ApiFailure) : ISdkOutcome<AcceptInviteOutcome>
 {
     static AcceptInviteOutcome ISdkOutcome<AcceptInviteOutcome>.FromFailure(ApiFailure failure) => failure;
+}
+
+public readonly union PreviewInviteOutcome(ProjectInvitePreview, ApiFailure) : ISdkOutcome<PreviewInviteOutcome>
+{
+    static PreviewInviteOutcome ISdkOutcome<PreviewInviteOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
 public readonly union UpdateMemberRoleOutcome(ProjectMemberRoleResponse, ApiFailure) : ISdkOutcome<UpdateMemberRoleOutcome>

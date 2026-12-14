@@ -48,13 +48,13 @@ public static class DashboardFormat
         ArgumentNullException.ThrowIfNull(plan);
         return plan switch
         {
-            { Slug: "hobby" } => "Fixed request limit · upgrade to Pro for more",
+            { Slug: "hobby" } => "Fixed database operation limit · upgrade to Pro for more",
             { Slug: "pro", PerMillionRequestsCents: { } rate } =>
-                string.Create(CultureInfo.InvariantCulture, $"${rate / 100m:0.00} per million extra · opt in with a cap"),
+                string.Create(CultureInfo.InvariantCulture, $"${rate / 100m:0.00} per million extra database operations · opt in with a cap"),
             { Slug: "enterprise", PerMillionRequestsCents: { } requests, PerGiBMonthCents: { } storage } =>
-                string.Create(CultureInfo.InvariantCulture, $"${requests / 100m:0.00} per million from the first origin request and ${storage / 100m:0.00} per GiB-month"),
-            { Slug: "enterprise" } => "Plus metered usage",
-            _ => "Fixed request limit",
+                string.Create(CultureInfo.InvariantCulture, $"${requests / 100m:0.00} per million database operations from the first operation and ${storage / 100m:0.00} per GiB-month"),
+            { Slug: "enterprise" } => "metered usage from the first database operation",
+            _ => "Fixed database operation limit",
         };
     }
 

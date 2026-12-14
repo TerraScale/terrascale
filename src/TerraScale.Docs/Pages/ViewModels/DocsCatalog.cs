@@ -38,7 +38,7 @@ public static class DocsCatalog
             "free-reads",
             "Free repeat reads",
             "Database Engine",
-            "See how the Free Read CDN counts cache fills, verify a hit and estimate origin requests on every hosted plan.",
+            "See how the Free Read CDN counts cache fills, verify a hit and estimate database operations on every hosted plan.",
             typeof(FreeReadsPage)),
         new(
             "realtime",

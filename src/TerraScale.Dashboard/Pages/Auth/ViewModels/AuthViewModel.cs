@@ -53,6 +53,11 @@ public static class AuthViewModel
         return await client.Auth.RegisterAsync(email, password, name, cancellationToken) switch
         {
             AuthResponse registered => new AuthSignedIn(registered.Token, next),
+            ApiFailure { StatusCode: StatusCodes.Status409Conflict } failure => new AuthFailed(DashboardErrorMapper.Map(failure) with
+            {
+                Title = "Email already registered",
+                Message = "Sign in with this address or use a different email to create an account.",
+            }),
             ApiFailure failure => new AuthFailed(DashboardErrorMapper.Map(failure)),
         };
     }

@@ -217,11 +217,11 @@ internal static class TerraScaleOpenApi
         SdkEntry(
             "C#",
             "Install the official .NET SDK with typed collections, relations, live queries, and exhaustive union outcomes. [Read the .NET SDK docs](/docs/sdk-dotnet).",
-            "dotnet add package TerraScale.Sdk"),
+            "git clone https://github.com/TerraScale/terrascale\ndotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o terrascale-packages\ndotnet add package TerraScale.Sdk --version 0.1.0 --source ./terrascale-packages"),
         SdkEntry(
             "TypeScript",
             "Install the official TypeScript, React, and Next.js SDK with live queries and signals. [Read the TypeScript SDK docs](/docs/sdk-typescript).",
-            "npm install @terrascale/sdk"),
+            "git clone https://github.com/TerraScale/terrascale\n(cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)\nbun add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz"),
         SdkEntry(
             "Go",
             "Install the zero-dependency Go SDK with `iter.Seq2` streaming and live query cache. [Read the Go SDK docs](/docs/sdk-go).",

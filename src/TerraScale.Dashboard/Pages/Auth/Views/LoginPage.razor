@@ -6,7 +6,7 @@
     </HeaderAction>
     <ChildContent>
         <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" DividerText="or" />
-        <form class="ts-stack stack" method="post" action="@DashboardUrls.Login" data-signals="{_emailError: false, _busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+        <form class="ts-stack stack" method="post" action="@DashboardUrls.Login" data-signals="{_emailError: false, _busy: false, _showPw: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             @if (Model.SessionEnded && Model.Error is null)
             {
@@ -20,7 +20,7 @@
             <FormField For="login-password">
                 <div class="field-label-row">
                     <label class="ts-label field-label" for="login-password">Password</label>
-                    <a href="@DashboardUrls.ForgotPassword" id="login-forgot-password" class="field-link">Forgot password?</a>
+                    <button type="submit" form="login-forgot" id="login-forgot-password" class="ts-btn ts-btn-ghost field-link" data-on:click="@CarryEmail">Forgot password?</button>
                 </div>
                 <div class="password-control">
                     <input id="login-password" class="ts-input input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="current-password" required autofocus="@(Model.Error is null && !string.IsNullOrEmpty(Model.Email))" aria-invalid="@(Model.Error?.Code == ApiErrorCodes.InvalidCredentials ? "true" : null)" />
@@ -59,12 +59,17 @@
                 @UiIcons.Svg("KeyRound", 16)
                 <span>Passkey</span>
             </button>
-            <p id="passkey-hint" class="ts-hint field-hint">If your passkey isn’t listed, enter your email above and try again.</p>
+            <p id="passkey-hint" hidden class="ts-hint field-hint">If your passkey isn’t listed, enter your email above and try again.</p>
             <p id="passkey-login-status" class="auth-passkey-status" role="alert" hidden></p>
             }
         </form>
         }
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
+        <form id="login-forgot" method="post" action="@DashboardUrls.ForgotPassword">
+            <input type="hidden" name="step" value="prepare" />
+            <input type="hidden" name="email" value="@Model.Email" />
+            <input type="hidden" name="next" value="@Model.Next" />
+        </form>
     </ChildContent>
 </AuthLayout>
 

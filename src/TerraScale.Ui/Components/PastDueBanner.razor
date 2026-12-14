@@ -4,7 +4,7 @@
         <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
         <div class="ts-callout-body">
             <strong class="ts-callout-title">Payment failed for your @PlanName plan</strong>
-            <p class="ts-callout-text">Owned projects run on Free limits until a payment succeeds. Update your payment method to restore @PlanName limits.</p>
+            <p class="ts-callout-text">@RetryMessage(PlanName)</p>
         </div>
         <div class="ts-callout-actions">
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@BillingUrl" data-on:click="@DashboardNav.Page">Open billing</a>
@@ -13,6 +13,9 @@
 }
 
 @code {
+    public static string RetryMessage(string planName) =>
+        $"Your {planName} limits stay in effect while Stripe retries payment. Update your payment method to avoid a downgrade to Free.";
+
     [Parameter]
     public bool Visible { get; set; }
 

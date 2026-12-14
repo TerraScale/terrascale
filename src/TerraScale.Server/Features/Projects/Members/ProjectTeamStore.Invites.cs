@@ -21,6 +21,10 @@ public sealed partial class ProjectTeamStore
 
     private readonly union UserByEmailOutcome(StoredDocument, SystemNotFound, SystemStorageError);
 
+    private readonly record struct ResolvedInvite(ProjectInviteInfo Invite, string TokenHash, string ProjectName, string OwnerId);
+
+    private readonly union ResolveInviteOutcome(ResolvedInvite, SystemNotFound, InviteEmailMismatch, SystemConflict, SystemStorageError);
+
     public async ValueTask<InviteListOutcome> ListPendingInvitesAsync(string projectId, CancellationToken cancellationToken)
     {
         var pending = await PendingInviteDocsAsync(projectId, cancellationToken);
@@ -52,26 +56,6 @@ public sealed partial class ProjectTeamStore
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
-        };
-    }
-
-    public async ValueTask<SeatCountOutcome> CountSeatsAsync(string projectId, string replacingEmail, CancellationToken cancellationToken)
-    {
-        var members = await ActiveMembershipsAsync(Eq("project_id", projectId), cancellationToken);
-        return members switch
-        {
-            ProjectMembership[] active => await AddPendingSeatsAsync(projectId, replacingEmail, active.LongLength, cancellationToken),
-            SystemStorageError s => s,
-        };
-    }
-
-    private async ValueTask<SeatCountOutcome> AddPendingSeatsAsync(string projectId, string replacingEmail, long members, CancellationToken cancellationToken)
-    {
-        var pending = await PendingInviteDocsAsync(projectId, cancellationToken);
-        return pending switch
-        {
-            StoredDocument[] docs => members + docs.Count(doc => !string.Equals(SystemDocuments.ReadString(doc, "email"), replacingEmail, StringComparison.Ordinal)),
-            SystemStorageError s => s,
         };
     }
 
@@ -149,7 +133,27 @@ public sealed partial class ProjectTeamStore
         };
     }
 
-    public async ValueTask<InviteAcceptOutcome> AcceptInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken)
+    public async ValueTask<InvitePreviewOutcome> PreviewInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken) =>
+        await ResolveInviteAsync(user, token, cancellationToken) switch
+        {
+            ResolvedInvite resolved => new ProjectInvitePreview(resolved.ProjectName, resolved.Invite.Role, resolved.Invite.ExpiresAt),
+            SystemNotFound missing => missing,
+            InviteEmailMismatch mismatch => mismatch,
+            SystemConflict conflict => conflict,
+            SystemStorageError storage => storage,
+        };
+
+    public async ValueTask<InviteAcceptOutcome> AcceptInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken) =>
+        await ResolveInviteAsync(user, token, cancellationToken) switch
+        {
+            ResolvedInvite resolved => await JoinAsync(user, resolved.Invite, resolved.TokenHash, resolved.OwnerId, cancellationToken),
+            SystemNotFound missing => missing,
+            InviteEmailMismatch mismatch => mismatch,
+            SystemConflict conflict => conflict,
+            SystemStorageError storage => storage,
+        };
+
+    private async ValueTask<ResolveInviteOutcome> ResolveInviteAsync(AuthenticatedUser user, string? token, CancellationToken cancellationToken)
     {
         if (token is not { Length: > 0 and <= MaxInviteTokenLength } raw || !raw.StartsWith(InviteTokenPrefix, StringComparison.Ordinal))
         {
@@ -163,7 +167,7 @@ public sealed partial class ProjectTeamStore
             cancellationToken);
         return res switch
         {
-            QueryResponse r when r.Items.Count == 1 && IsUsable(r.Items[0]) => await AcceptAsync(user, r.Items[0], cancellationToken),
+            QueryResponse r when r.Items.Count == 1 && IsUsable(r.Items[0]) => await ResolveInviteProjectAsync(user, r.Items[0], cancellationToken),
             QueryResponse => new SystemNotFound(InvalidInviteMessage),
             CollectionNotFound nf => Missing(nf),
             EngineValidationFailure v => new SystemStorageError(v.Message),
@@ -171,7 +175,7 @@ public sealed partial class ProjectTeamStore
         };
     }
 
-    private async ValueTask<InviteAcceptOutcome> AcceptAsync(AuthenticatedUser user, StoredDocument inviteDoc, CancellationToken cancellationToken)
+    private async ValueTask<ResolveInviteOutcome> ResolveInviteProjectAsync(AuthenticatedUser user, StoredDocument inviteDoc, CancellationToken cancellationToken)
     {
         var invite = ToInvite(inviteDoc);
         if (PlatformIdentity.IsPlatformProject(invite.ProjectId))
@@ -187,9 +191,15 @@ public sealed partial class ProjectTeamStore
         var project = await engine.GetDocumentAsync(SystemStore.SystemDb, ProjectsCollection, invite.ProjectId, cancellationToken: cancellationToken);
         return project switch
         {
+            StoredDocument doc when SystemDocuments.ReadString(doc, "personal_owner") is { Length: > 0 } =>
+                new SystemNotFound(InvalidInviteMessage),
             StoredDocument doc when SystemDocuments.ReadString(doc, "owner_id") == user.UserId =>
                 new SystemConflict("You already own this project."),
-            StoredDocument doc => await JoinAsync(user, invite, SystemDocuments.ReadRequiredString(inviteDoc, "token_hash"), SystemDocuments.ReadRequiredString(doc, "owner_id"), cancellationToken),
+            StoredDocument doc => new ResolvedInvite(
+                invite,
+                SystemDocuments.ReadRequiredString(inviteDoc, "token_hash"),
+                SystemDocuments.ReadRequiredString(doc, "name"),
+                SystemDocuments.ReadRequiredString(doc, "owner_id")),
             DocumentNotFound => new SystemNotFound(InvalidInviteMessage),
             EngineValidationFailure => new SystemNotFound(InvalidInviteMessage),
             CollectionNotFound nf => Missing(nf),
@@ -205,9 +215,16 @@ public sealed partial class ProjectTeamStore
         CancellationToken cancellationToken)
     {
         await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(ownerId, cancellationToken);
-        if (await CheckSeatAsync(ownerId, invite, cancellationToken) is { } blocked)
+        var quota = await billingStore.CheckTeamAccessAsync(ownerId, cancellationToken);
+        InviteAcceptOutcome? blocked = quota switch
         {
-            return blocked;
+            QuotaAvailable => null,
+            PlanLimitExceeded exceeded => exceeded,
+            BillingStorageError s => new SystemStorageError(s.Message),
+        };
+        if (blocked is { } denied)
+        {
+            return denied;
         }
 
         var previous = await engine.QueryAsync(
@@ -308,22 +325,6 @@ public sealed partial class ProjectTeamStore
             ReuseDetected => new AcceptedProjectInviteResponse(invite.ProjectId, invite.Role),
             SingleRedemption => new AcceptedProjectInviteResponse(invite.ProjectId, invite.Role),
             SystemStorageError s => s,
-        };
-    }
-
-    private async ValueTask<InviteAcceptOutcome?> CheckSeatAsync(string ownerId, ProjectInviteInfo invite, CancellationToken cancellationToken)
-    {
-        var seats = await CountSeatsAsync(invite.ProjectId, invite.Email, cancellationToken);
-        var quota = seats switch
-        {
-            long used => await billingStore.CheckMemberQuotaAsync(ownerId, invite.ProjectId, used, cancellationToken),
-            SystemStorageError s => (QuotaCheckOutcome)new BillingStorageError(s.Message),
-        };
-        return quota switch
-        {
-            QuotaAvailable => null,
-            PlanLimitExceeded exceeded => exceeded,
-            BillingStorageError s => new SystemStorageError(s.Message),
         };
     }
 

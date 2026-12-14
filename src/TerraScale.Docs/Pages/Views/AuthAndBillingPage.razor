@@ -13,8 +13,8 @@
         <strong>30 days (HttpOnly)</strong>
     </div>
     <div class="ts-metric-item">
-        <span class="muted">Team capacity</span>
-        <strong>Up to 250 members</strong>
+        <span class="muted">Paid team projects</span>
+        <strong>No collaborator limit</strong>
     </div>
     <div class="ts-metric-item">
         <span class="muted">OIDC tokens</span>
@@ -189,7 +189,7 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="2" Id="team-members" Text="Team members" />
-<p>A project has one owner and up to 250 members. Each member has one role; higher roles include everything below them. A session below a route's minimum role returns <code>403 insufficient_role</code>; API keys keep their own <a href="#scopes">scopes</a> and are unaffected by roles.</p>
+<p>Personal Projects are owner-only. Paid team projects each have one owner and no collaborator limit. Each member has one role, and higher roles include the permissions below them. A session below a route's minimum role returns <code>403 insufficient_role</code>. API keys keep their own <a href="#scopes">scopes</a>.</p>
 <ApiParameterTable Caption="Project team roles" Headers="@RoleAllowsHeaders">
     <tr><td><code>owner</code></td><td>Everything, including renaming and deleting the project and inviting or changing admins. The owner's role cannot be changed or removed.</td></tr>
     <tr><td><code>admin</code></td><td>API keys, OAuth clients, inviting and managing members and viewers, backups, webhooks and the audit log (including listing and reading them), plus everything a member can do</td></tr>
@@ -199,6 +199,7 @@
 <ApiParameterTable Caption="Team membership routes" Headers="@MemberRouteHeaders">
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>/projects/{projectId}/members</code></td><td></td><td><code>viewer</code> (pending <code>invites</code> only for admins)</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/{projectId}/members/invite</code></td><td><code>{ "email": "...", "role": "viewer" }</code></td><td><code>admin</code> (<code>owner</code> to invite an admin)</td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/invites/preview</code></td><td><code>{ "token": "ts_inv_..." }</code></td><td>The invited user's session</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/projects/invites/accept</code></td><td><code>{ "token": "ts_inv_..." }</code></td><td>The invited user's session</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Warn" Mono="true" Text="PATCH" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td><code>{ "role": "admin" }</code></td><td><code>admin</code> (<code>owner</code> to grant or change admin)</td></tr>
     <tr><td><Badge Tone="@DashboardTones.Danger" Mono="true" Text="DELETE" /></td><td><code>/projects/{projectId}/members/{userId}</code></td><td></td><td>Any member removing themselves; otherwise <code>admin</code> (<code>owner</code> to remove an admin)</td></tr>
@@ -219,7 +220,8 @@
 <DocsHeadingAnchor Level="3" Id="invites" Text="Invites" />
 <ul>
     <li>An invite returns its <code>token</code> and an <code>acceptUrl</code> (<code>/invites/accept?token=...</code>) once. TerraScale stores only a keyed hash of the token.</li>
-    <li>The invite is bound to the email address. Accepting it with a session for another email returns <code>403 invite_email_mismatch</code>.</li>
+    <li>Sign in with the invited email address and review the project name, role and expiration before accepting. API clients can send the token in the body of <code>POST /projects/invites/preview</code> to read <code>projectName</code>, <code>role</code> and <code>expiresAt</code>. Preview leaves the invitation pending.</li>
+    <li>Previewing or accepting with a session for another email returns <code>403 invite_email_mismatch</code>.</li>
     <li>Invites expire after 7 days and work once. An unknown, used, revoked or expired token returns <code>404 invite_not_found</code>.</li>
     <li>Inviting the owner or an existing member returns <code>409 conflict</code>. Inviting the same email again replaces the pending invite.</li>
 </ul>
@@ -280,40 +282,37 @@
 <p>Billing runs on Stripe and is attached to your TerraScale account. Card details are handled by Stripe and never touch TerraScale servers. Stripe Checkout requests a billing address and offers tax ID collection where supported; you can review invoices anytime in the billing portal.</p>
 
 <DocsHeadingAnchor Level="3" Id="plans" Text="Plans" />
-<p>Your first project is a Personal Project and stays owner-only when you upgrade; paid plans add separate team projects. Storage and monthly origin requests are shared across all projects you own, and monthly counters reset at midnight UTC on the first day of the month.</p>
+<p>Your first project is a Personal Project and stays owner-only when you upgrade. Paid plans add separate team projects with no collaborator limit. Storage and monthly database operations are shared across projects you own. Monthly counters reset at midnight UTC on the first day of the month.</p>
 <ApiParameterTable Caption="TerraScale plan comparison matrix" Headers="@PlanMatrixHeaders">
     <tr><td>Slug</td><td><code>free</code></td><td><code>hobby</code></td><td><code>pro</code></td><td><code>enterprise</code></td></tr>
     <tr><td>Monthly fee</td><td>$0</td><td>$3</td><td>$29</td><td>$999 + usage</td></tr>
     <tr><td>Team projects</td><td>0</td><td>3</td><td>19</td><td>99</td></tr>
-    <tr><td>Databases per project</td><td>5</td><td>10</td><td>20</td><td>100</td></tr>
+    <tr><td>Databases per project</td><td>5</td><td>10</td><td>No count limit</td><td>No count limit</td></tr>
     <tr><td>Buckets per project</td><td>5</td><td>10</td><td>20</td><td>100</td></tr>
-    <tr><td>Seats per team project</td><td>0</td><td>3</td><td>15</td><td>100</td></tr>
     <tr><td>Storage (account-wide)</td><td>5 GiB included</td><td>10 GiB included</td><td>50 GiB included</td><td>$0.80/GiB-month from the first GiB · 500 GiB limit</td></tr>
-    <tr><td>Origin requests / month</td><td>3M</td><td>10M · upgrade to Pro for more</td><td>100M · optional $0.75/M extra</td><td>$0.65/M from the first request</td></tr>
+    <tr><td>Database operations / month</td><td>3M</td><td>10M · upgrade to Pro for more</td><td>100M · optional $0.75/M extra</td><td>$0.65/M from the first operation</td></tr>
     <tr><td><DocsLink Href="@DashboardUrls.FreeReads">Free Read CDN</DocsLink></td><td>Included</td><td>Included</td><td>Included</td><td>Included</td></tr>
-    <tr><td>Row reads / month</td><td>500M</td><td>5B</td><td>100B</td><td>Custom</td></tr>
-    <tr><td>Row writes / month</td><td>10M</td><td>25M</td><td>100M</td><td>Custom</td></tr>
     <tr><td>Regions per new database</td><td>1</td><td>1</td><td>Up to 3</td><td>Dedicated</td></tr>
 </ApiParameterTable>
+<p>Each database request that reaches the origin counts as one operation, including a bulk write or transaction that changes many documents. Signing in, managing projects or keys, inviting members and using file or backup tools do not consume the operations allowance. Storage for databases, files and backups is tracked separately.</p>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong id="free-reads">One cache fill counts once. Every cache hit is free.</strong>
-        <p>For 10,000 identical eligible reads in one region, one cache fill and 9,999 hits use <strong>one origin request</strong>. The hits cost $0 and use no row allowance on any plan. If two locations each fill once, two requests count and 9,998 reads are free.</p>
-        <p>A region can contain multiple CDN locations. Estimate one origin request per distinct query per location each time the cache fills, up to the total reads. Include refills after writes, expiration or eviction. Add separate origin requests such as SDK read token acquisition and reads with a consistency bookmark.</p>
+        <p>For 10,000 identical eligible reads in one location, one cache fill and 9,999 hits use <strong>one database operation</strong>. If two locations each fill once, two operations count and 9,998 reads are free.</p>
+        <p>A region can contain multiple CDN locations. Count one operation each time a query fills the cache at a location. Include refills after writes, expiration or eviction. Count other origin reads separately, including the database read that first returns an SDK read token and reads with a consistency bookmark.</p>
         <p><a href="@DashboardUrls.ReadCalculator">Calculate monthly reads and storage</a> or <DocsLink Href="@DashboardUrls.FreeReads">verify a cache hit</DocsLink>.</p>
     </div>
 </div>
-<p>Row allowances are informational during rollout with no row overage fees or cutoffs. Reads count top-level result rows (counts return one row), writes count directly changed documents, and internal index work, scanned rows and realtime frames are excluded.</p>
-<DocsHeadingAnchor Level="3" Id="request-alerts" Text="Request alerts and spending limits" />
-<p>Billing shows an alert when Free, Hobby or Pro usage reaches 80%, 90% or 100% of the monthly origin allowance. Where email delivery is configured, verified owners also receive usage alerts. <code>GET /billing/usage</code> returns the highest threshold reached in <code>requestAlertPercent</code>. Usage updates in batches, so a burst can cross multiple thresholds between updates.</p>
-<p><strong>Free and Hobby have fixed limits.</strong> Hobby stops at 10 million origin requests — upgrade to Pro for more. Pro includes 100 million requests and stops there by default. Extra requests on Pro cost <strong>$0.75 per million</strong> with an opt-in cap. Active Pro subscribers see a quote in Billing and in <code>requestBudget</code>. To opt in, submit <code>period</code>, <code>planSlug</code>, the quoted <code>rateCentsPerMillion</code> and a <code>capCents</code> from 1 to 100000 to <code>POST /billing/request-budget</code> using your user session. You can authorize one cap per UTC month; it expires automatically, and submitting zero stops early for the rest of the month.</p>
-<p>For example, Pro with 120 million origin requests and a sufficient cap costs $44 for the month (the 20 million extra requests cost $15). Hobby stops at 10 million and cannot authorize spending. Enterprise meters each origin request from the first one.</p>
-<p>Only extra origin requests count toward a budget. Metering can lag across regions. The estimated charge is rounded to the nearest cent and capped at the authorized amount. Stopping a budget preserves the extra requests already used. A budget never renews and unused spending capacity costs nothing.</p>
-<p>Free and Hobby place new databases in one region; Pro supports up to three; existing databases keep their placement. Enterprise costs $999 per month plus $0.65 per million origin requests and $0.80 per GiB-month. The 500 GiB storage limit is an operating cap. TerraScale samples database, object and backup bytes hourly and divides the sum of hourly GiB samples by the hours in that UTC month (for example, 20 GiB held for half the month adds $8; missing samples count as zero). See <a href="#enterprise-options">Enterprise-only options</a> for contract terms. Existing legacy Scale subscriptions retain their terms.</p>
+<DocsHeadingAnchor Level="3" Id="request-alerts" Text="Usage alerts and spending limits" />
+<p>Billing shows an alert when Free, Hobby or Pro usage reaches 80%, 90% or 100% of the monthly database operations allowance. Where email delivery is configured, verified owners also receive usage alerts. <code>GET /billing/usage</code> returns the highest threshold reached in <code>requestAlertPercent</code>. Usage updates in batches, so a burst can cross multiple thresholds between updates.</p>
+<p><strong>Free and Hobby have fixed limits.</strong> Free includes 3 million database operations and Hobby includes 10 million. Upgrade to Pro for more. Pro includes 100 million database operations and stops there by default. Extra operations on Pro cost <strong>$0.75 per million</strong> with an opt-in cap. Active Pro subscribers see a quote in Billing and in <code>requestBudget</code>. To opt in, submit <code>period</code>, <code>planSlug</code>, the quoted <code>rateCentsPerMillion</code> and a <code>capCents</code> from 1 to 100000 to <code>POST /billing/request-budget</code> using your user session. You can authorize one cap per UTC month. It expires automatically, and submitting zero stops early for the rest of the month.</p>
+<p>For example, Pro with 120 million database operations and a sufficient cap costs $44 for the month. The 20 million extra operations cost $15. Hobby cannot authorize additional spending. Enterprise starts metering with the first operation.</p>
+<p>Only operations above the included allowance count toward a budget. Metering can lag across regions. The estimated charge is rounded to the nearest cent and capped at the authorized amount. Stopping a budget preserves charges for extra operations already used. A budget never renews and unused spending capacity costs nothing.</p>
+<p>Free and Hobby place new databases in one region. Pro supports up to three. Existing databases keep their placement. Enterprise costs $999 per month plus $0.65 per million database operations and $0.80 per GiB-month. The 500 GiB storage limit is an operating cap. TerraScale samples database, object and backup bytes hourly and divides the sum of hourly GiB samples by the hours in that UTC month. For example, 20 GiB held for half the month adds $8. Missing samples count as zero. See <a href="#enterprise-options">Enterprise-only options</a> for contract terms. Existing legacy Scale subscriptions retain their terms.</p>
 
 <DocsHeadingAnchor Level="3" Id="automatic-usage" Text="Automatic Stripe billing" />
 <p>Stripe bills your subscription in advance. After a UTC calendar month ends, TerraScale allows six hours for regional meters to settle, then adds a usage line to the next scheduled subscription invoice. A renewal on the first day may precede settlement — check the month printed on the line in the Stripe portal. Your subscription date does not reset your usage.</p>
-<p>Pro requires your explicit spending authorization. Enterprise meters requests and storage automatically under your agreement. Usage is prorated by request, combined with applicable storage and rounded once to the nearest cent. Zero charges are omitted. <code>estimatedMonthlyCostCents</code> includes the base fee and accrued usage before taxes and discounts. A plan change or cancellation may require reconciliation.</p>
+<p>Pro requires your explicit spending authorization. Enterprise meters database operations and storage automatically under your agreement. Usage is prorated by operation, combined with applicable storage and rounded once to the nearest cent. Zero charges are omitted. <code>estimatedMonthlyCostCents</code> includes the base fee and accrued usage before taxes and discounts. A plan change or cancellation may require reconciliation.</p>
 <p>Going over a limit returns <code>402 plan_limit_exceeded</code>; see <a href="#quotas">Quotas</a> for what is counted. <code>GET /billing/plans</code> is public so pricing pages can render it directly:</p>
 <CodeSnippet Title="Request: fetch public plan catalog" Language="Shell" Code="@AuthAndBillingSnippets.S09" Id="auth-and-billing-code-09" />
 <CodeSnippet Title="Response: PlanInfo list" Language="JSON" Code="@AuthAndBillingSnippets.S10" Id="auth-and-billing-code-10" />
@@ -341,22 +340,21 @@
 <ul>
     <li><strong>Checkout</strong> opens a Stripe Checkout session and activates the plan as soon as Stripe confirms payment. When email verification is enabled, checkout requires a verified email (<code>403 email_unverified</code>). Plan activation, failed payments, scheduled cancellations and ended subscriptions each send an email linking to <code>/app/billing</code>.</li>
     <li><strong>Portal</strong> opens the Stripe Customer Portal for payment methods, invoices, plan changes and cancellation.</li>
-    <li><strong>Project usage</strong> reports counts (<code>databasesCount</code>, <code>bucketsCount</code>, <code>objectsCount</code>, <code>apiKeysCount</code>), monthly traffic (<code>monthlyRequests</code>, <code>monthlyRowsRead</code>, <code>monthlyRowsWritten</code>, <code>monthlyFrames</code>, <code>monthlyBytesIn</code>, <code>monthlyBytesOut</code>), storage (<code>storageBytes</code> split into <code>databaseBytes</code>, <code>backupBytes</code> and <code>objectBytes</code>) for the current <code>period</code>, plus <code>planSlug</code>, <code>effectivePlanSlug</code>, <code>subscriptionStatus</code> and effective plan <code>limits</code>.</li>
+    <li><strong>Project usage</strong> reports database operations in <code>monthlyRequests</code> for the current <code>period</code>. It also reports resource counts (<code>databasesCount</code>, <code>bucketsCount</code>, <code>objectsCount</code>, <code>apiKeysCount</code>), traffic metrics (<code>monthlyRowsRead</code>, <code>monthlyRowsWritten</code>, <code>monthlyFrames</code>, <code>monthlyBytesIn</code>, <code>monthlyBytesOut</code>) and storage (<code>storageBytes</code>, split into <code>databaseBytes</code>, <code>backupBytes</code> and <code>objectBytes</code>). Plan information includes <code>planSlug</code>, <code>effectivePlanSlug</code>, <code>subscriptionStatus</code> and effective plan <code>limits</code>.</li>
     <li><strong>Account usage</strong> (<code>GET /billing/usage</code>, session only) returns the same totals summed over the account, plus <code>projectsCount</code> and one <code>ProjectUsage</code> per project in <code>items</code>.</li>
 </ul>
-<p><code>planSlug</code> is the subscribed plan, while <code>effectivePlanSlug</code> is the enforced plan (a paid plan only while <code>subscriptionStatus</code> is <code>active</code> or <code>trialing</code>, otherwise <code>free</code>). Plan changes fire the <code>billing.updated</code> <DocsLink Href="/docs/webhooks">webhook</DocsLink>. When billing is unavailable, checkout and portal return <code>billing_not_configured</code>.</p>
+<p><code>planSlug</code> is the subscribed plan, while <code>effectivePlanSlug</code> shows which limits apply. Paid limits apply for <code>active</code> and <code>trialing</code> subscriptions and continue during payment retries (<code>past_due</code>). If a subscription becomes <code>unpaid</code> or is canceled, Free limits apply unless another subscription covers the account. Plan changes fire the <code>billing.updated</code> <DocsLink Href="/docs/webhooks">webhook</DocsLink>. When billing is unavailable, checkout and portal return <code>billing_not_configured</code>.</p>
 
 <DocsHeadingAnchor Level="3" Id="quotas" Text="Quotas" />
 <p>Limits come from the effective plan and are enforced on the server:</p>
 <ApiParameterTable Caption="Enforced plan quotas" Headers="@QuotaHeaders">
     <tr><td><code>maxProjects</code></td><td><code>POST /projects</code></td><td>Projects the user owns</td></tr>
-    <tr><td><code>maxDatabasesPerProject</code></td><td><code>POST .../databases</code></td><td>Databases in the project</td></tr>
+    <tr><td><code>maxDatabasesPerProject</code></td><td><code>POST .../databases</code></td><td>Databases in the project. Pro and Enterprise return <code>-1</code> for no database-count cap</td></tr>
     <tr><td><code>maxBucketsPerProject</code></td><td><code>POST .../buckets</code></td><td>Buckets in the project</td></tr>
-    <tr><td><code>maxMembersPerProject</code></td><td><code>POST .../members/invite</code></td><td>Zero for Personal Projects. Team projects count members plus pending invites, excluding the owner; re-inviting the same email does not take a new seat</td></tr>
     <tr><td><code>maxStorageBytes</code></td><td>Every object upload, and every <code>POST</code>, <code>PUT</code> and <code>PATCH</code> under <code>.../databases</code> except query, search, aggregate, live, evict, hydrate and bulk delete</td><td>Database files, backups and objects across all owned projects, plus uploads in flight</td></tr>
-    <tr><td><code>maxMonthlyRequests</code></td><td>Every authenticated project request (project-scoped or short API key form) except <code>DELETE</code> and the usage, analytics and metrics routes</td><td>Monthly origin requests across owned projects. CDN hits and realtime frames are excluded. Enterprise uses <code>0</code> for metered requests without a fixed cap. Existing Scale plans retain per-project limits</td></tr>
+    <tr><td><code>maxMonthlyRequests</code></td><td>Authenticated database requests (project-scoped or short API key form)</td><td>One operation per origin database request, including bulk requests. CDN hits and realtime frames are excluded. Enterprise uses <code>0</code> for metered operations without a fixed cap. Existing Scale plans retain per-project limits</td></tr>
 </ApiParameterTable>
-<p>Exceeding a limit returns <code>402 plan_limit_exceeded</code>. Check <code>GET /billing/usage</code> for current usage and limits. <code>DELETE</code> requests stay open so you can always free space. Once stored bytes (including automatic backups) exceed <code>maxStorageBytes</code>, uploads and database writes answer <code>402</code> until you delete data or upgrade, while reads, queries and deletes keep working. The request counter is cached for about 20 seconds, so it can overshoot slightly.</p>
+<p>Exceeding a limit returns <code>402 plan_limit_exceeded</code>. Check <code>GET /billing/usage</code> for current usage and limits. <code>DELETE</code> requests stay open so you can always free space. Once stored bytes (including automatic backups) exceed <code>maxStorageBytes</code>, uploads and database writes answer <code>402</code> until you delete data or upgrade, while reads, queries and deletes keep working. The operation counter is cached for about 20 seconds, so usage can exceed the limit slightly.</p>
 
 @code {
     private static readonly string[] TokenHeaders = ["Token", "Prefix", "Issued by", "Scope"];

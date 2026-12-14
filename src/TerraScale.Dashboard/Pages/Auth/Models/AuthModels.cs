@@ -17,6 +17,7 @@ public sealed record RegisterPageModel(
     DashboardError? Error = null);
 
 public sealed record ForgotPasswordPageModel(
+    string Next,
     string? Email = null,
     string? Sent = null,
     DashboardError? Error = null);

@@ -113,7 +113,7 @@ public sealed partial class BillingStore
             AccountPlan current when current.Effective.Slug == request.PlanSlug &&
                 request.RateCentsPerMillion > 0 && BudgetRate(current.Effective, current.Subscription) == request.RateCentsPerMillion =>
                 await WriteBudgetAsync(userId, current, request, cancellationToken),
-            AccountPlan { Effective.Slug: "hobby" } => new BudgetRejected("Hobby has a fixed request allowance. Upgrade to Pro for extra requests."),
+            AccountPlan { Effective.Slug: "hobby" } => new BudgetRejected("Hobby has a fixed database operation allowance. Upgrade to Pro for extra operations."),
             AccountPlan => new BudgetRejected("Request overages are unavailable for this plan or the rate has changed."),
             BillingStorageError error => error,
         };

@@ -171,7 +171,10 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const user = await registerFresh(http, "billing");
     const plans = arr(expectJson(await http.get("/billing/plans"), 200, "public plans")["items"], "plans");
     equal(plans.map((item) => [obj(item, "plan")["slug"], obj(item, "plan")["monthlyPriceCents"]]), [["free", 0], ["hobby", 300], ["pro", 2900], ["enterprise", 99900]], "public catalog");
-    equal(plans.map(item => obj(obj(item, "plan")["limits"], "limits")["maxMonthlyRequests"]), [3_000_000, 10_000_000, 100_000_000, 0], "origin request allowances");
+    const limits = plans.map(item => obj(obj(item, "plan")["limits"], "limits"));
+    equal(limits.map(limit => limit["maxDatabasesPerProject"]), [5, 10, -1, -1], "database caps by plan");
+    ok(limits.every(limit => !("maxMembersPerProject" in limit || "includedMonthlyRowsRead" in limit || "includedMonthlyRowsWritten" in limit)), "no collaborator or row quotas");
+    equal(limits.map(limit => limit["maxMonthlyRequests"]), [3_000_000, 10_000_000, 100_000_000, 0], "operation allowances");
     equal(expectJson(await http.post("/projects", { name: "q1" }, { token: user.token }), 201, "first project")["isPersonal"], true, "first project is personal");
     equal(expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 402, "second project")["code"], "plan_limit_exceeded", "402 code");
     const customer = `cus_${randomUUID().replaceAll("-", "")}`;
@@ -179,7 +182,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const paidOwner = await registerFresh(http, "metered");
     await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId), "activate Hobby");
     equal(expectJson(await http.get("/billing/subscription", { token: paidOwner.token }), 200, "Hobby")["planSlug"], "hobby", "Hobby price mapping");
-    equal(plans.map(item => obj(item, "plan")["perMillionRequestsCents"] ?? null), [null, null, 75, 65], "origin request pricing");
+    equal(plans.map(item => obj(item, "plan")["perMillionRequestsCents"] ?? null), [null, null, 75, 65], "operation pricing");
     equal(plans.map(item => obj(item, "plan")["usageBilling"] ?? null), [null, null, "preview", "preview"], "only Pro and Enterprise support usage invoices");
     const hobbyUsage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Hobby usage");
     equal(hobbyUsage["requestBudget"] ?? null, null, "Hobby cannot buy extra requests");
@@ -189,9 +192,9 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectJson(await http.post("/auth/verify-email", { token: verified }, session), 200, "verify Hobby owner");
     expectJson(await http.post("/projects", { name: "personal" }, session), 201, "Hobby personal project");
     const team = str(expectJson(await http.post("/projects", { name: "shared" }, session), 201, "Hobby team project")["id"], "team.id");
-    for (let seat = 1; seat <= 4; seat++) {
+    for (let index = 1; index <= 4; index++) {
       const email = `hobby-${randomUUID()}@example.com`;
-      expectJson(await http.post(`/projects/${team}/members/invite`, { email, role: "viewer" }, session), seat <= 3 ? 201 : 402, `Hobby seat ${seat}`);
+      expectJson(await http.post(`/projects/${team}/members/invite`, { email, role: "viewer" }, session), 201, `Hobby collaborator ${index}`);
     }
     await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 1), "upgrade Hobby to Pro");
     const pro = expectJson(await http.get("/billing/usage", session), 200, "Pro quote");
@@ -222,12 +225,19 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 201, "second project after pro upgrade");
   });
 
-  await step("billing: metered requests reach monthly usage through the flush worker", async () => {
+  await step("billing: database operations reach monthly usage through the flush worker", async () => {
     const user = await registerFresh(http, "meter");
     const project = str(expectJson(await http.post("/projects", { name: "meter" }, { token: user.token }), 201, "meter project")["id"], "meter.id");
-    for (let i = 0; i < 5; i++) {
-      expectStatus(await http.get(`/projects/${project}/databases`, { token: user.token }), 200, `metered request ${i}`);
-    }
+    const session = { token: user.token };
+    const base = `/projects/${project}`;
+    const posts = `${base}/databases/main/collections/posts`;
+    expectStatus(await http.get(`${base}/keys`, session), 200, "key management is free");
+    expectStatus(await http.get(`${base}/buckets`, session), 200, "file management is free");
+    expectStatus(await http.post(`${base}/databases`, { name: "main" }, session), 201, "create database");
+    expectStatus(await http.post(`${base}/databases/main/collections`, { name: "posts", mode: "Schemaless" }, session), 201, "create collection");
+    expectStatus(await http.post(`${posts}/bulk/insert`, { documents: [{ id: "a", n: 1 }, { id: "b", n: 2 }] }, session), 201, "one bulk operation");
+    expectStatus(await http.get(`${posts}/documents`, session), 200, "one multi-row query");
+    expectStatus(await http.get(`${posts}/documents/a`, session), 200, "one document read");
     const deadline = Date.now() + 5_000;
     let used = 0;
     while (used < 5 && Date.now() < deadline) {
@@ -236,22 +246,22 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     }
     equal(used, 5, "monthlyRequests counts each metered request exactly once");
     const account = expectJson(await http.get("/billing/usage", { token: user.token }), 200, "account meter");
-    equal(account["monthlyRequests"], used, "account origin requests");
+    equal(account["monthlyRequests"], used, "account database operations");
     ok(Number(account["monthlyBytesOut"]) > 0, "network traffic reaches account usage");
   });
 
-  await step("billing: member seat cap (402), lifecycle emails and live account summary", async () => {
+  await step("billing: owner-only personal projects, lifecycle emails and live account summary", async () => {
     const seen = new Set<string>();
-    const owner = await registerFresh(http, "seats");
+    const owner = await registerFresh(http, "collaboration");
     const checkout = { planSlug: "pro", successUrl: `${http.baseUrl}/app/billing`, cancelUrl: `${http.baseUrl}/app/billing` };
     equal(expectJson(await http.post("/billing/checkout", checkout, { token: owner.token }), 403, "checkout unverified")["code"], "email_unverified", "checkout guard");
-    let project = str(expectJson(await http.post("/projects", { name: "personal" }, { token: owner.token }), 201, "seats project")["id"], "seats.id");
+    let project = str(expectJson(await http.post("/projects", { name: "personal" }, { token: owner.token }), 201, "collaboration project")["id"], "collaboration.id");
     const invite = (email: string) => http.post(`/projects/${project}/members/invite`, { email, role: "member" }, { token: owner.token });
-    const invited = ["a", "b", "c"].map((name) => `seat-${name}-${randomUUID().slice(0, 8)}@example.com`);
+    const invited = ["a", "b", "c"].map((name) => `invite-${name}-${randomUUID().slice(0, 8)}@example.com`);
     equal(expectJson(await invite(invited[0] ?? ""), 403, "invite unverified")["code"], "email_unverified", "invite guard");
     const verifyToken = linkToken(await waitForMail(ctx.mailDir, owner.email, "Verify", seen), "/verify-email");
-    expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: owner.token }), 200, "verify seats owner email");
-    equal(expectJson(await invite(invited[0] ?? ""), 402, "personal invite")["code"], "plan_limit_exceeded", "personal project has no seats");
+    expectJson(await http.post("/auth/verify-email", { token: verifyToken }, { token: owner.token }), 200, "verify collaboration owner email");
+    equal(expectJson(await invite(invited[0] ?? ""), 402, "personal invite")["code"], "plan_limit_exceeded", "personal project is owner-only");
     const free = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary free");
     equal([free["planSlug"], free["subscriptionStatus"], free["mfaEnabled"], free["ownedProjects"], free["sharedProjects"]], ["free", "active", false, 1, 0], "free summary");
     const customer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
@@ -262,26 +272,28 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal([pro["planSlug"], pro["planName"], pro["subscriptionStatus"], pro["cancelAtPeriodEnd"]], ["pro", "Pro", "active", false], "pro summary");
     ok(typeof pro["currentPeriodEnd"] === "string", "pro currentPeriodEnd");
     expectStatus(await invite(invited[0] ?? ""), 402, "Personal Project stays private on Pro");
-    project = str(expectJson(await http.post("/projects", { name: "seats" }, { token: owner.token }), 201, "team project")["id"], "team.id");
+    project = str(expectJson(await http.post("/projects", { name: "collaboration" }, { token: owner.token }), 201, "team project")["id"], "team.id");
     for (const email of invited) {
       expectJson(await invite(email), 201, `invite ${email}`);
     }
-    expectJson(await invite(invited[0] ?? ""), 201, "re-invite replaces its own seat");
-    const inviteMail = await waitForMail(ctx.mailDir, invited[0] ?? "", "You were invited to seats on TerraScale", seen);
-    ok(inviteMail.html.includes("seats") && inviteMail.text.includes("seats"), `${inviteMail.subject}: includes project name`);
+    expectJson(await invite(invited[0] ?? ""), 201, "re-invite replaces the pending invitation");
+    const inviteMail = await waitForMail(ctx.mailDir, invited[0] ?? "", "You were invited to collaboration on TerraScale", seen);
+    ok(inviteMail.html.includes("collaboration") && inviteMail.text.includes("collaboration"), `${inviteMail.subject}: includes project name`);
     ok(inviteMail.html.includes("member") && inviteMail.text.includes("member"), `${inviteMail.subject}: includes role`);
     ok(
       inviteMail.html.includes(`${http.baseUrl}/invites/accept?token=`) && inviteMail.text.includes(`${http.baseUrl}/invites/accept?token=`),
       `${inviteMail.subject}: links to /invites/accept?token=`,
     );
     ok(inviteMail.html.includes("Accept project invitation"), `${inviteMail.subject}: html includes CTA`);
-    const extra = `seat-d-${randomUUID().slice(0, 8)}@example.com`;
-    expectJson(await invite(extra), 201, "fourth seat after pro upgrade");
+    const extra = `invite-d-${randomUUID().slice(0, 8)}@example.com`;
+    expectJson(await invite(extra), 201, "team invitation after Pro upgrade");
     await postStripe(http, paymentFailed(owner.id, customer, subscription), "invoice.payment_failed webhook");
     await postStripe(http, subscriptionEvent("customer.subscription.updated", owner.id, customer, subscription, "past_due"), "subscription.updated past_due webhook");
     billingLink(await waitForMail(ctx.mailDir, owner.email, "payment failed", seen), http.baseUrl);
     const due = expectJson(await http.get("/auth/me/summary", { token: owner.token }), 200, "summary past_due");
     equal([due["planSlug"], due["subscriptionStatus"]], ["pro", "past_due"], "past_due summary");
+    const effectivePlan = async () => expectJson(await http.get("/billing/usage", { token: owner.token }), 200, "effective limits")["effectivePlanSlug"];
+    equal(await effectivePlan(), "pro", "payment retries retain Pro limits");
     const shell = await http.get("/app/account", { headers: { cookie: `ts_session=${owner.token}` } });
     expectStatus(shell, 200, "GET /app/account");
     ok(shell.text.includes('id="ts-plan-badge"') && shell.text.includes('id="ts-past-due"'), "shell renders plan badge and past_due alert");
@@ -306,6 +318,8 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     equal(await plan(owner.token, "first cancelled, third past_due"), ["pro", "past_due"], "only a past_due subscription is left");
     await event("customer.subscription.updated", third, "active", 8);
     equal(await plan(owner.token, "third recovered"), ["pro", "active"], "B-1 sequence 2: the paying account ends on its paid plan");
+    await event("customer.subscription.updated", third, "unpaid", 9);
+    equal(await effectivePlan(), "free", "unpaid subscription loses paid limits");
     const leaver = await registerFresh(http, "leaver");
     const leaverCustomer = `cus_${randomUUID().replaceAll("-", "").slice(0, 14)}`;
     const leaving = subscriptionId();

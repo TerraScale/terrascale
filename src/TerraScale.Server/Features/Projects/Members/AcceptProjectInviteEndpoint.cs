@@ -14,7 +14,7 @@ public sealed class AcceptProjectInviteEndpoint(RequestAuth auth, ProjectTeamSto
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Accept project invite");
-        Description("Joins the project with the invite's role. The invite must be unused and unexpired, and the signed-in user's email must match the invited email. The project owner's member seat quota is re-checked under the owner's gate, so an invite left over from a plan downgrade returns 402 plan_limit_exceeded. Requires a user session; API keys are rejected.");
+        Description("Joins the project with the invite's role. The invite must be unused and unexpired, and the signed-in user's email must match the invited email. The project owner must still have a plan with team projects. Requires a user session; API keys are rejected.");
         Produces<AcceptedProjectInviteResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);

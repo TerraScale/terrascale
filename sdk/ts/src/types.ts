@@ -403,10 +403,7 @@ export interface PlanLimits {
   readonly maxBucketsPerProject: number;
   readonly maxStorageBytes: number;
   readonly maxMonthlyRequests: number;
-  readonly includedMonthlyRowsRead?: number | null;
-  readonly includedMonthlyRowsWritten?: number | null;
   readonly maxRegionsPerDatabase?: number | null;
-  readonly maxMembersPerProject?: number;
 }
 
 export interface FreeReadCdnPolicy {

@@ -17,7 +17,6 @@ public sealed partial class BillingStore
     public const string DatabasesResource = "databases";
     public const string BucketsResource = "buckets";
     public const string StorageResource = "storage_bytes";
-    public const string MembersResource = "members";
 
     private const string PlatformPlanSlug = "platform";
 
@@ -60,6 +59,7 @@ public sealed partial class BillingStore
         var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
         return plan switch
         {
+            PlanInfo { Limits.MaxDatabasesPerProject: < 0 } info => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
             PlanInfo info => Evaluate(
                 DatabasesResource,
                 info,
@@ -90,30 +90,14 @@ public sealed partial class BillingStore
         };
     }
 
-    public async ValueTask<QuotaCheckOutcome> CheckMemberQuotaAsync(
-        string ownerId,
-        string projectId,
-        long seatsInUse,
-        CancellationToken cancellationToken)
-    {
-        if (PlatformIdentity.IsPlatformProject(projectId))
+    public async ValueTask<QuotaCheckOutcome> CheckTeamAccessAsync(string ownerId, CancellationToken cancellationToken) =>
+        await ResolveEffectivePlanAsync(ownerId, cancellationToken) switch
         {
-            return PlatformExempt(MembersResource);
-        }
-
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        return plan switch
-        {
-            PlanInfo info => await PersonalProjectAsync(ownerId, cancellationToken) switch
-            {
-                string id when id == projectId => new PlanLimitExceeded(MembersResource, info.Slug, 0, seatsInUse),
-                string or BillingNotFound => Evaluate(MembersResource, info, info.Limits.MaxMembersPerProject, seatsInUse),
-                BillingStorageError error => error,
-            },
+            PlanInfo { Limits.MaxProjects: > 1 } info => new QuotaAvailable(ProjectsResource, info.Slug, info.Limits.MaxProjects, 0),
+            PlanInfo info => new PlanLimitExceeded(ProjectsResource, info.Slug, info.Limits.MaxProjects, 1),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
-    }
 
     public async ValueTask<QuotaCheckOutcome> CheckStorageQuotaAsync(string ownerId, CancellationToken cancellationToken)
     {

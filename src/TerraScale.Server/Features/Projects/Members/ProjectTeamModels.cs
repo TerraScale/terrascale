@@ -28,6 +28,8 @@ public sealed record CreatedProjectInviteResponse(ProjectInviteInfo Invite, stri
 
 public sealed record AcceptProjectInviteRequest(string? Token);
 
+public sealed record ProjectInvitePreview(string ProjectName, string Role, DateTimeOffset ExpiresAt);
+
 public sealed record AcceptedProjectInviteResponse(string ProjectId, string Role);
 
 public sealed record UpdateProjectMemberRequest(string? Role);
@@ -63,13 +65,13 @@ public readonly union UserMembershipsOutcome(IReadOnlyList<ProjectMembership>, S
 
 public readonly union TeamMembersOutcome(IReadOnlyList<ProjectMemberInfo>, SystemStorageError);
 
-public readonly union SeatCountOutcome(long, SystemStorageError);
-
 public readonly union InviteListOutcome(IReadOnlyList<ProjectInviteInfo>, SystemStorageError);
 
 public readonly union InviteLookupOutcome(ProjectInviteInfo, SystemNotFound, SystemStorageError);
 
 public readonly union InviteCreateOutcome(CreatedProjectInvite, InviteRoleForbidden, SystemConflict, SystemValidation, SystemStorageError);
+
+public readonly union InvitePreviewOutcome(ProjectInvitePreview, SystemNotFound, InviteEmailMismatch, SystemConflict, SystemStorageError);
 
 public readonly union InviteAcceptOutcome(AcceptedProjectInviteResponse, SystemNotFound, InviteEmailMismatch, SystemConflict, PlanLimitExceeded, SystemStorageError);
 

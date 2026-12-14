@@ -29,6 +29,16 @@ public sealed partial class ProjectsClient
             static body => body,
             cancellationToken);
 
+    public Task<PreviewInviteOutcome> PreviewInviteAsync(string token, CancellationToken cancellationToken = default) =>
+        _transport.SendBodyAsync<AcceptProjectInviteRequest, ProjectInvitePreview, PreviewInviteOutcome>(
+            HttpMethod.Post,
+            "projects/invites/preview",
+            new AcceptProjectInviteRequest(token),
+            SdkWireJsonContext.Default.AcceptProjectInviteRequest,
+            SdkWireJsonContext.Default.ProjectInvitePreview,
+            static body => body,
+            cancellationToken);
+
     public Task<UpdateMemberRoleOutcome> UpdateMemberRoleAsync(string projectId, string userId, string role, CancellationToken cancellationToken = default) =>
         _transport.SendBodyAsync<UpdateProjectMemberRequest, ProjectMemberRoleResponse, UpdateMemberRoleOutcome>(
             HttpMethod.Patch,

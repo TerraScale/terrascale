@@ -29,7 +29,7 @@ public sealed class InviteProjectMemberEndpoint(
         AuthenticateInHandler();
         Tags(ProjectTeamHttp.Tag);
         Summary("Invite project member");
-        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. emailQueued is true only when the invite email was queued for delivery; when it is false, share the accept URL yourself. Requires the user session of the project owner or an admin; only the owner can invite admins. When transactional email is enabled, the inviter must have a verified email address. Re-inviting an email replaces its pending invite. Members plus pending invites are capped by the project owner's plan (maxMembersPerProject); a full project returns 402 plan_limit_exceeded.");
+        Description("Creates a 7-day invite for an email address with role admin, member or viewer and returns the one-time invite token and accept URL. emailQueued is true only when the invite email was queued for delivery; when it is false, share the accept URL yourself. Requires the user session of the project owner or an admin; only the owner can invite admins. When transactional email is enabled, the inviter must have a verified email address. Re-inviting an email replaces its pending invite. Team projects allow unlimited collaborators. Personal Projects are owner-only and team invitations require a paid plan.");
         Produces<CreatedProjectInviteResponse>(StatusCodes.Status201Created);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -105,12 +105,7 @@ public sealed class InviteProjectMemberEndpoint(
         }
 
         await using var lease = await billingStore.AcquireOwnerQuotaGateAsync(granted.Project.OwnerId, cancellationToken);
-        var seats = await team.CountSeatsAsync(granted.Project.Id, normalizedEmail, cancellationToken);
-        var quota = seats switch
-        {
-            long used => await billingStore.CheckMemberQuotaAsync(granted.Project.OwnerId, granted.Project.Id, used, cancellationToken),
-            SystemStorageError s => new BillingStorageError(s.Message),
-        };
+        var quota = await billingStore.CheckTeamAccessAsync(granted.Project.OwnerId, cancellationToken);
         return quota switch
         {
             QuotaAvailable => await CreateAsync(granted, request, role, cancellationToken),

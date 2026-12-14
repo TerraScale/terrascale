@@ -7,10 +7,7 @@ public sealed record PlanLimits(
     long MaxStorageBytes,
     long MaxMonthlyRequests)
 {
-    public long? IncludedMonthlyRowsRead { get; init; }
-    public long? IncludedMonthlyRowsWritten { get; init; }
     public int? MaxRegionsPerDatabase { get; init; }
-    public int? MaxMembersPerProject { get; init; }
 }
 
 public sealed record FreeReadCdnPolicy(int MaxAgeSeconds, int StaleWhileRevalidateSeconds, int ReadTokenTtlSeconds);

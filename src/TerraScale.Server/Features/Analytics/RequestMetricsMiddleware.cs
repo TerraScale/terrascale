@@ -502,7 +502,7 @@ public static class EndpointGroups
     ];
 
     public static bool IsBillable(string group) =>
-        !string.Equals(group, Analytics, StringComparison.Ordinal) && !string.Equals(group, Billing, StringComparison.Ordinal);
+        group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime;
 
     public static string Classify(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments) =>
         segments.Length < 3 ? Other : ClassifySection(path, segments[2..]);
@@ -549,6 +549,7 @@ public static class EndpointGroups
         return Match(sub, "transactions", "transactions", Transactions)
             ?? Match(sub, "backups", "backups", Backups)
             ?? Match(sub, "storage", "evict", Storage)
+            ?? Match(sub, "hydrate", "hydrate", Storage)
             ?? Match(sub, "events", "stream", Realtime)
             ?? Match(sub, "live", "live", Realtime)
             ?? Match(sub, "webhooks", "webhooks", Webhooks)

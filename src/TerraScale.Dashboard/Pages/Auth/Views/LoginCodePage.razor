@@ -11,7 +11,7 @@
             {
                 <ErrorBanner Id="login-code-sent" Tone="@DashboardTones.Ok" Title="Code sent" Message="@sent" />
             }
-            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_busy: false}" data-on:submit="if ($_busy) { return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/[\s-]+/g, ''); } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/[\s-]+/g, ''); } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
                 <ErrorBanner Error="@CodeError" FocusOnError="true" />
                 <input type="hidden" name="step" value="verify" />
                 <input type="hidden" name="next" value="@Model.Next" />
@@ -58,7 +58,7 @@
         }
         else
         {
-            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_emailError: false, _busy: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginCode" data-signals="{_emailError: false, _busy: false}" data-on:submit="if ($_busy) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <input type="hidden" name="step" value="request" />
                 <input type="hidden" name="next" value="@Model.Next" />

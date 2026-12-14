@@ -1,5 +1,5 @@
 <div class="ts-page-standard ts-stack-lg stack-lg" data-tab="billing" data-plan="@Model.EffectiveSlug" data-subscribed-plan="@Model.SubscribedSlug">
-    @if (Model.Suspended)
+    @if (Model.Suspended || Model.IsPastDue)
     {
         <div class="ts-callout ts-callout-danger ts-past-due" role="alert" id="billing-suspended">
             <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
@@ -18,10 +18,6 @@
             </div>
         </div>
     }
-    else if (Model.IsPastDue)
-    {
-        <PastDueBanner Visible="true" PlanName="@Model.SubscribedName" BillingUrl="@DashboardTabs.PageUrl(BillingRoutes.Key, Model.ProjectId)" Id="billing-past-due" />
-    }
     <ErrorBanner Error="@Model.SubscriptionError" />
 
     <PanelTabs Group="billing" Tabs="@Tabs" AriaLabel="Billing sections">
@@ -35,7 +31,7 @@
                 </div>
                 <p class="card-sub">@Period · Applies to every project you own · @Model.LiveLabel</p>
             </div>
-            @if (!Model.Suspended)
+            @if (!Model.Suspended && !Model.IsPastDue)
             {
                 <form method="post" action="@Model.PortalUrl" data-indicator="@PortalBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.PortalUrl)">
                     <SubmitButton Busy="@PortalBusy" Variant="secondary" Size="sm" Disabled="@(!Model.CanOpenPortal)" Title="@Model.PortalBlocked" Id="billing-portal">Manage billing in Stripe</SubmitButton>
@@ -84,7 +80,7 @@
 
     <TabPanel Group="billing" Key="usage">
     <section class="ts-stack stack" id="billing-account-usage">
-        <SectionHeader Level="2" Eyebrow="@Period" Title="@($"{Model.EffectiveName} plan usage")" Description="@(Model.EffectiveSlug == "scale" ? "Storage and project counts are account-wide. Monthly request limits apply per project." : "Storage, project counts, and monthly origin requests are shared across all projects you own.")" />
+        <SectionHeader Level="2" Eyebrow="@Period" Title="@($"{Model.EffectiveName} plan usage")" Description="@(Model.EffectiveSlug == "scale" ? "Storage and project counts are account-wide. Monthly database operation limits apply per project." : "Storage, project counts, and monthly database operations are shared across all projects you own.")" />
         <ErrorBanner Error="@Model.AccountError" />
         @if (Model.Account is { } account)
         {
@@ -121,24 +117,24 @@
                 <div class="ts-callout ts-callout-warn" role="status" id="billing-request-alert">
                     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertCircle", 18)</span>
                     <div class="ts-callout-body">
-                        <strong class="ts-callout-title">You've reached @threshold% of your included origin requests</strong>
+                        <strong class="ts-callout-title">You've reached @threshold% of your included database operations</strong>
                         <p class="ts-callout-text">@Count(account.MonthlyRequests) used in @account.Period UTC. CDN cache hits are free.</p>
                     </div>
                 </div>
             }
             @if (account.EffectivePlanSlug == "hobby")
             {
-                <p class="ts-hint">Hobby has a fixed monthly request limit. Upgrade to Pro for more requests.</p>
+                <p class="ts-hint">Hobby has a fixed monthly limit on database operations. Upgrade to Pro for more operations.</p>
             }
             @if (account.EffectivePlanSlug == "pro" && account.RequestBudget is { } budget)
             {
                 <div class="ts-section-flat ts-stack-sm" id="billing-request-budget">
-                    <h3 class="card-title">Optional origin requests · @account.Period UTC</h3>
-                    <p class="ts-hint">@Dollars(budget.RateCentsPerMillion) per million extra requests. Your cap expires at month end and never renews. Stripe automatically bills only the extra requests you use, up to your cap. Stopping keeps charges already incurred.</p>
+                    <h3 class="card-title">Extra database operations · @account.Period UTC</h3>
+                    <p class="ts-hint">@Dollars(budget.RateCentsPerMillion) per million extra operations. Your cap expires at month end and never renews. Stripe automatically bills only the extra operations you use, up to your cap. Stopping keeps charges already incurred.</p>
                     @if (budget.CapCents > 0)
                     {
-                        <p class="tabular-nums">@Count(budget.ExtraRequests) extra requests · @Dollars(budget.EstimatedExtraCents) estimated of @Dollars(budget.CapCents) authorized.</p>
-                        <p class="ts-hint">@(budget.Stopped ? "Stopped for this month." : $"Requests stop around {Count(budget.RequestLimit)} total. Metering can lag. Charges cannot exceed your cap.")</p>
+                        <p class="tabular-nums">@Count(budget.ExtraRequests) extra operations · @Dollars(budget.EstimatedExtraCents) estimated of @Dollars(budget.CapCents) authorized.</p>
+                        <p class="ts-hint">@(budget.Stopped ? "Stopped for this month." : $"Database operations stop around {Count(budget.RequestLimit)} total. Metering can lag. Charges cannot exceed your cap.")</p>
                     }
                     @if (!budget.Stopped)
                     {
@@ -155,12 +151,13 @@
                             else
                             {
                                 <input type="hidden" name="cap" value="0" />
-                                <SubmitButton Busy="@BudgetBusy" Variant="secondary" Size="sm">Stop extra requests for this month</SubmitButton>
+                                <SubmitButton Busy="@BudgetBusy" Variant="secondary" Size="sm">Stop extra operations for this month</SubmitButton>
                             }
                         </form>
                     }
                 </div>
             }
+            <p class="ts-hint">Each database request counts as one operation, even a bulk request. CDN hits and non-database tasks use zero operations.</p>
             <details class="ts-quick-connect" id="billing-cdn-savings" data-preserve-attr="open">
                 <summary class="ts-quick-connect-summary">
                     <span class="ts-quick-connect-heading">How much did CDN hits save?</span>
@@ -172,25 +169,20 @@
                         <span class="ts-label field-label">Confirmed CDN hits</span>
                         <input type="number" min="0" max="1000000000000" step="1" value="0" class="ts-input input" data-bind="_billingHits" />
                     </label>
-                    <output aria-live="polite" class="mono tabular-nums" data-text="@SavingsText(account)">0 origin requests avoided</output>
+                    <output aria-live="polite" class="mono tabular-nums" data-text="@SavingsText(account)">0 database operations avoided</output>
                     <span class="ts-hint">Free reads preserve your allowance. Only metered usage can reduce a bill.</span>
                 </div>
             </details>
             <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
             <div class="grid-2 ts-usage-grid">
                 <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
-                <UsageMeter Label="Origin requests this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || account.Limits.MaxMonthlyRequests <= 0 ? null : Compact(account.Limits.MaxMonthlyRequests))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, account.Limits.MaxMonthlyRequests))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} requests")" />
-                @if (account.Limits is { IncludedMonthlyRowsRead: { } reads, IncludedMonthlyRowsWritten: { } writes })
-                {
-                    <UsageMeter Label="Rows read" Value="@Compact(account.MonthlyRowsRead)" Limit="@Compact(reads)" Ratio="@Ratio(account.MonthlyRowsRead, reads)" Meta="Result rows · no overage fees" />
-                    <UsageMeter Label="Rows written" Value="@Compact(account.MonthlyRowsWritten)" Limit="@Compact(writes)" Ratio="@Ratio(account.MonthlyRowsWritten, writes)" Meta="Changed rows · no overage fees" />
-                }
+                <UsageMeter Label="Database operations this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || account.Limits.MaxMonthlyRequests <= 0 ? null : Compact(account.Limits.MaxMonthlyRequests))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, account.Limits.MaxMonthlyRequests))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} database operations")" />
             </div>
             <MetricSummaryBar AriaLabel="Account activity telemetry">
                 <div class="ts-metric-item">
                     <span class="stat-label">Realtime frames</span>
                     <strong class="stat-value tabular-nums">@Compact(account.MonthlyFrames)</strong>
-                    <span class="stat-sub">Excluded from origin requests</span>
+                    <span class="stat-sub">Uses zero database operations</span>
                 </div>
                 <div class="ts-metric-item">
                     <span class="stat-label">Data transferred</span>
@@ -234,7 +226,7 @@
                     </div>
                 }
                 <div class="grid-2 ts-usage-grid">
-                    <UsageMeter Label="Project origin requests" Value="@Compact(usage.MonthlyRequests)" Limit="@(usage.EffectivePlanSlug == "scale" ? Compact(usage.Limits.MaxMonthlyRequests) : null)" Ratio="@(usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} requests")" />
+                    <UsageMeter Label="Project database operations" Value="@Compact(usage.MonthlyRequests)" Limit="@(usage.EffectivePlanSlug == "scale" ? Compact(usage.Limits.MaxMonthlyRequests) : null)" Ratio="@(usage.EffectivePlanSlug == "scale" ? Ratio(usage.MonthlyRequests, usage.Limits.MaxMonthlyRequests) : null)" Meta="@usage.Period" ExactTitle="@($"{usage.MonthlyRequests:N0} database operations")" />
                     <UsageMeter Label="Databases" Value="@Count(usage.DatabasesCount)" Limit="@Limit(usage.Limits.MaxDatabasesPerProject, Count)" Ratio="@Ratio(usage.DatabasesCount, usage.Limits.MaxDatabasesPerProject)" />
                     <UsageMeter Label="Buckets" Value="@Count(usage.BucketsCount)" Limit="@Limit(usage.Limits.MaxBucketsPerProject, Count)" Ratio="@Ratio(usage.BucketsCount, usage.Limits.MaxBucketsPerProject)" />
                     <UsageMeter Label="Project storage" Value="@Bytes(usage.StorageBytes)" Limit="@null" Ratio="@null" Meta="@ProjectStorageDetail(project)" />
@@ -250,14 +242,6 @@
                         <strong class="stat-value tabular-nums">@DashboardFormat.Count(usage.ApiKeysCount)</strong>
                         <span class="stat-sub">Active project keys</span>
                     </div>
-                    @if (usage.Limits.MaxMembersPerProject is { } seats)
-                    {
-                        <div class="ts-metric-item" id="billing-usage-members">
-                            <span class="stat-label">Team seats</span>
-                            <strong class="stat-value tabular-nums">@(seats == 0 ? "Owner only" : $"{BillingRoutes.Limit(seats, Count)} / project")</strong>
-                            <span class="stat-sub">Members and pending invites, owner excluded</span>
-                        </div>
-                    }
                 </MetricSummaryBar>
             }
         </section>
@@ -272,7 +256,7 @@
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
-        <p class="ts-hint"><strong>The first cache fill counts once.</strong> Every identical read served from that cache is free. Another location, a refill or a consistency bookmark can use another origin request. <a href="@DashboardUrls.FreeReads">How free reads work</a> · <a href="@DashboardUrls.ReadCalculator">Estimate reads and storage</a></p>
+        <p class="ts-hint"><strong>Each database request counts as one operation.</strong> This includes bulk requests, cache fills and refills. CDN hits and non-database tasks count as zero. <a href="@DashboardUrls.FreeReads">How free reads work</a> · <a href="@DashboardUrls.ReadCalculator">Estimate operations and storage</a></p>
         <div class="grid-3">
             @foreach (var plan in Model.SelfServePlans)
             {
@@ -295,24 +279,16 @@
                         <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>1 owner-only Personal Project</li>
                         @if (plan.Limits.MaxProjects > 1)
                         {
-                            <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxProjects - 1) team projects</li>
+                            <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxProjects - 1) team projects with unlimited collaborators</li>
                         }
                         <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxStorageBytes, Bytes) storage across all projects</li>
                         <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxDatabasesPerProject, Count) databases per project</li>
                         <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Limit(plan.Limits.MaxBucketsPerProject, Count) buckets per project</li>
-                        @if (plan.Limits.MaxMembersPerProject is > 0 and var seats)
-                        {
-                            <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@seats seats per team project</li>
-                        }
-                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(plan.Limits.MaxMonthlyRequests) origin requests / month</li>
+                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(plan.Limits.MaxMonthlyRequests) database operations / month</li>
                         <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@DashboardFormat.UsageRates(plan)</li>
                         @if (plan.FreeReadCdn is not null)
                         {
                             <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a></li>
-                        }
-                        @if (plan.Limits is { IncludedMonthlyRowsRead: { } rowReads, IncludedMonthlyRowsWritten: { } rowWrites })
-                        {
-                            <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Compact(rowReads) row reads · @Compact(rowWrites) row writes / month</li>
                         }
                         <li><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@(plan.Limits.MaxRegionsPerDatabase == 1 ? "One region per database" : "Multi-region replication"), live queries &amp; webhooks</li>
                     </ul>
@@ -363,12 +339,16 @@
                     }
                 </div>
                 <p class="muted">
-                    Enterprise agreements cover dedicated regions, custom limits, and SLA commitments. Stripe adds origin requests and hourly storage usage to the next invoice.
+                    Dedicated regions, custom limits and SLA commitments depend on your agreement. Stripe adds database operations and hourly storage usage to the next invoice.
                     @if (enterprise is not null)
                     {
-                        @(" ")<span class="tabular-nums">@DashboardFormat.MonthlyPrice(enterprise.MonthlyPriceCents, enterprise.Currency) @DashboardFormat.UsageRates(enterprise).</span>
+                        @(" ")<span class="tabular-nums">@DashboardFormat.MonthlyPrice(enterprise.MonthlyPriceCents, enterprise.Currency) plus @DashboardFormat.UsageRates(enterprise).</span>
                     }
                 </p>
+                @if (enterprise is not null)
+                {
+                    <p class="ts-hint">@Limit(enterprise.Limits.MaxDatabasesPerProject, Count) databases per project. Team projects allow unlimited collaborators. Your Personal Project stays owner-only.</p>
+                }
                 @if (enterprise?.FreeReadCdn is not null)
                 {
                     <p class="ts-hint"><a href="@DashboardUrls.FreeReads">Free repeat reads on CDN hits</a> are included with Enterprise.</p>
@@ -423,7 +403,9 @@
         ? $"{Model.SubscribedName} payment incomplete"
         : $"{Model.SubscribedName} payment failed";
 
-    private string SuspendedMessage => Model.PaymentPending
+    private string SuspendedMessage => Model.Status == "past_due"
+        ? PastDueBanner.RetryMessage(Model.SubscribedName)
+        : Model.PaymentPending
         ? $"Owned projects use {Model.EffectiveName} limits until Stripe confirms your first payment."
         : $"Owned projects use {Model.EffectiveName} limits until a payment succeeds in Stripe.";
 
@@ -478,9 +460,7 @@
     private static bool HasNearLimit(AccountUsage account) =>
         Near(account.StorageBytes, account.Limits.MaxStorageBytes)
         || Near(account.ProjectsCount, account.Limits.MaxProjects)
-        || (account.EffectivePlanSlug != "scale" && Near(account.MonthlyRequests, account.Limits.MaxMonthlyRequests))
-        || (account.Limits.IncludedMonthlyRowsRead is { } reads && Near(account.MonthlyRowsRead, reads))
-        || (account.Limits.IncludedMonthlyRowsWritten is { } writes && Near(account.MonthlyRowsWritten, writes));
+        || (account.EffectivePlanSlug != "scale" && Near(account.MonthlyRequests, account.Limits.MaxMonthlyRequests));
 
     private string SharedMessage(ProjectUsage usage) =>
         $"This project runs on its owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits. Changing your own plan does not affect it.";
@@ -488,11 +468,11 @@
     private string SavingsText(AccountUsage account)
     {
         var hitCount = "Math.min(1000000000000,Math.max(0,Math.floor(Number($_billingHits)||0)))";
-        var result = $"{hitCount}.toLocaleString('en-US') + ' origin requests avoided'";
+        var result = $"{hitCount}.toLocaleString('en-US') + ' database operations avoided'";
         var plan = Model.Plans.FirstOrDefault(item => item.Slug == account.EffectivePlanSlug);
         if (plan is { Slug: "enterprise", PerMillionRequestsCents: { } rate })
         {
-            result += $" + ' · $' + ({hitCount} * {rate} / 100000000).toFixed(2) + ' in estimated request fees avoided'";
+            result += $" + ' · $' + ({hitCount} * {rate} / 100000000).toFixed(2) + ' in estimated database operation fees avoided'";
         }
 
         return result;
@@ -500,7 +480,7 @@
 
     private static string AccountRequestMeta(AccountUsage account) =>
         account.EffectivePlanSlug == "scale" ? $"{Compact(account.Limits.MaxMonthlyRequests)} per project"
-            : account.EffectivePlanSlug == "enterprise" ? "Metered across all owned projects"
+            : account.EffectivePlanSlug == "enterprise" ? "Metered from the first operation across all owned projects"
             : "Shared across all owned projects";
 
     private string ProjectStorageDetail(BillingProjectUsage project)

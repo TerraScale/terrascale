@@ -11,7 +11,7 @@ public sealed class ListPlansEndpoint(BillingStore billingStore, ServerConfig co
         AllowAnonymous();
         Tags("Billing");
         Summary("List plans");
-        Description("Lists prices, limits and the freeReadCdn policy shared by all hosted plans. CDN hits cost zero requests and rows. No authentication.");
+        Description("Lists prices, limits and the freeReadCdn policy shared by all hosted plans. Each database request counts as one operation, including bulk requests. CDN hits and non-database tasks are free. maxMonthlyRequests is the included operation count. maxDatabasesPerProject is -1 for unlimited databases. No authentication.");
         Produces<PlanListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status500InternalServerError);
     }

@@ -7,17 +7,12 @@ public sealed record PlanLimits(
     int MaxDatabasesPerProject,
     int MaxBucketsPerProject,
     long MaxStorageBytes,
-    long MaxMonthlyRequests,
-    int MaxMembersPerProject)
+    long MaxMonthlyRequests)
 {
-    public long? IncludedMonthlyRowsRead { get; init; }
-    public long? IncludedMonthlyRowsWritten { get; init; }
     public int? MaxRegionsPerDatabase { get; init; }
 
     internal PlanLimits ForPlan(string slug) => this with
     {
-        IncludedMonthlyRowsRead = slug switch { "free" => 500_000_000, "hobby" => 5_000_000_000, "pro" => 100_000_000_000, _ => null },
-        IncludedMonthlyRowsWritten = slug switch { "free" => 10_000_000, "hobby" => 25_000_000, "pro" => 100_000_000, _ => null },
         MaxRegionsPerDatabase = RegionsFor(slug),
     };
 

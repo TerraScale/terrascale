@@ -1,5 +1,15 @@
 @inject DashboardOptions Options
 <div class="stack" id="connect-tab">
+    <details class="ts-disclosure" id="overview-install" data-preserve-attr="open">
+        <summary class="ts-disclosure-summary">
+            <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+            <span class="card-title">Install an SDK</span>
+        </summary>
+        <div class="ts-disclosure-body">
+            <p>Run these commands in an empty directory. See the <a href="/docs/quickstart#2-install-an-sdk">quickstart</a> for prerequisites and run commands.</p>
+            <DocsCodeGroup Id="overview-sdk-install" AriaLabel="Install an SDK" Tabs="@SdkQuickstart.Install" />
+        </div>
+    </details>
     <QuickConnectPanel ProjectId="@Project.Id" Id="projects-quick-connect" />
     <details id="projects-mcp-connect" class="ts-disclosure" data-preserve-attr="open">
         <summary class="ts-disclosure-summary">

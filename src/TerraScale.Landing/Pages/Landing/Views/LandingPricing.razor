@@ -2,7 +2,7 @@
     <div class="wrap">
         <div class="grid head">
             <h2 id="plan-title">Plans and usage limits</h2>
-            <p>Start free with a Personal Project. The first read that fills a cache counts toward usage. Every repeat served from that cache is free on every plan.</p>
+            <p>Each database request counts as one operation, even a bulk request. CDN hits and non-database tasks count as zero.</p>
         </div>
         <ErrorBanner Error="@Model.PlansError" RetryUrl="/#pricing" />
         <div class="pl-tiers">
@@ -39,7 +39,11 @@
                         <a class="@(featured ? "btn primary" : "btn")" href="@Model.BillingHref">Choose @plan.Name</a>
                     }
                     <ul class="pl-rows">
-                        <li>@LandingPlanText.Seats(plan)</li>
+                        <li>1 owner-only Personal Project</li>
+                        @if (plan.Limits.MaxProjects > 1)
+                        {
+                            <li>@(plan.Limits.MaxProjects - 1) team projects with unlimited collaborators</li>
+                        }
                         <li>@LandingPlanText.Resources(plan)</li>
                         @if (enterprise)
                         {
@@ -59,10 +63,6 @@
                             @if (LandingPlanText.ExtraRequests(plan) is { } extra)
                             {
                                 <li>@extra</li>
-                            }
-                            @if (LandingPlanText.Rows(plan) is { } rows)
-                            {
-                                <li>@rows</li>
                             }
                             <li>@LandingPlanText.Regions(plan)</li>
                         }

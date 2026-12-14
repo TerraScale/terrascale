@@ -16,7 +16,7 @@ public sealed class ForgotPasswordPageEndpoint : EndpointWithoutRequest<IResult>
     }
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(DashboardUrls.Query(HttpContext, "email"))));
+        ValueTask.FromResult(AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(AuthRequest.NextFrom(HttpContext), DashboardUrls.Query(HttpContext, "email"))));
 }
 
 public sealed class ForgotPasswordSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
@@ -32,12 +32,17 @@ public sealed class ForgotPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endp
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        var next = AuthRequest.NextFrom(HttpContext, form);
         var email = form["email"].Trim();
+        if (form["step"] == "prepare")
+        {
+            return AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email));
+        }
         var outcome = await AuthViewModel.ForgotPasswordAsync(sdk.Anonymous(HttpContext), email, cancellationToken);
         return outcome switch
         {
-            ForgotPasswordSent sent => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(email, sent.Message)),
-            AuthFailed failed => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(email, Error: failed.Error)),
+            ForgotPasswordSent sent => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email, sent.Message)),
+            AuthFailed failed => AuthRenderer.ForgotPassword(new ForgotPasswordPageModel(next, email, Error: failed.Error)),
         };
     }
 }

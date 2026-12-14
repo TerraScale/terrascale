@@ -14,7 +14,7 @@ public static class DashboardErrorMapper
     {
         ValidationFailed v => new("Check the details", Describe(v.Code, "Check the values you entered and try again."), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
         Unauthorized u => new("Sign in required", Describe(u.Code, "Sign in again to continue."), StatusCodes.Status401Unauthorized, DashboardTones.Danger, u.Code),
-        PlanLimitExceeded p => new("Plan limit reached", "Review usage and upgrade options in Billing.", StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code),
+        PlanLimitExceeded p => new("Plan limit reached", p.Message, StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code),
         Forbidden f => new("Access denied", Describe(f.Code, "You don’t have permission to do this."), StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code),
         NotFound n => new("Not found", "The requested item is unavailable. Refresh the page and try again.", StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code),
         Conflict c => new(c.Code is ApiErrorCodes.UniqueViolation or ApiErrorCodes.CollectionExists ? "Already exists" : "Couldn’t save changes", Describe(c.Code, "Check for an existing item or refresh to see the latest changes."), StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code),

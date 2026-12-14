@@ -1,15 +1,12 @@
 package terrascale
 
 type PlanLimits struct {
-	IncludedMonthlyRowsRead    *int64 `json:"includedMonthlyRowsRead"`
-	IncludedMonthlyRowsWritten *int64 `json:"includedMonthlyRowsWritten"`
-	MaxRegionsPerDatabase      *int   `json:"maxRegionsPerDatabase"`
-	MaxProjects                int64  `json:"maxProjects"`
-	MaxDatabasesPerProject     int64  `json:"maxDatabasesPerProject"`
-	MaxBucketsPerProject       int64  `json:"maxBucketsPerProject"`
-	MaxStorageBytes            int64  `json:"maxStorageBytes"`
-	MaxMonthlyRequests         int64  `json:"maxMonthlyRequests"`
-	MaxMembersPerProject       *int64 `json:"maxMembersPerProject,omitempty"`
+	MaxRegionsPerDatabase  *int  `json:"maxRegionsPerDatabase"`
+	MaxProjects            int64 `json:"maxProjects"`
+	MaxDatabasesPerProject int64 `json:"maxDatabasesPerProject"`
+	MaxBucketsPerProject   int64 `json:"maxBucketsPerProject"`
+	MaxStorageBytes        int64 `json:"maxStorageBytes"`
+	MaxMonthlyRequests     int64 `json:"maxMonthlyRequests"`
 }
 
 type FreeReadCDNPolicy struct {

@@ -41,6 +41,18 @@ public sealed partial class AuthStore
         };
     }
 
+    internal async ValueTask<string?> SocialReturnUrlAsync(string provider, string state, CancellationToken cancellationToken)
+    {
+        var found = await FindOneAsync(SocialStatesCol, Eq("state_hash", crypto.HashToken(state)), cancellationToken);
+        return found switch
+        {
+            StoredDocument doc when string.Equals(GetString(doc, "provider"), provider, StringComparison.Ordinal) && !IsExpired(doc) => GetOptionalString(doc, "return_url"),
+            StoredDocument => null,
+            NoMatchingDocument => null,
+            SystemStorageError => null,
+        };
+    }
+
     public async ValueTask<SocialStateConsumeOutcome> ConsumeSocialStateAsync(
         string provider,
         string state,

@@ -24,6 +24,7 @@ public sealed class CreateDatabaseEndpoint(
         Summary("Create database");
         Description("Creates a database in the project. Requires the admin scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         Produces<ApiError>(StatusCodes.Status402PaymentRequired);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
         Produces<DatabaseInfo>(StatusCodes.Status201Created);
@@ -73,7 +74,12 @@ public sealed class CreateDatabaseEndpoint(
             QuotaAvailable plan when PlanLimits.RegionsFor(plan.PlanSlug) is { } limit && regions.Count > limit =>
                 await CreateAsync(project.Id, name, regions.OrderByDescending(region => string.Equals(region, config.Region, StringComparison.OrdinalIgnoreCase)).Take(limit).ToArray(), cancellationToken),
             QuotaAvailable => await CreateAsync(project.Id, name, regions, cancellationToken),
-            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+            PlanLimitExceeded exceeded => await systemStore.GetDatabaseByNameAsync(project.Id, name.Trim(), cancellationToken) switch
+            {
+                DatabaseInfo existing => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", $"Database '{existing.Name}' already exists in project."),
+                SystemNotFound => PlanQuotaHttp.Exceeded(exceeded),
+                SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
+            },
             BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
         };
     }

@@ -320,7 +320,7 @@ export class ReadDiagnostics {
     const basis =
       this.#rateCents === null
         ? 'Estimated from confirmed client-side avoidance (batching, coalescing, local cache hits) and confirmed cf-cache-status: HIT responses; cost rate not configured.'
-        : `Estimated from confirmed client-side avoidance (batching, coalescing, local cache hits) and confirmed cf-cache-status: HIT responses at ${this.#rateCents} cents per 1,000,000 origin requests; actual billing depends on plan allowances and unexposed CORS cf-cache-status headers are never counted as hits.`;
+        : `Estimated from confirmed client-side avoidance (batching, coalescing, local cache hits) and confirmed cf-cache-status: HIT responses at ${this.#rateCents} cents per 1,000,000 database operations; actual billing depends on plan allowances and unexposed CORS cf-cache-status headers are never counted as hits.`;
 
     return {
       startedAt: this.#startedAt,

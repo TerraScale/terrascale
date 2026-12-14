@@ -86,6 +86,7 @@
                   style="width: min(440px, 100%); text-align: left"
                   data-indicator="@Model.CreateBusy"
                   data-on:submit__prevent="@ConsoleActions.Submit(Model.ActionUrl("create"))">
+                <input type="hidden" name="onboarding" value="1" />
                 <FormField Label="Project name"
                            For="projects-first-name"
                            Required="true"
@@ -111,7 +112,7 @@
         <MetricSummaryBar Id="projects-next-steps" AriaLabel="What comes next">
             <div class="ts-metric-item">
                 <span class="stat-label">@UiIcons.Svg("Database", 14)<span>Step 1 · Provision a database</span></span>
-                <span class="muted">Create a multi-region database or seed the starter demo with sample collections.</span>
+                <span class="muted">Choose a region for your database or seed the starter demo with sample collections.</span>
             </div>
             <div class="ts-metric-item">
                 <span class="stat-label">@UiIcons.Svg("KeyRound", 14)<span>Step 2 · Issue an API key</span></span>

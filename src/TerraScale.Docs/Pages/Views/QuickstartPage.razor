@@ -1,6 +1,6 @@
 <h1>Quickstart</h1>
 <p>Build a small program that saves a post in <code>main</code> and finds it by view count. You can use a hosted account or your own server.</p>
-<p><strong>Before you start</strong> — open a terminal with Git and one of .NET 11, Node.js 20+, Go 1.24+ or Rust 1.88+. The commands use a POSIX shell. For the HTTP walkthrough, you only need curl.</p>
+<p><strong>Before you start</strong> — open a terminal with Git and one of .NET 11, Bun, Go 1.24+ or Rust 1.88+. The commands use a POSIX shell. For the HTTP walkthrough, you only need curl.</p>
 <nav class="docs-task-links" aria-label="Quickstart paths">
     <a href="#1-create-a-project-and-an-api-key">Get an API key</a>
     <a href="#2-install-an-sdk">Install an SDK</a>
@@ -15,8 +15,8 @@
             <DocsHeadingAnchor Level="2" Id="1-create-a-project-and-an-api-key" Text="1. Create a project and an API key" />
             <ol>
                 <li><a href="@DashboardUrls.Register">Create an account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the <a href="@DashboardUrls.AppHome">console</a>.</li>
-                <li>Use your personal project or create a project for this example.</li>
-                <li>Open <strong>API keys</strong>, tick <code>admin</code> next to <code>read</code> and <code>write</code>, and create the key.</li>
+                <li>Create your first project or select an existing one. The example uses a database named <code>main</code>.</li>
+                <li>Verify your email before creating credentials. Open <strong>API Keys &amp; OAuth</strong>, choose <strong>Create API key</strong>, enter a name and select <strong>Full access</strong> for this setup.</li>
             </ol>
             <div class="ts-callout ts-callout-warn docs-callout" role="note">
                 <span class="docs-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 16)</span>
@@ -26,7 +26,7 @@
             </div>
             <p>Replace <code>ts_key_...</code> with your secret. If you host TerraScale yourself, change <code>TS_URL</code> too. Keep this terminal open for all three steps.</p>
             <InstallCommandBar Label="Export environment variables" Command="@QuickstartSdkSnippets.Environment" Id="quickstart-code-env" />
-            <p>The console's <strong>Quick connect</strong> panel shows the same program with your URL and key filled in.</p>
+            <p>In <strong>Overview → Connect</strong>, the console fills in the server URL. Replace <code>YOUR_API_KEY</code> locally with the secret you copied.</p>
         </div>
     </section>
 
@@ -35,7 +35,7 @@
         <div class="docs-step-body">
             <DocsHeadingAnchor Level="2" Id="2-install-an-sdk" Text="2. Install an SDK" />
             <p>Pick a language and run its commands in an empty directory. Your selection also sets the program and run command below.</p>
-            <DocsCodeGroup Id="quickstart-cg-install" AriaLabel="Install an SDK" Tabs="@QuickstartSdkSnippets.Install" />
+            <DocsCodeGroup Id="quickstart-cg-install" AriaLabel="Install an SDK" Tabs="@SdkQuickstart.Install" />
             <div class="ts-callout ts-callout-info docs-callout" role="note">
                 <span class="docs-callout-icon" aria-hidden="true">@UiIcons.Svg("Info", 16)</span>
                 <div class="docs-callout-body">
@@ -74,7 +74,7 @@
 <p>Passwords need at least 8 characters.</p>
 <CodeSnippet Title="POST /auth/register" Language="Shell" Code="@QuickstartSnippets.S03" Id="quickstart-code-03" />
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S04" Id="quickstart-code-04" />
-<p>Registering also signs you in. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
+<p>Registering also signs you in. Verify your address using the email link before creating keys. First verification revokes keys created while unverified. Sign in again if your session ended. Later sessions use <code>POST /auth/login</code> with <code>email</code> and <code>password</code>. Keep the token for the next step:</p>
 <InstallCommandBar Label="Export session token" Command="@QuickstartSnippets.S05" Id="quickstart-code-05" />
 <p>Browsers receive the same token in the HTTP-only <code>ts_session</code> cookie, so the web console at <code>https://terrascale.tech/app</code> needs no extra setup.</p>
 
@@ -95,7 +95,7 @@
 
 <DocsHeadingAnchor Level="3" Id="create-a-database-and-a-collection" Text="Create a database and a collection" />
 <CodeSnippet Title="Create database and hybrid collection" Language="Shell" Code="@QuickstartSnippets.S11" Id="quickstart-code-11" />
-<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (omitting it replicates to every available region); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
+<p><code>Hybrid</code> mode stores <code>title</code>, <code>views</code> and <code>published</code> as typed columns and keeps any extra keys as JSON. Pass an optional <code>"regions": ["gru"]</code> array when creating a database to restrict where it is stored and replicated (by default, Free and Hobby use the region handling creation, while Pro and Enterprise use all available regions); see <DocsLink Href="/docs/architecture#selectable-database-regions">Selectable database regions</DocsLink> and <DocsLink Href="/docs/data-model">Data Model</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="insert-documents" Text="Insert documents" />
 <p>Insert one document:</p>
@@ -115,7 +115,7 @@
 <CodeSnippet Title="Response" Language="JSON" Code="@QuickstartSnippets.S19" Id="quickstart-code-19" />
 <p>Fetch one document, with related documents embedded through <code>include</code> once you add <DocsLink Href="/docs/data-model#relations">relations</DocsLink>:</p>
 <CodeSnippet Title="GET .../documents/{id}" Language="Shell" Code="@QuickstartSnippets.S20" Id="quickstart-code-20" />
-<p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. Canonical <code>GET</code> reads (documents, lists, counts and search) participate in the hosted <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink> via <code>v0.</code> edge read tokens and bypass the cache automatically whenever <code>X-TerraScale-Bookmark</code> is sent. The first cache fill uses one origin request. Identical reads served from that cache are free. <DocsLink Href="/docs/auth-and-billing#free-reads">See how reads count</DocsLink>. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
+<p>The shorthand <code>where</code> is plain JSON: <code>{ "field": value }</code> means equals, <code>{ "field": { "$gte": 10 } }</code> applies an operator, and <code>$or</code>, <code>$and</code> and <code>$not</code> combine clauses. Canonical <code>GET</code> reads (documents, lists, counts and search) participate in the hosted <DocsLink Href="/docs/architecture#read-cdn">Free Read CDN</DocsLink> via <code>v0.</code> edge read tokens and bypass the cache automatically whenever <code>X-TerraScale-Bookmark</code> is sent. The first cache fill uses one database operation. Identical reads served from that cache are free. <DocsLink Href="/docs/auth-and-billing#free-reads">See how reads count</DocsLink>. The full grammar, and the canonical filter AST it compiles to, is in <DocsLink Href="/docs/querying#shorthand-filters">Querying</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="query-with-a-json-body" Text="Query with a JSON body" />
 <p><code>POST .../query</code> takes the same shorthand in a body, which suits larger filters and nested includes:</p>
@@ -154,7 +154,7 @@
 <ul>
     <li>Install Python with <code>python -m pip install ./sdk/python</code>. For a local stdio MCP connection, install <code>./sdk/python</code> and <code>./tools/terrascale-mcp</code> together and run <code>terrascale-mcp --help</code> to select a database and restrict collections.</li>
     <li>For Flutter, add <code>sdk/dart</code> as a path dependency. For iOS, point CocoaPods at <code>sdk/swift</code>. For Android, include the Gradle module in <code>sdk/kotlin</code>. Supply session tokens through the client token provider and keep project API keys off devices.</li>
-    <li>Build <code>sdk/ts</code> with <code>npm ci &amp;&amp; npm run build</code>. The public catalog examples in <code>examples/vercel-next</code> and <code>examples/cloudflare-workers</code> use that local build. Configure <code>TS_URL</code>, <code>TS_DATABASE</code> and a server-side <code>TS_KEY</code>, then seed an empty example database with <code>npm run seed</code>.</li>
+    <li>Build <code>sdk/ts</code> with <code>bun install --frozen-lockfile &amp;&amp; bun run build</code>. The public catalog examples in <code>examples/vercel-next</code> and <code>examples/cloudflare-workers</code> use that local build. Configure <code>TS_URL</code>, <code>TS_DATABASE</code> and a server-side <code>TS_KEY</code>, then seed an empty example database with <code>bun run seed</code>.</li>
     <li>Build the Terraform provider under <code>tools/terraform-provider-terrascale</code> with <code>go build</code>. Use a local development override for <code>terrascale/terrascale</code> and configure <code>TERRASCALE_URL</code>, <code>TERRASCALE_PROJECT_ID</code> and <code>TERRASCALE_API_KEY</code>. The <code>terrascale_database</code> and <code>terrascale_collection</code> resources enable deletion protection by default.</li>
 </ul>
 

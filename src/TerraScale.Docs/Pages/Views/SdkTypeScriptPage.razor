@@ -5,7 +5,7 @@
                Version="0.1.0"
                RuntimeRequirement="Node.js 20+ · ESM · Zero deps"
                IconSrc="@StaticAssets["assets/language-icons/typescript.svg"]"
-               Description="Use Node.js 20+, npm and Git to build the package. Connect from a server or use the React hooks in your app."
+               Description="Use Git and Bun to build the package. Connect from a server or use the React hooks in your app."
                InstallLabel="Install TypeScript SDK"
                SecondaryCommands="@SdkTypeScriptSnippets.Group01"
                DocsUrl="@DashboardUrls.ApiDocs"
@@ -34,7 +34,7 @@
     <div><strong>Next.js Server and Client boundaries:</strong> <code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
 </div>
 <CodeSnippet Language="Shell" Title="Build and pack from sdk/ts" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
-<p>Install the resulting tarball in another project with <code>npm install ./terrascale-sdk-0.1.0.tgz</code>.</p>
+<p>Install the resulting tarball in another project with <code>bun add ./terrascale-sdk-0.1.0.tgz</code>.</p>
 
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
 <MethodSignatureCard Name="createClient(options)"

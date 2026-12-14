@@ -7,10 +7,10 @@
             <div class="pl-field"><label for="pl-queries">Distinct queries</label><input class="pl-num" id="pl-queries" type="number" name="queries" min="1" max="1000000000000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Distinct queries" data-for="pl-queries" /></div>
             <div class="pl-field"><label for="pl-locations">CDN locations per query</label><input class="pl-num" id="pl-locations" type="number" name="locations" min="1" max="1000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="CDN locations per query" data-for="pl-locations" /></div>
             <div class="pl-field"><label for="pl-fills">Fills per query per location</label><input class="pl-num" id="pl-fills" type="number" name="fills" min="0" max="1000000000000" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Fills per query per location" data-for="pl-fills" /></div>
-            <div class="pl-field"><label for="pl-other">Other origin requests</label><input class="pl-num" id="pl-other" type="number" name="other" min="0" max="1000000000000" value="0" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Other origin requests" data-for="pl-other" /></div>
+            <div class="pl-field"><label for="pl-other">Other database operations</label><input class="pl-num" id="pl-other" type="number" name="other" min="0" max="1000000000000" value="0" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Other database operations" data-for="pl-other" /></div>
             <div class="pl-field"><label for="pl-storage">Storage in GiB</label><input class="pl-num" id="pl-storage" type="number" name="storage" min="0" max="1000000" step="0.01" value="1" required /><input class="pl-range" type="range" min="0" max="1000" step="1" aria-label="Storage in GiB" data-for="pl-storage" /></div>
         </div>
-        <p class="pl-fine">Use 0 fills if every eligible read hits a warm cache. Count refills after writes, expiry or eviction. Enter writes, reads that acquire a token and bookmark reads under Other origin requests. <a href="@DashboardUrls.FreeReads">How reads count</a></p>
+        <p class="pl-fine">Use 0 fills if every eligible read hits a warm cache. Count refills after writes, expiry or eviction. Enter writes, reads that acquire a token and bookmark reads under Other database operations. Count a bulk request once. Exclude non-database tasks. <a href="@DashboardUrls.FreeReads">How reads count</a></p>
     </div>
     <div class="pl-out">
         <div class="pl-seg" role="radiogroup" aria-label="Plan for the estimate">
@@ -39,15 +39,15 @@
             <dl class="pl-legend">
                 <div class="pl-key-miss"><dt>Reads that reach origin</dt><dd data-result="misses">1</dd></div>
                 <div class="pl-key-hits"><dt>Free repeat reads</dt><dd data-result="hits">9,999</dd></div>
-                <div><dt>Total origin requests</dt><dd data-result="total">1</dd></div>
+                <div><dt>Total database operations</dt><dd data-result="total">1</dd></div>
             </dl>
         </div>
         <div class="pl-use" hidden>
-            <div><span data-result="use-label">Origin requests used</span><output data-result="use">0%</output></div>
+            <div><span data-result="use-label">Database operations used</span><output data-result="use">0%</output></div>
             <div class="pl-bar"><b></b></div>
         </div>
         <noscript><p class="pl-fine">Enable JavaScript to change the example and estimate your monthly bill.</p></noscript>
-        <p class="pl-fine">Before tax. Check team and region limits separately. This estimate never changes your plan or spending cap.</p>
+        <p class="pl-fine">Before tax. Check project and region limits separately. This estimate never changes your plan or spending cap.</p>
     </div>
 </div>
 

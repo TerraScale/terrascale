@@ -314,10 +314,7 @@ pub struct PlanLimits {
     pub max_buckets_per_project: i64,
     pub max_storage_bytes: i64,
     pub max_monthly_requests: i64,
-    pub included_monthly_rows_read: Option<i64>,
-    pub included_monthly_rows_written: Option<i64>,
     pub max_regions_per_database: Option<i64>,
-    pub max_members_per_project: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

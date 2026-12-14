@@ -39,37 +39,44 @@ public sealed class SocialCallbackEndpoint(
         var provider = AuthHttp.RouteValue(HttpContext, "provider");
         if (AuthHttp.QueryValue(HttpContext, "state") is not { } state)
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "state is required.");
+            return SocialRecovery.Render(HttpContext, RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "state is required."));
         }
         if (!AuthHttp.SocialStateCookieMatches(HttpContext, state))
         {
-            return RequestAuth.ErrorResult(
+            return SocialRecovery.Render(HttpContext, RequestAuth.ErrorResult(
                 StatusCodes.Status400BadRequest,
                 "invalid_state",
-                "Sign-in state cookie is missing or does not match the state parameter.");
+                "Sign-in state cookie is missing or does not match the state parameter."));
         }
 
         AuthHttp.DeleteSocialStateCookie(HttpContext);
-        if (AuthHttp.QueryValue(HttpContext, "error") is not null)
+        var denied = AuthHttp.QueryValue(HttpContext, "error") is not null;
+        if (denied || AuthHttp.QueryValue(HttpContext, "code") is not { } code)
         {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_denied", "The provider declined the sign-in request.");
-        }
-        if (AuthHttp.QueryValue(HttpContext, "code") is not { } code)
-        {
-            return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "code and state are required.");
+            var failure = denied
+                ? RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "social_denied", "The provider declined the sign-in request.")
+                : RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_request", "code and state are required.");
+            var next = SocialRecovery.WantsHtml(HttpContext) ? await authStore.SocialReturnUrlAsync(provider, state, cancellationToken) : null;
+            return SocialRecovery.Render(HttpContext, failure, next);
         }
 
         var consumed = await authStore.ConsumeSocialStateAsync(provider, state, cancellationToken);
         return consumed switch
         {
-            SocialStateGrant grant when grant.ExpectedUserId is { } expected =>
-                await AccountAccess.WithUserAsync(requestAuth, HttpContext, user => user.UserId == expected
-                    ? ExchangeAsync(grant, code, cancellationToken)
-                    : ValueTask.FromResult(RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "account_changed", "Your account changed. Start again from account settings.")), cancellationToken),
-            SocialStateGrant grant => await ExchangeAsync(grant, code, cancellationToken),
-            SocialStateInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_state", invalid.Reason),
-            SystemStorageError s => RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message),
+            SocialStateGrant grant => await ContinueAsync(grant, code, cancellationToken),
+            SocialStateInvalid invalid => SocialRecovery.Render(HttpContext, RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_state", invalid.Reason)),
+            SystemStorageError s => SocialRecovery.Render(HttpContext, RequestAuth.ErrorResult(StatusCodes.Status500InternalServerError, "storage_error", s.Message)),
         };
+    }
+
+    private async ValueTask<IResult> ContinueAsync(SocialStateGrant grant, string code, CancellationToken cancellationToken)
+    {
+        var result = grant.ExpectedUserId is { } expected
+            ? await AccountAccess.WithUserAsync(requestAuth, HttpContext, user => user.UserId == expected
+                ? ExchangeAsync(grant, code, cancellationToken)
+                : ValueTask.FromResult(RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "account_changed", "Your account changed. Start again from account settings.")), cancellationToken)
+            : await ExchangeAsync(grant, code, cancellationToken);
+        return SocialRecovery.Render(HttpContext, result, grant.ReturnUrl);
     }
 
     private async ValueTask<IResult> ExchangeAsync(SocialStateGrant grant, string code, CancellationToken cancellationToken)

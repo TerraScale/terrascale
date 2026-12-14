@@ -12,8 +12,8 @@ internal sealed record UsageCharge(
     public DateTimeOffset End => Start.AddMonths(1).AddSeconds(-1);
 
     public string Description => Plan == "pro"
-        ? FormattableString.Invariant($"TerraScale Pro · {Period} UTC · {Requests:N0} extra origin requests at $0.75/M")
-        : FormattableString.Invariant($"TerraScale Enterprise · {Period} UTC · {Requests:N0} origin requests at $0.65/M and {ByteHours / 1073741824m / (24 * DateTime.DaysInMonth(Start.Year, Start.Month)):N6} GiB-month at $0.80/GiB-month");
+        ? FormattableString.Invariant($"TerraScale Pro · {Period} UTC · {Requests:N0} extra database operations at $0.75/M")
+        : FormattableString.Invariant($"TerraScale Enterprise · {Period} UTC · {Requests:N0} database operations at $0.65/M and {ByteHours / 1073741824m / (24 * DateTime.DaysInMonth(Start.Year, Start.Month)):N6} GiB-month at $0.80/GiB-month");
 }
 
 internal readonly record struct UsagePosted(string Item);
