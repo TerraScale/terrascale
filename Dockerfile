@@ -24,7 +24,8 @@ RUN case "${TARGETARCH:-amd64}" in \
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
 RUN rid="$(cat /tmp/rid)" \
-    && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -o /out \
+    && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
+    && dotnet build-server shutdown \
     && chmod -R u=rwX,go=rX /out \
     && test -x /out/terrascale \
     && test -f /out/terrascale.dll \

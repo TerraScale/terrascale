@@ -4,21 +4,36 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 run_e2e=0
+run_dotnet=1
+run_sdks=1
+usage="usage: scripts/verify.sh [--e2e] [--skip-sdks | --only-sdks]"
 for arg in "$@"; do
   case "$arg" in
     --e2e) run_e2e=1 ;;
+    --skip-sdks) run_sdks=0 ;;
+    --only-sdks) run_dotnet=0 ;;
     -h|--help)
-      echo "usage: scripts/verify.sh [--e2e]"
-      echo "  --e2e  also run the minimal critical e2e suite"
+      echo "$usage"
+      echo "  --e2e         also run the minimal critical e2e suite"
+      echo "  --skip-sdks   skip the TypeScript, Go and Rust SDK checks"
+      echo "  --only-sdks   run only the policy checks and the TypeScript, Go and Rust SDK checks"
       exit 0
       ;;
     *)
       echo "verify: unknown argument '$arg'" >&2
-      echo "usage: scripts/verify.sh [--e2e]" >&2
+      echo "$usage" >&2
       exit 2
       ;;
   esac
 done
+if ((!run_dotnet && !run_sdks)); then
+  echo "verify: --skip-sdks and --only-sdks cannot be combined" >&2
+  exit 2
+fi
+if ((run_e2e && !run_dotnet)); then
+  echo "verify: --e2e needs the .NET build, so it cannot be combined with --only-sdks" >&2
+  exit 2
+fi
 
 step() {
   printf '\n==> %s\n' "$*"
@@ -193,10 +208,12 @@ bun_install() {
   fi
 }
 
-step "solution release build"
-dotnet build TerraScale.slnx -c Release -warnaserror
+if ((run_dotnet)); then
+  step "solution release build"
+  dotnet build TerraScale.slnx -c Release -warnaserror
+fi
 
-if [[ -d sdk/dotnet ]]; then
+if ((run_dotnet)) && [[ -d sdk/dotnet ]]; then
   mapfile -t sdk_projects < <(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print | sort)
   for project in "${sdk_projects[@]}"; do
     step "sdk build $project"
@@ -204,7 +221,7 @@ if [[ -d sdk/dotnet ]]; then
   done
 fi
 
-if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
+if ((run_dotnet)) && [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
   step "sdk/dotnet pack check"
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
   trap 'rm -rf "$pack_dir"' EXIT
@@ -237,7 +254,7 @@ if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
   echo "ok"
 fi
 
-if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
+if ((run_dotnet)) && [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
   step "app CLI pack check"
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-app-check.XXXXXX")"
   trap 'rm -rf "$pack_dir"' EXIT
@@ -252,7 +269,7 @@ if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
   echo "ok"
 fi
 
-if [[ -f sdk/ts/package.json ]]; then
+if ((run_sdks)) && [[ -f sdk/ts/package.json ]]; then
   step "sdk/ts build & test"
   bun_install sdk/ts
   (cd sdk/ts && bun test && bun run build && bun run typecheck)
@@ -271,13 +288,13 @@ if [[ -f sdk/ts/package.json ]]; then
   echo "ok"
 fi
 
-if [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
+if ((run_sdks)) && [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
   step "sdk/go vet & build"
   (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./...)
   echo "ok"
 fi
 
-if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
+if ((run_sdks)) && [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
   step "sdk/rust test & clippy"
   (cd sdk/rust && cargo test --jobs "$(nproc)" && cargo clippy --all-targets -- -D warnings)
   echo "ok"
@@ -297,7 +314,7 @@ if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
   fi
 fi
 
-if [[ -f e2e/package.json ]]; then
+if ((run_dotnet)) && [[ -f e2e/package.json ]]; then
   step "e2e typecheck"
   bun_install e2e
   (cd e2e && bun run typecheck)
