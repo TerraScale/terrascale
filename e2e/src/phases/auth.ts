@@ -37,6 +37,8 @@ export async function authPhase(ctx: Context, step: Step): Promise<void> {
         equal(cards.filter(card => card[2]?.includes('href="/docs/free-reads"')).map(card => card[1]),
           ["free", "hobby", "pro", "enterprise"], "all pricing plans include the Free Read CDN guide");
         ok(res.text.includes('id="read-calculator"') && res.text.includes('data-result="hits"'), "pricing includes the free read calculator");
+        const fills = str(/<input\b[^>]*\bname="fills"[^>]*>/.exec(res.text)?.[0], "cache fills input");
+        ok(/\bmin="0"/.test(fills) && /\bvalue="1"/.test(fills), "calculator accepts a warm cache and defaults to one fill");
         const calculator = /<script[^>]+src="(\/read-calculator[^"]*\.js)"/.exec(res.text);
         const asset = await http.get(str(calculator?.[1], "read calculator script URL"));
         expectStatus(asset, 200, "read calculator module");

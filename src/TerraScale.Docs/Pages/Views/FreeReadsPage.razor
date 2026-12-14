@@ -29,7 +29,9 @@
     <tr><td>Two locations, one fill each</td><td>2</td><td>9,998</td></tr>
     <tr><td>Two locations, one fill and one refill each</td><td>4</td><td>9,996</td></tr>
 </ApiParameterTable>
-<p>In the <a href="@DashboardUrls.ReadCalculator">monthly calculator</a>, enter the total eligible reads, distinct queries, CDN locations per query and fills at each location. Use zero fills for an already warm cache with no misses. Add reads that acquire a token, writes and bypasses under other origin requests. Count each request only once. The estimate assumes an even distribution. Check actual usage in <a href="/app/billing">Billing</a>.</p>
+<p>In the <a href="@DashboardUrls.ReadCalculator">monthly calculator</a>, enter eligible reads, distinct queries and CDN locations per query. Set <strong>Fills per query per location</strong> to 0 if every eligible read hits an already warm cache. Use 1 for a single fill at each location. Add one for each refill during the month.</p>
+<p>The estimate assumes evenly distributed traffic. Multiply distinct queries by locations per query and fills per location. At most one fill can count per eligible read. The remaining reads are free.</p>
+<p>Enter writes, reads that acquire a token and cache bypasses only under <strong>Other origin requests</strong>. For example, 10,000 cache hits and 20 writes to an unrelated collection mean 10,000 free reads and 20 total origin requests. Check actual usage in <a href="/app/billing">Billing</a>.</p>
 <p>Free reads preserve your included allowance. They reduce charges only for metered requests. Subscription and storage costs are separate. See <DocsLink Href="/docs/auth-and-billing#plans">plan limits and usage rates</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="freshness" Text="Why another read might count" />
