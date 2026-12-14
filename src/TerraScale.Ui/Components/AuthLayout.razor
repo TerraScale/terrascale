@@ -1,102 +1,102 @@
+@using System.Globalization
 @inject IServiceProvider Services
 <DocumentShell Title="@PageTitle" Description="@ResolvedDescription" BodyClass="auth-page" HeadContent="@HeadContent" Lang="@Lang" Theme="@Brand.Theme" Accent="@Brand.Accent" IconUrl="@(Hosted && Brand.HasLogo ? Brand.LogoUrl : null)" Scripts="@(!Hosted)">
     <ChildContent>
-        <a class="skip-link" href="#auth-main">@(Lang == "pt-BR" ? "Pular para o formulário" : "Skip to form")</a>
+        <a class="skip-link" href="#auth-main">@(Pt ? "Pular para o formulário" : "Skip to form")</a>
         <div class="@ShellClass">
             @if (ShowAside && Brand.Split)
             {
-                <aside class="ts-auth-aside ts-auth-hero" aria-label="@($"{BrandName} overview")">
+                <aside class="ts-auth-aside" aria-label="@(Pt ? $"Sobre {BrandName}" : $"{BrandName} overview")">
                     @if (AsideContent is not null)
                     {
                         @AsideContent
                     }
                     else
                     {
-                        <div class="ts-auth-hero-inner">
-                            <div class="ts-auth-hero-copy">
-                                @if (!Hosted)
-                                {
-                                    <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) TerraScale regions</span>
-                                }
-                                @if (Brand.AsideTitle.Length > 0)
-                                {
-                                    <p class="ts-auth-hero-title">@Brand.AsideTitle</p>
-                                }
-                                @if (Brand.AsideBody.Length > 0)
-                                {
-                                    <p class="ts-auth-hero-sub">@Brand.AsideBody</p>
-                                }
-                            </div>
-                            @if (!Hosted)
+                        <div class="ts-auth-aside-inner">
+                            @if (Brand.AsideTitle.Length > 0)
                             {
-                                <div class="ts-auth-map-wrap" inert>
-                                    <RegionMap ShowCards="false" Bleed="true" AriaLabel="TerraScale global regions" />
-                                </div>
+                                <p class="ts-auth-aside-title">@Brand.AsideTitle</p>
+                            }
+                            @if (Brand.AsideBody.Length > 0)
+                            {
+                                <p class="ts-auth-aside-body">@Brand.AsideBody</p>
                             }
                         </div>
                     }
                 </aside>
             }
             <main id="auth-main" class="ts-auth-column">
-                <div class="ts-auth-card auth-card ts-auth-panel">
-                    <div class="auth-head">
-                        @if (Brand.HasLogo)
-                        {
-                            <a class="ts-auth-brand" href="@HomeUrl" aria-label="@($"{BrandName} home")">
-                                <img class="ts-auth-logo" src="@Brand.LogoUrl" alt="@BrandName" referrerpolicy="no-referrer" />
-                            </a>
-                        }
-                        else if (Hosted)
-                        {
-                            <a class="ts-auth-wordmark" href="@HomeUrl">@BrandName</a>
-                        }
-                        else
-                        {
-                            <div class="ts-auth-brand">
-                                <BrandMark ShowWordmark="false" Href="/" Size="lg" AriaLabel="TerraScale home" Class="auth-mark" />
+                <div class="ts-auth-stack">
+                    <div class="ts-auth-card">
+                        <div class="ts-auth-card-body">
+                            <div class="auth-head">
+                                @if (Brand.HasLogo)
+                                {
+                                    <a class="ts-auth-brand" href="@HomeUrl" aria-label="@(Pt ? $"Página inicial de {BrandName}" : $"{BrandName} home")">
+                                        <img class="ts-auth-logo" src="@Brand.LogoUrl" alt="@BrandName" referrerpolicy="no-referrer" />
+                                    </a>
+                                }
+                                else if (Hosted)
+                                {
+                                    <a class="ts-auth-monogram" href="@HomeUrl" aria-label="@(Pt ? $"Página inicial de {BrandName}" : $"{BrandName} home")">@Monogram</a>
+                                }
+                                else
+                                {
+                                    <div class="ts-auth-brand">
+                                        <BrandMark ShowWordmark="false" Href="/" Size="lg" AriaLabel="TerraScale home" Class="auth-mark" />
+                                    </div>
+                                }
+                                <h1 class="auth-title" id="auth-title">@Heading</h1>
+                                @if (ResolvedSubtitle is { Length: > 0 } subtitle)
+                                {
+                                    <p class="auth-sub">@subtitle</p>
+                                }
                             </div>
-                        }
-                        <h1 class="auth-title" id="auth-title">@Heading</h1>
-                        @if (ResolvedSubtitle is { Length: > 0 } subtitle)
-                        {
-                            <p class="auth-sub">@subtitle</p>
-                        }
+                            @ChildContent
+                        </div>
                         @if (HeaderAction is not null)
                         {
-                            <div class="ts-auth-header-action">@HeaderAction</div>
+                            <div class="ts-auth-card-foot">@HeaderAction</div>
                         }
                     </div>
-                    @ChildContent
+                    @if (FooterContent is not null)
+                    {
+                        @FooterContent
+                    }
+                    else
+                    {
+                        <footer class="ts-auth-below">
+                            <span class="ts-auth-secured">@UiIcons.Svg("ShieldCheck", 14) @(Pt ? "Protegido por" : "Secured by") <a href="@(Hosted ? DashboardUrls.PublicDocs : DashboardUrls.Docs)" rel="noopener">TerraScale</a></span>
+                            <nav class="ts-auth-below-links" aria-label="@(Pt ? "Políticas" : "Policies")">
+                                @if (Hosted)
+                                {
+                                    @if (Brand.TermsUrl.Length > 0)
+                                    {
+                                        <a href="@Brand.TermsUrl" rel="noopener noreferrer">@(Pt ? "Termos" : "Terms")</a>
+                                    }
+                                    @if (Brand.PrivacyUrl.Length > 0)
+                                    {
+                                        <a href="@Brand.PrivacyUrl" rel="noopener noreferrer">@(Pt ? "Privacidade" : "Privacy")</a>
+                                    }
+                                }
+                                else
+                                {
+                                    <a href="@DashboardUrls.Docs">Docs</a>
+                                    <a href="@DashboardUrls.Status" rel="noopener noreferrer">Status</a>
+                                    <a href="@DashboardUrls.Privacy">Privacy</a>
+                                    <a href="@DashboardUrls.Terms">Terms</a>
+                                }
+                            </nav>
+                            @if (!Hosted)
+                            {
+                                <ThemeToggle Variant="segmented" Compact="true" Class="ts-auth-theme" />
+                            }
+                        </footer>
+                    }
                 </div>
             </main>
         </div>
-        @if (FooterContent is not null)
-        {
-            @FooterContent
-        }
-        else if (Hosted)
-        {
-            <footer class="auth-foot">
-                <span class="ts-auth-secured">@UiIcons.Svg("ShieldCheck", 15) @(Lang == "pt-BR" ? "Protegido por" : "Secured by") <a href="@DashboardUrls.Docs" rel="noopener">TerraScale</a></span>
-                @if (Brand.TermsUrl.Length > 0 || Brand.PrivacyUrl.Length > 0)
-                {
-                    <nav class="auth-foot-links" aria-label="@(Lang == "pt-BR" ? "Políticas" : "Policies")">
-                        @if (Brand.TermsUrl.Length > 0)
-                        {
-                            <a href="@Brand.TermsUrl" rel="noopener noreferrer">@(Lang == "pt-BR" ? "Termos" : "Terms")</a>
-                        }
-                        @if (Brand.PrivacyUrl.Length > 0)
-                        {
-                            <a href="@Brand.PrivacyUrl" rel="noopener noreferrer">@(Lang == "pt-BR" ? "Privacidade" : "Privacy")</a>
-                        }
-                    </nav>
-                }
-            </footer>
-        }
-        else
-        {
-            <AuthFooter />
-        }
     </ChildContent>
 </DocumentShell>
 
@@ -166,6 +166,11 @@
 
     private string ShellClass =>
         ShowAside && Brand.Split ? "ts-auth-shell ts-auth-split" : "ts-auth-shell ts-auth-focused";
+
+    private bool Pt => Lang == "pt-BR";
+
+    private string Monogram =>
+        BrandName.Trim() is { Length: > 0 } name ? StringInfo.GetNextTextElement(name).ToUpperInvariant() : "?";
 
     protected override async Task OnInitializedAsync()
     {

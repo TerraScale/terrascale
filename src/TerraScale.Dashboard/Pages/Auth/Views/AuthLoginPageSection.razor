@@ -44,11 +44,11 @@
         </fieldset>
         <fieldset class="ts-stack auth-fieldset" disabled="@(!Model.CanEdit)">
             <legend class="card-title">Text</legend>
-            <FormField Label="Sign-in heading" For="auth-heading" Hint="Leave empty for “Sign in”.">
-                <input id="auth-heading" class="ts-input input" name="heading" value="@brand.Heading" maxlength="@AuthBranding.MaxHeading" placeholder="Sign in" autocomplete="off" />
+            <FormField Label="Sign-in heading" For="auth-heading" Hint="@($"Leave empty for “Sign in to {Model.SampleAppName}”.")">
+                <input id="auth-heading" class="ts-input input" name="heading" value="@brand.Heading" maxlength="@AuthBranding.MaxHeading" placeholder="@($"Sign in to {Model.SampleAppName}")" autocomplete="off" />
             </FormField>
             <FormField Label="Sign-in subtitle" For="auth-subtitle">
-                <input id="auth-subtitle" class="ts-input input" name="subtitle" value="@brand.Subtitle" maxlength="@AuthBranding.MaxSubtitle" placeholder="@($"Use your {Model.SampleAppName} account.")" autocomplete="off" />
+                <input id="auth-subtitle" class="ts-input input" name="subtitle" value="@brand.Subtitle" maxlength="@AuthBranding.MaxSubtitle" placeholder="Welcome back. Sign in to continue." autocomplete="off" />
             </FormField>
             <FormField Label="Side panel title" For="auth-aside-title" Hint="Shown with the side panel layout.">
                 <input id="auth-aside-title" class="ts-input input" name="asideTitle" value="@brand.AsideTitle" maxlength="@AuthBranding.MaxAsideTitle" autocomplete="off" />

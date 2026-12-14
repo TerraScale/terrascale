@@ -1,29 +1,17 @@
 @inject PlatformLoginPage PlatformPage
-<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="Start with a free personal project." Branding="@Platform.Branding" ShowAside="true">
+<AuthLayout PageTitle="Create account · TerraScale" Heading="Create your account" Subtitle="Start free with a personal project." Branding="@Platform.Branding" ShowAside="true">
     <HeaderAction>
         <p class="auth-switch">Already have an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Login, Model.Next)">Sign in</a></p>
     </HeaderAction>
-    <AsideContent>
-        <div class="ts-auth-hero-inner">
-            <div class="ts-auth-hero-copy">
-                <span class="ts-auth-hero-kicker">@UiIcons.Svg("Globe", 16) Free personal project</span>
-                <p class="ts-auth-hero-title">Keep your data close to your users.</p>
-                <p class="ts-auth-hero-sub">Start with an owner-only Personal Project, 5 GiB of storage, and 3 million origin requests a month. The first cache fill counts once. All repeat reads served from that cache are free.</p>
-            </div>
-            <div class="ts-auth-map-wrap" inert>
-                <RegionMap ShowCards="false" Bleed="true" AriaLabel="TerraScale global regions" />
-            </div>
-        </div>
-    </AsideContent>
     <ChildContent>
-        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" />
+        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" DividerText="or" />
         <form class="ts-stack stack" method="post" action="@DashboardUrls.Register" data-signals="{_emailError: false, _busy: false, _showPw: false, _remaining: 0}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             <input type="hidden" name="next" value="@Model.Next" />
             <FormField Label="Name" For="register-name">
                 <input id="register-name" class="ts-input input" type="text" name="name" maxlength="120" pattern=".*\S.*" title="Enter your name" value="@Model.Name" autocomplete="name" placeholder="Your full name" required autofocus="@(Model.Error is null && !Model.Options.GoogleEnabled && !Model.Options.GitHubEnabled)" />
             </FormField>
-            <FormField Label="Email" For="register-email">
+            <FormField Label="Email address" For="register-email">
                 <input id="register-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
                 <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
             </FormField>
@@ -37,7 +25,7 @@
                 </div>
                 <p class="ts-hint" id="register-length" role="status" data-show="$_remaining > 0" style="display: none" data-text="$_remaining === 1 ? 'One more character needed' : $_remaining + ' more characters needed'"></p>
             </FormField>
-            <SubmitButton Busy="_busy" BusyLabel="Creating account…" Variant="primary" Size="lg" Block="true">Create account</SubmitButton>
+            <SubmitButton Busy="_busy" BusyLabel="Creating account…" Variant="primary" Size="lg" Block="true">Continue</SubmitButton>
             <p class="auth-legal">By creating an account you agree to the <a href="@DashboardUrls.Terms">Terms of Service</a> and <a href="@DashboardUrls.Privacy">Privacy Policy</a>.</p>
         </form>
     </ChildContent>

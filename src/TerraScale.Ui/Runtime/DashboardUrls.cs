@@ -15,6 +15,7 @@ public static class DashboardUrls
     public const string ResetPassword = "/reset-password";
     public const string VerifyEmail = "/verify-email";
     public const string Docs = "/docs";
+    public const string PublicDocs = "https://terrascale.tech/docs";
     public const string FreeReads = Docs + "/free-reads";
     public const string ReadCalculator = "/#read-calculator";
     public const string ApiDocs = "/api/docs";

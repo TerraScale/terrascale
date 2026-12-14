@@ -11,14 +11,17 @@
     var action = pt
         ? signingOut ? "Sair" : registering ? "Criar conta" : "Entrar"
         : signingOut ? "Sign out" : registering ? "Create account" : "Sign in";
-    var heading = registering || signingOut ? action : Brand.HeadingOr(action);
+    var defaultHeading = pt
+        ? signingOut ? "Sair" : registering ? "Crie sua conta" : $"Entrar em {name}"
+        : signingOut ? "Sign out" : registering ? "Create your account" : $"Sign in to {name}";
+    var heading = registering || signingOut ? defaultHeading : Brand.HeadingOr(defaultHeading);
     var subtitle = signingOut
         ? null
         : !registering && Brand.Subtitle.Length > 0
             ? Brand.Subtitle
             : registering
-                ? (pt ? $"Crie sua conta em {name}." : $"Create your {name} account.")
-                : (pt ? $"Use sua conta em {name}." : $"Use your {name} account.");
+                ? (pt ? $"Bem-vindo! Preencha os dados para começar a usar {name}." : $"Welcome! Fill in the details to get started with {name}.")
+                : (pt ? "Que bom te ver de novo. Entre para continuar." : "Welcome back. Sign in to continue.");
     var passwordLabel = registering
         ? (pt ? "Senha (12 a 256 caracteres)" : "Password (12–256 characters)")
         : (pt ? "Senha" : "Password");
@@ -34,11 +37,15 @@
     <HeaderAction>
         @if (registering)
         {
-            <p class="auth-switch">@(pt ? "Já tem conta?" : "Already have an account?") <a href="@(Preview ? "#" : $"/_auth/login?page={encodedPage}{suffix}")">@(pt ? "Entrar" : "Sign in")</a></p>
+            <p class="auth-switch">@(pt ? "Já tem uma conta?" : "Already have an account?") <a href="@(Preview ? "#" : $"/_auth/login?page={encodedPage}{suffix}")">@(pt ? "Entrar" : "Sign in")</a></p>
         }
         else if (!signingOut)
         {
-            <p class="auth-switch">@(pt ? "Primeira vez aqui?" : $"New to {name}?") <a href="@(Preview ? "#" : $"/_auth/register?page={encodedPage}{suffix}")">@(pt ? "Criar conta" : "Create an account")</a></p>
+            <p class="auth-switch">@(pt ? "Não tem uma conta?" : "Don’t have an account?") <a href="@(Preview ? "#" : $"/_auth/register?page={encodedPage}{suffix}")">@(pt ? "Criar conta" : "Sign up")</a></p>
+        }
+        else
+        {
+            <p class="auth-switch"><a href="@returnUrl">@(pt ? $"Voltar para {name}" : $"Return to {name}")</a></p>
         }
     </HeaderAction>
     <ChildContent>
@@ -53,24 +60,17 @@
             }
             else
             {
-                <FormField Label="@(pt ? "E-mail" : "Email address")" For="ts-email">
-                    <span class="auth-input-icon">
-                        @UiIcons.Svg("Mail", 17)
-                        <input class="ts-input input" id="ts-email" name="email" type="email" value="@Email" maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@example.com" required />
-                    </span>
+                <FormField Label="@(pt ? "Endereço de e-mail" : "Email address")" For="ts-email">
+                    <input class="ts-input input" id="ts-email" name="email" type="email" value="@Email" maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="@(pt ? "voce@exemplo.com" : "you@example.com")" required />
                 </FormField>
                 <FormField Label="@passwordLabel" For="ts-password">
-                    <span class="auth-input-icon">
-                        @UiIcons.Svg("LockKeyhole", 17)
-                        <input class="ts-input input" id="ts-password" name="password" type="password"
-                               minlength="@(registering ? "12" : null)" maxlength="256"
-                               autocomplete="@(registering ? "new-password" : "current-password")" required />
-                    </span>
+                    <input class="ts-input input" id="ts-password" name="password" type="password"
+                           minlength="@(registering ? "12" : null)" maxlength="256"
+                           autocomplete="@(registering ? "new-password" : "current-password")" required />
                 </FormField>
             }
-            <button class="ts-btn ts-btn-primary ts-btn-lg btn btn-primary btn-lg btn-block" type="@(Preview ? "button" : "submit")">@action</button>
+            <button class="ts-btn ts-btn-primary ts-btn-lg btn btn-primary btn-lg btn-block" type="@(Preview ? "button" : "submit")">@(signingOut ? action : pt ? "Continuar" : "Continue")</button>
         </form>
-        <p class="auth-footer"><a href="@returnUrl">@(pt ? $"Voltar para {name}" : $"Return to {name}")</a></p>
     </ChildContent>
 </AuthLayout>
 

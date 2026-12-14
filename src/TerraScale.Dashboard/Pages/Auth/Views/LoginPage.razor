@@ -2,10 +2,10 @@
 @inject PlatformLoginPage PlatformPage
 <AuthLayout PageTitle="Sign in · TerraScale" Heading="@Platform.Branding.HeadingOr(AuthBranding.Platform.Heading)" Branding="@Platform.Branding" UseBrandSubtitle="true" ShowAside="true">
     <HeaderAction>
-        <p class="auth-switch">New here? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Create an account</a></p>
+        <p class="auth-switch">Don’t have an account? <a href="@DashboardUrls.WithNext(DashboardUrls.Register, Model.Next)">Sign up</a></p>
     </HeaderAction>
     <ChildContent>
-        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" />
+        <SocialButtons Options="@Model.Options" Methods="@Platform.Methods" Next="@Model.Next" DividerText="or" />
         <form class="ts-stack stack" method="post" action="@DashboardUrls.Login" data-signals="{_emailError: false, _busy: false, _showPw: false}" data-on:submit="if ($_busy) { return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
             <ErrorBanner Error="@Model.Error" FocusOnError="true" />
             @if (Model.SessionEnded && Model.Error is null)
@@ -13,11 +13,8 @@
                 <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." />
             }
             <input type="hidden" name="next" value="@Model.Next" />
-            <FormField Label="Email" For="login-email">
-                <span class="auth-input-icon">
-                    @UiIcons.Svg("Mail", 17)
-                    <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username webauthn" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && string.IsNullOrEmpty(Model.Email) && !(Model.Options.GoogleEnabled && Platform.Methods.Google) && !(Model.Options.GitHubEnabled && Platform.Methods.GitHub))" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
-                </span>
+            <FormField Label="Email address" For="login-email">
+                <input id="login-email" class="ts-input input" type="email" name="email" pattern="@LoginPage.EmailPattern" title="Enter an address like you@company.com" maxlength="254" value="@Model.Email" autocomplete="username webauthn" autocapitalize="none" spellcheck="false" placeholder="you@company.com" required autofocus="@(Model.Error is null && string.IsNullOrEmpty(Model.Email) && !(Model.Options.GoogleEnabled && Platform.Methods.Google) && !(Model.Options.GitHubEnabled && Platform.Methods.GitHub))" data-on:blur="$_emailError = el.value.length > 0 && !el.validity.valid" data-on:invalid="$_emailError = true" data-on:input="$_emailError = false" data-attr:aria-invalid="$_emailError ? 'true' : false" data-attr:aria-describedby="$_emailError ? 'email-error' : false" />
                 <p class="ts-field-error" id="email-error" role="alert" data-show="$_emailError" style="display: none">Enter a complete email address, like you@@company.com.</p>
             </FormField>
             <FormField For="login-password">
@@ -25,8 +22,7 @@
                     <label class="ts-label field-label" for="login-password">Password</label>
                     <a href="@DashboardUrls.ForgotPassword" id="login-forgot-password" class="field-link">Forgot password?</a>
                 </div>
-                <div class="password-control auth-input-icon">
-                    @UiIcons.Svg("LockKeyhole", 17)
+                <div class="password-control">
                     <input id="login-password" class="ts-input input" type="password" data-attr:type="$_showPw ? 'text' : 'password'" name="password" autocomplete="current-password" required autofocus="@(Model.Error is null && !string.IsNullOrEmpty(Model.Email))" aria-invalid="@(Model.Error?.Code == ApiErrorCodes.InvalidCredentials ? "true" : null)" />
                     <button type="button" class="password-toggle" aria-controls="login-password" aria-label="Show password" data-attr:aria-label="$_showPw ? 'Hide password' : 'Show password'" data-attr:aria-pressed="$_showPw ? 'true' : 'false'" data-on:click="$_showPw = !$_showPw">
                         <span data-show="!$_showPw">@UiIcons.Svg("Eye", 16)</span>
@@ -34,11 +30,11 @@
                     </button>
                 </div>
             </FormField>
-            <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true" Icon="ArrowRight">Sign in</SubmitButton>
+            <SubmitButton Busy="_busy" BusyLabel="Signing in…" Variant="primary" Size="lg" Block="true">Continue</SubmitButton>
         </form>
         @if (Passwordless)
         {
-        <DividerLabel Text="Sign in without a password" />
+        <DividerLabel Text="or use another method" />
         <form class="auth-alt-actions" method="post" action="@DashboardUrls.LoginCode">
             <input type="hidden" name="step" value="prepare" />
             <input type="hidden" name="next" value="@Model.Next" />
