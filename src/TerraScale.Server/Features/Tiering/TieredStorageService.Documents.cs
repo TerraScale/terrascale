@@ -17,7 +17,7 @@ namespace TerraScale.Server.Features.Tiering;
 public sealed partial class TieredStorageService
 {
     private const string DocumentSuffix = ".points";
-    private readonly BoundedLruCache<byte[]> _blocks = new(16 * 1024 * 1024 / SnapshotRanges.FrameSize);
+    private readonly BoundedLruCache<byte[]> _blocks = new(16 * 1024 * 1024, static bytes => Math.Max(4096, bytes.Length));
     private readonly BoundedLruCache<bool> _independentDeletes = new(1024);
     private readonly SemaphoreSlim _coldReads = new(8);
     private readonly BoundedLruCache<TieredManifest> _indexedSnapshots = new(1024);
@@ -71,11 +71,10 @@ public sealed partial class TieredStorageService
         await _coldReads.WaitAsync(token);
         try
         {
-            if (manifest.Ranges is { FrameBytes: SnapshotRanges.FrameSize, Levels: >= 0 and <= 6, Root: { } top } ranges
-                && top.Offset == manifest.CompressedBytes - top.Length)
+            if (manifest.Ranges is { } ranges && ranges.HasValidRoot(manifest.CompressedBytes))
             {
-                result = await _engine.ReadSnapshotAsync(request, manifest.RawBytes, ranges.FrameBytes,
-                    manifest.RestoreEpoch, (number, ct) => ReadFrameAsync(key, ranges, number, manifest.CompressedBytes, ct),
+                result = await _engine.ReadSnapshotAsync(request, manifest.RawBytes, manifest.RestoreEpoch,
+                    (offset, raw, compressed, ct) => ReadFrameAsync(manifest, ranges, offset, raw, compressed, ct),
                     independent => _independentDeletes.Set(key, independent), token);
             }
             else if (request.Operation is ColdDocumentLookup { Include: not { Count: > 0 } } lookup
@@ -129,21 +128,39 @@ public sealed partial class TieredStorageService
         };
     }
 
-    private async ValueTask<byte[]?> ReadFrameAsync(
-        string key, SnapshotRanges ranges, long number, long total, CancellationToken token)
+    private async ValueTask<SnapshotSegment?> ReadFrameAsync(
+        TieredManifest manifest, SnapshotRanges ranges, long offset, int remainingRaw, int remainingCompressed, CancellationToken token)
     {
-        if (number < 0 || (number >> (ranges.Levels * SnapshotRanges.LevelBits)) != 0)
+        long start = 0;
+        var end = manifest.RawBytes;
+        if (manifest.SnapshotKey is not { } key || offset < 0 || offset >= end)
         {
             return null;
+        }
+
+        if (ranges.FrameBytes == SnapshotRanges.FrameSize)
+        {
+            var number = offset / SnapshotRanges.FrameSize;
+            if ((number >> (ranges.Levels * SnapshotRanges.LevelBits)) != 0)
+            {
+                return null;
+            }
+
+            start = number * SnapshotRanges.FrameSize;
+            end = Math.Min(end, start + SnapshotRanges.FrameSize);
         }
 
         var block = ranges.Root;
         for (var level = ranges.Levels - 1; level >= 0; level--)
         {
-            var slot = (int)((number >> (level * SnapshotRanges.LevelBits)) & (SnapshotRanges.Fanout - 1));
-            if (block.RawLength is <= 0 or > SnapshotRanges.FrameSize
-                || await ReadBlockAsync(key, block, total, token) is not { } page
-                || SnapshotRanges.Child(page, slot) is not { } child || child.Length <= 0
+            if (block.RawLength is <= 0 or > SnapshotRanges.FrameSize)
+            {
+                return null;
+            }
+
+            var page = level == ranges.Levels - 1 && ranges.InlineDirectory is { } inline
+                ? inline : await ReadBlockAsync(key, block, manifest.CompressedBytes, token);
+            if (page is null || ranges.Child(page, level, offset, ref start, ref end) is not { } child || child.Length <= 0
                 || child.Offset > block.Offset - child.Length)
             {
                 return null;
@@ -152,9 +169,10 @@ public sealed partial class TieredStorageService
             block = child;
         }
 
-        return block.RawLength is > 0 and <= SnapshotRanges.FrameSize
-            ? await ReadBlockAsync(key, block, total, token)
-            : null;
+        return block.RawLength == end - start && block.RawLength <= SnapshotRanges.FrameSize && block.RawLength <= remainingRaw
+            && block.Length <= remainingCompressed
+            && await ReadBlockAsync(key, block, manifest.CompressedBytes, token) is { } data
+            && data.Length == block.RawLength ? new SnapshotSegment(start, data, block.Length) : null;
     }
 
     private async ValueTask<GetDocumentOutcome?> LookupAsync(

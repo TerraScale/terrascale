@@ -5,15 +5,35 @@ using SQLitePCL;
 
 namespace TerraScale.Engine.Storage;
 
-internal sealed unsafe class SnapshotFile(long length, int frameBytes)
+internal sealed unsafe class SnapshotFile(long length)
 {
     private const string Name = "ts_immutable";
     private static readonly Methods* Io = CreateMethods();
     internal static readonly bool Available = Register();
     [ThreadStatic] private static SnapshotFile? _opening;
 
-    internal readonly Dictionary<long, byte[]> Frames = [];
+    private readonly List<SnapshotSegment> _segments = [];
     internal long? Missing { get; private set; }
+
+    internal bool TryAdd(long requested, SnapshotSegment segment)
+    {
+        if (segment.Offset < 0 || segment.Offset > length - segment.Data.Length
+            || requested < segment.Offset || requested >= segment.Offset + segment.Data.Length)
+        {
+            return false;
+        }
+
+        foreach (var existing in _segments)
+        {
+            if (existing.Offset < segment.Offset + segment.Data.Length && segment.Offset < existing.Offset + existing.Data.Length)
+            {
+                return false;
+            }
+        }
+
+        _segments.Add(segment);
+        return true;
+    }
 
     internal void Open(SqliteConnection connection)
     {
@@ -49,21 +69,24 @@ internal sealed unsafe class SnapshotFile(long length, int frameBytes)
 
         while (!target.IsEmpty)
         {
-            var number = offset / frameBytes;
-            if (!Frames.TryGetValue(number, out var frame))
+            var count = 0;
+            foreach (var segment in _segments)
             {
-                Missing ??= number;
+                var index = offset - segment.Offset;
+                if (index >= 0 && index < segment.Data.Length)
+                {
+                    count = Math.Min(target.Length, segment.Data.Length - (int)index);
+                    segment.Data.AsSpan((int)index, count).CopyTo(target);
+                    break;
+                }
+            }
+
+            if (count == 0)
+            {
+                Missing ??= offset;
                 return raw.SQLITE_IOERR_READ;
             }
 
-            var start = (int)(offset % frameBytes);
-            var count = Math.Min(target.Length, frame.Length - start);
-            if (count <= 0)
-            {
-                return raw.SQLITE_IOERR_READ;
-            }
-
-            frame.AsSpan(start, count).CopyTo(target);
             offset += count;
             target = target[count..];
         }

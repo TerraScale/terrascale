@@ -6,6 +6,8 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
+public readonly record struct SnapshotSegment(long Offset, byte[] Data, int CompressedBytes);
+
 public sealed record ColdDocumentLookup(string Id, IReadOnlyList<IncludeSpec>? Include);
 
 public readonly union ColdReadOperation(ColdDocumentLookup, QueryRequest);
@@ -61,26 +63,31 @@ public sealed partial class DocumentEngine
                 : ValueTask.FromResult<ColdReadOutcome?>(null);
 
     public async ValueTask<ColdReadOutcome?> ReadSnapshotAsync(
-        ColdReadRequest request, long rawBytes, int frameBytes, long expectedEpoch,
-        Func<long, CancellationToken, ValueTask<byte[]?>> fetch, Action<bool> rememberDeletes, CancellationToken token)
+        ColdReadRequest request, long rawBytes, long expectedEpoch,
+        Func<long, int, int, CancellationToken, ValueTask<SnapshotSegment?>> fetch, Action<bool> rememberDeletes, CancellationToken token)
     {
-        if (!SnapshotFile.Available || rawBytes <= 0 || frameBytes <= 0)
+        if (!SnapshotFile.Available || rawBytes <= 0)
         {
             return null;
         }
 
-        var file = new SnapshotFile(rawBytes, frameBytes);
+        var file = new SnapshotFile(rawBytes);
+        var remainingRaw = 8 * 1024 * 1024;
+        var remainingCompressed = 4 * 1024 * 1024;
         CompiledSchemaCatalog? catalog = null;
         long next = 0;
-        for (var attempt = 0; attempt < 8; attempt++)
+        for (var attempt = 0; attempt < 24 && remainingRaw > 0 && remainingCompressed > 0; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            var data = await fetch(next, token).ConfigureAwait(false);
-            if (data is null || data.Length != Math.Min(frameBytes, rawBytes - next * frameBytes) || !file.Frames.TryAdd(next, data))
+            if (await fetch(next, remainingRaw, remainingCompressed, token).ConfigureAwait(false) is not { } segment
+                || segment.Data.Length > remainingRaw || segment.CompressedBytes <= 0
+                || segment.CompressedBytes > remainingCompressed || !file.TryAdd(next, segment))
             {
                 return null;
             }
 
+            remainingRaw -= segment.Data.Length;
+            remainingCompressed -= segment.CompressedBytes;
             try
             {
                 using var connection = SnapshotFile.CreateConnection();

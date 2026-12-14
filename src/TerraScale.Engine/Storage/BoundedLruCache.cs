@@ -8,10 +8,14 @@ public sealed class BoundedLruCache<TValue>
     private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, TValue>>> _entries;
     private readonly LinkedList<KeyValuePair<string, TValue>> _lru = new();
 
-    public BoundedLruCache(int capacity = DefaultCapacity)
+    private readonly Func<TValue, int>? _weigh;
+    private long _weight;
+
+    public BoundedLruCache(int capacity = DefaultCapacity, Func<TValue, int>? weigh = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         Capacity = capacity;
+        _weigh = weigh;
         _entries = new Dictionary<string, LinkedListNode<KeyValuePair<string, TValue>>>(StringComparer.Ordinal);
     }
 
@@ -72,6 +76,7 @@ public sealed class BoundedLruCache<TValue>
                 return false;
             }
 
+            _weight -= Weight(node.Value.Value);
             _lru.Remove(node);
             return true;
         }
@@ -88,6 +93,7 @@ public sealed class BoundedLruCache<TValue>
                 var next = node.Next;
                 if (node.Value.Key.StartsWith(prefix, StringComparison.Ordinal))
                 {
+                    _weight -= Weight(node.Value.Value);
                     _entries.Remove(node.Value.Key);
                     _lru.Remove(node);
                     removed++;
@@ -104,23 +110,31 @@ public sealed class BoundedLruCache<TValue>
     {
         lock (_lock)
         {
+            _weight = 0;
             _entries.Clear();
             _lru.Clear();
         }
     }
 
+    private int Weight(TValue value) => _weigh is null ? 1 : Math.Max(1, _weigh(value));
+
     private void SetLocked(string key, TValue value)
     {
         if (_entries.TryGetValue(key, out var existing))
         {
+            _weight -= Weight(existing.Value.Value);
             existing.Value = new KeyValuePair<string, TValue>(key, value);
             Promote(existing);
-            return;
+        }
+        else
+        {
+            _entries[key] = _lru.AddFirst(new KeyValuePair<string, TValue>(key, value));
         }
 
-        _entries[key] = _lru.AddFirst(new KeyValuePair<string, TValue>(key, value));
-        while (_entries.Count > Capacity && _lru.Last is { } oldest)
+        _weight += Weight(value);
+        while (_weight > Capacity && _lru.Last is { } oldest)
         {
+            _weight -= Weight(oldest.Value.Value);
             _entries.Remove(oldest.Value.Key);
             _lru.RemoveLast();
         }

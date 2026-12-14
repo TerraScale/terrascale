@@ -14,17 +14,81 @@ public sealed record SnapshotRanges(int FrameBytes, int Levels, SnapshotBlock Ro
     public const int FrameSize = 512 * 1024;
     public const int LevelBits = 8;
     public const int Fanout = 1 << LevelBits;
-    internal const int EntrySize = 48;
+    public const int VariableFrameSize = 0;
+    internal const int DirectoryCapacity = 512;
+    internal const int EntrySize = 56;
+    private const int FixedEntrySize = 48;
+    internal const int InlineLimit = 32 * EntrySize;
 
-    public static SnapshotBlock? Child(ReadOnlySpan<byte> directory, int slot)
+    public byte[]? InlineDirectory { get; init; }
+
+    public bool HasValidRoot(long compressedBytes)
     {
-        if (directory.Length % EntrySize != 0 || directory.Length > Fanout * EntrySize
-            || slot < 0 || slot >= directory.Length / EntrySize)
+        if (Root is null || Levels is < 0 or > 6 || FrameBytes is not (FrameSize or VariableFrameSize)
+            || Root.Offset != compressedBytes - Root.Length)
+        {
+            return false;
+        }
+
+        return InlineDirectory is null ? Root.Length > 0
+            : FrameBytes == VariableFrameSize && Levels > 0 && Root.Length == 0
+                && InlineDirectory.Length is > 0 and <= InlineLimit && Root.RawLength == InlineDirectory.Length
+                && Convert.ToHexStringLower(SHA256.HashData(InlineDirectory)) == Root.Sha256;
+    }
+
+    public SnapshotBlock? Child(ReadOnlySpan<byte> directory, int level, long offset, ref long start, ref long end)
+    {
+        if (FrameBytes == FrameSize)
+        {
+            var number = offset / FrameSize;
+            var slot = (int)((number >> (level * LevelBits)) & (Fanout - 1));
+            if (directory.Length % FixedEntrySize != 0 || directory.Length > Fanout * FixedEntrySize
+                || slot >= directory.Length / FixedEntrySize)
+            {
+                return null;
+            }
+
+            return Decode(directory.Slice(slot * FixedEntrySize, FixedEntrySize));
+        }
+
+        if (directory.IsEmpty || directory.Length % EntrySize != 0 || directory.Length > DirectoryCapacity * EntrySize
+            || FirstByte(directory, 0) != start)
         {
             return null;
         }
 
-        var entry = directory.Slice(slot * EntrySize, EntrySize);
+        var low = 0;
+        var high = directory.Length / EntrySize;
+        while (low + 1 < high)
+        {
+            var mid = (low + high) / 2;
+            if (FirstByte(directory, mid) <= offset)
+            {
+                low = mid;
+            }
+            else
+            {
+                high = mid;
+            }
+        }
+
+        var left = FirstByte(directory, low);
+        var right = high == directory.Length / EntrySize ? end : FirstByte(directory, high);
+        if (left < start || left > offset || right <= offset || right > end)
+        {
+            return null;
+        }
+
+        start = left;
+        end = right;
+        return Decode(directory.Slice(low * EntrySize, FixedEntrySize));
+    }
+
+    private static long FirstByte(ReadOnlySpan<byte> directory, int slot) =>
+        BinaryPrimitives.ReadInt64LittleEndian(directory[(slot * EntrySize + FixedEntrySize)..]);
+
+    private static SnapshotBlock Decode(ReadOnlySpan<byte> entry)
+    {
         return new SnapshotBlock(BinaryPrimitives.ReadInt64LittleEndian(entry),
             BinaryPrimitives.ReadInt32LittleEndian(entry[8..]), BinaryPrimitives.ReadInt32LittleEndian(entry[12..]),
             Convert.ToHexStringLower(entry[16..]));
@@ -36,7 +100,7 @@ public sealed partial class SnapshotStreamCodec
     private static async Task<ProducerResult> ProduceRangesAsync(string path, PipeWriter writer, CancellationTokenSource stop)
     {
         var token = stop.Token;
-        var buffer = ArrayPool<byte>.Shared.Rent(SnapshotRanges.FrameSize);
+        var buffer = ArrayPool<byte>.Shared.Rent(SnapshotFramePlanner.WindowBytes);
         try
         {
             await using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1,
@@ -48,7 +112,7 @@ public sealed partial class SnapshotStreamCodec
             long total = 0;
             while (true)
             {
-                var count = await input.ReadAtLeastAsync(buffer.AsMemory(0, SnapshotRanges.FrameSize), SnapshotRanges.FrameSize, false, token).ConfigureAwait(false);
+                var count = await input.ReadAtLeastAsync(buffer.AsMemory(0, SnapshotFramePlanner.WindowBytes), SnapshotFramePlanner.WindowBytes, false, token).ConfigureAwait(false);
                 if (total == 0 && !buffer.AsSpan(0, count).StartsWith(SqliteMagic))
                 {
                     return await FailProducerAsync(writer, stop, "Invalid snapshot header.").ConfigureAwait(false);
@@ -102,10 +166,30 @@ public sealed partial class SnapshotStreamCodec
 
     private sealed class RangeWriter(PipeWriter writer, Compressor compressor)
     {
-        private readonly List<List<SnapshotBlock>> _levels = [[]];
+        private readonly List<List<(SnapshotBlock Block, long Start)>> _levels = [[]];
+        private SnapshotFramePlanner? _planner;
+        private byte[]? _directory;
+        private long _rawOffset;
         private long _offset;
 
-        public void Add(ReadOnlySpan<byte> data) => AddBlock(0, Write(data, false));
+        public void Add(ReadOnlySpan<byte> data)
+        {
+            if (_rawOffset == 0 && data.Length <= SnapshotRanges.FrameSize)
+            {
+                AddBlock(0, Write(data, false), 0);
+                return;
+            }
+
+            _planner ??= new SnapshotFramePlanner();
+            _planner.Measure(data);
+            for (var start = 0; start < data.Length;)
+            {
+                var end = _planner.NextBoundary(data, start, _rawOffset == 0);
+                AddBlock(0, Write(data[start..end], false), _rawOffset);
+                _rawOffset += end - start;
+                start = end;
+            }
+        }
 
         public SnapshotRanges Finish()
         {
@@ -114,7 +198,16 @@ public sealed partial class SnapshotStreamCodec
                 var blocks = _levels[level];
                 if (level == _levels.Count - 1 && blocks.Count == 1)
                 {
-                    return new SnapshotRanges(SnapshotRanges.FrameSize, level, blocks[0]);
+                    return new SnapshotRanges(level == 0 ? SnapshotRanges.FrameSize : SnapshotRanges.VariableFrameSize,
+                        level, blocks[0].Block);
+                }
+
+                if (level == _levels.Count - 1 && blocks.Count > 1 && blocks.Count * SnapshotRanges.EntrySize <= SnapshotRanges.InlineLimit)
+                {
+                    var directory = new byte[blocks.Count * SnapshotRanges.EntrySize];
+                    EncodeDirectory(blocks, directory);
+                    var root = new SnapshotBlock(_offset, 0, directory.Length, Convert.ToHexStringLower(SHA256.HashData(directory)));
+                    return new SnapshotRanges(SnapshotRanges.VariableFrameSize, level + 1, root) { InlineDirectory = directory };
                 }
 
                 if (blocks.Count > 0)
@@ -124,15 +217,15 @@ public sealed partial class SnapshotStreamCodec
             }
         }
 
-        private void AddBlock(int level, SnapshotBlock block)
+        private void AddBlock(int level, SnapshotBlock block, long start)
         {
             if (level == _levels.Count)
             {
                 _levels.Add([]);
             }
 
-            _levels[level].Add(block);
-            if (_levels[level].Count == SnapshotRanges.Fanout)
+            _levels[level].Add((block, start));
+            if (_levels[level].Count == SnapshotRanges.DirectoryCapacity)
             {
                 FlushDirectory(level);
             }
@@ -141,19 +234,25 @@ public sealed partial class SnapshotStreamCodec
         private void FlushDirectory(int level)
         {
             var blocks = _levels[level];
-            Span<byte> directory = stackalloc byte[blocks.Count * SnapshotRanges.EntrySize];
-            var entry = directory;
-            foreach (var block in blocks)
+            _directory ??= new byte[SnapshotRanges.DirectoryCapacity * SnapshotRanges.EntrySize];
+            var directory = _directory.AsSpan(0, blocks.Count * SnapshotRanges.EntrySize);
+            var first = blocks[0].Start;
+            EncodeDirectory(blocks, directory);
+            blocks.Clear();
+            AddBlock(level + 1, Write(directory, true), first);
+        }
+
+        private static void EncodeDirectory(List<(SnapshotBlock Block, long Start)> blocks, Span<byte> entry)
+        {
+            foreach (var (block, start) in blocks)
             {
                 BinaryPrimitives.WriteInt64LittleEndian(entry, block.Offset);
                 BinaryPrimitives.WriteInt32LittleEndian(entry[8..], block.Length);
                 BinaryPrimitives.WriteInt32LittleEndian(entry[12..], block.RawLength);
                 Convert.FromHexString(block.Sha256, entry[16..], out _, out _);
+                BinaryPrimitives.WriteInt64LittleEndian(entry[48..], start);
                 entry = entry[SnapshotRanges.EntrySize..];
             }
-
-            blocks.Clear();
-            AddBlock(level + 1, Write(directory, true));
         }
 
         private SnapshotBlock Write(ReadOnlySpan<byte> data, bool skippable)
