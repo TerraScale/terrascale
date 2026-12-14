@@ -10,10 +10,6 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: terrascale-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -21,6 +17,9 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    concurrency:
+      group: terrascale-verify-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -72,6 +71,9 @@ jobs:
   image:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    concurrency:
+      group: terrascale-image-${{ github.ref }}
+      cancel-in-progress: true
     outputs:
       digest: ${{ steps.prove.outputs.digest }}
     services:
