@@ -2,10 +2,17 @@
      data-signals="{_overviewTab: 'summary'}" data-init="@TabFromHash" data-on:hashchange__window="@TabFromHash" data-on:popstate__window="@TabFromHash">
     <SectionHeader Id="overview-header" Level="2" Eyebrow="@Model.KindLabel" Title="@Model.Project.Name">
         <Actions>
-            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")" target="_blank" rel="noopener">Quickstart @UiIcons.Svg("ExternalLink", 13)</a>
-            @if (Model.CanManage)
+            @if (Model.Project.IsPlatform)
             {
-                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) New API key</a>
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("auth", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Shield", 14) Manage Auth</a>
+            }
+            else
+            {
+                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@($"{DashboardUrls.Docs}/quickstart")" target="_blank" rel="noopener">Quickstart @UiIcons.Svg("ExternalLink", 13)</a>
+                @if (Model.CanManage)
+                {
+                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) New API key</a>
+                }
             }
             <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Browse documents</a>
         </Actions>
@@ -193,7 +200,14 @@
     </div>
 
     <div id="overview-connect" role="tabpanel" aria-labelledby="tab-overview-connect" tabindex="0" data-show="$_overviewTab === 'connect'" style="display: none">
-        <OverviewConnectPanel Project="@Model.Project" />
+        @if (Model.Project.IsPlatform)
+        {
+            <p class="muted">Only the platform owner can access this project. API keys and team invitations are disabled.</p>
+        }
+        else
+        {
+            <OverviewConnectPanel Project="@Model.Project" />
+        }
     </div>
 </div>
 

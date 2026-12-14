@@ -206,15 +206,14 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
 
     private static ProjectMetrics MetricsOf(IReadOnlyList<DatabaseInfo> databases)
     {
-        var visible = databases.Where(static db => !db.IsPlatform).ToList();
-        var regions = visible
+        var regions = databases
             .SelectMany(static db => db.Regions)
             .Where(static region => !string.IsNullOrWhiteSpace(region))
             .Select(static region => region.Trim().ToUpperInvariant())
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        return new ProjectMetrics(visible.Count, regions);
+        return new ProjectMetrics(databases.Count, regions);
     }
 
     private static string? ActiveOf(IReadOnlyList<ProjectInfo> projects, string? requested) =>

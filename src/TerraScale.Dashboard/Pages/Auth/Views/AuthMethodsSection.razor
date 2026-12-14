@@ -33,7 +33,7 @@
                         }
                         else if (!available)
                         {
-                            <Badge Tone="@DashboardTones.Muted" Text="@(Model.Console ? "Not configured on this server" : "Not available for app accounts yet")" />
+                            <Badge Tone="@DashboardTones.Muted" Text="@(Model.ConfiguresConsole ? "Not configured on this server" : "Not available for app accounts yet")" />
                         }
                     </div>
                     <span class="muted">@AuthMethods.Describe(key)</span>
@@ -67,7 +67,7 @@
 @if (!keys.Any(key => key != AuthMethods.PasswordKey && Model.IsAvailable(key)))
 {
     <div class="ts-callout ts-callout-info" role="note">
-        @if (Model.Console && Social)
+        @if (Model.ConfiguresConsole && Social)
         {
             <span>Configure Google or GitHub OAuth credentials on this server to enable social sign-in on <span class="mono">/login</span>.</span>
         }

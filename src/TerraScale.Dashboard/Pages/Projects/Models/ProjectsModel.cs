@@ -223,6 +223,14 @@ public sealed record ProjectsModel(
         return project.Role is { Length: > 0 } role ? role : "—";
     }
 
+    public static bool CanEditProject(ProjectInfo project) => IsOwner(project) && !project.IsPlatform;
+
+    public static string KindOf(ProjectInfo project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        return project.IsPlatform ? "Platform" : project.IsPersonal ? "Personal" : "Team";
+    }
+
     public static bool CanCreateDatabase(ProjectInfo project)
     {
         ArgumentNullException.ThrowIfNull(project);
@@ -232,7 +240,7 @@ public sealed record ProjectsModel(
     public static bool CanManageKeys(ProjectInfo project)
     {
         ArgumentNullException.ThrowIfNull(project);
-        return project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
+        return !project.IsPlatform && project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
     }
 
     public bool IsActive(ProjectInfo project)

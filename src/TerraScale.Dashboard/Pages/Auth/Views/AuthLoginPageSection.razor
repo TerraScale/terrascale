@@ -13,7 +13,7 @@
         }
         <input type="hidden" name="@AuthTabModel.PreviewAppNameQuery" value="@Model.SampleAppName" />
         <input type="hidden" name="@AuthTabModel.PreviewMethodsQuery" value="@Model.PreviewMethods" />
-        @if (Model.Console)
+        @if (Model.ConfiguresConsole)
         {
             <input type="hidden" name="@AuthTabModel.PreviewConsoleQuery" value="1" />
         }
@@ -85,9 +85,9 @@
         <header class="ts-card-header">
             <div class="stack-xs">
                 <h2 class="card-title" id="auth-preview-heading">Preview</h2>
-                <p class="card-sub">@(Model.Console ? "Updates as you type. The console sign-in page changes only when you save." : "Updates as you type. Nothing changes for your users until you save.")</p>
+                <p class="card-sub">@(Model.ConfiguresConsole ? "Updates as you type. The console sign-in page changes only when you save." : "Updates as you type. Nothing changes for your users until you save.")</p>
             </div>
-            @if (Model.Console)
+            @if (Model.ConfiguresConsole)
             {
                 <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardUrls.Login" target="_blank" rel="noopener">
                     <span>Open live page</span>

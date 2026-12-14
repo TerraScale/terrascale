@@ -48,7 +48,7 @@ public static class OverviewViewModel
             traffic,
             trafficError,
             resources,
-            StepsFor(project, manage, databases, keys, keyUsed, traffic, members, invites),
+            project.IsPlatform ? [] : StepsFor(project, manage, databases, keys, keyUsed, traffic, members, invites),
             activity,
             activityError,
             manage);
@@ -121,7 +121,7 @@ public static class OverviewViewModel
 
     private static OverviewCount DatabasesOf(PagedListingOutcome<DatabaseInfo> outcome) => outcome switch
     {
-        IReadOnlyList<DatabaseInfo> items => new(items.Count(static db => !db.IsPlatform), "Document databases"),
+        IReadOnlyList<DatabaseInfo> items => new(items.Count, "Document databases"),
         ApiFailure failure => Failed(failure),
     };
 

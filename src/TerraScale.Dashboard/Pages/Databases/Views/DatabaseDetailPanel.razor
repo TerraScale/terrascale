@@ -136,6 +136,7 @@
 
         @if (Detail.Selected is { } collection)
         {
+            var protectedSchema = Model.IsProtectedCollection(Detail.Name, collection.Name);
             <section class="ts-card card ts-stack" data-collection="@collection.Name" id="database-collection-detail">
                 <div class="ts-row-between">
                     <div class="ts-row">
@@ -147,15 +148,18 @@
                             @UiIcons.Svg("Table", 14)
                             <span>Browse documents</span>
                         </a>
-                        <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-controls="db-schema" data-on:click="@OpenSchema">
-                            @UiIcons.Svg("Sliders", 14)
-                            <span>Edit schema</span>
-                        </button>
-                        <form action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, collection.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("collections/drop"), $"Collection '{collection.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
-                            <input type="hidden" name="db" value="@Detail.Name" />
-                            <input type="hidden" name="collection" value="@collection.Name" />
-                            <SubmitButton Busy="@Model.Busy("drop-collection", Detail.Name, collection.Name)" Class="btn btn-danger btn-sm">Drop collection</SubmitButton>
-                        </form>
+                        @if (!protectedSchema)
+                        {
+                            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" aria-controls="db-schema" data-on:click="@OpenSchema">
+                                @UiIcons.Svg("Sliders", 14)
+                                <span>Edit schema</span>
+                            </button>
+                            <form action="@Model.ActionUrl("collections/drop")" method="post" data-indicator="@Model.Busy("drop-collection", Detail.Name, collection.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("collections/drop"), $"Collection '{collection.Name}' and every document in it will be permanently deleted.", "Drop this collection?", "Drop collection")">
+                                <input type="hidden" name="db" value="@Detail.Name" />
+                                <input type="hidden" name="collection" value="@collection.Name" />
+                                <SubmitButton Busy="@Model.Busy("drop-collection", Detail.Name, collection.Name)" Class="btn btn-danger btn-sm">Drop collection</SubmitButton>
+                            </form>
+                        }
                     </div>
                 </div>
 
@@ -181,12 +185,15 @@
                                             {
                                                 <span class="muted ts-nowrap">@extra</span>
                                             }
-                                            <form action="@Model.ActionUrl("fields/drop")" method="post" data-indicator="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("fields/drop"), $"Field '{collection.Name}.{field.Name}' is removed from the schema and its values are deleted from every document.", "Drop this field?", "Drop field")">
-                                                <input type="hidden" name="db" value="@Detail.Name" />
-                                                <input type="hidden" name="collection" value="@collection.Name" />
-                                                <input type="hidden" name="field" value="@field.Name" />
-                                                <SubmitButton Busy="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" Class="btn btn-ghost btn-sm">Drop field</SubmitButton>
-                                            </form>
+                                            @if (!protectedSchema)
+                                            {
+                                                <form action="@Model.ActionUrl("fields/drop")" method="post" data-indicator="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("fields/drop"), $"Field '{collection.Name}.{field.Name}' is removed from the schema and its values are deleted from every document.", "Drop this field?", "Drop field")">
+                                                    <input type="hidden" name="db" value="@Detail.Name" />
+                                                    <input type="hidden" name="collection" value="@collection.Name" />
+                                                    <input type="hidden" name="field" value="@field.Name" />
+                                                    <SubmitButton Busy="@Model.Busy("drop-field", Detail.Name, collection.Name, field.Name)" Class="btn btn-ghost btn-sm">Drop field</SubmitButton>
+                                                </form>
+                                            }
                                         </div>
                                     </ActionsContent>
                                 </SchemaFieldRow>
@@ -212,12 +219,15 @@
                                         <StatusPill Label="@(relation.Many ? "One-to-many" : "One-to-one")" Tone="@DashboardTones.Info" ShowDot="false" />
                                         <span class="mono">@relation.Name: @collection.Name.@relation.LocalField → @relation.TargetCollection.@relation.TargetField</span>
                                     </div>
-                                    <form action="@Model.ActionUrl("relations/drop")" method="post" data-indicator="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("relations/drop"), $"Relation '{collection.Name}.{relation.Name}' is removed. Queries can no longer include it.", "Drop this relation?", "Drop relation")">
-                                        <input type="hidden" name="db" value="@Detail.Name" />
-                                        <input type="hidden" name="collection" value="@collection.Name" />
-                                        <input type="hidden" name="relation" value="@relation.Name" />
-                                        <SubmitButton Busy="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" Class="btn btn-ghost btn-sm">Drop relation</SubmitButton>
-                                    </form>
+                                    @if (!protectedSchema)
+                                    {
+                                        <form action="@Model.ActionUrl("relations/drop")" method="post" data-indicator="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("relations/drop"), $"Relation '{collection.Name}.{relation.Name}' is removed. Queries can no longer include it.", "Drop this relation?", "Drop relation")">
+                                            <input type="hidden" name="db" value="@Detail.Name" />
+                                            <input type="hidden" name="collection" value="@collection.Name" />
+                                            <input type="hidden" name="relation" value="@relation.Name" />
+                                            <SubmitButton Busy="@Model.Busy("drop-relation", Detail.Name, collection.Name, relation.Name)" Class="btn btn-ghost btn-sm">Drop relation</SubmitButton>
+                                        </form>
+                                    }
                                 </div>
                             }
                         </div>
@@ -237,12 +247,15 @@
                                         <StatusPill Label="@(index.Unique ? "Unique index" : "Index")" Tone="@(index.Unique ? DashboardTones.Accent : DashboardTones.Info)" ShowDot="false" />
                                         <span class="mono">@index.Name (@string.Join(", ", index.Fields))</span>
                                     </div>
-                                    <form action="@Model.ActionUrl("indexes/drop")" method="post" data-indicator="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("indexes/drop"), $"Index '{index.Name}' on '{collection.Name}' is dropped. Queries that relied on it may slow down.", "Drop this index?", "Drop index")">
-                                        <input type="hidden" name="db" value="@Detail.Name" />
-                                        <input type="hidden" name="collection" value="@collection.Name" />
-                                        <input type="hidden" name="index" value="@index.Name" />
-                                        <SubmitButton Busy="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" Class="btn btn-ghost btn-sm">Drop index</SubmitButton>
-                                    </form>
+                                    @if (!protectedSchema)
+                                    {
+                                        <form action="@Model.ActionUrl("indexes/drop")" method="post" data-indicator="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("indexes/drop"), $"Index '{index.Name}' on '{collection.Name}' is dropped. Queries that relied on it may slow down.", "Drop this index?", "Drop index")">
+                                            <input type="hidden" name="db" value="@Detail.Name" />
+                                            <input type="hidden" name="collection" value="@collection.Name" />
+                                            <input type="hidden" name="index" value="@index.Name" />
+                                            <SubmitButton Busy="@Model.Busy("drop-index", Detail.Name, collection.Name, index.Name)" Class="btn btn-ghost btn-sm">Drop index</SubmitButton>
+                                        </form>
+                                    }
                                 </div>
                             }
                         </div>
@@ -253,7 +266,14 @@
     </div>
 
     <div id="db-schema" role="tabpanel" aria-labelledby="tab-db-schema" tabindex="0" data-show="$_dbTab === 'schema'" style="display: none">
-        <SchemaBuilderPanel Model="@Model" Detail="@Detail" />
+        @if (Detail.Selected is { } selected && Model.IsProtectedCollection(Detail.Name, selected.Name))
+        {
+            <p class="muted">TerraScale manages the schema for <strong>@selected.Name</strong>. Open Collections to inspect its fields and indexes.</p>
+        }
+        else
+        {
+            <SchemaBuilderPanel Model="@Model" Detail="@Detail" />
+        }
     </div>
 
     <div id="db-regions" role="tabpanel" aria-labelledby="tab-db-regions" tabindex="0" data-show="$_dbTab === 'regions'" style="display: none">
@@ -261,19 +281,40 @@
     </div>
 
     <div id="db-backups" role="tabpanel" aria-labelledby="tab-db-backups" tabindex="0" data-show="$_dbTab === 'backups'" style="display: none">
-        <BackupsPanel Model="@Model" Detail="@Detail" />
+        @if (Model.IsPlatform(Detail.Name))
+        {
+            <p class="muted">Project backups and restores are disabled for the system database.</p>
+        }
+        else
+        {
+            <BackupsPanel Model="@Model" Detail="@Detail" />
+        }
     </div>
 
     <div id="db-connect" role="tabpanel" aria-labelledby="tab-db-connect" tabindex="0" data-show="$_dbTab === 'connect'" style="display: none">
-        <div class="ts-stack" id="database-connect">
-            <QuickConnectPanel ProjectId="@Model.ProjectId" DatabaseName="@Detail.Name" CollectionName="@(Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name)" Id="database-quick-connect">
-                <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Model.ProjectId" />
-            </QuickConnectPanel>
-        </div>
+        @if (Model.IsPlatform(Detail.Name))
+        {
+            <p class="muted">Open Documents to browse the system database with your owner account. API keys are disabled.</p>
+        }
+        else
+        {
+            <div class="ts-stack" id="database-connect">
+                <QuickConnectPanel ProjectId="@Model.ProjectId" DatabaseName="@Detail.Name" CollectionName="@(Detail.Selected?.Name ?? Detail.Collections.FirstOrDefault()?.Name)" Id="database-quick-connect">
+                    <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Model.ProjectId" />
+                </QuickConnectPanel>
+            </div>
+        }
     </div>
 
     <div id="db-danger" role="tabpanel" aria-labelledby="tab-db-danger" tabindex="0" data-show="$_dbTab === 'danger'" style="display: none">
-        <DatabaseDangerPanel Model="@Model" Detail="@Detail" />
+        @if (Model.IsPlatform(Detail.Name))
+        {
+            <p class="muted">The system database is protected. It cannot be deleted or moved to cold storage.</p>
+        }
+        else
+        {
+            <DatabaseDangerPanel Model="@Model" Detail="@Detail" />
+        }
     </div>
     </ChildContent>
 </DatabaseFrame>

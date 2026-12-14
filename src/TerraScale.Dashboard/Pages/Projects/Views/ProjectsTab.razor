@@ -118,7 +118,7 @@
                     }
                 </LeftContent>
                 <RightContent>
-                    @if (Model.Active is { } seedTarget && ProjectsModel.CanCreateDatabase(seedTarget))
+                    @if (Model.Active is { IsPlatform: false } seedTarget && ProjectsModel.CanCreateDatabase(seedTarget))
                     {
                         <form action="@Model.ActionUrl("seed-starter")"
                               method="post"
@@ -155,7 +155,7 @@
                          data-show="@(Model.Filterable ? ProjectsFilterShow : null)">
                         <ResourceCard Id="@($"project-card-{project.Id}")"
                                       Title="@project.Name"
-                                      Subtitle="@($"{(project.IsPersonal ? "Personal workspace" : "Team workspace")} · Created {DashboardFormat.Date(project.CreatedAt)}")"
+                                      Subtitle="@($"{ProjectsModel.KindOf(project)} workspace · Created {DashboardFormat.Date(project.CreatedAt)}")"
                                       Href="@DashboardTabs.PageUrl("databases", project.Id)"
                                       OnClickExpression="@DashboardNav.Page"
                                       Icon="FolderKanban"
@@ -223,7 +223,7 @@
                                             <span>Team</span>
                                         </a>
                                     </div>
-                                    @if (ProjectsModel.IsOwner(project))
+                                    @if (ProjectsModel.CanEditProject(project))
                                     {
                                         <div class="row">
                                             <button type="button"
@@ -267,7 +267,7 @@
             }
         </section>
 
-        @if (Model.Active is { } connect)
+        @if (Model.Active is { IsPlatform: false } connect)
         {
             <section class="stack" id="projects-connect" aria-label="Developer setup">
                 <QuickConnectPanel ProjectId="@connect.Id" Id="projects-quick-connect">
@@ -305,7 +305,7 @@
             </section>
         }
 
-        @foreach (var owned in Model.Projects.Where(ProjectsModel.IsOwner))
+        @foreach (var owned in Model.Projects.Where(ProjectsModel.CanEditProject))
         {
             <SlideOverForm Id="@($"project-rename-{owned.Id}")"
                            Title="@($"Rename {owned.Name}")"

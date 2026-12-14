@@ -45,7 +45,10 @@ internal static class AuthTabViewModel
             section,
             project?.Role is ProjectRoles.Owner or ProjectRoles.Admin,
             page,
-            pageError);
+            pageError)
+        {
+            IsPlatform = project is { IsPlatform: true },
+        };
         return section.Key switch
         {
             AuthSections.Overview => await OverviewAsync(sdk, model, cancellationToken),

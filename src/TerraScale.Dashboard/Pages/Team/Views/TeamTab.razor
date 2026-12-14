@@ -1,8 +1,9 @@
+@inject DashboardOptions Options
 <div class="ts-page-readable ts-stack-lg stack-lg" data-tab="team" data-project="@Model.ProjectId" data-role="@Model.CallerRole">
     <SectionHeader Id="team-header" Level="2" Eyebrow="Project access" Title="@HeaderTitle" Description="@HeaderDescription">
         <Actions>
             <CopyPill Value="@Model.ProjectId" Label="project ID" />
-            @if (Model.CanManage && !Model.IsPersonal)
+            @if (Model.CanManage && !Model.IsPersonal && !IsPlatform)
             {
                 <SlideOverForm Id="team-invite-drawer"
                                FormId="@TeamRoutes.InviteFormId"
@@ -92,7 +93,10 @@
         <a class="@(Section != "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}#team-members")">Members</a>
         @if (Model.CanManage)
         {
-            <a class="ts-subtab" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites")">Invites</a>
+            @if (!IsPlatform)
+            {
+                <a class="ts-subtab" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites")">Invites</a>
+            }
             <a class="@(Section == "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=audit#team-audit")">Audit log</a>
         }
     </SubTabBar>
@@ -210,7 +214,7 @@
         </footer>
     </section>
 
-    @if (Model.CanManage && !Model.IsPersonal)
+    @if (Model.CanManage && !Model.IsPersonal && !IsPlatform)
     {
         <section class="ts-card ts-card-flush" id="team-invites">
             <header class="ts-card-header">
@@ -375,12 +379,19 @@
     [Parameter]
     public string? Section { get; set; }
 
+    private bool IsPlatform => Model.ProjectId == Options.PlatformProjectId;
+
     private string HeaderTitle => Model.ProjectName.Length > 0 ? $"{Model.ProjectName} team" : "Team & access";
 
     private string HeaderDescription
     {
         get
         {
+            if (IsPlatform)
+            {
+                return "Only the platform owner can access this project. Team invitations are disabled.";
+            }
+
             var members = $"{DashboardFormat.Count(Model.Members.Count)} {(Model.Members.Count == 1 ? "member" : "members")}";
             if (!Model.CanManage)
             {

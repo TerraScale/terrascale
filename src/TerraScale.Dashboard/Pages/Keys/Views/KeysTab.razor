@@ -2,7 +2,11 @@
 @inject DashboardOptions Options
 @inject TimeProvider Clock
 <div class="ts-page-standard ts-stack-lg" data-tab="keys" data-project="@Model.ProjectId">
-    @if (Model.NeedsAdminRole)
+    @if (Model.ProjectId == Options.PlatformProjectId)
+    {
+        <SectionHeader Title="API keys" Description="Only the platform owner can access this project. API keys are disabled." />
+    }
+    else if (Model.NeedsAdminRole)
     {
         <AdminRoleNotice Id="keys-admin-only" What="API keys" />
         <QuickConnectPanel ProjectId="@Model.ProjectId" />

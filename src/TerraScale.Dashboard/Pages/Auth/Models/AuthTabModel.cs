@@ -25,6 +25,10 @@ public sealed record AuthTabModel(
 
     public bool Console { get; init; }
 
+    public bool IsPlatform { get; init; }
+
+    public bool ConfiguresConsole => Console || IsPlatform;
+
     public string TabKey => Console ? ConsoleTab : AuthSections.Tab;
 
     public string? FormProjectId => Console ? null : ProjectId;
@@ -56,7 +60,7 @@ public sealed record AuthTabModel(
 
     public bool IsAvailable(string method) => Available.Contains(method, StringComparer.Ordinal);
 
-    public string SampleAppName => Console ? "TerraScale" : Apps.Count > 0 ? Apps[0].Name : ProjectName;
+    public string SampleAppName => ConfiguresConsole ? "TerraScale" : Apps.Count > 0 ? Apps[0].Name : ProjectName;
 
     public string Link(string section) =>
         Console ? ConsoleLink(section) : AuthSections.Page(ProjectId, section);
@@ -79,7 +83,7 @@ public sealed record AuthTabModel(
             (DashboardTabs.ProjectQuery, FormProjectId),
             (PreviewAppNameQuery, SampleAppName),
             (PreviewMethodsQuery, PreviewMethods),
-            (PreviewConsoleQuery, Console ? "1" : null),
+            (PreviewConsoleQuery, ConfiguresConsole ? "1" : null),
             ("brandName", branding.BrandName),
             ("logoUrl", branding.LogoUrl),
             ("accent", branding.Accent),

@@ -45,7 +45,7 @@ public sealed record OverviewModel(
 
     public string RoleLabel => System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(ProjectsModel.RoleOf(Project));
 
-    public string KindLabel => Project.IsPersonal ? "Personal project" : "Team project";
+    public string KindLabel => ProjectsModel.KindOf(Project) + " project";
 
     public int StepsDone => Steps.Count(static step => step.Done);
 

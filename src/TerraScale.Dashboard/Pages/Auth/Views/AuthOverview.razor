@@ -2,7 +2,14 @@
     <header class="ts-card-header">
         <div class="stack-xs">
             <h2 class="card-title" id="auth-where-heading">Where people sign in</h2>
-            <p class="card-sub">Every app in this project serves the hosted sign-in page at <span class="mono">/_auth/login</span> and <span class="mono">/_auth/register</span>.</p>
+            @if (Model.IsPlatform)
+            {
+                <p class="card-sub">These settings control the TerraScale console at <a href="/login">/login</a> and <a href="/register">/register</a>.</p>
+            }
+            else
+            {
+                <p class="card-sub">Every app in this project serves the hosted sign-in page at <span class="mono">/_auth/login</span> and <span class="mono">/_auth/register</span>.</p>
+            }
         </div>
         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.Link(AuthSections.LoginPage)" data-on:click="@DashboardNav.Page">
             @UiIcons.Svg("Sliders", 14)
@@ -13,13 +20,13 @@
     {
         <ErrorBanner Error="@appsError" RetryUrl="@Model.Link(Model.Section.Key)" />
     }
-    else if (Model.Apps.Count == 0)
+    else if (Model.Apps.Count == 0 && !Model.IsPlatform)
     {
         <EmptyState Title="No hosted apps yet" Message="Deploy an app to get a sign-in page for its users. Its accounts use the branding and sign-in methods set here." Icon="Rocket" Compact="true">
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("apps", Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Apps</a>
         </EmptyState>
     }
-    else
+    else if (Model.Apps.Count > 0)
     {
         <ul class="auth-app-list" role="list">
             @foreach (var app in Model.Apps)

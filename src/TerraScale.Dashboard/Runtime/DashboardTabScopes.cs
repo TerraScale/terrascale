@@ -55,10 +55,28 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         var outcome = await session.ResolveAsync(context, cancellationToken);
         return outcome switch
         {
-            DashboardUser when IsPlatformProject(projectId) => new DashboardProjectUnavailable(),
+            DashboardUser user when IsPlatformProject(projectId) => await ResolvePlatformAsync(context, user, tab, cancellationToken),
             DashboardUser user => new DashboardTabScope(user, sdk.ForToken(context, user.Token), tab, projectId),
             DashboardAnonymous anonymous => anonymous,
             DashboardUnavailable unavailable => unavailable,
+        };
+    }
+
+    private async ValueTask<DashboardTabScopeOutcome> ResolvePlatformAsync(
+        HttpContext context,
+        DashboardUser user,
+        DashboardTab tab,
+        CancellationToken cancellationToken)
+    {
+        var client = sdk.ForToken(context, user.Token);
+        var projectId = sdk.Options.PlatformProjectId;
+        return await client.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo { IsPlatform: true, Role: ProjectRoles.Owner } project when project.OwnerId == user.Id =>
+                new DashboardTabScope(user, client, tab, projectId) { InitialProject = project },
+            ProjectInfo => new DashboardProjectUnavailable(),
+            ApiFailure failure when failure is NotFound or Forbidden => new DashboardProjectUnavailable(),
+            ApiFailure failure => new DashboardUnavailable(failure),
         };
     }
 
@@ -116,7 +134,7 @@ public sealed class DashboardTabScopes(DashboardSession session, DashboardSdkFac
         Func<DashboardTabScope, ValueTask<DatastarResponse>> onScope,
         CancellationToken cancellationToken)
     {
-        if (scope.ProjectId is not { Length: > 0 } projectId)
+        if (scope.InitialProject is not null || scope.ProjectId is not { Length: > 0 } projectId)
         {
             return await onScope(scope);
         }

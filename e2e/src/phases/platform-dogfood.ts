@@ -158,20 +158,28 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     expectStatus(await http.get(col, { token }), 404, "dogfood_notes dropped");
   });
 
-  await step("customer console excludes the platform workspace even for its owner", async () => {
+  await step("owner lands in terrascale and can open system documents and console Auth", async () => {
     const headers = { cookie: `ts_session=${token}`, "datastar-request": "true" };
-    for (const path of ["/app/projects", "/app/_/tabs/projects"]) {
-      const page = await http.get(path, { headers });
-      expectStatus(page, 200, path);
-      ok(!page.text.includes(projectId), "platform project must be absent from navigation and project lists");
-    }
+    const home = await http.get("/app", { headers });
+    expectStatus(home, 200, "owner console");
+    ok(home.text.includes(`data-project="${projectId}"`) && !home.text.includes("Create your first project"), "select the internal project on first load");
+    const tab = async (name: string, query = "") => {
+      const response = await http.get(`/app/_/tabs/${name}?projectId=${projectId}${query}`, { headers });
+      expectStatus(response, 200, name);
+      return response.text;
+    };
+    const overview = await tab("overview");
+    ok(overview.includes("Platform project") && !overview.includes("overview-setup") && /id="overview-databases"[^]*?class="stat-value ts-stat-value"[^>]*>1<\/strong>/.test(overview), "count the system database without onboarding");
+    const projects = await tab("projects");
+    ok(projects.includes(`project-card-${projectId}`) && !projects.includes(`project-delete-${projectId}`) && !projects.includes("projects-seed-heading"), "show the protected platform project");
     const remembered = await http.get("/app/_/tabs/databases", { headers: { ...headers, cookie: headers.cookie + "; ts_project=" + projectId } });
-    expectStatus(remembered, 404, "remembered platform project");
-    for (const path of ["tabs/auth", "tabs/databases", "tabs/explorer", "stream/databases", "explorer/export"]) {
-      const response = await http.get(`/app/_/${path}?projectId=${projectId}&db=system&col=mail_outbox`, { headers });
-      expectStatus(response, 404, path);
-      ok(!["Platform feature gates", "create-databases", "mail_outbox", PLATFORM_OWNER_EMAIL].some(value => response.text.includes(value)), "platform data must stay out of console responses");
-    }
+    expectStatus(remembered, 200, "remembered platform project");
+    ok(remembered.text.includes("db=system"), "system is selectable");
+    const database = await tab("databases", "&db=system&col=users");
+    ok(database.includes("mail_outbox") && !database.includes("database-danger-delete") && !database.includes("Drop collection"), "open the protected system database");
+    ok((await tab("keys")).includes("API keys are disabled") && !(await tab("team")).includes("Invite member"), "platform access cannot be delegated");
+    ok((await tab("explorer", "&db=system&col=users")).includes(PLATFORM_OWNER_EMAIL), "owner can browse system users");
+    ok((await tab("auth", "&section=login-page")).includes('name="console" value="1"'), "project Auth edits the console login page");
   });
 
   await step("outsiders and delegation are denied and platform resources are protected", async () => {
@@ -182,6 +190,16 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     ok(denied.status === 404 || denied.status === 403, `outsider system collections: expected 404 or 403 but got ${denied.status}`);
     const outsiderCookie = `ts_session=${outsiderToken}`;
     ok(!(await http.get("/app/billing", { headers: { cookie: outsiderCookie } })).text.includes("/app/signin"), "outsiders do not see Console sign-in");
+    const headers = { cookie: outsiderCookie, "datastar-request": "true" };
+    const home = await http.get("/app", { headers });
+    ok(home.text.includes("Create your first project") && !home.text.includes(projectId), "a new customer still sees onboarding");
+    expectStatus(await http.get(`/app/projects?projectId=${projectId}`, { headers }), 404, "outsider direct link");
+    expectStatus(await http.get("/app/_/tabs/databases", { headers: { ...headers, cookie: outsiderCookie + "; ts_project=" + projectId } }), 404, "outsider remembered platform project");
+    for (const path of ["tabs/auth", "tabs/databases", "tabs/explorer", "stream/databases", "explorer/export"]) {
+      const response = await http.get(`/app/_/${path}?projectId=${projectId}&db=system&col=mail_outbox`, { headers });
+      expectStatus(response, 404, path);
+      ok(!response.text.includes(PLATFORM_OWNER_EMAIL), "outsiders cannot read platform data");
+    }
     const hijack = await http.form("/app/_/signin/login-page/save?section=page", { heading: "Hijacked", accent: "blue", theme: "dark", layout: "centered" }, { headers: { cookie: outsiderCookie, origin: http.baseUrl, "datastar-request": "true" } });
     ok(!hijack.text.includes("Login page saved") && !(await http.get("/login")).text.includes("Hijacked"), "outsiders cannot change the console sign-in page");
 

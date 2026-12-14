@@ -68,7 +68,7 @@ public sealed class ShellViewModel(TimeProvider timeProvider)
 
     public static (IReadOnlyList<ProjectInfo> Projects, DashboardError? Error) ProjectsOf(PagedListingOutcome<ProjectInfo> outcome) => outcome switch
     {
-        IReadOnlyList<ProjectInfo> items => ([.. items.Where(static project => !project.IsPlatform)], null),
+        IReadOnlyList<ProjectInfo> items => ([.. items.Where(static project => !project.IsPlatform || project.Role == ProjectRoles.Owner)], null),
         ApiFailure failure => ([], DashboardErrorMapper.Map(failure)),
     };
 
