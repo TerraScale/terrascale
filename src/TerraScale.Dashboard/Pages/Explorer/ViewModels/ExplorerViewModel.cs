@@ -17,37 +17,45 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(state);
         var now = timeProvider.GetUtcNow();
         var projectId = scope.RequireProjectId;
-        var empty = new ExplorerModel(projectId, state, [], [], null, null, actionError, now, trigger);
+        var empty = new ExplorerModel(projectId, state, null, [], null, null, actionError, now, trigger);
         if (projectId.Length == 0)
         {
             return empty;
         }
 
-        var listing = PagedListing.DatabasesAsync(scope.Client, projectId, cancellationToken);
-        var requested = state.Database.Length > 0 ? OpenAsync(scope.Client, projectId, state.Database, state, cancellationToken) : null;
-        var listed = await listing;
-        var (databases, databasesError) = listed switch
+        var requested = state.Database.Length > 0;
+        var targetTask = requested
+            ? DatabaseTargets.ResolveAsync(scope.Client, projectId, state.Database, state.TenantFilter, cancellationToken)
+            : DatabaseTargets.FirstAsync(scope.Client, projectId, cancellationToken);
+        var openTask = requested && SchemaForms.IsName(state.Database)
+            ? OpenAsync(scope.Client, projectId, state.Database, state, cancellationToken)
+            : null;
+        var (target, targetError) = TargetOf(await targetTask);
+        if (target is null)
         {
-            IReadOnlyList<DatabaseInfo> items => (items, (DashboardError?)null),
-            ApiFailure failure => ((IReadOnlyList<DatabaseInfo>)[], DashboardErrorMapper.Map(failure)),
-        };
-        var model = empty with { Databases = databases, Error = actionError ?? databasesError };
-        var database = DashboardSelection.RequestedOrFirst(databases, state.Database, static d => d.Name);
-        if (database is null)
-        {
-            if (requested is not null)
+            if (openTask is not null)
             {
-                await requested;
+                await openTask;
             }
 
-            return model;
+            return empty with { Error = actionError ?? targetError };
         }
 
-        var opened = requested is not null && string.Equals(database, state.Database, StringComparison.Ordinal)
-            ? await requested
-            : await OpenAsync(scope.Client, projectId, database, state, cancellationToken);
-        return opened.Model(model, database, state);
+        var resolved = state.For(target.Name, requested ? state.Collection : string.Empty) with { Tenant = target.TenantId ?? string.Empty };
+        var model = empty with { State = resolved, Target = target };
+        var opened = openTask is not null && string.Equals(target.Name, state.Database, StringComparison.Ordinal)
+            ? await openTask
+            : await OpenAsync(scope.Client, projectId, target.Name, resolved, cancellationToken);
+        return opened.Model(model, target.Name, resolved);
     }
+
+    private static (DatabaseTarget? Target, DashboardError? Error) TargetOf(DatabaseTargetOutcome outcome) => outcome switch
+    {
+        DatabaseTarget target => (target, null),
+        DatabaseMissing { Name.Length: 0 } => (null, null),
+        DatabaseMissing missing => (null, DatabaseTargets.MissingError(missing)),
+        ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Database unavailable" }),
+    };
 
     private async Task<ExplorerOpened> OpenAsync(
         TerraScaleClient sdk,
@@ -158,7 +166,7 @@ public sealed class ExplorerViewModel(TimeProvider timeProvider)
     {
         public ExplorerModel Model(ExplorerModel listed, string database, ExplorerState requested) => listed with
         {
-            State = State.Database.Length > 0 ? State : requested.For(database, string.Empty),
+            State = (State.Database.Length > 0 ? State : requested.For(database, string.Empty)) with { Tenant = requested.Tenant },
             Collections = Collections,
             Definition = Definition,
             Page = Page,

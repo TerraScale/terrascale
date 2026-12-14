@@ -5,7 +5,9 @@ namespace TerraScale.Dashboard.Pages.Analytics.ViewModels;
 
 public sealed class AnalyticsDatabaseList
 {
-    public IReadOnlyList<DatabaseInfo>? Databases { get; set; }
+    public DatabaseChoices? Choices { get; set; }
+
+    public DatabaseTarget? Target { get; set; }
 }
 
 public sealed class AnalyticsViewModel(TimeProvider timeProvider)
@@ -22,23 +24,29 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(view);
         var range = AnalyticsRoutes.RangeOf(view);
         var database = AnalyticsRoutes.DatabaseOf(view);
+        var tenant = database is null ? null : DatabaseTargets.TenantOf(view);
+        var search = DatabaseTargets.SearchOf(view[DatabaseTargets.SearchQuery]);
+        var cursor = DatabaseTargets.CursorOf(view[DatabaseTargets.CursorQuery]);
         var analyticsRange = new AnalyticsRange(range);
-        var reuse = known?.Databases is { } cached && trigger is { Kind: DashboardLiveKinds.MetricsFlushed } ? cached : null;
-        var databasesTask = reuse is null ? PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) : null;
+        var reuse = trigger is { Kind: DashboardLiveKinds.MetricsFlushed } && known?.Choices is { } cached ? cached : null;
+        var reuseTarget = reuse is not null && known?.Target is { } cachedTarget && string.Equals(cachedTarget.Name, database, StringComparison.Ordinal) ? cachedTarget : null;
+        var choicesTask = reuse is null ? DatabaseTargets.ChoicesAsync(sdk, projectId, search, cursor, cancellationToken) : null;
+        var targetTask = database is not null && reuseTarget is null
+            ? DatabaseTargets.ResolveAsync(sdk, projectId, database, tenant, cancellationToken)
+            : null;
         var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, analyticsRange, database, cancellationToken);
-        if (databasesTask is not null)
-        {
-            await Task.WhenAll(databasesTask, analyticsTask);
-        }
+        await Task.WhenAll(new Task?[] { choicesTask, targetTask, analyticsTask }.OfType<Task>());
 
         var (analytics, analyticsError) = AnalyticsOf(await analyticsTask);
-        var (databases, databasesError) = databasesTask is null ? (reuse!, null) : DatabasesOf(await databasesTask);
+        var (choices, choicesError) = choicesTask is null ? (reuse!, null) : ChoicesOf(await choicesTask);
+        var (target, targetError) = targetTask is null ? (reuseTarget, null) : TargetOf(await targetTask);
         var (summary, summaryError) = analytics is null && database is null
             ? SummaryOf(await sdk.Analytics.GetMetricsSummaryAsync(projectId, analyticsRange, cancellationToken))
             : (null, null);
-        if (known is not null && databasesError is null)
+        if (known is not null)
         {
-            known.Databases = databases;
+            known.Choices = choicesError is null ? choices : null;
+            known.Target = targetError is null ? target : null;
         }
 
         return new AnalyticsTabModel(
@@ -46,19 +54,30 @@ public sealed class AnalyticsViewModel(TimeProvider timeProvider)
             range,
             database,
             AnalyticsRoutes.SortOf(view),
-            databases,
+            choices,
             analytics,
             analyticsError,
             summary,
             summaryError,
-            databasesError,
-            ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()));
+            targetError ?? choicesError,
+            ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+        {
+            Target = target,
+            Tenant = target?.TenantId ?? tenant,
+        };
     }
 
-    private static (IReadOnlyList<DatabaseInfo> Databases, DashboardError? Error) DatabasesOf(PagedListingOutcome<DatabaseInfo> outcome) => outcome switch
+    private static (DatabaseChoices Choices, DashboardError? Error) ChoicesOf(DatabaseChoicesOutcome outcome) => outcome switch
     {
-        IReadOnlyList<DatabaseInfo> items => ([.. items.OrderBy(static database => database.Name, StringComparer.Ordinal)], null),
-        ApiFailure failure => ([], DashboardErrorMapper.Map(failure) with { Title = "Databases unavailable" }),
+        DatabaseChoices choices => (choices, null),
+        ApiFailure failure => (DatabaseChoices.Empty, DashboardErrorMapper.Map(failure) with { Title = "Databases unavailable" }),
+    };
+
+    private static (DatabaseTarget? Target, DashboardError? Error) TargetOf(DatabaseTargetOutcome outcome) => outcome switch
+    {
+        DatabaseTarget target => (target, null),
+        DatabaseMissing missing => (null, DatabaseTargets.MissingError(missing)),
+        ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Database unavailable" }),
     };
 
     private static (ProjectAnalytics? Analytics, DashboardError? Error) AnalyticsOf(GetAnalyticsOutcome outcome) => outcome switch

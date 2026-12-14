@@ -22,7 +22,7 @@ public sealed class PasskeyStore(
     public const int MaxNameLength = 80;
     public const int MaxPasskeysPerUser = 32;
 
-    private const string SystemDb = SystemStore.SystemDb;
+    private static string AuthDb => PlatformStorage.AuthDb;
     private const string UsersCol = "users";
     private const string PasskeysCol = "passkeys";
     private const string ChallengesCol = "passkey_challenges";
@@ -71,7 +71,7 @@ public sealed class PasskeyStore(
 
         foreach (var request in collections)
         {
-            var outcome = await engine.CreateCollectionAsync(SystemDb, request, cancellationToken);
+            var outcome = await engine.CreateCollectionAsync(AuthDb, request, cancellationToken);
             var failure = outcome switch
             {
                 CollectionDefinition => null,
@@ -237,7 +237,7 @@ public sealed class PasskeyStore(
                 ledger.Redeem(redemption),
             ];
 
-            var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
+            var committed = await engine.ExecuteTransactionAsync(AuthDb, new TransactionRequest(operations), cancellationToken);
             return committed switch
             {
                 TransactionResponse => new PasskeyInfo(passkeyId, label, now, null),
@@ -386,7 +386,7 @@ public sealed class PasskeyStore(
                 ledger.Redeem(redemption),
             ];
 
-            var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
+            var committed = await engine.ExecuteTransactionAsync(AuthDb, new TransactionRequest(operations), cancellationToken);
             return committed switch
             {
                 TransactionResponse => await ConfirmSingleLoginUseAsync(challengeHash, user, assertion.UserVerified, cancellationToken),
@@ -411,7 +411,7 @@ public sealed class PasskeyStore(
             return new SystemValidation($"Passkey names use 1 to {MaxNameLength} characters.");
         }
 
-        var existing = await engine.GetDocumentAsync(SystemDb, PasskeysCol, passkeyId, cancellationToken: cancellationToken);
+        var existing = await engine.GetDocumentAsync(AuthDb, PasskeysCol, passkeyId, cancellationToken: cancellationToken);
         if (existing is not StoredDocument doc || !string.Equals(GetString(doc, "user_id"), userId, StringComparison.Ordinal))
         {
             return existing switch
@@ -423,7 +423,7 @@ public sealed class PasskeyStore(
         }
 
         var updated = await engine.UpdateDocumentAsync(
-            SystemDb,
+            AuthDb,
             PasskeysCol,
             passkeyId,
             Payload(writer => writer.WriteString("name", name)),
@@ -443,7 +443,7 @@ public sealed class PasskeyStore(
 
     public async ValueTask<PasskeyDeleteOutcome> DeleteAsync(string userId, string passkeyId, CancellationToken cancellationToken)
     {
-        var existing = await engine.GetDocumentAsync(SystemDb, PasskeysCol, passkeyId, cancellationToken: cancellationToken);
+        var existing = await engine.GetDocumentAsync(AuthDb, PasskeysCol, passkeyId, cancellationToken: cancellationToken);
         if (existing is not StoredDocument doc || !string.Equals(GetString(doc, "user_id"), userId, StringComparison.Ordinal))
         {
             return existing switch
@@ -454,7 +454,7 @@ public sealed class PasskeyStore(
             };
         }
 
-        var deleted = await engine.DeleteDocumentAsync(SystemDb, PasskeysCol, passkeyId, cancellationToken);
+        var deleted = await engine.DeleteDocumentAsync(AuthDb, PasskeysCol, passkeyId, cancellationToken);
         return deleted switch
         {
             DocumentDeleted => true,
@@ -489,7 +489,7 @@ public sealed class PasskeyStore(
 
             foreach (var doc in docs)
             {
-                if (await engine.DeleteDocumentAsync(SystemDb, ChallengesCol, doc.Id, cancellationToken) is DocumentDeleted)
+                if (await engine.DeleteDocumentAsync(AuthDb, ChallengesCol, doc.Id, cancellationToken) is DocumentDeleted)
                 {
                     purged++;
                 }
@@ -535,7 +535,7 @@ public sealed class PasskeyStore(
             writer.WriteString("expires_at", FormatTimestamp(expiresAt));
             writer.WriteString("created_at", FormatTimestamp(now));
         });
-        var inserted = await engine.InsertDocumentAsync(SystemDb, ChallengesCol, payload, cancellationToken: cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(AuthDb, ChallengesCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
             StoredDocument => new IssuedChallenge(challengeId, challenge),
@@ -614,7 +614,7 @@ public sealed class PasskeyStore(
 
     private async ValueTask<QueryOneOutcome> QueryOneAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r when r.Items.Count == 1 => r.Items[0],
@@ -627,7 +627,7 @@ public sealed class PasskeyStore(
 
     private async ValueTask<QueryManyOutcome> QueryManyAsync(string collection, QueryRequest request, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, request, cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, collection, request, cancellationToken);
         return found switch
         {
             QueryResponse r => (IReadOnlyList<StoredDocument>)r.Items,

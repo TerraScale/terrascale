@@ -1,0 +1,44 @@
+<div class="ts-db-filters" role="group" aria-label="Filter this page" data-signals="@DatabasesFilter.Signals">
+    <span class="muted">Filter this page</span>
+    @if (Tiers.Count > 0)
+    {
+        <select class="ts-select select" aria-label="Filter by storage tier" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TierSignal">
+            <option value="">All tiers</option>
+            @foreach (var tier in Tiers)
+            {
+                <option value="@tier">@StorageText.Tier(tier)</option>
+            }
+        </select>
+    }
+    @if (RegionCodes.Count > 1)
+    {
+        <select class="ts-select select" aria-label="Filter by region" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.RegionSignal">
+            <option value="">All regions</option>
+            @foreach (var regionCode in RegionCodes)
+            {
+                var meta = RegionCatalog.Resolve(regionCode);
+                <option value="@regionCode">@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</option>
+            }
+        </select>
+    }
+    <select class="ts-select select" aria-label="Filter by activity" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.ActivitySignal">
+        <option value="">Any activity</option>
+        <option value="@DatabasesFilter.Active">Active in 24h</option>
+        <option value="@DatabasesFilter.Idle">Idle in 24h</option>
+        <option value="@DatabasesFilter.Errors">With errors</option>
+    </select>
+    <span class="ts-db-filters-meta" style="display: none" data-show="@DatabasesFilter.Any">
+        <span class="muted tabular-nums" role="status" data-text="@DatabasesFilter.Count"></span>
+        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="@DatabasesFilter.Clear">Clear filters</button>
+    </span>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DirectoryPage Page { get; set; } = default!;
+
+    private IReadOnlyList<string> Tiers => [.. Page.Rows.Select(static row => row.Entry.Tier).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    private IReadOnlyList<string> RegionCodes =>
+        [.. Page.Rows.SelectMany(static row => row.Info.Regions ?? []).Select(static code => code.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+}

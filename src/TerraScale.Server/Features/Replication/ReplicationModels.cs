@@ -39,6 +39,8 @@ public sealed record ReplicationStatusResponse(
     public OpLogCompactionSummary? OpLog { get; init; }
 
     public ReplicationWireCapabilities? Capabilities { get; init; }
+
+    public string? PlatformLayout { get; init; }
 }
 
 public sealed record ReplicationWireCapabilities(

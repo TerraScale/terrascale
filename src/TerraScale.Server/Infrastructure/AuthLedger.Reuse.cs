@@ -73,7 +73,7 @@ public sealed partial class AuthLedger
         for (var page = 0; page < MaxScanPages; page++)
         {
             var found = await engine.QueryAsync(
-                SystemDb,
+                AuthDb,
                 Collection,
                 new QueryRequest(
                     Where: new FilterNode(FilterOperator.StartsWith, KindField, SystemDocuments.ToElement(RedemptionKindPrefix)),

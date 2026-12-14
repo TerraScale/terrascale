@@ -145,7 +145,7 @@ public sealed partial class AuthLedger
 
     public async ValueTask<UserDeletionOutcome> UserDeletionAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, Collection, DeletedPrefix + userId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(AuthDb, Collection, DeletedPrefix + userId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument row => new UserDeletedAt(row.CreatedAt),

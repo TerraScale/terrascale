@@ -15,6 +15,7 @@ mod http_error;
 pub mod live;
 pub mod models;
 pub mod models_account;
+pub mod models_tenancy;
 pub mod pagination;
 mod path;
 pub mod platform;
@@ -26,6 +27,7 @@ pub mod realtime;
 mod redact;
 mod region_hint;
 pub mod schema;
+pub mod tenancy;
 mod sse;
 mod text;
 mod token;
@@ -70,10 +72,12 @@ pub use live::{
 };
 pub use models::*;
 pub use models_account::*;
+pub use models_tenancy::*;
 pub use pagination::{stream_cursor_pages, CursorPage, PageOptions};
 pub use platform::{Analytics, Billing, CreateOAuthClientRequest, Databases, Discovery, OAuthClients};
 pub use projects::{CreateApiKeyOptions, CreateDatabaseOptions, ListAuditLogsOptions, Projects, RemoveMemberOptions};
 pub use query::QueryBuilder;
+pub use tenancy::Tenancy;
 pub use read_token::READ_TOKEN_HEADER;
 pub use region_hint::REGIONS_HEADER;
 pub use realtime::{

@@ -1,0 +1,47 @@
+@if (Model.Preferences.Available && (Pins.Count > 0 || Recents.Count > 0))
+{
+    <section class="ts-db-shortcuts" id="databases-shortcuts" aria-label="Pinned and recent databases">
+        @if (Pins.Count > 0)
+        {
+            <div class="ts-db-shortcut-row">
+                <span class="ts-db-shortcut-label">@UiIcons.Svg("Bookmark", 14) Pinned</span>
+                <ul class="ts-db-shortcut-list" role="list">
+                    @foreach (var pin in Pins)
+                    {
+                        <li>@Chip(pin)</li>
+                    }
+                </ul>
+            </div>
+        }
+        @if (Recents.Count > 0)
+        {
+            <div class="ts-db-shortcut-row">
+                <span class="ts-db-shortcut-label">@UiIcons.Svg("Clock", 14) Recent</span>
+                <ul class="ts-db-shortcut-list" role="list">
+                    @foreach (var recent in Recents)
+                    {
+                        <li>@Chip(recent)</li>
+                    }
+                </ul>
+                <form action="@Model.StateActionUrl("recents/clear")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("recents/clear"))">
+                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm">Clear</button>
+                </form>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    private IReadOnlyList<DirectoryShortcut> Pins => Model.Preferences.Pins;
+
+    private IReadOnlyList<DirectoryShortcut> Recents => Model.Preferences.Recents;
+
+    private RenderFragment Chip(DirectoryShortcut shortcut) =>
+        @<a class="ts-db-shortcut" href="@DatabasesRoutes.SelectUrl(Model.ProjectId, shortcut.Database)" data-on:click="@DashboardNav.Page" title="@shortcut.Database">
+            @UiIcons.Svg(shortcut.TenantDatabase ? "Users" : "Database", 14)
+            <span class="mono">@shortcut.Label</span>
+        </a>;
+}

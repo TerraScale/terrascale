@@ -35,15 +35,20 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
-        var system = await _engine.GetReplicationSummaryAsync(SystemStore.SystemDb, cancellationToken);
-        var systemSummary = system switch
+        var stores = PlatformReplication.Stores;
+        var platformAt = 0;
+        for (var i = 0; i < stores.Count; i++)
         {
-            DatabaseReplicationSummary found => found,
-            StorageFailure => null,
-        };
-        if (systemSummary is not null)
-        {
-            summaries.Insert(0, systemSummary);
+            var platform = await _engine.GetReplicationSummaryAsync(stores[i], cancellationToken);
+            var platformSummary = platform switch
+            {
+                DatabaseReplicationSummary found => found,
+                StorageFailure => null,
+            };
+            if (platformSummary is not null)
+            {
+                summaries.Insert(platformAt++, platformSummary);
+            }
         }
 
         return new ReplicationStatusResponse(
@@ -62,6 +67,7 @@ public sealed partial class ReplicationCoordinator
             Restores = await ReadRestoreStatusAsync(summaries, cancellationToken),
             OpLog = _opLogReport.Snapshot(),
             Capabilities = ReplicationWireCapabilities.Current,
+            PlatformLayout = PlatformReplication.LocalLayout,
         };
     }
 

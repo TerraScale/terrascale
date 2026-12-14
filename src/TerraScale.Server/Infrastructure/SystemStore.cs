@@ -32,12 +32,29 @@ public sealed partial class SystemStore(
         _projectDatabaseGates.Dispose();
     }
 
-    public const string SystemDb = "_system";
+    public const string SystemDb = PlatformStorage.SystemDb;
+    public const string AuthDbKey = PlatformStorage.AuthDbKey;
+    public const string DashboardDb = PlatformStorage.DashboardDbKey;
+
+    public static string AuthDb => PlatformStorage.AuthDb;
 
     int IServerInitializer.Order => 0;
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
+        var layout = await PlatformStorage.ResolveAsync(engine, config, timeProvider, cancellationToken);
+        var refusal = layout switch
+        {
+            PlatformLegacyLayout => null,
+            PlatformSplitLayout => null,
+            PlatformLayoutRefused refused => refused.Reason,
+            SystemStorageError s => $"Platform storage layout could not be read: {s.Message}",
+        };
+        if (refusal is not null)
+        {
+            return new StartupFailed("platform storage", refusal);
+        }
+
         await InitializeAsync(cancellationToken);
         return new StartupReady();
     }
@@ -58,8 +75,13 @@ public sealed partial class SystemStore(
 
     public async ValueTask InitializeAsync(CancellationToken cancellationToken)
     {
-        await EnsureIntegrityAsync(cancellationToken);
-        await EnsureCollectionAsync(new CreateCollectionRequest(
+        await EnsureIntegrityAsync(SystemDb, cancellationToken);
+        if (PlatformStorage.IsSplit)
+        {
+            await EnsureIntegrityAsync(AuthDbKey, cancellationToken);
+        }
+
+        await EnsureCollectionAsync(AuthDb, new CreateCollectionRequest(
             UsersCol,
             CollectionMode.Schema,
             [
@@ -72,7 +94,7 @@ public sealed partial class SystemStore(
             ]), cancellationToken);
         await EnsureUserAccountFieldsAsync(cancellationToken);
 
-        await EnsureCollectionAsync(new CreateCollectionRequest(
+        await EnsureCollectionAsync(AuthDb, new CreateCollectionRequest(
             SessionsCol,
             CollectionMode.Schema,
             [
@@ -82,23 +104,23 @@ public sealed partial class SystemStore(
             ]), cancellationToken);
         await EnsureSessionFieldsAsync(cancellationToken);
 
-        await EnsureCollectionAsync(new CreateCollectionRequest(
+        await EnsureCollectionAsync(SystemDb, new CreateCollectionRequest(
             ProjectsCol,
             CollectionMode.Schema,
             [
-                new FieldDefinition("owner_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                OwnerField(),
                 new FieldDefinition("name", FieldType.Text, Required: true),
             ],
             [
                 new IndexDefinition("owner_name", ["owner_id", "name"], Unique: true),
             ]), cancellationToken);
 
-        await EnsureCollectionAsync(new CreateCollectionRequest(
+        await EnsureCollectionAsync(SystemDb, new CreateCollectionRequest(
             ProjectFilePurgesCol,
             CollectionMode.Schema,
             [new FieldDefinition("project_id", FieldType.Text, Required: true)]), cancellationToken);
 
-        await EnsureCollectionAsync(new CreateCollectionRequest(
+        await EnsureCollectionAsync(SystemDb, new CreateCollectionRequest(
             ApiKeysCol,
             CollectionMode.Schema,
             [
@@ -109,19 +131,24 @@ public sealed partial class SystemStore(
             ]), cancellationToken);
         await EnsureApiKeyLifecycleFieldsAsync(cancellationToken);
 
-        await EnsureCollectionAsync(new CreateCollectionRequest(
+        await EnsureCollectionAsync(SystemDb, new CreateCollectionRequest(
             DatabasesCol,
             CollectionMode.Schema,
             [
                 new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
                 new FieldDefinition("name", FieldType.Text, Required: true),
-                new FieldDefinition(RegionsField, FieldType.Json),
+                .. DatabaseFields,
             ],
             [
                 new IndexDefinition("project_db_name", ["project_id", "name"], Unique: true),
             ]), cancellationToken);
         await EnsureDatabaseFieldsAsync(cancellationToken);
     }
+
+    internal static FieldDefinition OwnerField() =>
+        PlatformStorage.IsSplit
+            ? new FieldDefinition("owner_id", FieldType.Text, Required: true)
+            : new FieldDefinition("owner_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade);
 
     public async ValueTask<AccountRegisterOutcome> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken)
     {
@@ -174,7 +201,7 @@ public sealed partial class SystemStore(
             Where: new FilterNode(FilterOperator.Eq, "email", ToElement(email)),
             Limit: 1,
             IncludeTotal: false);
-        var result = await engine.QueryAsync(SystemDb, UsersCol, query, cancellationToken);
+        var result = await engine.QueryAsync(AuthDb, UsersCol, query, cancellationToken);
         return result switch
         {
             QueryResponse resp when resp.Items.Count == 1 => await VerifyUnlessDeletedAsync(resp.Items[0], email, password, limiter, cancellationToken),
@@ -211,7 +238,7 @@ public sealed partial class SystemStore(
             [EmailVerifiedField] = false,
         });
 
-        var inserted = await engine.InsertDocumentAsync(SystemDb, UsersCol, payload, cancellationToken: cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(AuthDb, UsersCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
             StoredDocument doc => FromSession(await IssueSessionDocAsync(ToUserInfo(doc), hash, null, cancellationToken)),
@@ -289,7 +316,7 @@ public sealed partial class SystemStore(
     private async ValueTask<SessionRevokeOutcome> RevokeSessionByHashAsync(string tokenHash, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             SessionsCol,
             new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(tokenHash)), Limit: 1, IncludeTotal: false),
             cancellationToken);
@@ -344,7 +371,7 @@ public sealed partial class SystemStore(
         $"p_{projectId}_{databaseName}";
 
     public static string ResolveEngineKey(string projectId, string databaseName) =>
-        PlatformIdentity.IsSystemDatabase(projectId, databaseName) ? SystemDb : ProjectDbKey(projectId, databaseName);
+        PlatformStorage.ResolveEngineKey(projectId, databaseName);
 
     public async ValueTask<AuthUserByEmailOutcome> FindUserByEmailAsync(string email, CancellationToken cancellationToken)
     {
@@ -354,7 +381,7 @@ public sealed partial class SystemStore(
         }
 
         var result = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             UsersCol,
             new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "email", ToElement(normalized)), Select: UserProfileFields, Limit: 1, IncludeTotal: false),
             cancellationToken);
@@ -370,7 +397,7 @@ public sealed partial class SystemStore(
 
     private async ValueTask EnsureUserAccountFieldsAsync(CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemDb, UsersCol, cancellationToken);
+        var existing = await engine.GetCollectionAsync(AuthDb, UsersCol, cancellationToken);
         var present = existing switch
         {
             CollectionDefinition definition => definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal),
@@ -385,7 +412,7 @@ public sealed partial class SystemStore(
                 continue;
             }
 
-            var added = await engine.AddFieldAsync(SystemDb, UsersCol, field, cancellationToken);
+            var added = await engine.AddFieldAsync(AuthDb, UsersCol, field, cancellationToken);
             _ = added switch
             {
                 CollectionDefinition => 0,
@@ -405,47 +432,93 @@ public sealed partial class SystemStore(
         new(LoginLockedUntilField, FieldType.DateTime),
     ];
 
+    private static FieldDefinition[] DatabaseFields =>
+    [
+        new(RegionsField, FieldType.Json),
+        new("tenant_id", FieldType.Text),
+        new("tenant_name", FieldType.Text),
+        new("tenant_environment", FieldType.Text),
+        new("tenant_service", FieldType.Text),
+        new("tenant_template", FieldType.Text),
+        new("tenant_version", FieldType.Whole),
+        new("tenant_state", FieldType.Text),
+    ];
+
+    private static CreateIndexRequest[] DatabaseIndexes =>
+    [
+        new("db_tenant_name", ["project_id", "tenant_id", "name"]),
+        new("db_tenant_environment", ["project_id", "tenant_id", "tenant_environment", "tenant_service", "tenant_name"]),
+    ];
+
     private async ValueTask EnsureDatabaseFieldsAsync(CancellationToken cancellationToken)
     {
         var existing = await engine.GetCollectionAsync(SystemDb, DatabasesCol, cancellationToken);
-        var hasRegions = existing switch
+        var definition = existing switch
         {
-            CollectionDefinition definition => definition.Fields.Any(static field => string.Equals(field.Name, RegionsField, StringComparison.Ordinal)),
+            CollectionDefinition found => found,
             CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
             StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
         };
-        if (hasRegions)
+        var present = definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var field in DatabaseFields)
         {
-            return;
+            if (present.Contains(field.Name))
+            {
+                continue;
+            }
+
+            var added = await engine.AddFieldAsync(SystemDb, DatabasesCol, field, cancellationToken);
+            _ = added switch
+            {
+                CollectionDefinition => 0,
+                CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
+                UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
+                ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
+                StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+            };
         }
 
-        var added = await engine.AddFieldAsync(SystemDb, DatabasesCol, new FieldDefinition(RegionsField, FieldType.Json), cancellationToken);
-        _ = added switch
+        var existingIndexes = definition.Indexes.Select(static index => index.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var index in DatabaseIndexes)
         {
-            CollectionDefinition => 0,
-            CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
-            EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
-            UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
-            ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
-            StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
-        };
+            if (existingIndexes.Contains(index.Name))
+            {
+                continue;
+            }
+
+            var created = await engine.CreateIndexAsync(SystemDb, DatabasesCol, index, cancellationToken);
+            _ = created switch
+            {
+                CollectionDefinition => 0,
+                CollectionNotFound nf => throw new InvalidOperationException($"System collection '{nf.Name}' is missing."),
+                EngineValidationFailure v => throw new InvalidOperationException($"System schema invalid: {v.Message}"),
+                UniqueConstraintFailure u => throw new InvalidOperationException($"System schema invalid: {u.Detail}"),
+                ForeignKeyFailure fk => throw new InvalidOperationException($"System schema invalid: {fk.Detail}"),
+                StorageFailure s => throw new InvalidOperationException($"System storage failed: {s.Detail}"),
+            };
+        }
     }
 
-    private async ValueTask EnsureIntegrityAsync(CancellationToken cancellationToken)
+    private async ValueTask EnsureIntegrityAsync(string databaseKey, CancellationToken cancellationToken)
     {
-        var outcome = await engine.CheckIntegrityAsync(SystemDb, cancellationToken);
+        var outcome = await engine.CheckIntegrityAsync(databaseKey, cancellationToken);
         _ = outcome switch
         {
             DatabaseIntegrityOk => 0,
             DatabaseIntegrityMissing => 0,
-            DatabaseIntegrityCorrupt corrupt => throw new InvalidOperationException($"System storage failed its integrity check: {corrupt.Detail}"),
-            StorageFailure s => throw new InvalidOperationException($"System storage integrity check could not run: {s.Detail}"),
+            DatabaseIntegrityCorrupt corrupt => throw new InvalidOperationException($"Platform storage '{databaseKey}' failed its integrity check: {corrupt.Detail}"),
+            StorageFailure s => throw new InvalidOperationException($"Platform storage '{databaseKey}' integrity check could not run: {s.Detail}"),
         };
     }
 
-    private async ValueTask EnsureCollectionAsync(CreateCollectionRequest request, CancellationToken cancellationToken)
+    private ValueTask EnsureCollectionAsync(CreateCollectionRequest request, CancellationToken cancellationToken) =>
+        EnsureCollectionAsync(SystemDb, request, cancellationToken);
+
+    private async ValueTask EnsureCollectionAsync(string databaseKey, CreateCollectionRequest request, CancellationToken cancellationToken)
     {
-        var outcome = await engine.CreateCollectionAsync(SystemDb, request, cancellationToken);
+        var outcome = await engine.CreateCollectionAsync(databaseKey, request, cancellationToken);
         _ = outcome switch
         {
             CollectionDefinition => 0,
@@ -479,9 +552,12 @@ public sealed partial class SystemStore(
         };
     }
 
-    private async ValueTask<bool> DeleteDocQuietlyAsync(string collection, string id, CancellationToken cancellationToken)
+    private ValueTask<bool> DeleteDocQuietlyAsync(string collection, string id, CancellationToken cancellationToken) =>
+        DeleteDocQuietlyAsync(SystemDb, collection, id, cancellationToken);
+
+    private async ValueTask<bool> DeleteDocQuietlyAsync(string databaseKey, string collection, string id, CancellationToken cancellationToken)
     {
-        var res = await engine.DeleteDocumentAsync(SystemDb, collection, id, cancellationToken);
+        var res = await engine.DeleteDocumentAsync(databaseKey, collection, id, cancellationToken);
         return res switch
         {
             DocumentDeleted => true,
@@ -516,8 +592,18 @@ public sealed partial class SystemStore(
         var name = GetString(doc, "name");
         return new(doc.Id, projectId, name, doc.CreatedAt)
         {
-            IsPlatform = PlatformIdentity.IsSystemDatabase(projectId, name),
+            IsPlatform = PlatformIdentity.IsProtectedDatabase(projectId, name),
             Regions = GetStringArray(doc, RegionsField),
+            Tenant = GetOptionalString(doc, "tenant_id") is { Length: > 0 } tenantId
+                ? new TenantDatabaseBinding(
+                    tenantId,
+                    GetString(doc, "tenant_name"),
+                    GetString(doc, "tenant_environment"),
+                    GetString(doc, "tenant_service"),
+                    GetOptionalString(doc, "tenant_template"),
+                    doc.Data.TryGetValue("tenant_version", out var version) && version.ValueKind == JsonValueKind.Number && version.TryGetInt32(out var value) ? value : null,
+                    GetString(doc, "tenant_state"))
+                : null,
         };
     }
 

@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
 import { promisify } from "node:util";
-import { equal, ok, str } from "../assert.ts";
+import { arr, equal, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { cliDll } from "../server.ts";
+import { directoryOf } from "./tenant-lifecycle.ts";
 
 const run = promisify(execFile);
 
@@ -33,7 +34,7 @@ export async function prepareStarter(): Promise<PromiseSettledResult<Buffer>> {
 }
 
 export async function appsPhase(ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
-  await step("deploy the starter, vote and retain the active app and state after a rejected release", async () => {
+  await step("deploy the starter, vote, give a registered app user one personal database and retain the app after a rejected release", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
@@ -43,6 +44,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       throw result.reason;
     }
     const component = result.value;
+    expectJson(await http.send("PUT", `/projects/${a.id}/tenancy`, { token, json: { personalDatabases: true, types: [{ key: "person" }] } }), 200, "enable personal databases");
     const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
     const deployed = expectJson(await deploy(component), 200, "deploy starter");
     try {
@@ -66,6 +68,38 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       const action = str(/action="(\/_actions\/coffee\?[^"]+)"/.exec(page)?.[1], "coffee form action");
       const voted = await visit("POST", action.replaceAll("&amp;", "&"));
       ok(voted.includes("1 vote in total"), "starter shows the recorded vote");
+      const member = new URLSearchParams({ email: `member-${version.slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
+      const signIn = async (mode: "register" | "login"): Promise<void> => {
+        const response = await new Promise<IncomingMessage>((resolve, reject) => {
+          request(`${http.baseUrl}/_auth/${mode}`, {
+            method: "POST",
+            headers: { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(member.length) },
+            signal: AbortSignal.timeout(15_000),
+          }, resolve).on("error", reject).end(member);
+        });
+        const body = await text(response);
+        ok(response.statusCode === 302 || response.statusCode === 303, `app ${mode}: ${response.statusCode} ${body.slice(0, 200)}`);
+        ok(response.headers["set-cookie"] !== undefined, `app ${mode} sets a session cookie`);
+      };
+      const people = async () => arr(expectJson(await http.get(`/projects/${a.id}/tenants?type=person`, { token }), 200, "person tenants")["items"], "people.items")
+        .map((item, i) => str(obj(item, `person ${i}`)["id"], `person ${i}.id`));
+      await signIn("register");
+      const deadline = Date.now() + 5_000;
+      let person = await people();
+      while (person.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        person = await people();
+      }
+      equal(person.length, 1, "registration creates one person tenant");
+      const personal = async () => (await directoryOf(http, a.id, str(person[0], "person id"), token)).map((db) => {
+        const tenant = obj(db["tenant"], "personal.tenant");
+        return { id: db["id"], name: tenant["name"], environment: tenant["environment"], service: tenant["service"], state: tenant["state"] };
+      });
+      const created = await personal();
+      equal(created.map(({ id: _, ...spec }) => spec), [{ name: "main", environment: "production", service: "app", state: "ready" }], "one default personal database");
+      await signIn("login");
+      equal(await people(), person, "login keeps one person tenant");
+      equal(await personal(), created, "login keeps the same personal database");
       const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
       equal(rejected["code"], "invalid_app", "rejected release");
       equal(JSON.parse(await visit("GET", "/api/results")), { coffee: 1, tea: 0, total: 1 }, "retained poll results");

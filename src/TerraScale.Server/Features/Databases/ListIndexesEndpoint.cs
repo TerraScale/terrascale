@@ -6,7 +6,7 @@ namespace TerraScale.Server.Features.Databases;
 
 public sealed record IndexListResponse(IReadOnlyList<IndexInfo> Items);
 
-public sealed class ListIndexesEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class ListIndexesEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -26,7 +26,12 @@ public sealed class ListIndexesEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => Map(await engine.ListIndexesAsync(db.EngineKey, collection, cancellationToken)),
+            AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+            {
+                ApiServiceUnavailable unavailable => unavailable,
+                LiveDatabaseRead => Map(await engine.ListIndexesAsync(db.EngineKey, collection, cancellationToken)),
+                TemplateDatabaseRead template => Map(template.Indexes(collection)),
+            },
         };
     }
 

@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<AggregateRequest, IResult>
+public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<AggregateRequest, IResult>
 {
     public override void Configure()
     {
@@ -25,7 +25,12 @@ public sealed class AggregateDocumentsEndpoint(DatabaseAccess dbAccess, Document
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await AggregateAsync(db.EngineKey, collection, request, cancellationToken),
+            AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+            {
+                ApiServiceUnavailable unavailable => unavailable,
+                LiveDatabaseRead => await AggregateAsync(db.EngineKey, collection, request, cancellationToken),
+                TemplateDatabaseRead template => TemplateReadResults.Aggregate(HttpContext, template.Aggregate(collection, request)),
+            },
         };
     }
 

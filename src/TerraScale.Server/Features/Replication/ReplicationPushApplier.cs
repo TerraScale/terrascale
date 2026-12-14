@@ -16,6 +16,7 @@ internal static partial class ReplicationPushApplier
         ReplicationConfig config,
         ILogger logger,
         string sourceNode,
+        string? sourceLayout,
         string databaseKey,
         IReadOnlyList<OpLogEntry>? entries,
         IReadOnlyList<OpLogSkip>? skipped,
@@ -25,6 +26,14 @@ internal static partial class ReplicationPushApplier
         if (!ReplicationCoordinator.IsReplicableDatabaseKey(databaseKey))
         {
             return new PushApplyError(StatusCodes.Status400BadRequest, "invalid_database", "Database key is not replicable.");
+        }
+
+        if (!PlatformReplication.AdmitsLayout(sourceLayout, databaseKey))
+        {
+            return new PushApplyError(
+                StatusCodes.Status409Conflict,
+                PlatformReplication.LayoutMismatchCode,
+                PlatformReplication.MismatchMessage(databaseKey, sourceLayout));
         }
 
         if (await coordinator.IsRegionExplicitlyExcludedAsync(databaseKey, config.Region, cancellationToken))

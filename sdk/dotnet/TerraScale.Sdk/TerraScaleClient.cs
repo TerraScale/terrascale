@@ -138,6 +138,21 @@ public sealed class TerraScaleClient : IDisposable
         return new DatabaseClient(_transport, null, database);
     }
 
+    public DatabaseClient Database(DatabaseInfo database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        ArgumentException.ThrowIfNullOrEmpty(database.Name);
+        ThrowIfDisposed();
+        return new DatabaseClient(_transport, database.ProjectId, database.Name);
+    }
+
+    public TenancyClient Tenancy(string projectId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ThrowIfDisposed();
+        return new TenancyClient(_transport, projectId);
+    }
+
     public FilesClient Files()
     {
         ThrowIfDisposed();

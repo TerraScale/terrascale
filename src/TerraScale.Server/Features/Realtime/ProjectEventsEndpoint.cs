@@ -28,7 +28,7 @@ public sealed class ProjectEventsEndpoint(
         AuthenticateInHandler();
         Tags("Realtime");
         Summary("Stream project events");
-        Description("Server-Sent Events stream of document changes across every database in the project. Filter with events and documentId. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Server-Sent Events stream of document changes across every ordinary database in the project. Tenant database changes stream only on that database's own event streams. Filter with events and documentId. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
         ProducesSse();
     }
 

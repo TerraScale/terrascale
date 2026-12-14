@@ -30,16 +30,18 @@ public abstract class DatabaseActionEndpoint(DashboardTabScopes scopes, Database
             DatabaseMutated mutated => WorkspaceResponses.Success(
                 mutated.Title,
                 mutated.Message,
-                DatabasesRenderer.For(viewModel, scope, mutated.SelectedDatabase, collection),
+                DatabasesRenderer.For(viewModel, scope, view, mutated.SelectedDatabase, collection),
                 DatabasesRoutes.FormId(mutated.ResetFormId, projectId, mutated.SelectedDatabase, collection)),
             DatabaseValidationFailed invalid => WorkspaceResponses.Invalid(invalid.Message),
-            DatabaseApiFailed failed => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create"
+            DatabaseApiFailed failed => ToastOnly
                 ? DashboardErrorMapper.Toast(failed.Failure)
                 : WorkspaceResponses.Failure(
                     failed.Failure,
-                    DatabasesRenderer.For(viewModel, scope, failed.SelectedDatabase, collection)),
+                    DatabasesRenderer.For(viewModel, scope, view, failed.SelectedDatabase, collection)),
         };
     }
+
+    protected virtual bool ToastOnly => ActionPath is "collections/create" or "fields/add" or "relations/add" or "indexes/create";
 
     protected abstract ValueTask<DatabaseCommandOutcome> RunAsync(
         DashboardTabScope scope,

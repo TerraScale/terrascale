@@ -32,36 +32,56 @@ public sealed record DatabaseDetail(
     };
 }
 
-public sealed record DatabaseCard(DatabaseInfo Info, DatabaseStorageStatus? Storage, ProjectAnalytics? Analytics)
-{
-    public long Requests => Analytics?.Totals.Requests ?? 0;
-
-    public double ErrorRate => Analytics?.Totals.ErrorRate ?? 0d;
-
-    public IReadOnlyList<double> Series => Analytics?.Series.Select(static bucket => (double)bucket.Requests).ToArray() ?? [];
-
-    public long? Bytes => Storage switch
-    {
-        null => null,
-        { Tier: StorageTiers.Cold } cold => cold.CompressedBytes,
-        { } hot => hot.LocalBytes,
-    };
-}
-
 public sealed record DatabasesModel(
     string ProjectId,
-    IReadOnlyList<DatabaseInfo> Databases,
-    DatabaseDetail? Detail,
+    DatabasesQuery Query,
+    DatabasesContent Content,
     DashboardError? Error,
     DateTimeOffset RenderedAt,
     DashboardLiveEvent? LastEvent,
     bool? BackupsEnabled,
     IReadOnlyList<string>? AvailableRegions = null)
 {
-    public IReadOnlyList<DatabaseCard> Cards { get; init; } = [];
+    public TenancyState Tenancy { get; init; } = TenancyState.Unknown;
 
-    public DatabaseInfo? Info(string database) =>
-        Databases.FirstOrDefault(d => string.Equals(d.Name, database, StringComparison.Ordinal));
+    public DirectoryPreferences Preferences { get; init; } = DirectoryPreferences.Unavailable;
+
+    public DirectoryCapacity Capacity { get; init; } = new((DatabaseCapacity?)null);
+
+    public DashboardError? Notice { get; init; }
+
+    public DatabasesQuery? Canonical { get; init; }
+
+    public DatabaseDetail? Detail => Content switch
+    {
+        DatabaseOpened opened => opened.Detail,
+        StandardListing => null,
+        TenantListing => null,
+        TenantDatabases => null,
+        SchemaListing => null,
+    };
+
+    public DatabaseInfo? Selected => Content switch
+    {
+        DatabaseOpened opened => opened.Info,
+        StandardListing => null,
+        TenantListing => null,
+        TenantDatabases => null,
+        SchemaListing => null,
+    };
+
+    public string? SelectedTenantId => Selected?.Tenant?.TenantId;
+
+    public string View => Content switch
+    {
+        DatabaseOpened opened => opened.Info.Tenant is null ? DatabasesViews.Standard : DatabasesViews.Tenants,
+        StandardListing => DatabasesViews.Standard,
+        TenantListing => DatabasesViews.Tenants,
+        TenantDatabases => DatabasesViews.Tenants,
+        SchemaListing => DatabasesViews.Schemas,
+    };
+
+    public bool ShowTenants => Tenancy.Readable || View == DatabasesViews.Tenants;
 
     public IReadOnlyList<RegionPeer> Regions =>
         (AvailableRegions ?? []).Select(static code => new RegionPeer(code, RegionCatalog.Resolve(code).Name, string.Empty, string.Empty)).ToArray();
@@ -135,10 +155,20 @@ public sealed record DatabasesModel(
         "db_storage_state",
         "webhooks",
         "webhook_deliveries",
-        "mail_outbox");
+        "mail_outbox",
+        "tenants",
+        "tenancy_settings",
+        "personal_tenant_jobs",
+        "personal_tenant_progress",
+        "schema_templates",
+        "schema_rollouts",
+        "directory_views",
+        "directory_defaults",
+        "replication_heartbeats",
+        "platform_layout");
 
     public bool IsPlatform(string database) =>
-        Databases.Any(d => d.IsPlatform && string.Equals(d.Name, database, StringComparison.Ordinal));
+        Selected is { IsPlatform: true } selected && string.Equals(selected.Name, database, StringComparison.Ordinal);
 
     public bool IsProtectedCollection(string database, string collection) =>
         IsPlatform(database) && CoreSystemCollections.Contains(collection);
@@ -158,9 +188,6 @@ public sealed record DatabasesModel(
         storage is not null && string.Equals(storage.Tier, StorageTiers.Cold, StringComparison.Ordinal);
 
     public static bool BackupScheduleEnabled(DatabaseDetail detail) => detail is { BackupSchedule.Enabled: true };
-
-    public bool IsSelected(DatabaseInfo database) =>
-        string.Equals(database?.Name, Detail?.Name, StringComparison.Ordinal);
 
     public string TierLabel => Detail?.Storage?.Tier is { } tier ? StorageText.Tier(tier) : "—";
 
@@ -190,14 +217,35 @@ public sealed record DatabasesModel(
 
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(DatabasesRoutes.Key, action, ProjectId);
 
-    public string SelectUrl(string database, string? collection = null) => DatabasesRoutes.SelectUrl(ProjectId, database, collection);
+    public string StateActionUrl(string action) => ConsoleActions.Url(
+        DatabasesRoutes.Key,
+        action,
+        ProjectId,
+        (DatabasesRoutes.ViewField, Query.View),
+        (DatabasesRoutes.TenantField, Query.Tenant),
+        (DatabasesRoutes.SearchField, Query.Search),
+        (DatabasesRoutes.CursorField, Query.Cursor),
+        (DatabasesRoutes.DatabaseField, Detail?.Name));
 
-    public string FragmentUrl(string database, string? collection = null) => DatabasesRoutes.FragmentUrl(ProjectId, database, collection);
+    public string SelectUrl(string database, string? collection = null) =>
+        DatabasesRoutes.SelectUrl(ProjectId, database, collection, TenantOf(database));
+
+    public string FragmentUrl(string database, string? collection = null) =>
+        DatabasesRoutes.FragmentUrl(ProjectId, database, collection, TenantOf(database));
+
+    public string DirectoryUrl(string view, string? tenant = null, string? search = null, string? cursor = null) =>
+        DatabasesRoutes.DirectoryUrl(ProjectId, view, tenant, search, cursor);
+
+    public string DirectoryFragmentUrl(string view, string? tenant = null, string? search = null, string? cursor = null) =>
+        DatabasesRoutes.DirectoryFragmentUrl(ProjectId, view, tenant, search, cursor);
+
+    private string? TenantOf(string database) =>
+        Selected is { Tenant: { } binding } selected && string.Equals(selected.Name, database, StringComparison.Ordinal) ? binding.TenantId : null;
 
     public string Busy(string action, params ReadOnlySpan<string?> keys) =>
         DashboardBusy.Signal([DatabasesRoutes.Key, ProjectId, action, .. keys]);
 
-    public string ExplorerUrl(string database, string? collection) => DatabasesRoutes.DocumentsUrl(ProjectId, database, collection);
+    public string ExplorerUrl(string database, string? collection) => DatabasesRoutes.DocumentsUrl(ProjectId, database, collection, TenantOf(database));
 
     public string BackupDownloadUrl(string database, string backupId) =>
         $"/projects/{Uri.EscapeDataString(ProjectId)}/databases/{Uri.EscapeDataString(database)}/backups/{Uri.EscapeDataString(backupId)}/download";

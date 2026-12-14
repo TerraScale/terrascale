@@ -1,10 +1,11 @@
 <h1>Data Model</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
+    <a href="#tenant-databases">Choose a database</a>
     <a href="#collection-modes">Choose a mode</a>
     <a href="#create-a-collection">Create a collection</a>
     <a href="#relations">Link documents</a>
 </nav>
-<p>TerraScale is a document database: you write JSON documents and query them with JSON filters, while declared schema fields become real SQL columns, indexes and foreign keys. Each project owns any number of databases, every database is isolated in its own file, and every collection inside it is a real table.</p>
+<p>TerraScale stores JSON documents and lets you query them with JSON filters. Each database in a project has its own file. Collections use tables with typed columns, indexes and foreign keys for declared fields.</p>
 
 <div class="ts-metric-bar" aria-label="Data model summary">
     <div class="ts-metric-item">
@@ -58,7 +59,30 @@
     </svg>
 </div>
 
-<p>All collection routes share one of two prefixes depending on your credential:</p>
+<DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Choose a database for each workload" />
+<p>Keep records together when they need a native relationship or a single transaction. For example, an organization’s projects and tasks can share one database. A task can reference a project there and the database can enforce the link. If sign-in runs in another database, store the user’s stable ID and resolve it in your backend. Cross-database references do not cascade, and writes to separate databases commit independently.</p>
+<ul>
+    <li>Use an ordinary database for shared data such as a product catalog.</li>
+    <li>Use a personal tenant for a user’s private notes. Keep team documents in an organization tenant so changing team membership does not move personal data.</li>
+    <li>Give one tenant multiple databases when you need separate environments or independently managed services. Two databases can both be called <code>main</code> when their environment or service differs.</li>
+</ul>
+<DocsHeadingAnchor Level="3" Id="publish-a-schema" Text="Publish a schema version" />
+<p>Open <strong>Databases → Schema versions</strong> to start from a preset, capture an existing database or import a file. For the CLI, set <code>TS_API_URL</code>, <code>TS_PROJECT_ID</code> and <code>TS_API_KEY</code> in your backend environment. Use a project key with the <code>admin</code> scope.</p>
+<CodeSnippet Title="Create a workspace template" Language="Shell" Code="@DataModelSnippets.PublishWorkspace" Id="data-model-publish-workspace" />
+<p>The preset defines schema-validated members, projects and tasks. Review <code>terrascale.schema.json</code> and keep it in version control. Each published version is immutable. Increment the version before publishing changes.</p>
+<DocsHeadingAnchor Level="3" Id="provision-a-tenant" Text="Reserve the default databases" />
+<p>Open <strong>Databases → Tenants</strong> to enable tenant types and configure default databases. This example configures a new project over HTTP. A <code>PUT</code> replaces the settings, so read <code>GET /projects/{projectId}/tenancy</code> first when editing an existing project and keep all types you still need.</p>
+<CodeSnippet Title="PUT /projects/{projectId}/tenancy" Language="JSON" Code="@DataModelSnippets.TenantTypes" Id="data-model-tenant-types" />
+<p>Send the following request from a trusted backend after checking that the signed-in user belongs to the organization. Derive the external ID from your own membership records. Keep the project key on the server.</p>
+<CodeSnippet Title="POST /projects/{projectId}/tenants" Language="JSON" Code="@DataModelSnippets.Tenant" Id="data-model-tenant" />
+<p>Retrying with the same project, type and external ID returns the same tenant. Each reserved database counts once toward the project limit, including one waiting for its first write. Use the returned tenant ID in <code>GET /projects/{projectId}/database-directory?tenantId={tenantId}</code>. Filter by <code>environment</code> and <code>service</code>, then use the returned <code>database.name</code> as the database handle. Without a tenant filter the directory lists ordinary databases. Pass <code>nextCursor</code> as <code>cursor</code> with the same filters to continue.</p>
+<p>With <code>personalDatabases</code> enabled, hosted signups also reserve the Person defaults. Provisioning runs separately from sign-in. Your backend can look up a personal tenant with <code>GET /projects/{projectId}/apps/{app}/users/{userId}/tenant</code> using the app name and the authenticated app user’s ID. A <code>404</code> means no reservation is available yet. Check the app, settings and available slots before retrying. Keep private data unavailable until its database is ready.</p>
+<DocsHeadingAnchor Level="3" Id="roll-out-a-schema" Text="Roll out a schema change" />
+<p>Publish the next version and preview it on a small group first. Set <code>DATABASE</code> to a returned handle. Repeat <code>--database</code> for up to 25 databases in a batch.</p>
+<CodeSnippet Title="Preview and apply a published version" Language="Shell" Code="@DataModelSnippets.Rollout" Id="data-model-schema-rollout" />
+<p>Preview makes no changes. Apply can add collections, fields, indexes and relationships. Review blocked changes such as a new required field without a default. Retry failed databases after correcting the cause. An unwritten database can stay <code>pending</code> until its first write applies the pinned schema. Update the type’s default version separately for future reservations.</p>
+
+<p>Collection routes accept two prefixes depending on your credential.</p>
 <CodeSnippet Title="Collection route prefixes" Language="Text" Code="@DataModelSnippets.S02" Id="data-model-code-02" />
 
 <DocsHeadingAnchor Level="2" Id="routes-and-credentials" Text="Routes and credentials" />

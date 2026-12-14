@@ -1,0 +1,74 @@
+<SlideOverForm Id="@SlideOverId"
+               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.TenantDatabaseFormId, Model.ProjectId, Tenant.Id)"
+               Title="@($"New database for {Tenant.DisplayName}")"
+               Description="Each environment and service gets its own isolated database. Pin a schema version so every tenant starts from the same collections."
+               TriggerLabel="New tenant database"
+               TriggerIcon="Plus"
+               TriggerClass="@TriggerClass"
+               Action="@Model.StateActionUrl("tenants/databases/create")"
+               SubmitLabel="Create database"
+               SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("tenants/databases/create"))">
+    <input type="hidden" name="tenantId" value="@Tenant.Id" />
+    @if (Model.Capacity.DatabaseHint is { } hint)
+    {
+        <p class="@(Model.Capacity.AtDatabaseLimit ? "ts-hint ts-db-capacity is-danger" : Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint ts-db-capacity")" role="status">@hint</p>
+    }
+    <FormField Label="Name" For="@($"{SlideOverId}-name")" Required="true" Hint="Unique per environment and service for this tenant.">
+        <input class="ts-input input mono" id="@($"{SlideOverId}-name")" name="name" value="main" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+    </FormField>
+    <div class="ts-db-form-pair">
+        <FormField Label="Environment" For="@($"{SlideOverId}-env")" Required="true">
+            <input class="ts-input input mono" id="@($"{SlideOverId}-env")" name="environment" value="@TenancyForms.DefaultEnvironment" required pattern="[a-z][a-z0-9_]{0,31}" list="@($"{SlideOverId}-envs")" autocomplete="off" spellcheck="false" />
+            <datalist id="@($"{SlideOverId}-envs")">
+                <option value="production"></option>
+                <option value="staging"></option>
+                <option value="development"></option>
+            </datalist>
+        </FormField>
+        <FormField Label="Service" For="@($"{SlideOverId}-service")" Required="true">
+            <input class="ts-input input mono" id="@($"{SlideOverId}-service")" name="service" value="@TenancyForms.DefaultService" required pattern="[a-z][a-z0-9_]{0,31}" autocomplete="off" spellcheck="false" />
+        </FormField>
+    </div>
+    <FormField Label="Schema version" For="@($"{SlideOverId}-template")" Hint="@(Templates.Count == 0 ? "No schema versions yet. Create one under Schema versions to start every tenant from the same collections." : "The new database is created from this exact version and stays pinned until you roll out another.")">
+        <select class="ts-select select" id="@($"{SlideOverId}-template")" name="template">
+            <option value="">No schema version</option>
+            @foreach (var template in Templates)
+            {
+                <option value="@TenancyForms.PinValue(template)">@($"{template.Name} v{template.Version}")</option>
+            }
+        </select>
+    </FormField>
+    @if (Model.Regions.Count > 1)
+    {
+        <fieldset class="ts-field ts-stack-sm">
+            <legend class="ts-label">Regions</legend>
+            <div class="region-picker">
+                @foreach (var peer in Model.Regions)
+                {
+                    var meta = RegionCatalog.Resolve(peer.Region);
+                    <label class="region-option">
+                        <input type="checkbox" name="regions" value="@peer.Region" />
+                        <span>@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</span>
+                    </label>
+                }
+            </div>
+            <p class="ts-hint">Leave blank for the plan default.</p>
+        </fieldset>
+    }
+</SlideOverForm>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public TenantInfo Tenant { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyList<SchemaTemplateInfo> Templates { get; set; } = [];
+
+    [Parameter]
+    public string TriggerClass { get; set; } = "ts-btn ts-btn-primary ts-btn-sm";
+
+    private string SlideOverId => $"databases-tenant-db-{Tenant.Id}";
+}

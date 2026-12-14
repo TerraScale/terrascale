@@ -101,6 +101,8 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     TS_PLATFORM_OWNER_EMAIL: PLATFORM_OWNER_EMAIL,
     TS_SMTP_CAPTURE_DIR: path.join(root, "mail"),
     TS_AUTH_RATE_LIMIT_PER_MINUTE: "6000",
+    TS_PLATFORM_SPLIT: "true",
+    TS_TENANCY_AUTHORITY_NODE: "gru-1",
   };
   fs.mkdirSync(sharedEnv.TS_SMTP_CAPTURE_DIR);
   const makeNode = (name: string, region: string, port: number, internalPort: number): ClusterNode => {
@@ -418,11 +420,11 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
 
   await step("a wrong password on fra-1 during a split cannot undo a password change made on gru-1", async () => {
     const login = (http: HttpClient, password: string): Promise<HttpResponse> => http.post("/auth/login", { email: accountEmail, password });
-    const systemLog = async (http: HttpClient): Promise<{ last: number; pulled: number }> => {
+    const platformLog = async (http: HttpClient, key: string): Promise<{ last: number; pulled: number }> => {
       const databases = arr(expectJson(await http.get("/internal/replication/status", { headers: peerAuth }), 200, "replication status")["databases"], "status.databases");
-      const system = obj(databases.find((db) => obj(db, "database")["databaseKey"] === "_system"), "_system status");
-      const cursors = arr(system["peerCursors"], "_system.peerCursors");
-      return { last: num(system["lastSeq"], "_system.lastSeq"), pulled: cursors.length === 1 ? num(obj(cursors[0], "cursor")["lastSeq"], "cursor.lastSeq") : -1 };
+      const log = obj(databases.find((db) => obj(db, "database")["databaseKey"] === key), `${key} status`);
+      const cursors = arr(log["peerCursors"], `${key}.peerCursors`);
+      return { last: num(log["lastSeq"], `${key}.lastSeq`), pulled: cursors.length === 1 ? num(obj(cursors[0], "cursor")["lastSeq"], "cursor.lastSeq") : -1 };
     };
     await setPeers("[]", 0);
     try {
@@ -431,9 +433,11 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     } finally {
       await setPeers(linked, linkedPeers);
     }
-    await eventually("both nodes hold each other's _system writes", 10_000, async () => {
-      const [gru, fra] = await Promise.all(internal.map(systemLog));
-      ok(gru !== undefined && fra !== undefined && gru.pulled >= fra.last && fra.pulled >= gru.last, "_system converged");
+    await eventually("both nodes hold each other's _auth and _system writes", 10_000, async () => {
+      for (const key of ["_auth", "_system"]) {
+        const [gru, fra] = await Promise.all(internal.map((http) => platformLog(http, key)));
+        ok(gru !== undefined && fra !== undefined && gru.pulled >= fra.last && fra.pulled >= gru.last, `${key} converged`);
+      }
     }, 50);
     for (const [name, http] of [["gru-1", h1], ["fra-1", h2]] as const) {
       expectStatus(await login(http, "replicated-password-2"), 200, `new password on ${name}`);
@@ -696,5 +700,69 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       ok(num(lag["samples"], "samples") >= 1, `${to} measured replication heartbeats from ${from}`);
       ok(num(lag["p95Ms"], "p95Ms") >= num(lag["p50Ms"], "p50Ms"), `${to} reports p95 at or above p50 for ${from}`);
     }
+  });
+
+  const nodesByName = [["gru-1", h1], ["fra-1", h2]] as const;
+  const names = (body: JsonObject, label: string, pick: (item: JsonObject) => unknown): string[] =>
+    arr(body["items"], `${label}.items`).map((item, i) => str(pick(obj(item, `${label}[${i}]`)), `${label}[${i}]`)).sort();
+  const tab = async (http: HttpClient, session: string, query: string, label: string): Promise<string> => {
+    const res = await http.get(`/app/_/tabs/databases?${query}`, { headers: { cookie: `ts_session=${session}`, "datastar-request": "true" } });
+    expectStatus(res, 200, label);
+    return res.text;
+  };
+
+  await step("split platform: the verified owner sees auth, dashboard and system and new sessions work on either node", async () => {
+    const email = PLATFORM_OWNER_EMAIL;
+    const seen = new Set(fs.readdirSync(sharedEnv.TS_SMTP_CAPTURE_DIR));
+    expectStatus(await h2.post("/auth/login/code", { email }), 202, "request owner code on fra-1");
+    const mail = await waitForMail(sharedEnv.TS_SMTP_CAPTURE_DIR, email, "sign-in code", seen);
+    const code = str(/Sign-in code:\s*([0-9]{6})/.exec(mail.text)?.[1], "owner sign-in code");
+    const signedIn = remember(await h2.post("/auth/login/code/verify", { email, code }));
+    const owner = expectJson(signedIn, 200, "owner code login on fra-1");
+    const ownerToken = str(owner["token"], "owner token");
+    const ownerId = str(obj(owner["user"], "owner user")["id"], "owner id");
+    const platformId = "00000000000000000000000001";
+    for (const [name, http] of nodesByName) {
+      const opts = { token: ownerToken, headers: { [bookmarkHeader]: bookmark } };
+      const projects = arr(expectJson(await http.get("/projects", opts), 200, `owner projects on ${name}`)["items"], "projects").map((p) => obj(p, "project"));
+      const platform = obj(projects.find((p) => p["isPlatform"] === true), `platform project on ${name}`);
+      equal([platform["id"], platform["name"], platform["ownerId"]], [platformId, "terrascale", ownerId], `one verified owner of terrascale on ${name}`);
+      const directory = expectJson(await http.get(`/projects/${platformId}/database-directory`, opts), 200, `platform directory on ${name}`);
+      equal(names(directory, "directory", (item) => obj(item["database"], "database")["name"]), ["auth", "dashboard", "system"], `split databases on ${name}`);
+    }
+    const collections = async (db: string): Promise<string[]> =>
+      names(expectJson(await h2.get(`/projects/${platformId}/databases/${db}/collections`, { token: ownerToken }), 200, `${db} collections`), db, (item) => item["name"]);
+    const [auth, system, dashboard] = await Promise.all(["auth", "system", "dashboard"].map(collections));
+    ok(auth?.includes("users") === true && system?.includes("users") === false && system.includes("projects") && dashboard?.includes("directory_views") === true, "users live in auth, projects in system and saved views in dashboard");
+    const html = await tab(h2, ownerToken, `projectId=${platformId}`, "owner databases tab on fra-1");
+    for (const db of ["auth", "dashboard", "system"]) {
+      ok(html.includes(`data-database="${db}"`), `fra-1 console lists ${db}`);
+    }
+    const fresh = remember(await h2.post("/auth/register", { email: `split-${randomBytes(4).toString("hex")}@example.com`, password: "correct-horse-battery-staple", name: "Split" }));
+    const freshToken = str(expectJson(fresh, 201, "register on fra-1")["token"], "fresh token");
+    expectJson(await h1.get("/projects", { token: freshToken, headers: { [bookmarkHeader]: bookmark } }), 200, "fra-1 session on gru-1 with bookmark");
+  });
+
+  await step("split platform: concurrent tenant reservations from both regions resolve to one tenant, view and console", async () => {
+    const projectBase = dbBase.slice(0, dbBase.lastIndexOf("/databases/"));
+    const projectId = projectBase.slice("/projects/".length);
+    const call = async (http: HttpClient, method: string, path: string, expected: number, json?: JsonObject): Promise<JsonObject> =>
+      expectJson(remember(await http.send(method, `${projectBase}${path}`, { token, json, headers: { [bookmarkHeader]: bookmark } })), expected, `${method} ${path}`);
+    await call(h2, "PUT", "/tenancy", 200, { types: [{ key: "organization", label: "Organization", databases: [{ name: "ledger" }] }], personalDatabases: false });
+    const request = { type: "organization", externalId: "club", displayName: "Split Club" };
+    const reserved = await Promise.all(Array.from({ length: 6 }, (_, i) => call(i % 2 === 0 ? h1 : h2, "POST", "/tenants", 200, request)));
+    const ids = [...new Set(reserved.map((tenant) => str(tenant["id"], "tenant.id")))];
+    equal(ids.length, 1, "every region reserves the same tenant");
+    const tenantId = str(ids[0], "tenant id");
+    const [gru, fra] = await Promise.all(nodesByName.map(([, http]) => call(http, "GET", `/database-directory?tenantId=${tenantId}`, 200)));
+    const databases = names(obj(gru, "gru directory"), "gru directory", (item) => obj(item["database"], "database")["name"]);
+    equal(databases.length, 1, "one tenant database");
+    equal(names(obj(fra, "fra directory"), "fra directory", (item) => obj(item["database"], "database")["name"]), databases, "fra-1 directory agrees");
+    await call(h1, "POST", "/dashboard/views", 201, { name: "Split Club view", filter: { tenantId } });
+    await eventually("fra-1 sees the shared view", 5_000, async () => {
+      ok(names(await call(h2, "GET", "/dashboard/views", 200), "views", (item) => item["name"]).includes("Split Club view"), "shared view on fra-1");
+    }, 50);
+    const html = await tab(h2, token, `projectId=${projectId}&view=tenants&tenant=${tenantId}`, "tenant databases tab on fra-1");
+    ok(html.includes("Split Club") && html.includes(str(databases[0], "tenant database")), "fra-1 console navigates to the tenant and its database");
   });
 }

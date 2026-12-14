@@ -108,10 +108,9 @@ public sealed partial class ReplicationCoordinator
         await Task.Yield();
         try
         {
-            if (databaseKey == SystemStore.SystemDb)
+            if (PlatformReplication.IsStore(databaseKey))
             {
-                var system = await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken);
-                return system.CaughtUp ? new TargetedPullResult(system.OriginMaxHlc, system.Authoritative) : TargetedPullResult.Failed;
+                return await RunPlatformTargetedPullAsync(peer, databaseKey, cancellationToken);
             }
 
             if (string.Equals(databaseKey, FileCatalogStore.BookmarkDatabaseKey, StringComparison.Ordinal))

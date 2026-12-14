@@ -137,6 +137,9 @@ public sealed partial class ChangeStreamHub : IDisposable
         return end > 2 ? databaseKey[2..end] : null;
     }
 
+    private static string? ProjectWideIdOf(string databaseKey) =>
+        Features.Databases.TenantAccess.IsTenantHandle(DatabaseNameOf(databaseKey)) ? null : ProjectIdOf(databaseKey);
+
     public static string DatabaseNameOf(string databaseKey)
     {
         if (!databaseKey.StartsWith("p_", StringComparison.Ordinal))
@@ -328,7 +331,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         }
 
         var batch = item.Batch;
-        if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
         {
             if (_topics.IsEmpty)
             {
@@ -438,7 +441,7 @@ public sealed partial class ChangeStreamHub : IDisposable
         var databaseSubscribers = Volatile.Read(ref _databaseSubscribers) > 0
             ? Lookup(new RealtimeTopicKey(RealtimeTopicScope.Database, databaseKey, string.Empty))
             : null;
-        var projectSubscribers = Volatile.Read(ref _projectSubscribers) > 0 && ProjectIdOf(databaseKey) is { } projectId
+        var projectSubscribers = Volatile.Read(ref _projectSubscribers) > 0 && ProjectWideIdOf(databaseKey) is { } projectId
             ? Lookup(new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty))
             : null;
         if (!hasCollectionSubscribers && databaseSubscribers is null && projectSubscribers is null)
@@ -496,14 +499,14 @@ public sealed partial class ChangeStreamHub : IDisposable
     {
         var batch = item.Batch;
         var databaseKey = batch.DatabaseKey;
-        var isSystem = string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
+        var isSystem = PlatformStorage.IsIdentityStore(databaseKey);
         if (isSystem)
         {
             _admission.HandleSystemChanges(batch, () => _authCache.InvalidateFor(batch, item.Remote));
         }
 
         var databaseSubscribers = isSystem ? null : Lookup(new RealtimeTopicKey(RealtimeTopicScope.Database, databaseKey, string.Empty));
-        var projectSubscribers = isSystem || ProjectIdOf(databaseKey) is not { } projectId
+        var projectSubscribers = isSystem || ProjectWideIdOf(databaseKey) is not { } projectId
             ? null
             : Lookup(new RealtimeTopicKey(RealtimeTopicScope.Project, projectId, string.Empty));
         var systemSubscribers = isSystem ? Lookup(SystemTopicKey) : null;

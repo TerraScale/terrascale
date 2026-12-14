@@ -313,12 +313,17 @@ pub struct DatabaseInfo {
     pub project_id: String,
     pub name: String,
     pub created_at: String,
+    pub is_platform: bool,
     pub regions: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<crate::models_tenancy::TenantDatabaseBinding>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DatabaseDetails {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<crate::models_tenancy::TenantDatabaseBinding>,
     pub id: String,
     pub project_id: String,
     pub name: String,

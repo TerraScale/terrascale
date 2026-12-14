@@ -178,7 +178,7 @@ public sealed partial class AuthStore
         CancellationToken cancellationToken)
     {
         var userId = caller.UserId;
-        var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var user = await engine.GetDocumentAsync(AuthDb, UsersCol, userId, cancellationToken: cancellationToken);
         if (user is not StoredDocument userDoc)
         {
             return user switch
@@ -230,7 +230,7 @@ public sealed partial class AuthStore
             ledger.CutUserCredentials(userId, caller.SessionId, null),
         ];
 
-        var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
+        var committed = await engine.ExecuteTransactionAsync(AuthDb, new TransactionRequest(operations), cancellationToken);
         return committed switch
         {
             TransactionResponse => await ConfirmSingleEmailChangeAsync(codeHash, currentEmail, newEmail, cancellationToken),

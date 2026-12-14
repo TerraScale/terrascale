@@ -1,10 +1,12 @@
+using TerraScale.Dashboard.Runtime;
+
 
 namespace TerraScale.Dashboard.Pages.Explorer.Models;
 
 public sealed record ExplorerModel(
     string ProjectId,
     ExplorerState State,
-    IReadOnlyList<DatabaseInfo> Databases,
+    DatabaseTarget? Target,
     IReadOnlyList<CollectionDefinition> Collections,
     CollectionDefinition? Definition,
     QueryResponse? Page,
@@ -15,6 +17,14 @@ public sealed record ExplorerModel(
     ExplorerQueryAdvice? Advice = null)
 {
     public string ActionUrl(string action) => DashboardTabs.ActionUrl(ExplorerRoutes.Key, action, ProjectId);
+
+    public bool HasDatabase => Target is not null;
+
+    public DatabaseInfo? Info => Target?.Info;
+
+    public string? TenantDisplayName => Target?.TenantDisplayName;
+
+    public bool IsMissingDatabase => Target is null && Error is { Code: ApiErrorCodes.DatabaseNotFound };
 
     public bool IsLive => Definition is not null && State.IsFirstPage && State.CanQuery;
 }

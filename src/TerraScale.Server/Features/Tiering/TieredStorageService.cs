@@ -410,9 +410,9 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
 
     private static TierInvalidDatabase? ValidateDatabaseKey(string nodeId, string databaseKey)
     {
-        if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (PlatformStorage.IsPlatformEngineKey(databaseKey))
         {
-            return new TierInvalidDatabase(databaseKey, "The _system database is never tiered.");
+            return new TierInvalidDatabase(databaseKey, "Internal platform databases are never tiered.");
         }
 
         if (!Identifiers.IsValidDocumentId(databaseKey)

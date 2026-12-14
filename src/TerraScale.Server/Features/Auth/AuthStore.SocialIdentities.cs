@@ -52,7 +52,7 @@ public sealed partial class AuthStore
         }
 
         var hasAlternative = docs.Any(doc => doc.Id != target.Id && IsSocialProviderConfigured(GetString(doc, "provider")));
-        var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var user = await engine.GetDocumentAsync(AuthDb, UsersCol, userId, cancellationToken: cancellationToken);
         return user switch
         {
             StoredDocument doc when GetOptionalString(doc, "password_hash") is not { Length: > 0 } && !hasAlternative => new SocialLastAuthMethod(provider),

@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class GetCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class GetCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -25,18 +25,20 @@ public sealed class GetCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngin
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await GetAsync(db.EngineKey, collection, cancellationToken),
+            AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+            {
+                ApiServiceUnavailable unavailable => unavailable,
+                LiveDatabaseRead => Map(await engine.GetCollectionAsync(db.EngineKey, collection, cancellationToken)),
+                TemplateDatabaseRead template => Map(template.Collection(collection)),
+            },
         };
     }
 
-    private async ValueTask<IResult> GetAsync(string dbKey, string collection, CancellationToken cancellationToken)
-    {
-        var res = await engine.GetCollectionAsync(dbKey, collection, cancellationToken);
-        return res switch
+    private static IResult Map(GetCollectionOutcome res) =>
+        res switch
         {
             CollectionDefinition def => Results.Json(def, ServerJson.Options),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             StorageFailure s => RequestAuth.MapEngineError(s),
         };
-    }
 }

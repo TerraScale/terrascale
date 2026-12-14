@@ -5,9 +5,10 @@ using TerraScale.Server.Infrastructure;
 namespace TerraScale.Server.Features.Databases;
 
 public sealed class DeleteDatabaseEndpoint(
-    RequestAuth auth,
+    DatabaseAccess dbAccess,
     SystemStore systemStore,
-    AuditStore audit) : EndpointWithoutRequest<IResult>
+    AuditStore audit,
+    TenantDatabaseActivation activation) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -23,23 +24,20 @@ public sealed class DeleteDatabaseEndpoint(
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        var projectId = DatabaseAccess.RouteValue(HttpContext, "projectId");
-        var database = DatabaseAccess.RouteValue(HttpContext, "database");
-        var access = await auth.AuthorizeProjectAsync(HttpContext, projectId, cancellationToken);
+        var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await DeleteAsync(granted.Project.Id, database, cancellationToken),
+            AuthorizedDatabase granted => await DeleteAsync(granted.Database, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> DeleteAsync(string projectId, string database, CancellationToken cancellationToken)
+    private async ValueTask<IResult> DeleteAsync(DatabaseInfo database, CancellationToken cancellationToken)
     {
-        RequestAuth.MarkAuthorizedDatabase(HttpContext, database);
-        var res = await systemStore.DeleteDatabaseCheckedAsync(projectId, database, cancellationToken);
+        var res = await systemStore.DeleteDatabaseCheckedAsync(database.ProjectId, database.Name, cancellationToken);
         return res switch
         {
-            bool => await CompleteDeleteAsync(projectId, database),
+            bool => await CompleteDeleteAsync(database),
             SystemNotFound nf => RequestAuth.ErrorResult(StatusCodes.Status404NotFound, "database_not_found", nf.Message),
             SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "system_database_protected", c.Message),
             SystemBusy busy => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "database_busy", busy.Message),
@@ -47,9 +45,10 @@ public sealed class DeleteDatabaseEndpoint(
         };
     }
 
-    private async ValueTask<IResult> CompleteDeleteAsync(string projectId, string database)
+    private async ValueTask<IResult> CompleteDeleteAsync(DatabaseInfo database)
     {
-        await audit.RecordAsync(HttpContext, projectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database);
-        return Results.Json(new DeletedResponse(database), ServerJson.Options);
+        await activation.ForgetAsync(database, CancellationToken.None);
+        await audit.RecordAsync(HttpContext, database.ProjectId, AuditActions.DatabaseDeleted, AuditTargets.Database, database.Name);
+        return Results.Json(new DeletedResponse(database.Name), ServerJson.Options);
     }
 }

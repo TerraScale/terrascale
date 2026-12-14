@@ -79,7 +79,7 @@ public sealed partial class DocumentEngine
     {
         if (string.Equals(entry.Kind, OpLogKinds.DatabaseDelete, StringComparison.Ordinal)
             && EngineJson.ParseDatabaseDelete(entry.Payload ?? string.Empty) is DatabaseDeletePayload payload
-            && !string.Equals(payload.DatabaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+            && !IsPlatformDatabaseKey(payload.DatabaseKey))
         {
             _pendingRemoteDeletes.AddOrUpdate(payload.DatabaseKey, entry.Hlc, (_, known) => Math.Max(known, entry.Hlc));
         }

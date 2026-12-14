@@ -12,65 +12,58 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
     public async ValueTask<DatabasesModel> LoadAsync(
         TerraScaleClient sdk,
         string projectId,
-        string requestedDatabase,
-        string requestedCollection,
-        string requestedRange,
+        WorkspaceView view,
+        DatabasesQuery query,
+        bool interactive,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(projectId);
-        ArgumentNullException.ThrowIfNull(requestedDatabase);
-        ArgumentNullException.ThrowIfNull(requestedCollection);
+        ArgumentNullException.ThrowIfNull(view);
+        ArgumentNullException.ThrowIfNull(query);
         var now = timeProvider.GetUtcNow();
         if (projectId.Length == 0)
         {
-            return new DatabasesModel(projectId, [], null, actionError, now, trigger, null, regions);
+            return new DatabasesModel(projectId, query, new StandardListing(new DirectoryPage([], null, null, null)), actionError, now, trigger, null, regions);
         }
 
-        var listedTask = PagedListing.DatabasesAsync(sdk, projectId, cancellationToken);
-        var (known, knownRegions) = backupsEnabled is not null && regions is not null
-            ? (backupsEnabled, regions)
-            : await DiscoveryAsync(sdk, cancellationToken);
-        return await listedTask switch
+        Task<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> discoveryTask = backupsEnabled is not null && regions is not null
+            ? Task.FromResult<(bool? BackupsEnabled, IReadOnlyList<string> Regions)>((backupsEnabled, regions))
+            : DiscoveryAsync(sdk, cancellationToken).AsTask();
+        var tenancyTask = TenancyAsync(sdk, projectId, cancellationToken);
+        var capacityTask = CapacityAsync(sdk, projectId, cancellationToken);
+        var preferences = await PreferencesAsync(sdk, projectId, cancellationToken);
+        var effective = query.IsBare ? ApplyDefault(query, preferences.DefaultView) : query;
+        var resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, cancellationToken);
+        var (known, knownRegions) = await discoveryTask;
+        var final = resolution.Effective;
+        return new DatabasesModel(
+            projectId,
+            final,
+            resolution.Content,
+            actionError ?? resolution.Error,
+            now,
+            trigger,
+            known,
+            knownRegions)
         {
-            IReadOnlyList<DatabaseInfo> databases => databases.Any(d => string.Equals(d.Name, requestedDatabase, StringComparison.Ordinal))
-                ? new DatabasesModel(projectId, databases, await DetailAsync(sdk, projectId, requestedDatabase, requestedCollection, DatabasesRoutes.RangeOf(requestedRange), cancellationToken), actionError, now, trigger, known, knownRegions)
-                : new DatabasesModel(projectId, databases, null, actionError, now, trigger, known, knownRegions) { Cards = await CardsAsync(sdk, projectId, databases, cancellationToken) },
-            ApiFailure failure => new DatabasesModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, known, knownRegions),
+            Tenancy = await tenancyTask,
+            Capacity = await capacityTask,
+            Preferences = resolution.Preferences is { } updated ? preferences with { State = updated } : preferences,
+            Notice = resolution.Notice,
+            Canonical = Same(query, final) ? null : final,
         };
     }
 
-    private static async Task<IReadOnlyList<DatabaseCard>> CardsAsync(
-        TerraScaleClient sdk,
-        string projectId,
-        IReadOnlyList<DatabaseInfo> databases,
-        CancellationToken cancellationToken)
-    {
-        var cards = new DatabaseCard[databases.Count];
-        await Parallel.ForEachAsync(
-            Enumerable.Range(0, databases.Count),
-            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = cancellationToken },
-            async (index, ct) =>
-            {
-                var info = databases[index];
-                var storageTask = sdk.Database(projectId, info.Name).GetStorageAsync(ct);
-                var analyticsTask = sdk.Analytics.GetAnalyticsAsync(projectId, AnalyticsRange.LastDay, info.Name, ct);
-                var storage = await storageTask switch
-                {
-                    DatabaseStorageStatus status => status,
-                    ApiFailure => null,
-                };
-                var analytics = await analyticsTask switch
-                {
-                    ProjectAnalytics result => result,
-                    ApiFailure => null,
-                };
-                cards[index] = new DatabaseCard(info, storage, analytics);
-            });
-        return cards;
-    }
+    private static bool Same(DatabasesQuery requested, DatabasesQuery final) =>
+        string.Equals(requested.View, final.View, StringComparison.Ordinal)
+        && requested.ExplicitView == final.ExplicitView
+        && string.Equals(requested.Tenant, final.Tenant, StringComparison.Ordinal)
+        && string.Equals(requested.Database, final.Database, StringComparison.Ordinal)
+        && string.Equals(requested.Search, final.Search, StringComparison.Ordinal)
+        && string.Equals(requested.Cursor, final.Cursor, StringComparison.Ordinal);
 
     private async ValueTask<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
     {

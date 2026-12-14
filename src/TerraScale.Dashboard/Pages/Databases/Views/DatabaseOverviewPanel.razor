@@ -13,8 +13,8 @@
                 <a class="@(range == Detail.Range ? "ts-segmented-item is-active" : "ts-segmented-item")"
                    aria-current="@(range == Detail.Range ? "page" : null)"
                    data-range-option="@range"
-                   href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range)"
-                   data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range))">@range</a>
+                   href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId)"
+                   data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId))">@range</a>
             }
         </RangeSegmentedControl>
     </div>
@@ -73,7 +73,7 @@
         <section class="ts-db-tile" id="database-region-tile" aria-labelledby="database-region-title">
             <header class="ts-db-tile-head">
                 <h4 class="ts-db-tile-title" id="database-region-title">Regions</h4>
-                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "regions")" data-on:click="@OpenTab("regions")">Details</a>
+                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "regions", null, Model.SelectedTenantId)" data-on:click="@OpenTab("regions")">Details</a>
             </header>
             <RegionMap Regions="@RegionItems" Bleed="true" Compact="true" ShowCards="false" ShowPinLabels="false" AriaLabel="@($"Region placement for {Detail.Name}")" />
             <ul class="ts-db-region-list">
@@ -195,7 +195,7 @@
         <section class="ts-db-tile" id="database-backups-tile" aria-labelledby="database-backups-title">
             <header class="ts-db-tile-head">
                 <h4 class="ts-db-tile-title" id="database-backups-title">Backups</h4>
-                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups")" data-on:click="@OpenTab("backups")">Manage</a>
+                <a class="ts-db-tile-link" href="@DatabasesRoutes.TabUrl(Model.ProjectId, Detail.Name, "backups", null, Model.SelectedTenantId)" data-on:click="@OpenTab("backups")">Manage</a>
             </header>
             <ErrorBanner Error="@Detail.BackupsError" />
             <div class="ts-db-figure">

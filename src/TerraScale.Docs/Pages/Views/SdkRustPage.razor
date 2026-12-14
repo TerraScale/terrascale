@@ -158,6 +158,36 @@
 <CodeSnippet Language="Rust" Title="Add/drop fields, relations and list indexes" Code="@SdkRustSnippets.SchemaEvolution" Id="sdk-rust-code-schema-evolution" />
 <p><code>add_field</code>, <code>drop_field</code>, <code>add_relation</code> and <code>drop_relation</code> return the updated <code>CollectionDefinition</code>. <code>list_indexes</code> includes implicit <code>{field}_unique</code> indexes flagged <code>implicit</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Tenant databases" />
+<p>Give each person or organization a private database of its own. Tenant types are opt-in: until <code>update_settings</code> declares one, the project keeps only ordinary databases. Each type has a key such as <code>person</code>, <code>organization</code> or your own, typed fields (<code>text</code>, <code>number</code>, <code>integer</code>, <code>boolean</code>, <code>date</code>, <code>datetime</code>, <code>email</code> or <code>url</code>) and default databases reserved when a tenant is ensured. See <DocsLink Href="/docs/data-model#tenant-databases">Tenant databases</DocsLink>.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Trusted backend with admin scope:</strong> Every tenancy call needs a project admin session or an API key with <code>ApiKeyScope::Admin</code>, so keep that key on your server. Your backend verifies the signed-in user, looks up their user or organization ID in its own records and passes it as <code>external_id</code>. Never accept a tenant ID from the browser.</div>
+</div>
+<CodeSnippet Language="Rust" Title="Opt in and provision an organization database" Code="@SdkRustSnippets.TenantProvisioning" Id="sdk-rust-code-tenant-provisioning" />
+<p><code>client.tenancy(project_id)</code> and <code>client.projects().tenancy(project_id)</code> return a <code>Tenancy</code>. <code>provision_tenant_database</code> calls <code>ensure_tenant</code> and then <code>ensure_tenant_database</code> and returns <code>ProvisionedTenantDatabase { tenant, database }</code>. Both are idempotent: a retry returns the same tenant and database and counts them once. A spec that pins a template version starts <code>pending</code> and receives that schema on its first write; any other spec is <code>ready</code>.</p>
+<p>Open the result with <code>client.db_for(&amp;info)</code> or <code>tenancy.db(&amp;info)</code>. <code>DatabaseInfo::name</code> is the canonical database handle, not the spec's <code>main</code>, and <code>tenant: Option&lt;TenantDatabaseBinding&gt;</code> carries the binding: <code>tenant_id</code>, <code>environment</code>, <code>service</code>, <code>template</code>, <code>version</code> and <code>state</code>. <code>tenant_db</code> returns <code>(Database, DatabaseInfo)</code> together. Native relationships and transactions stay inside one database, so refer to records in other databases by stable ID.</p>
+<ApiParameterTable Caption="Tenancy methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>settings</code>, <code>update_settings(&amp;settings)</code></td><td><code>GET</code>, <code>PUT /projects/{projectId}/tenancy</code></td></tr>
+    <tr><td><code>list_tenants(query)</code>, <code>ensure_tenant(&amp;request)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/tenants</code></td></tr>
+    <tr><td><code>get_tenant(tenant_id)</code></td><td><code>GET /projects/{projectId}/tenants/{tenantId}</code></td></tr>
+    <tr><td><code>get_personal_tenant(app, user_id)</code></td><td><code>GET /projects/{projectId}/apps/{app}/users/{userId}/tenant</code></td></tr>
+    <tr><td><code>ensure_tenant_database(tenant_id, &amp;spec)</code></td><td><code>POST /projects/{projectId}/tenants/{tenantId}/databases</code></td></tr>
+    <tr><td><code>database_directory(query)</code></td><td><code>GET /projects/{projectId}/database-directory</code></td></tr>
+</ApiParameterTable>
+
+<p>For a hosted app with personal databases enabled, call <code>get_personal_tenant(app, user_id, None)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+
+<DocsHeadingAnchor Level="2" Id="versioned-schemas" Text="Versioned schemas" />
+<p>A schema template is an immutable, numbered version of collections built with the same <code>CollectionSchema</code> builders. Relationships may only target the template's own collections, so they stay local to each database. Publishing the same name, version and collections again returns the stored version; changed collections need a new version.</p>
+<p>Pass the tenant ID from provisioning (<code>provisioned.tenant.id</code>) to list that tenant’s databases. Omitting it lists ordinary databases. Repeat for each tenant in your rollout.</p>
+<CodeSnippet Language="Rust" Title="Publish a version, preview and apply the rollout" Code="@SdkRustSnippets.SchemaRollout" Id="sdk-rust-code-schema-rollout" />
+<p>Every method also takes <code>Option&lt;&amp;RequestOptions&gt;</code>. <code>preview_schema_rollout</code> compares a version with up to <span class="tabular-nums">25</span> databases and changes nothing. <code>apply_schema_rollout</code> applies additive changes: new collections, fields, indexes and relationships. Field, index, relationship and mode changes, and required fields that existing documents lack, come back <code>blocked</code> for review. Each item reports <code>current</code>, <code>planned</code>, <code>applied</code>, <code>pending</code>, <code>blocked</code> or <code>failed</code>, and a retry skips databases already applied. Follow <code>next_cursor</code> on the directory for more than one batch.</p>
+<ApiParameterTable Caption="Schema template methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>list_schema_templates(page)</code>, <code>create_schema_template(&amp;request)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/schema-templates</code></td></tr>
+    <tr><td><code>get_schema_template(template, version)</code></td><td><code>GET /projects/{projectId}/schema-templates/{template}/{version}</code></td></tr>
+    <tr><td><code>preview_schema_rollout</code>, <code>apply_schema_rollout</code>, <code>rollout_schema(&amp;request)</code></td><td><code>POST /projects/{projectId}/schema-rollouts</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
 <p>Bind a serde type with <code>db.collection::&lt;T&gt;(name)</code> (<code>T: Serialize + DeserializeOwned + Send + Sync + 'static</code>):</p>
 <CodeSnippet Language="Rust" Title="Define a serde document struct" Code="@SdkRustSnippets.PostType" Id="sdk-rust-code-post-type" />

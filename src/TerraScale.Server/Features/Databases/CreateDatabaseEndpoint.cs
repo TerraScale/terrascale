@@ -3,6 +3,7 @@ using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Projects.Audit;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tenancy;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -13,7 +14,9 @@ public sealed class CreateDatabaseEndpoint(
     BillingStore billingStore,
     AuditStore audit,
     ServerConfig config,
-    PeerDiscovery discovery) : Endpoint<CreateDatabaseRequest, IResult>
+    PeerDiscovery discovery,
+    TenantAuthorityDatabases coordinated,
+    TenantAudit tenantAudit) : Endpoint<CreateDatabaseRequest, IResult>
 {
     public override void Configure()
     {
@@ -49,12 +52,46 @@ public sealed class CreateDatabaseEndpoint(
             return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "name is required.");
         }
 
+        if (request.Name.Trim().StartsWith(TenantIdentity.DatabasePrefix, StringComparison.Ordinal))
+        {
+            return RequestAuth.ErrorResult(
+                StatusCodes.Status400BadRequest,
+                "validation_error",
+                $"Database names starting with '{TenantIdentity.DatabasePrefix}' are reserved for tenant databases.");
+        }
+
         var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
         var resolved = DatabaseRegions.ResolveRequested(request.Regions, knownRegions);
         return resolved switch
         {
             InvalidDatabaseRegions invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-            ResolvedDatabaseRegions regions => await CheckQuotaAsync(project, request.Name, regions.Regions, request.Regions is null, cancellationToken),
+            ResolvedDatabaseRegions regions => await systemStore.GetTenancySettingsAsync(project.Id, cancellationToken) switch
+            {
+                TenancySettings { PersonalDatabases: false, Types.Count: 0 } =>
+                    await CheckQuotaAsync(project, request.Name, regions.Regions, request.Regions is null, cancellationToken),
+                TenancySettings => await CoordinatedCreateAsync(project, request.Name, request.Regions, cancellationToken),
+                SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
+            },
+        };
+    }
+
+    private async ValueTask<IResult> CoordinatedCreateAsync(
+        ProjectInfo project,
+        string name,
+        IReadOnlyList<string>? regions,
+        CancellationToken cancellationToken)
+    {
+        var actor = await tenantAudit.ActorAsync(HttpContext, cancellationToken);
+        var created = await coordinated.CreateAsync(project, name, regions, actor, cancellationToken);
+        return created switch
+        {
+            DatabaseInfo db => Results.Json(db, ServerJson.Options, statusCode: StatusCodes.Status201Created),
+            SystemValidation v => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message),
+            SystemConflict c => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "conflict", c.Message),
+            TenancyFeatureDisabled => PlatformFeatures.Disabled(),
+            PlanLimitExceeded exceeded => PlanQuotaHttp.Exceeded(exceeded),
+            SystemStorageError s => RequestAuth.StorageErrorResult(s.Message),
+            TenancyAuthorityUnavailable unavailable => TenancyHttp.AuthorityUnavailable(unavailable),
         };
     }
 

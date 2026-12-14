@@ -37,7 +37,7 @@ public sealed partial class AuthStore
 
     private async ValueTask<string?> EnsureFieldAsync(string collection, FieldDefinition field, CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemDb, collection, cancellationToken);
+        var existing = await engine.GetCollectionAsync(AuthDb, collection, cancellationToken);
         var present = existing switch
         {
             CollectionDefinition definition => definition.Fields.Any(candidate => candidate.Name == field.Name),
@@ -49,13 +49,13 @@ public sealed partial class AuthStore
             return null;
         }
 
-        var added = await engine.AddFieldAsync(SystemDb, collection, field, cancellationToken);
+        var added = await engine.AddFieldAsync(AuthDb, collection, field, cancellationToken);
         return DescribeAlter(collection, added);
     }
 
     private async ValueTask<string?> EnsureIndexAsync(string collection, CreateIndexRequest index, CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemDb, collection, cancellationToken);
+        var existing = await engine.GetCollectionAsync(AuthDb, collection, cancellationToken);
         var present = existing switch
         {
             CollectionDefinition definition => definition.Indexes.Any(candidate => candidate.Name == index.Name),
@@ -67,7 +67,7 @@ public sealed partial class AuthStore
             return null;
         }
 
-        var created = await engine.CreateIndexAsync(SystemDb, collection, index, cancellationToken);
+        var created = await engine.CreateIndexAsync(AuthDb, collection, index, cancellationToken);
         return DescribeAlter(collection, created);
     }
 

@@ -93,7 +93,7 @@ public sealed class RevokedCredentials : IServerInitializer, IDisposable
                 FilterOperator.And,
                 Children: [IdBound(FilterOperator.Gt, after), IdBound(FilterOperator.Lt, upper)]);
             var page = await _engine.QueryAsync(
-                SystemStore.SystemDb,
+                SystemStore.AuthDb,
                 AuthLedger.Collection,
                 new QueryRequest(Where: range, Sort: [new SortSpec("id")], Limit: PageSize, IncludeTotal: false),
                 cancellationToken);
@@ -130,7 +130,7 @@ public sealed class RevokedCredentials : IServerInitializer, IDisposable
 
     private void OnCommitted(CommittedOpBatch batch)
     {
-        if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
         {
             return;
         }

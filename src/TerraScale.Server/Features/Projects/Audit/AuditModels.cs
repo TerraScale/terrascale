@@ -84,6 +84,11 @@ public static class AuditActions
     public const string IndexCreated = "index.created";
     public const string FieldDropped = "field.dropped";
     public const string IndexDropped = "index.dropped";
+    public const string TenancyUpdated = "tenancy.updated";
+    public const string SchemaPublished = "schema.published";
+    public const string SchemaRollout = "schema.rollout";
+    public const string TenantCreated = "tenant.created";
+    public const string TenantDatabaseReserved = "tenant_database.reserved";
 }
 
 public static class AuditTargets
@@ -104,4 +109,7 @@ public static class AuditTargets
     public const string Field = "field";
     public const string Relation = "relation";
     public const string Index = "index";
+    public const string Tenancy = "tenancy";
+    public const string Tenant = "tenant";
+    public const string SchemaTemplate = "schema_template";
 }

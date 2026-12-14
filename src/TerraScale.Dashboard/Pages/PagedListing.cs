@@ -12,12 +12,6 @@ public static class PagedListing
         return AllAsync(async page => Step(await sdk.Projects.ListAsync(page, cancellationToken)));
     }
 
-    public static Task<PagedListingOutcome<DatabaseInfo>> DatabasesAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(sdk);
-        return AllAsync(async page => Step(await sdk.Projects.ListDatabasesAsync(projectId, page, cancellationToken)));
-    }
-
     public static Task<PagedListingOutcome<BucketInfo>> BucketsAsync(FilesClient files, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(files);

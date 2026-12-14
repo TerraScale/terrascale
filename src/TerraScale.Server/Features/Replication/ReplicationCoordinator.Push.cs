@@ -1,6 +1,5 @@
 using System.Text;
 using TerraScale.Engine.Replication;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -53,9 +52,13 @@ public sealed partial class ReplicationCoordinator
                 }
             }
 
-            if (pending.Remove((SystemStore.SystemDb, 0L), out var systemEntries) && systemEntries.Count > 0)
+            var stores = PlatformReplication.Stores;
+            for (var s = 0; s < stores.Count; s++)
             {
-                await DispatchDatabaseEntriesAsync(SystemStore.SystemDb, 0L, systemEntries, maxStoredBytes, cancellationToken);
+                if (pending.Remove((stores[s], 0L), out var platformEntries) && platformEntries.Count > 0)
+                {
+                    await DispatchDatabaseEntriesAsync(stores[s], 0L, platformEntries, maxStoredBytes, cancellationToken);
+                }
             }
 
             for (var i = 0; i < order.Count; i++)

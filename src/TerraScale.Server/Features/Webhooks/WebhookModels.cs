@@ -214,7 +214,10 @@ public sealed record WebhookRecord(
     public bool Subscribes(string eventType) => Enabled && Events.Contains(eventType, StringComparer.Ordinal);
 
     public bool Receives(string eventType, string? database) =>
-        Subscribes(eventType) && (Database is null || string.Equals(Database, database, StringComparison.Ordinal));
+        Subscribes(eventType)
+        && (Database is null
+            ? !Databases.TenantAccess.IsTenantHandle(database)
+            : string.Equals(Database, database, StringComparison.Ordinal));
 
     public long ListeningSince(string eventType) =>
         ListeningHlc is { } map && map.TryGetValue(eventType, out var since) ? since : LastWriteHlc;

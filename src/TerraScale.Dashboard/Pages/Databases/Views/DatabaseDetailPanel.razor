@@ -8,8 +8,45 @@
                TierLabel="@(Detail.Storage is { } tierStatus ? StorageText.Tier(tierStatus.Tier) : null)"
                TierTone="@(Detail.Storage is { } toneStatus ? StorageText.TierTone(toneStatus.Tier) : DashboardTones.Muted)"
                Regions="@ActiveRegions"
-               Counts="@Counts">
+               Counts="@Counts"
+               Info="@Opened.Info"
+               TenantDisplayName="@Opened.Tenant?.DisplayName"
+               TenantLinked="@Opened.TenantHasSiblings">
     <Actions>
+        @if (Model.Preferences.Available)
+        {
+            var pinned = Model.Preferences.IsPinned(Detail.Name);
+            var pinAction = pinned ? "pins/remove" : "pins/add";
+            <form action="@Model.StateActionUrl(pinAction)" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl(pinAction))">
+                <input type="hidden" name="database" value="@Detail.Name" />
+                <button type="submit" class="@(pinned ? "ts-btn ts-btn-ghost ts-btn-sm ts-db-pin is-pinned" : "ts-btn ts-btn-ghost ts-btn-sm ts-db-pin")" aria-pressed="@(pinned ? "true" : "false")">
+                    @UiIcons.Svg("Bookmark", 14)
+                    <span>@(pinned ? "Pinned" : "Pin")</span>
+                </button>
+            </form>
+        }
+        @if (Opened.Info.Tenant is { State: "pending" })
+        {
+            <StatusPill Label="Awaiting first write" Tone="@DashboardTones.Info" ShowDot="false" />
+        }
+        @if (Opened.Info.Tenant is { State: "blocked" })
+        {
+            <StatusPill Label="Review schema" Tone="@DashboardTones.Warn" ShowDot="false" />
+        }
+        @if (Opened.Info.Tenant is { State: "failed", Template.Length: > 0, Version: > 0 })
+        {
+            <form action="@Model.StateActionUrl("tenants/databases/retry")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("tenants/databases/retry"))">
+                <input type="hidden" name="database" value="@Detail.Name" />
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">
+                    @UiIcons.Svg("RefreshCw", 14)
+                    <span>Retry setup</span>
+                </button>
+            </form>
+        }
+        @if (Model.ProjectId != Options.PlatformProjectId && Opened.Tenant is { } tenant)
+        {
+            <TenantDatabaseSlideOver Model="@Model" Tenant="@tenant" Templates="@Opened.Templates" TriggerClass="ts-btn ts-btn-secondary ts-btn-sm" />
+        }
         @if (Detail.Cold)
         {
             <StatusPill Label="Hydrate to browse" Tone="@DashboardTones.Warn" ShowDot="false" />
@@ -59,7 +96,7 @@
     <div id="db-backups" role="tabpanel" aria-labelledby="tab-db-backups" tabindex="0" data-show="$_dbTab === 'backups'" style="display: none">
         @if (Model.IsPlatform(Detail.Name))
         {
-            <p class="muted">Project backups and restores are disabled for the system database.</p>
+            <p class="muted">Project backups and restores are disabled for this platform database.</p>
         }
         else
         {
@@ -70,7 +107,7 @@
     <div id="db-connect" role="tabpanel" aria-labelledby="tab-db-connect" tabindex="0" data-show="$_dbTab === 'connect'" style="display: none">
         @if (Model.IsPlatform(Detail.Name))
         {
-            <p class="muted">Open Documents to browse the system database with your owner account. API keys are disabled.</p>
+            <p class="muted">Open Documents to browse this platform database with your owner account. API keys are disabled.</p>
         }
         else
         {
@@ -85,7 +122,7 @@
     <div id="db-danger" role="tabpanel" aria-labelledby="tab-db-danger" tabindex="0" data-show="$_dbTab === 'danger'" style="display: none">
         @if (Model.IsPlatform(Detail.Name))
         {
-            <p class="muted">The system database is protected. It cannot be deleted or moved to cold storage.</p>
+            <p class="muted">This platform database is protected. It cannot be deleted or moved to cold storage.</p>
         }
         else
         {
@@ -103,10 +140,10 @@
     [Parameter, EditorRequired]
     public DatabaseDetail Detail { get; set; } = default!;
 
-    private DatabaseInfo? SelectedDbInfo =>
-        Model.Databases.FirstOrDefault(d => string.Equals(d.Name, Detail.Name, StringComparison.Ordinal));
+    [Parameter, EditorRequired]
+    public DatabaseOpened Opened { get; set; }
 
-    private IReadOnlyList<string> ActiveRegions => SelectedDbInfo?.Regions is { Count: > 0 } regions ? regions : [];
+    private IReadOnlyList<string> ActiveRegions => Opened.Info.Regions is { Count: > 0 } regions ? regions : [];
 
     private IReadOnlyList<RegionMap.RegionMapItem> RegionItems
     {

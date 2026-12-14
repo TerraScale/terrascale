@@ -309,7 +309,7 @@ public sealed class MemberCredentialOffboarding(
         OffboardingPlan plan,
         CancellationToken cancellationToken)
     {
-        var committed = await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(plan.Operations), cancellationToken);
+        var committed = await team.CommitMembershipAsync(plan.Operations, cancellationToken);
         var failure = committed switch
         {
             TransactionResponse => (MemberCommitOutcome?)null,
@@ -529,7 +529,7 @@ public sealed class MemberCredentialOffboarding(
         var attributions = new Dictionary<string, Attribution>(StringComparer.Ordinal);
         foreach (var id in ids)
         {
-            var found = await engine.GetDocumentAsync(SystemStore.SystemDb, collection, id, cancellationToken: cancellationToken);
+            var found = await engine.GetDocumentAsync(PlatformStorage.DatabaseForCollection(collection), collection, id, cancellationToken: cancellationToken);
             AttributionReadOutcome read = found switch
             {
                 StoredDocument document => new Attribution(SystemDocuments.ReadString(document, actorField), CredentialAuthor.Read(document, actorField)),

@@ -1,4 +1,5 @@
-<input type="hidden" name="db" value="@State.Database" /><input type="hidden" name="col" value="@State.Collection" />@if (State.Include.Count > 0)
+<input type="hidden" name="db" value="@State.Database" />@if (State.TenantFilter is { } tenant)
+{<input type="hidden" name="@DatabaseTargets.TenantQuery" value="@tenant" />}<input type="hidden" name="col" value="@State.Collection" />@if (State.Include.Count > 0)
 {<input type="hidden" name="include" value="@string.Join(',', State.Include)" />}
 
 @code {

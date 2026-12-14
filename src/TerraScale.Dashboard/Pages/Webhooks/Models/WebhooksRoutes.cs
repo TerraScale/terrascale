@@ -11,7 +11,8 @@ public static class WebhooksRoutes
     public const string Key = "webhooks";
     public const string WebhookQuery = "webhookId";
     public const string BeforeQuery = "deliveriesBefore";
-    public const string DatabaseQuery = "db";
+    public const string DatabaseQuery = DatabaseTargets.DatabaseQuery;
+    public const string TenantQuery = DatabaseTargets.TenantQuery;
     public const string CreateFormId = "webhooks-create-form";
     public const string CreateSlideOverId = "webhooks-create";
     public const string EditSlideOverId = "webhooks-edit";
@@ -78,6 +79,12 @@ public static class WebhooksRoutes
         return view[DatabaseQuery] is { Length: > 0 } database && SchemaForms.IsName(database) ? database : null;
     }
 
+    public static string? TenantOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return DatabaseOf(view) is not null && view[TenantQuery] is { Length: > 0 } raw ? raw : null;
+    }
+
     private static readonly HashSet<string> Collections = new(StringComparer.Ordinal) { "project_members", "webhooks", "webhook_deliveries", "projects" };
 
     private static readonly Dictionary<string, string> StatusTones = new(StringComparer.Ordinal)
@@ -132,14 +139,14 @@ public static class WebhooksRoutes
         return view[BeforeQuery] is { Length: DeliveryIdLength } before && before.All(DeliveryIdAlphabet.Contains) ? before : null;
     }
 
-    public static string PageUrl(string projectId, string? webhookId, string? before = null, string? database = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseQuery, database), (WebhookQuery, webhookId), (BeforeQuery, before)) + "#webhook-deliveries";
+    public static string PageUrl(string projectId, string? webhookId, string? before = null, string? database = null, string? tenant = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (DatabaseQuery, database), (TenantQuery, database is null ? null : tenant), (WebhookQuery, webhookId), (BeforeQuery, before)) + "#webhook-deliveries";
 
-    public static string FragmentUrl(string projectId, string? webhookId, string? before = null, string? database = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseQuery, database), (WebhookQuery, webhookId), (BeforeQuery, before));
+    public static string FragmentUrl(string projectId, string? webhookId, string? before = null, string? database = null, string? tenant = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), (DatabaseQuery, database), (TenantQuery, database is null ? null : tenant), (WebhookQuery, webhookId), (BeforeQuery, before));
 
-    public static string ActionUrl(string action, string projectId, string? webhookId, string? before, string? database = null) =>
-        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(Key, action, projectId), (DatabaseQuery, database), (WebhookQuery, webhookId), (BeforeQuery, before));
+    public static string ActionUrl(string action, string projectId, string? webhookId, string? before, string? database = null, string? tenant = null) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.ActionUrl(Key, action, projectId), (DatabaseQuery, database), (TenantQuery, database is null ? null : tenant), (WebhookQuery, webhookId), (BeforeQuery, before));
 
     public static string NextAttemptText(WebhookDeliveryInfo delivery)
     {

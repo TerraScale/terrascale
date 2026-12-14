@@ -52,6 +52,11 @@ public sealed class GetReplicationSnapshotEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Database key is not replicable.");
         }
 
+        if (!PlatformReplication.AdmitsRequester(HttpContext, databaseKey))
+        {
+            return PlatformReplication.MismatchResult(databaseKey, PlatformReplication.RequesterLayout(HttpContext));
+        }
+
         var peerRegion = coordinator.ResolvePeerRegion(HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString());
         if (peerRegion is not null && !await coordinator.IsRegionAllowedForPeerAsync(databaseKey, peerRegion, cancellationToken))
         {

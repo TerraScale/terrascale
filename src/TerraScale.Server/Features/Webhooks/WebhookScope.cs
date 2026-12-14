@@ -69,7 +69,7 @@ public static class WebhookScopes
             return scope;
         }
 
-        if (PlatformIdentity.IsSystemDatabase(projectId, database))
+        if (PlatformIdentity.IsProtectedDatabase(projectId, database))
         {
             return new WebhookInvalid("The internal system database cannot have webhooks.");
         }
@@ -77,7 +77,12 @@ public static class WebhookScopes
         var lookup = await systemStore.GetDatabaseByNameAsync(projectId, database, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo info => new WebhookScope(info.Name),
+            DatabaseInfo info => Databases.TenantAccess.Verify(projectId, info) switch
+            {
+                Databases.OrdinaryDatabaseBinding => new WebhookScope(info.Name),
+                Databases.VerifiedTenantBinding => new WebhookScope(info.Name),
+                Databases.TenantBindingMismatch => new WebhookDatabaseNotFound($"Database '{database}' not found in this project."),
+            },
             SystemNotFound => new WebhookDatabaseNotFound($"Database '{database}' not found in this project."),
             SystemStorageError failure => new WebhookStorageFailure(failure.Message),
         };

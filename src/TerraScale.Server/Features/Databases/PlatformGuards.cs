@@ -14,10 +14,22 @@ public static class PlatformGuards
     private const string ApiKeyLedgerCollection = "api_key_ledger";
     private const string AuthFailuresCollection = AuthFailures.Collection;
 
+    private static bool IsPlatformStore(AuthorizedDatabase db) =>
+        PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name)
+        || (PlatformStorage.IsSplit && PlatformIdentity.IsAuthDatabase(db.Project.Id, db.Database.Name));
+
+    private static bool IsProtectedStore(AuthorizedDatabase db) =>
+        PlatformIdentity.IsProtectedDatabase(db.Project.Id, db.Database.Name);
+
     public static IResult? CheckLedgerWrite(AuthorizedDatabase db, string collection)
     {
-        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name)
+        if (!IsProtectedStore(db)
             || !(string.Equals(collection, AuthLedgerCollection, StringComparison.Ordinal)
+                || string.Equals(collection, PlatformStorage.LayoutCollection, StringComparison.Ordinal)
+                || collection is SystemStore.TenantsCol or SystemStore.TenancySettingsCol
+                    or Tenancy.PersonalTenantJobs.JobsCollection or Tenancy.PersonalTenantJobs.ProgressCollection
+                    or SchemaVersions.SchemaTemplateStore.TemplatesCollection or SchemaVersions.SchemaTemplateStore.RolloutsCollection
+                    or DashboardPreferences.DashboardPreferencesSchema.ViewsCollection or DashboardPreferences.DashboardPreferencesSchema.DefaultsCollection
                 || string.Equals(collection, ApiKeyLedgerCollection, StringComparison.Ordinal)
                 || string.Equals(collection, SystemStore.ProjectFilePurgesCol, StringComparison.Ordinal)
                 || string.Equals(collection, Auth.FeatureGateStore.Collection, StringComparison.Ordinal)
@@ -40,7 +52,7 @@ public static class PlatformGuards
 
     public static IResult? CheckCoreSchemaMutation(AuthorizedDatabase db, string collection)
     {
-        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name) || !PlatformIdentity.IsCoreSystemCollection(collection))
+        if (!IsProtectedStore(db) || !PlatformIdentity.IsCoreSystemCollection(collection))
         {
             return null;
         }
@@ -58,7 +70,7 @@ public static class PlatformGuards
             return ledger;
         }
 
-        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        if (!IsPlatformStore(db))
         {
             return null;
         }
@@ -66,7 +78,7 @@ public static class PlatformGuards
         var protectedRecord = (string.Equals(collection, ProjectsCollection, StringComparison.Ordinal)
                 && string.Equals(id, PlatformIdentity.ProjectId, StringComparison.Ordinal))
             || (string.Equals(collection, DatabasesCollection, StringComparison.Ordinal)
-                && string.Equals(id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal))
+                && PlatformIdentity.IsProtectedDatabaseId(id))
             || (string.Equals(collection, UsersCollection, StringComparison.Ordinal)
                 && string.Equals(id, db.Project.OwnerId, StringComparison.Ordinal));
         if (!protectedRecord)
@@ -87,7 +99,7 @@ public static class PlatformGuards
             return ledger;
         }
 
-        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        if (!IsPlatformStore(db))
         {
             return null;
         }
@@ -115,10 +127,10 @@ public static class PlatformGuards
             }
         }
         else if (string.Equals(collection, DatabasesCollection, StringComparison.Ordinal)
-            && string.Equals(id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal))
+            && ProtectedDatabaseName(id) is { } protectedName)
         {
             if (IdentityFieldChanged(payload, "project_id", PlatformIdentity.ProjectId, partial)
-                || IdentityFieldChanged(payload, "name", PlatformIdentity.SystemDatabaseName, partial))
+                || IdentityFieldChanged(payload, "name", protectedName, partial))
             {
                 return RequestAuth.ErrorResult(
                     StatusCodes.Status409Conflict,
@@ -137,7 +149,7 @@ public static class PlatformGuards
             return ledger;
         }
 
-        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        if (!IsPlatformStore(db))
         {
             return null;
         }
@@ -159,7 +171,7 @@ public static class PlatformGuards
 
     public static IResult? CheckTransaction(AuthorizedDatabase db, TransactionRequest request)
     {
-        if (!PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+        if (!IsPlatformStore(db))
         {
             return null;
         }
@@ -204,6 +216,12 @@ public static class PlatformGuards
 
         return null;
     }
+
+    private static string? ProtectedDatabaseName(string id) =>
+        string.Equals(id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal) ? PlatformIdentity.SystemDatabaseName
+        : string.Equals(id, PlatformIdentity.AuthDatabaseId, StringComparison.Ordinal) ? PlatformIdentity.AuthDatabaseName
+        : string.Equals(id, PlatformIdentity.DashboardDatabaseId, StringComparison.Ordinal) ? PlatformIdentity.DashboardDatabaseName
+        : null;
 
     private static bool ChangesOwnerIdentity(JsonElement? set) =>
         set is { ValueKind: JsonValueKind.Object } fields

@@ -45,7 +45,7 @@ public sealed partial class SystemStore
 
         var keepSessionId = keep is string keptId ? keptId : null;
         var committed = await engine.ExecuteTransactionAsync(
-            SystemDb,
+            AuthDb,
             new TransactionRequest(
             [
                 new TransactionOperation(

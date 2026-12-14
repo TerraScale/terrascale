@@ -216,8 +216,71 @@ public sealed partial class AnalyticsStore
     private sealed class RollupReader(string connectionString) : IAsyncDisposable
     {
         private readonly Dictionary<(string Table, bool Daily, bool Filtered), SqliteCommand> _queries = [];
+        private readonly Dictionary<int, SqliteCommand> _directoryQueries = [];
 
         public SqliteConnection Connection { get; } = new(connectionString);
+
+        public SqliteCommand DirectoryTraffic24hQuery(
+            string projectId,
+            long startEpoch,
+            List<string> uniqueNames,
+            int timeoutSeconds)
+        {
+            var count = uniqueNames.Count;
+            if (!_directoryQueries.TryGetValue(count, out var command))
+            {
+                _directoryQueries[count] = command = CreateDirectoryTraffic24hQuery(count, timeoutSeconds);
+            }
+
+            command.Parameters[0].Value = projectId;
+            for (var i = 0; i < DirectoryWindowHours; i++)
+            {
+                command.Parameters[1 + i].Value = startEpoch + (i * HourStep);
+            }
+
+            for (var i = 0; i < count; i++)
+            {
+                command.Parameters[1 + DirectoryWindowHours + i].Value = uniqueNames[i];
+            }
+
+            return command;
+        }
+
+        private SqliteCommand CreateDirectoryTraffic24hQuery(int databaseCount, int timeoutSeconds)
+        {
+            var command = Connection.CreateCommand();
+            command.CommandTimeout = timeoutSeconds;
+            var sql = new System.Text.StringBuilder(256 + (databaseCount * 6));
+            sql.Append("SELECT database_key, SUM(requests), SUM(status_4xx + status_5xx) FROM ")
+                .Append(AnalyticsWindow.HourTable)
+                .Append(" WHERE project_id = @project AND bucket_epoch IN (")
+                .Append(BucketEpochPlaceholders)
+                .Append(") AND database_key IN (");
+
+            command.Parameters.Add("@project", SqliteType.Text);
+            for (var i = 0; i < DirectoryWindowHours; i++)
+            {
+                command.Parameters.Add(
+                    string.Create(System.Globalization.CultureInfo.InvariantCulture, $"@b{i}"),
+                    SqliteType.Integer);
+            }
+
+            for (var i = 0; i < databaseCount; i++)
+            {
+                if (i > 0)
+                {
+                    sql.Append(", ");
+                }
+
+                var paramName = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"@d{i}");
+                sql.Append(paramName);
+                command.Parameters.Add(paramName, SqliteType.Text);
+            }
+
+            sql.Append(") GROUP BY database_key;");
+            command.CommandText = sql.ToString();
+            return command;
+        }
 
         public SqliteCommand Query(string projectId, AnalyticsWindow window, string? database)
         {
@@ -270,6 +333,11 @@ public sealed partial class AnalyticsStore
         public async ValueTask DisposeAsync()
         {
             foreach (var command in _queries.Values)
+            {
+                await command.DisposeAsync();
+            }
+
+            foreach (var command in _directoryQueries.Values)
             {
                 await command.DisposeAsync();
             }

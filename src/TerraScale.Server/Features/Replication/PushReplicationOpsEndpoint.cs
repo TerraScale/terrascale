@@ -72,6 +72,7 @@ public sealed class PushReplicationOpsEndpoint(
             config,
             logger,
             request.SourceNode,
+            PlatformReplication.RequesterLayout(HttpContext),
             request.DatabaseKey,
             request.Entries,
             request.Skipped,

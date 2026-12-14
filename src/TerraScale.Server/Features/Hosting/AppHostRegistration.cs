@@ -3,6 +3,7 @@ using TerraScale.Hosting;
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Billing;
+using TerraScale.Server.Features.Tenancy;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
 
@@ -51,13 +52,16 @@ internal static class AppHostRegistration
             return async (key, name, ct) => await store.GetDatabaseByNameAsync(key.ProjectId, name, ct) switch
             {
                 DatabaseInfo database when database.ProjectId == key.ProjectId && database.Name == name
-                    && !database.IsPlatform && !PlatformIdentity.IsSystemDatabase(key.ProjectId, name)
+                    && !database.IsPlatform && !PlatformIdentity.IsProtectedDatabase(key.ProjectId, name)
+                    && !IsTenantDatabase(database)
                     && DatabaseRegions.AllowsRegion(database.Regions, config.Region) =>
                     new AppDatabaseLocation(database.Id, SystemStore.ProjectDbKey(key.ProjectId, name)),
                 DatabaseInfo or SystemNotFound => HostingError.Invalid("Choose an available project database in this region."),
                 SystemStorageError => HostingError.Storage(),
             };
         });
+        services.AddSingleton<AppRegistrationJob>(static provider => provider.GetRequiredService<PersonalTenants>().RegistrationJobAsync);
+        services.AddSingleton<AppUserSignedIn>(static provider => provider.GetRequiredService<PersonalTenants>().HostedUserSignedIn);
         services.AddSingleton<ProjectAppFiles>();
         services.AddSingleton(static provider => provider.GetRequiredService<ProjectAppFiles>().Bind());
         services.AddSingleton<IServerInitializer, AppHostInitializer>();
@@ -123,6 +127,10 @@ internal static class AppHostRegistration
             });
         });
     }
+
+    private static bool IsTenantDatabase(DatabaseInfo database) =>
+        database.Tenant is not null
+        || database.Name.StartsWith(TenantIdentity.DatabasePrefix, StringComparison.Ordinal);
 
     private static Task RejectAsync(HttpContext context, RateLimitExceeded exceeded)
     {

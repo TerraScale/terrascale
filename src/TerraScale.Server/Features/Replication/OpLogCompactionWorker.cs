@@ -1,6 +1,5 @@
 using TerraScale.Engine;
 using TerraScale.Engine.Replication;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -59,7 +58,11 @@ public sealed partial class OpLogCompactionWorker(
         var now = timeProvider.GetUtcNow();
         lock (_lock)
         {
-            _due[SystemStore.SystemDb] = now;
+            foreach (var store in PlatformReplication.Stores)
+            {
+                _due[store] = now;
+            }
+
             foreach (var (databaseKey, _, _) in engine.ListHotDatabases())
             {
                 _due.TryAdd(databaseKey, now);
@@ -157,7 +160,7 @@ public sealed partial class OpLogCompactionWorker(
         report.NotePending(pending);
         ready.Sort(static (a, b) =>
         {
-            var system = string.Equals(b.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal).CompareTo(string.Equals(a.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal));
+            var system = PlatformReplication.IsStore(b.DatabaseKey).CompareTo(PlatformReplication.IsStore(a.DatabaseKey));
             return system != 0 ? system : a.Due.CompareTo(b.Due);
         });
         return ready.ConvertAll(static r => r.DatabaseKey);

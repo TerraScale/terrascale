@@ -1,0 +1,174 @@
+@inject DashboardOptions Options
+
+@if (!Model.Tenancy.Readable)
+{
+    <ErrorBanner Error="@(Model.Tenancy.Error is { } error ? error with { Title = "Tenants are unavailable" } : null)" Id="databases-tenancy-error" />
+    @if (Model.Tenancy.Error is { NeedsAdminRole: true })
+    {
+        <p class="muted">Project admins and owners manage tenants. Standard databases stay available under Databases.</p>
+    }
+}
+else if (IsPlatform && !Model.Tenancy.Enabled)
+{
+    <EmptyState Title="Personal databases are inactive" Icon="Users" Id="databases-tenants-platform"
+                Message="TerraScale manages console preferences automatically when separate Auth and Dashboard storage is enabled." />
+}
+else if (!Model.Tenancy.Enabled)
+{
+    <EmptyState Title="Give each customer their own databases" Icon="Users" Id="databases-tenants-optin"
+                Message="Tenants group databases by person, organization or your own label. Each tenant gets separate databases per environment and service, with an optional pinned schema version.">
+        <form action="@Model.StateActionUrl("tenancy/settings")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("tenancy/settings"))">
+            <input type="hidden" name="enabled" value="true" />
+            <button type="submit" class="ts-btn ts-btn-primary ts-btn-sm">
+                @UiIcons.Svg("Users", 14)
+                <span>Turn on tenants</span>
+            </button>
+        </form>
+    </EmptyState>
+    <p class="ts-hint">Turning tenants on adds Person and Organization types with one default <code class="mono">main</code> database each. You can rename them or add your own.</p>
+}
+else
+{
+    <section class="ts-card ts-card-flush ts-db-table" aria-labelledby="databases-tenants-title">
+        <div class="ts-db-section-head">
+            <h3 class="card-title" id="databases-tenants-title">Tenants</h3>
+            @if (!IsPlatform)
+            {
+                @AddTenant
+            }
+        </div>
+        <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenants" Placeholder="Search by name or external ID…" SearchLabel="Search tenants by name or external ID" Noun="tenants" Count="@Listing.Tenants.Count" More="@(Listing.NextCursor is not null)" />
+        <ErrorBanner Error="@Listing.Error" Id="databases-tenants-error" />
+        @if (Listing.Tenants.Count == 0 && Listing.Error is null)
+        {
+            <EmptyState Title="@(Model.Query.Search.Length > 0 ? "No matching tenants" : "No tenants yet")" Icon="Users" Flush="true" Id="databases-tenants-empty"
+                        Message="@(Model.Query.Search.Length > 0 ? $"No tenant name starts with “{Model.Query.Search}” and no external ID matches it exactly." : IsPlatform ? "Console users appear here after TerraScale provisions their personal databases." : "Add a tenant here or call EnsureTenantAsync from your backend when a customer signs up.")" />
+        }
+        else if (Listing.Tenants.Count > 0)
+        {
+            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-db-directory" id="databases-tenants-table" role="region" tabindex="0" aria-label="Tenants" data-init="@DirectoryLocale.Apply">
+                <table class="table ts-table">
+                    <caption class="sr-only">Tenants</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Tenant</th>
+                            <th scope="col">Type</th>
+                            <th scope="col">External ID</th>
+                            <th scope="col" class="ts-db-col-optional">Details</th>
+                            <th scope="col" class="ts-db-col-wide">Created</th>
+                            <th scope="col"><span class="sr-only">Open</span></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tenant in Listing.Tenants)
+                        {
+                            <tr class="ts-db-row" data-tenant="@tenant.Id">
+                                <td>
+                                    <span class="ts-media">
+                                        <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(tenant.Type == "person" ? "UserRound" : "Users", 16)</span>
+                                        <a class="row-link ts-db-row-link" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId, tenant.Id)" data-on:click="@DashboardNav.Page"><strong>@tenant.DisplayName</strong></a>
+                                    </span>
+                                </td>
+                                <td><Badge Text="@Model.Tenancy.TypeLabel(tenant.Type)" /></td>
+                                <td class="mono ts-db-external" title="@tenant.ExternalId">@tenant.ExternalId</td>
+                                <td class="muted ts-db-col-optional">@Attributes(tenant)</td>
+                                <td class="mono muted ts-nowrap ts-db-col-wide"><time datetime="@tenant.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" data-locale-date>@tenant.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time></td>
+                                <td class="ts-db-row-actions"><span class="ts-db-row-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <DirectoryPager Model="@Model" NextCursor="@Listing.NextCursor" Count="@Listing.Tenants.Count" Noun="Tenants" Id="databases-tenants-pager" />
+    </section>
+
+    @if (!IsPlatform && Model.Query.IsFirstPage && Model.Query.Search.Length == 0)
+    {
+        <TenancySettingsPanel Model="@Model" />
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public TenantListing Listing { get; set; }
+
+    private static string Attributes(TenantInfo tenant) =>
+        tenant.Attributes is { Count: > 0 } attributes
+            ? string.Join(" · ", attributes.Take(3).Select(static pair => $"{pair.Key}: {pair.Value}"))
+            : "—";
+
+    private RenderFragment AddTenant =>
+        @<SlideOverForm Id="databases-tenant-add"
+                        FormId="@DatabasesRoutes.FormId(DatabasesRoutes.TenantCreateFormId, Model.ProjectId)"
+                        Title="Add tenant"
+                        Description="The same type and external ID always return the same tenant."
+                        TriggerLabel="Add tenant"
+                        TriggerIcon="UserPlus"
+                        TriggerClass="ts-btn ts-btn-primary ts-btn-sm"
+                        Action="@Model.StateActionUrl("tenants/ensure")"
+                        SubmitLabel="Add tenant"
+                        SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("tenants/ensure"))">
+            <div class="ts-stack" data-signals__ifmissing="@TypeSignal">
+                <FormField Label="Type" For="databases-tenant-add-type" Required="true">
+                    <select class="ts-select select" id="databases-tenant-add-type" name="type" data-bind="_tenantType" required>
+                        @foreach (var type in Model.Tenancy.Types)
+                        {
+                            <option value="@type.Key">@type.Label</option>
+                        }
+                    </select>
+                </FormField>
+                <FormField Label="Display name" For="databases-tenant-add-name" Required="true">
+                    <input class="ts-input input" id="databases-tenant-add-name" name="displayName" maxlength="128" required autocomplete="off" placeholder="Acme Inc." />
+                </FormField>
+                <FormField Label="External ID" For="databases-tenant-add-external" Required="true" Hint="The ID your app already uses, such as a user or organization ID.">
+                    <input class="ts-input input mono" id="databases-tenant-add-external" name="externalId" maxlength="256" required autocomplete="off" spellcheck="false" placeholder="org_123" />
+                </FormField>
+                @foreach (var type in Model.Tenancy.Types)
+                {
+                    <fieldset class="ts-field ts-stack-sm" data-attr:disabled="@($"$_tenantType !== {DashboardJson.JsString(type.Key)}")" data-show="@($"$_tenantType === {DashboardJson.JsString(type.Key)}")" style="@(type.Key == FirstType ? null : "display: none")">
+                        @if (type.Fields is { Count: > 0 } fields)
+                        {
+                            <legend class="ts-label">@($"{type.Label} details")</legend>
+                            @foreach (var tenantField in fields)
+                            {
+                                var fieldId = $"databases-tenant-add-{type.Key}-{tenantField.Name}";
+                                <input type="hidden" name="attrKeys" value="@($"{type.Key}.{tenantField.Name}")" />
+                                <FormField Label="@tenantField.Name" For="@fieldId" Hint="@(tenantField.Required ? $"{tenantField.Type}, required" : tenantField.Type)">
+                                    <input class="ts-input input" id="@fieldId" name="@($"attr.{type.Key}.{tenantField.Name}")" type="@InputType(tenantField.Type)" required="@tenantField.Required" autocomplete="off" />
+                                </FormField>
+                            }
+                        }
+                        <p class="ts-hint">@DefaultsHint(type)</p>
+                    </fieldset>
+                }
+                @if (Model.Capacity.DatabaseHint is { } hint)
+                {
+                    <p class="@(Model.Capacity.AtDatabaseLimit ? "ts-hint ts-db-capacity is-danger" : "ts-hint ts-db-capacity")">@hint</p>
+                }
+            </div>
+        </SlideOverForm>;
+
+    private bool IsPlatform => Model.ProjectId == Options.PlatformProjectId;
+
+    private string FirstType => Model.Tenancy.Types.FirstOrDefault()?.Key ?? string.Empty;
+
+    private string TypeSignal => DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal) { ["_tenantType"] = FirstType });
+
+    private static string DefaultsHint(TenantTypeDefinition type) => type.Databases is { Count: > 0 } databases
+        ? $"Default databases: {string.Join(", ", databases.Select(static spec => $"{spec.Environment}/{spec.Service}/{spec.Name}"))}."
+        : "This type has no default databases. Add databases after creating the tenant.";
+
+    private static string InputType(string type) => type switch
+    {
+        "email" => "email",
+        "url" => "url",
+        "number" or "integer" => "number",
+        "date" => "date",
+        "datetime" => "datetime-local",
+        _ => "text",
+    };
+}

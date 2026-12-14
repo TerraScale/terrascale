@@ -13,7 +13,7 @@ public static class EngineTieringWiring
     {
         ArgumentNullException.ThrowIfNull(engine);
         engine.SetColdHydrator(static (databaseKey, _, _) => ValueTask.FromResult<HydrateDbOutcome>(
-            string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal)
+            PlatformStorage.IsPlatformEngineKey(databaseKey)
                 ? new DbNotInColdStore(databaseKey)
                 : new StorageFailure($"Database '{databaseKey}' cannot be opened before tiered storage is wired at startup.")));
     }
@@ -61,6 +61,11 @@ public static class EngineTieringWiring
         var cold = new List<ColdDatabaseState>(states.Count);
         for (var i = 0; i < states.Count; i++)
         {
+            if (PlatformStorage.IsPlatformEngineKey(states[i].DatabaseKey))
+            {
+                continue;
+            }
+
             cold.Add(new ColdDatabaseState(states[i].DatabaseKey, states[i].LastSeq, states[i].MaxHlc, states[i].RestoreEpoch));
         }
 
@@ -74,7 +79,7 @@ public static class EngineTieringWiring
         Action<TierHydrateOutcome>? observe,
         CancellationToken cancellationToken)
     {
-        if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (PlatformStorage.IsPlatformEngineKey(databaseKey))
         {
             return new DbNotInColdStore(databaseKey);
         }
@@ -112,6 +117,11 @@ public static class EngineTieringWiring
         string databaseKey,
         CancellationToken cancellationToken)
     {
+        if (PlatformStorage.IsPlatformEngineKey(databaseKey))
+        {
+            return new LocalNotCold(databaseKey);
+        }
+
         var cold = await tiering.GetLocalColdAsync(databaseKey, cancellationToken);
         return cold switch
         {
@@ -131,7 +141,7 @@ public static class EngineTieringWiring
         var lookup = await systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions),
+            DatabaseInfo info => new DatabaseRecorded(databaseKey, info.Id, info.Regions, Features.Databases.SchemaVersions.SchemaRolloutService.IsCatalogPending(info)),
             SystemNotFound => new DatabaseUnrecorded(databaseKey),
             SystemStorageError failure => new StorageFailure(failure.Message),
         };
@@ -142,7 +152,7 @@ public static class EngineTieringWiring
         string databaseKey,
         CancellationToken cancellationToken)
     {
-        if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (PlatformStorage.IsPlatformEngineKey(databaseKey))
         {
             return 0L;
         }

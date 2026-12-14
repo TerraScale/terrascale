@@ -10,6 +10,7 @@
       data-on:submit__prevent="@SubmitQuery">
     <input type="hidden" name="projectId" value="@Model.ProjectId" />
     <input type="hidden" name="db" value="@Model.State.Database" />
+    <input type="hidden" name="@DatabaseTargets.TenantQuery" value="@Model.State.TenantFilter" />
     <input type="hidden" name="col" value="@Model.State.Collection" />
     <input type="hidden" name="@ExplorerRoutes.FeedQuery" value="@(Model.State.Feed ? "1" : null)" />
 
@@ -191,11 +192,11 @@
     private const string RunQuery =
         "if (evt.key === 'Enter' && (evt.ctrlKey || evt.metaKey) && !evt.isComposing) { evt.preventDefault(); if (!evt.repeat) el.requestSubmit(); }";
 
-    private string ResetUrl => ExplorerState.Initial(Model.State.Database, Model.State.Collection).PageUrl(Model.ProjectId);
+    private string ResetUrl => Model.State.Reset().PageUrl(Model.ProjectId);
 
     private string ResetClick =>
         $"if ({DashboardNav.PlainClick}) {{ $_explorerFiltersOpen = false; if ($_explorerView === 'query') $_explorerView = 'grid'; }} "
-        + DashboardNav.InTab(ExplorerState.Initial(Model.State.Database, Model.State.Collection).FragmentUrl(Model.ProjectId));
+        + DashboardNav.InTab(Model.State.Reset().FragmentUrl(Model.ProjectId));
 
     private static string ApplySortTemplate(string sort) =>
         $"const f = document.getElementById('explorer-query'); if (f) {{ f.elements.sort.value = {DashboardJson.JsString(sort)}; $_explorerView = 'grid'; f.requestSubmit(); }}";

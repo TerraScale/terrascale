@@ -1,4 +1,5 @@
 import type { ApiKeyScope, DiscoveryCapabilities } from './types-account.js';
+import type { TenantDatabaseBinding } from './types-tenancy.js';
 
 export type JsonPrimitive = string | number | boolean | null;
 
@@ -175,7 +176,9 @@ export interface DatabaseInfo {
   readonly projectId: string;
   readonly name: string;
   readonly createdAt: string;
+  readonly isPlatform?: boolean;
   readonly regions?: readonly string[];
+  readonly tenant?: TenantDatabaseBinding | null;
 }
 
 export interface BucketInfo {

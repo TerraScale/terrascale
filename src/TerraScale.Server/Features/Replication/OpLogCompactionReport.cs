@@ -72,7 +72,7 @@ public sealed class OpLogCompactionReport(OpLogCompactionConfig config)
         lock (_lock)
         {
             var listed = _databases.Values
-                .OrderByDescending(static d => string.Equals(d.DatabaseKey, Infrastructure.SystemStore.SystemDb, StringComparison.Ordinal))
+                .OrderByDescending(static d => PlatformReplication.IsStore(d.DatabaseKey))
                 .ThenByDescending(static d => d.Rows)
                 .Take(ListedDatabases)
                 .ToList();

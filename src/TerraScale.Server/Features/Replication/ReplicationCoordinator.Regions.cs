@@ -94,9 +94,14 @@ public sealed partial class ReplicationCoordinator
         IReadOnlyList<PeerDescriptor> peers,
         CancellationToken cancellationToken)
     {
-        if (!IsTenantKey(databaseKey) || peers.Count == 0)
+        if (peers.Count == 0)
         {
             return peers;
+        }
+
+        if (!IsTenantKey(databaseKey))
+        {
+            return PlatformReplication.IsStore(databaseKey) ? FilterPeersForPlatform(peers) : peers;
         }
 
         if (_regionCache.TryGet(databaseKey, out var cached))

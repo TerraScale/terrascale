@@ -6,8 +6,41 @@ using TerraScale.Server.Features.Auth;
 
 namespace TerraScale.Server.Infrastructure;
 
+public sealed record ConsoleUserPage(IReadOnlyList<UserInfo> Users, string? NextCursor);
+
+public readonly union ConsoleUserPageOutcome(ConsoleUserPage, SystemStorageError);
+
 public sealed partial class SystemStore
 {
+    internal async ValueTask<AuthUserByEmailOutcome> GetConsoleUserAsync(string userId, CancellationToken cancellationToken)
+    {
+        var found = await LoadUserDocAsync(userId, cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => ToUserInfo(doc),
+            UserNotFound missing => missing,
+            SystemStorageError error => error,
+        };
+    }
+
+    internal async ValueTask<ConsoleUserPageOutcome> ListConsoleUsersAsync(string? cursor, int limit, CancellationToken cancellationToken)
+    {
+        var found = await engine.QueryAsync(
+            AuthDb,
+            UsersCol,
+            new QueryRequest(Sort: [new SortSpec("id")], Limit: limit, Cursor: cursor, IncludeTotal: false),
+            cancellationToken);
+        return found switch
+        {
+            QueryResponse page => new ConsoleUserPage(
+                [.. page.Items.Select(ToUserInfo)],
+                page.Items.Count == limit ? page.NextCursor : null),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     internal async ValueTask<AuthUserByEmailOutcome> EnsurePlatformOwnerAsync(CancellationToken cancellationToken)
     {
         if (AccountRules.NormalizeEmail(config.PlatformOwnerEmail) is not { } email)
@@ -48,7 +81,7 @@ public sealed partial class SystemStore
             ["password_hash"] = string.Empty,
             [EmailVerifiedField] = true,
         });
-        var inserted = await engine.InsertDocumentAsync(SystemDb, UsersCol, payload, id, cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(AuthDb, UsersCol, payload, id, cancellationToken);
         return inserted switch
         {
             StoredDocument doc => ToUserInfo(doc),

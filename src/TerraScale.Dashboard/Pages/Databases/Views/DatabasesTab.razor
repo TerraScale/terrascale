@@ -1,193 +1,77 @@
-@inject DashboardAssets StaticAssets
-<div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="databases" id="databases-tab">
+<div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="databases" id="databases-tab" data-view="@Model.View" data-tenant="@(Model.Query.Tenant.Length > 0 ? Model.Query.Tenant : null)">
     <ErrorBanner Error="@Model.Error" Id="databases-error" />
+    <ErrorBanner Error="@Model.Notice" Tone="@DashboardTones.Info" Icon="Info" Id="databases-notice" />
 
-    @if (Model.Detail is { } detail)
-    {
-        <DatabaseDetailPanel Model="@Model" Detail="@detail" />
-    }
-    else
-    {
-        <div class="ts-toolbar" id="databases-create">
-            <div class="ts-stack-xs">
-                <div class="ts-row">
-                    <h2 class="card-title">Databases</h2>
-                    <StatusPill Label="@DashboardFormat.Count(Model.Databases.Count)" Tone="@DashboardTones.Muted" ShowDot="false" />
-                </div>
-                <p class="card-sub">Requests over the last 24 hours, storage and placement for every database in this project.</p>
-            </div>
-            <div class="ts-row">
-                <SlideOverForm Id="databases-create-slideover"
-                                   Title="Create database"
-                                   Description="Create an isolated database with collections, indexes, and multi-region placement."
-                                   TriggerLabel="New database"
-                                   TriggerIcon="Plus"
-                                   TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
-                                   Action="@Model.ActionUrl("create")"
-                                   SubmitLabel="Create database"
-                                   SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("create"))">
-                        <input type="hidden" name="db" value="@Model.Detail?.Name" />
-                        <FormField Label="Database name" For="db-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits, or underscores (up to 63 characters).">
-                            <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
-                        </FormField>
-                        @if (Model.Regions.Count > 1)
-                        {
-                            <fieldset class="ts-field ts-stack-sm" id="databases-create-regions" data-region-picker="databases-create-regions">
-                                <legend class="ts-label">Regions</legend>
-                                <RegionMap Regions="@CreateRegionItems" Picker="true" ShowPinLabels="true" PickerTarget="databases-create-regions" Bleed="false" Compact="false" ShowCards="false" AriaLabel="Select database regions" />
-                                <div class="ts-region-callouts">
-                                    @foreach (var peer in Model.Regions)
-                                    {
-                                        var region = peer.Region;
-                                        var meta = RegionCatalog.Resolve(region);
-                                        <RegionSelectorCard Name="regions"
-                                                            Code="@region"
-                                                            DisplayName="@meta.Name"
-                                                            Subtitle="@meta.Country"
-                                                            Badge="@(IsBackupAnchor(region) ? "Backup anchor" : null)"
-                                                            Id="@($"db-create-region-{region}")" />
-                                    }
-                                </div>
-                                <p class="ts-hint">Leave blank for the plan default. Free and Hobby use one region; Pro defaults to all regions.</p>
-                                <p class="ts-hint">Hosted backups and cold storage use São Paulo (<code class="mono">gru</code>). <a href="/docs/operations#hosted-storage">Storage details</a></p>
-                            </fieldset>
-                        }
-                    </SlideOverForm>
-            </div>
-        </div>
+    @Body
 
-        @if (Model.Databases.Count == 0)
-        {
-            <EmptyState Title="No databases yet" Message="Create a database or seed the starter demo from Projects." Icon="Database" Id="databases-empty">
-                <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="databases-create-slideover">
-                    @UiIcons.Svg("Plus", 14)
-                    <span>New database</span>
-                </button>
-                <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
-            </EmptyState>
-        }
-        else
-        {
-            <section class="ts-card ts-card-flush ts-db-table">
-                <div class="ts-db-filters" role="search" aria-label="Filter databases" data-signals__ifmissing="@DatabasesFilter.Signals">
-                    <div class="table-filter-field ts-table-filter-field">
-                        <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
-                        <input class="ts-input input ts-table-filter-input" type="search" placeholder="Search by name…" autocomplete="off" spellcheck="false"
-                               aria-label="Search databases by name" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TextSignal"
-                               data-on:keydown="@DatabasesFilter.ClearOnEscape" data-ignore-morph />
-                    </div>
-                    @if (Tiers.Count > 0)
-                    {
-                        <select class="ts-select select" aria-label="Filter by storage tier" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.TierSignal" data-ignore-morph>
-                            <option value="">All tiers</option>
-                            @foreach (var tier in Tiers)
-                            {
-                                <option value="@tier">@StorageText.Tier(tier)</option>
-                            }
-                        </select>
-                    }
-                    @if (RegionCodes.Count > 1)
-                    {
-                        <select class="ts-select select" aria-label="Filter by region" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.RegionSignal" data-ignore-morph>
-                            <option value="">All regions</option>
-                            @foreach (var regionCode in RegionCodes)
-                            {
-                                var meta = RegionCatalog.Resolve(regionCode);
-                                <option value="@regionCode">@($"{meta.Name} ({meta.Code.ToUpperInvariant()})")</option>
-                            }
-                        </select>
-                    }
-                    <select class="ts-select select" aria-label="Filter by activity" aria-controls="@DatabasesFilter.TableId" data-bind="@DatabasesFilter.ActivitySignal" data-ignore-morph>
-                        <option value="">Any activity</option>
-                        <option value="@DatabasesFilter.Active">Active in 24h</option>
-                        <option value="@DatabasesFilter.Idle">Idle in 24h</option>
-                        <option value="@DatabasesFilter.Errors">With errors</option>
-                    </select>
-                    <span class="ts-db-filters-meta" style="display: none" data-show="@DatabasesFilter.Any">
-                        <span class="muted tabular-nums" role="status" data-text="@DatabasesFilter.Count"></span>
-                        <button type="button" class="ts-btn ts-btn-ghost ts-btn-sm" data-on:click="@DatabasesFilter.Clear">Clear filters</button>
-                    </span>
-                </div>
-                <DataTable TItem="DatabaseCard" Items="@Model.Cards" Id="databases-table" Flush="true" Caption="Databases">
-                    <Header>
-                        <th scope="col">Database</th>
-                        <th scope="col">Requests · 24h</th>
-                        <th scope="col" class="ts-num">Errors</th>
-                        <th scope="col" class="ts-num">Storage</th>
-                        <th scope="col">Regions</th>
-                        <th scope="col">Created</th>
-                        <th scope="col"><span class="sr-only">Open</span></th>
-                    </Header>
-                    <Row Context="card">
-                        @{
-                            var database = card.Info;
-                            var cold = card.Storage?.Tier == StorageTiers.Cold;
-                        }
-                        <tr class="ts-db-row" data-database="@database.Name" data-filter-text="@DashboardFilter.Text(database.Name)" data-tier="@card.Storage?.Tier" data-regions="@DatabasesFilter.RegionCodes(database)" data-activity="@DatabasesFilter.Activity(card)" data-show="@DatabasesFilter.Show">
-                            <td>
-                                <span class="ts-media">
-                                    <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 16)</span>
-                                    <a class="row-link ts-db-row-link" href="@Model.SelectUrl(database.Name)" data-on:click="@DashboardNav.Page"><strong class="mono">@database.Name</strong></a>
-                                    @if (card.Storage is { } storage)
-                                    {
-                                        <StatusPill Label="@StorageText.Tier(storage.Tier)" Tone="@StorageText.TierTone(storage.Tier)" />
-                                    }
-                                </span>
-                            </td>
-                            <td>
-                                <span class="ts-db-ops">
-                                    <strong class="mono tabular-nums">@DashboardFormat.Compact(card.Requests)</strong>
-                                    <DatabaseSparkline Values="@card.Series" Label="@($"Requests in the last 24 hours for {database.Name}")" />
-                                </span>
-                            </td>
-                            <td class="@(card.ErrorRate > 0.05 ? "ts-num mono text-danger" : "ts-num mono")">@(card.Requests > 0 ? card.ErrorRate.ToString("0.#%", CultureInfo.InvariantCulture) : "—")</td>
-                            <td class="ts-num mono ts-nowrap">@(card.Bytes is { } bytes ? DashboardFormat.Bytes(bytes) : "—")@(cold ? " compressed" : string.Empty)</td>
-                            <td>
-                                @if (database.Regions is { Count: > 0 } placed)
-                                {
-                                    <span class="ts-db-regions">
-                                        @for (var i = 0; i < placed.Count; i++)
-                                        {
-                                            var meta = RegionCatalog.Resolve(placed[i]);
-                                            <span class="ts-region-chip" title="@($"{meta.Name}, {meta.Country}{(i == 0 ? " · primary" : string.Empty)}")">
-                                                @if (meta.FlagPath is { Length: > 0 } flag)
-                                                {
-                                                    <img src="@StaticAssets[flag]" alt="" width="14" height="10" />
-                                                }
-                                                @meta.Code.ToUpperInvariant()
-                                            </span>
-                                        }
-                                    </span>
-                                }
-                                else
-                                {
-                                    <span class="muted">Plan default</span>
-                                }
-                            </td>
-                            <td class="mono muted ts-nowrap" title="@DashboardFormat.Date(database.CreatedAt)">@database.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</td>
-                            <td class="ts-db-row-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</td>
-                        </tr>
-                    </Row>
-                </DataTable>
-                <p class="ts-db-filters-empty muted" style="display: none" role="status" data-show="@DatabasesFilter.NoMatches">No databases match these filters.</p>
-            </section>
-        }
-    }
+    <CreateDatabaseSlideOver Model="@Model" />
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 
-    private IReadOnlyList<string> Tiers =>
-        Model.Cards.Select(static card => card.Storage?.Tier).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+    private RenderFragment Body => Model.Content switch
+    {
+        DatabaseOpened opened => @<DatabaseDetailPanel Model="@Model" Detail="@opened.Detail" Opened="@opened" />,
+        StandardListing standard => @<div class="ts-stack">
+            <DatabasesDirectoryHeader Model="@Model" />
+            @Standard(standard.Page)
+        </div>,
+        TenantListing tenants => @<div class="ts-stack">
+            <DatabasesDirectoryHeader Model="@Model" />
+            <TenantsPanel Model="@Model" Listing="@tenants" />
+        </div>,
+        TenantDatabases group => @<div class="ts-stack">
+            <DatabasesDirectoryHeader Model="@Model" />
+            <TenantDatabasesPanel Model="@Model" Group="@group" />
+        </div>,
+        SchemaListing schemas => @<div class="ts-stack">
+            <DatabasesDirectoryHeader Model="@Model" />
+            <SchemaVersionsPanel Model="@schemas.Schemas" />
+        </div>,
+    };
 
-    private IReadOnlyList<string> RegionCodes =>
-        Model.Databases.SelectMany(static database => database.Regions ?? []).Select(static region => region.ToLowerInvariant()).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+    private bool Pristine => Model.Query.Search.Length == 0 && Model.Query.IsFirstPage;
 
-    private IReadOnlyList<RegionMap.RegionMapItem> CreateRegionItems =>
-        Model.Regions.Select(static region => new RegionMap.RegionMapItem(region.Region, false)).ToArray();
-
-    private static bool IsBackupAnchor(string code) =>
-        string.Equals(code, "gru", StringComparison.OrdinalIgnoreCase);
+    private RenderFragment Standard(DirectoryPage page) =>
+        @<div class="ts-stack">
+            @if (Pristine)
+            {
+                <DatabaseShortcuts Model="@Model" />
+            }
+            @if (page.Rows.Count == 0 && page.Error is null && Pristine)
+            {
+                <EmptyState Title="No databases yet" Message="Create a database or seed the starter demo from Projects." Icon="Database" Id="databases-empty">
+                    <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId">
+                        @UiIcons.Svg("Plus", 14)
+                        <span>New database</span>
+                    </button>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
+                    @if (Model.Tenancy.Enabled)
+                    {
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Open tenants</a>
+                    }
+                </EmptyState>
+            }
+            else
+            {
+                <section class="ts-card ts-card-flush ts-db-table" aria-label="Standard databases">
+                    <DatabaseDirectoryToolbar Model="@Model" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)" />
+                    <ErrorBanner Error="@(page.Error)" Id="databases-directory-error" RetryUrl="@Model.DirectoryUrl(DatabasesViews.Standard)" />
+                    @if (page.Rows.Count > 0)
+                    {
+                        <DirectoryPageFilters Page="@(page)" />
+                        <DatabaseDirectoryTable Model="@Model" Page="@(page)" />
+                        <p class="ts-db-filters-empty muted" style="display: none" role="status" data-show="@DatabasesFilter.NoMatches">No databases on this page match these filters.</p>
+                    }
+                    else if (page.Error is null)
+                    {
+                        <EmptyState Title="No matching databases" Icon="Search" Flush="true" Id="databases-no-match"
+                                    Message="@(Model.Query.Search.Length > 0 ? $"No database name starts with “{Model.Query.Search}”." : "This page has no databases. Return to the first page.")" />
+                    }
+                    <DirectoryPager Model="@Model" NextCursor="@(page.NextCursor)" Count="@(page.Rows.Count)" />
+                </section>
+            }
+        </div>;
 }

@@ -342,7 +342,7 @@ public sealed partial class DocumentEngine
     private async ValueTask<QueryDocumentsOutcome> QuerySlowAsync(
         string databaseKey, string collectionName, QueryRequest request, bool singleStatement, CancellationToken cancellationToken)
     {
-        if (databaseKey != SystemDatabaseKey && !_hot.IsHot(databaseKey)
+        if (!IsPlatformDatabaseKey(databaseKey) && !_hot.IsHot(databaseKey)
             && await ReadColdQueryAsync(databaseKey, collectionName, request, cancellationToken).ConfigureAwait(false) is { } cold)
         {
             return cold;

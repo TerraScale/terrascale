@@ -16,7 +16,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             AuthReady => new StartupReady(),
             AuthInitializeFailed failed => new StartupFailed(failed.Component, failed.Reason),
         };
-    private const string SystemDb = SystemStore.SystemDb;
+    private static string AuthDb => PlatformStorage.AuthDb;
     private const string UsersCol = "users";
     private const string UserMfaCol = "user_mfa";
     private const string ChallengesCol = "mfa_challenges";
@@ -67,7 +67,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
         foreach (var request in collections)
         {
-            var outcome = await engine.CreateCollectionAsync(SystemDb, request, cancellationToken);
+            var outcome = await engine.CreateCollectionAsync(AuthDb, request, cancellationToken);
             var failure = outcome switch
             {
                 CollectionDefinition => null,
@@ -100,7 +100,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<string?> EnsureFieldAsync(string collection, FieldDefinition field, CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemDb, collection, cancellationToken);
+        var existing = await engine.GetCollectionAsync(AuthDb, collection, cancellationToken);
         var present = existing switch
         {
             CollectionDefinition definition => definition.Fields.Any(candidate => candidate.Name == field.Name),
@@ -112,7 +112,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
             return null;
         }
 
-        var added = await engine.AddFieldAsync(SystemDb, collection, field, cancellationToken);
+        var added = await engine.AddFieldAsync(AuthDb, collection, field, cancellationToken);
         return added switch
         {
             CollectionDefinition => null,
@@ -255,7 +255,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<FindOneResult> FindOneAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r when r.Items.Count == 1 => r.Items[0],
@@ -268,7 +268,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<FindManyResult> FindManyAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: PageSize, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, collection, new QueryRequest(Where: filter, Limit: PageSize, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r => r.Items,
@@ -280,7 +280,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<CasResult> InsertAsync(string collection, JsonElement payload, CancellationToken cancellationToken)
     {
-        var inserted = await engine.InsertDocumentAsync(SystemDb, collection, payload, cancellationToken: cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(AuthDb, collection, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
             StoredDocument doc => doc,
@@ -305,7 +305,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
         bool partial = true)
     {
         var updated = await engine.UpdateDocumentConditionalAsync(
-            SystemDb,
+            AuthDb,
             collection,
             id,
             patch,
@@ -327,7 +327,7 @@ public sealed partial class MfaStore(DocumentEngine engine, CryptoService crypto
 
     private async ValueTask<SystemStorageError?> RemoveAsync(string collection, string id, CancellationToken cancellationToken)
     {
-        var removed = await engine.DeleteDocumentAsync(SystemDb, collection, id, cancellationToken);
+        var removed = await engine.DeleteDocumentAsync(AuthDb, collection, id, cancellationToken);
         return removed switch
         {
             DocumentDeleted => null,

@@ -23,6 +23,7 @@ internal static class Program
         ts rollback [app]             Switch back to the previous release
         ts delete APP --yes           Delete the app, releases, accounts and state
         ts migrate SOURCE PATH        Import Firebase JSON, Supabase CSV or Turso SQLite
+        ts schema COMMAND             Generate, publish, preview and apply schema templates
 
         Use --port PORT or --no-watch with dev. Set TS_API_URL, TS_PROJECT_ID and
         TS_API_KEY for remote commands. Use --name APP to override terrascale.json.
@@ -30,6 +31,7 @@ internal static class Program
         rollback. Add --read-only to limit database access to reads. Specify
         --database for each release. Remote commands support --json for scripts.
         Run ts migrate --help for database migration sources, options and examples.
+        Run ts schema help for versioned schema templates and rollouts.
         """;
 
     public static async Task<int> Main(string[] args)
@@ -37,6 +39,10 @@ internal static class Program
         if (args.Length == 2 && args[0] == "help" && args[1] == "migrate")
         {
             return MigrateCommand.WriteHelp();
+        }
+        if (args.Length == 2 && args[0] == "help" && args[1] == "schema")
+        {
+            return await SchemaCommand.RunAsync(["schema", "help"], CancellationToken.None);
         }
         if (args.Length == 0 || args[0] is "help" or "--help" or "-h")
         {
@@ -70,6 +76,10 @@ internal static class Program
         if (command == "migrate")
         {
             return await MigrateCommand.RunAsync(args, ct);
+        }
+        if (command == "schema")
+        {
+            return await SchemaCommand.RunAsync(args, ct);
         }
         if (command == "new")
         {
@@ -142,12 +152,7 @@ internal static class Program
             };
         }
 
-        var projectId = Environment.GetEnvironmentVariable("TS_PROJECT_ID");
-        var token = Environment.GetEnvironmentVariable("TS_API_KEY");
-        if (!Uri.TryCreate(Environment.GetEnvironmentVariable("TS_API_URL"), UriKind.Absolute, out var endpoint)
-            || (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.IsLoopback && endpoint.Scheme == Uri.UriSchemeHttp))
-            || endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0
-            || string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(token))
+        if (!TryReadRemote(out var endpoint, out var projectId, out var token))
         {
             return Error("Set TS_API_URL (HTTPS or loopback HTTP), TS_PROJECT_ID and TS_API_KEY for remote commands.");
         }
@@ -210,6 +215,23 @@ internal static class Program
             byte[] bytes => await RemoteAsync(bytes),
             HostingError error => Error(error.Message),
         };
+    }
+
+    internal static bool TryReadRemote(out Uri endpoint, out string projectId, out string token)
+    {
+        projectId = Environment.GetEnvironmentVariable("TS_PROJECT_ID") ?? "";
+        token = Environment.GetEnvironmentVariable("TS_API_KEY") ?? "";
+        if (!Uri.TryCreate(Environment.GetEnvironmentVariable("TS_API_URL"), UriKind.Absolute, out var parsed)
+            || (parsed.Scheme != Uri.UriSchemeHttps && !(parsed.IsLoopback && parsed.Scheme == Uri.UriSchemeHttp))
+            || parsed.UserInfo.Length != 0 || parsed.Query.Length != 0 || parsed.Fragment.Length != 0
+            || string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(token))
+        {
+            endpoint = new Uri("https://localhost/");
+            return false;
+        }
+
+        endpoint = parsed;
+        return true;
     }
 
     private static async Task<string> ReadNameAsync(string directory, CancellationToken ct)

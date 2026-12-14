@@ -7,7 +7,7 @@ public sealed record AnalyticsTabModel(
     string Range,
     string? Database,
     string Sort,
-    IReadOnlyList<DatabaseInfo> Databases,
+    DatabaseChoices Choices,
     ProjectAnalytics? Analytics,
     DashboardError? AnalyticsError,
     MetricsSummary? Summary,
@@ -15,7 +15,32 @@ public sealed record AnalyticsTabModel(
     DashboardError? DatabasesError,
     string LiveLabel)
 {
-    public string CurrentUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, Sort);
+    public DatabaseTarget? Target { get; init; }
+
+    public string? Tenant { get; init; }
+
+    public string CurrentUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, Sort, Tenant);
+
+    public string? TenantDisplayName => Target?.TenantDisplayName;
+
+    public static string FragmentRoute => DashboardTabs.FragmentUrl(AnalyticsRoutes.Key, null);
+
+    public static string FormAction => DashboardTabs.PageUrl(AnalyticsRoutes.Key, null);
+
+    public IReadOnlyList<(string Name, string? Value)> PickerFields =>
+    [
+        (DashboardTabScopes.ProjectQuery, ProjectId),
+        (AnalyticsRoutes.RangeQuery, Range == AnalyticsRoutes.DefaultRange ? null : Range),
+        (AnalyticsRoutes.DatabaseQuery, Database),
+        (DatabaseTargets.TenantQuery, Database is null ? null : Tenant),
+        (AnalyticsRoutes.SortQuery, Sort == AnalyticsRoutes.ByRequests ? null : Sort),
+    ];
+
+    public string PickerUrl(string? database) =>
+        AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort, TenantFor(database));
+
+    public string BrowseUrl(string? search, string? cursor) =>
+        AnalyticsRoutes.PageUrl(ProjectId, Range, Database, Sort, Tenant, search, cursor);
 
     public string ExplorerUrl => DashboardTabs.PageUrl("explorer", ProjectId);
 
@@ -23,11 +48,18 @@ public sealed record AnalyticsTabModel(
 
     public static string QuickstartUrl => $"{DashboardUrls.Docs}/quickstart";
 
-    public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort);
+    public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort, Tenant);
 
-    public string DatabaseUrl(string? database) => AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort);
+    public string DatabaseUrl(string? database) => AnalyticsRoutes.PageUrl(ProjectId, Range, database, Sort, TenantFor(database));
 
-    public string SortUrl(string sort) => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, sort);
+    public string SortUrl(string sort) => AnalyticsRoutes.PageUrl(ProjectId, Range, Database, sort, Tenant);
+
+    private string? TenantFor(string? database) =>
+        database is null
+            ? null
+            : string.Equals(database, Database, StringComparison.Ordinal)
+                ? Tenant
+                : Choices.Items.FirstOrDefault(item => string.Equals(item.Name, database, StringComparison.Ordinal))?.Tenant?.TenantId;
 
     public string Interval => Range switch
     {
@@ -36,7 +68,7 @@ public sealed record AnalyticsTabModel(
         _ => "Hourly",
     };
 
-    public string Scope => Database ?? "All databases";
+    public string Scope => Database is null ? "All databases" : TenantDisplayName is { } tenant ? $"{tenant} ({Database})" : Database;
 
     public long BytesIn => Analytics?.Totals.BytesIn ?? Summary?.BytesIn ?? 0;
 

@@ -57,7 +57,7 @@ public sealed partial class DocumentEngine
     {
         var isSystem = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal);
         var epoch = TombstoneEpoch(databaseKey);
-        PeerCursorOutcome tombstoneRead = isSystem ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        PeerCursorOutcome tombstoneRead = IsPlatformDatabaseKey(databaseKey) ? 0L : await ReadTombstoneHlcAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var (tombstoneHlc, tombstoneFailure) = tombstoneRead switch
         {
             long hlc => (hlc, (StorageFailure?)null),
@@ -117,7 +117,7 @@ public sealed partial class DocumentEngine
         tally.AnnounceTo(
             (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
             timeProvider,
-            string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal) ? TimeSpan.Zero : RemoteAnnounceInterval);
+            IsPlatformDatabaseKey(databaseKey) ? TimeSpan.Zero : RemoteAnnounceInterval);
         try
         {
             var openOutcome = await OpenAndBootstrapLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);

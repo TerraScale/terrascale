@@ -36,12 +36,22 @@ public static class AnalyticsRoutes
         return Kinds.Contains(live.Kind) || (live.Kind is DashboardLiveKinds.SystemChange && live.Collection is "databases");
     }
 
-    public static string PageUrl(string projectId, string range, string? database, string sort) =>
+    public static string PageUrl(
+        string projectId,
+        string range,
+        string? database,
+        string sort,
+        string? tenant = null,
+        string? search = null,
+        string? cursor = null) =>
         WorkspaceExpressions.WithQuery(
             DashboardTabs.PageUrl(Key, projectId),
             (RangeQuery, range == DefaultRange ? null : range),
             (DatabaseQuery, database),
-            (SortQuery, sort == ByRequests ? null : sort));
+            (DatabaseTargets.TenantQuery, database is null ? null : tenant),
+            (SortQuery, sort == ByRequests ? null : sort),
+            (DatabaseTargets.SearchQuery, search is { Length: > 0 } ? search : null),
+            (DatabaseTargets.CursorQuery, cursor));
 
     public static string SortOf(WorkspaceView view)
     {
@@ -61,7 +71,7 @@ public static class AnalyticsRoutes
     public static string? DatabaseOf(WorkspaceView view)
     {
         ArgumentNullException.ThrowIfNull(view);
-        return view[DatabaseQuery] is { Length: > 0 } selected && selected != AllDatabases ? selected : null;
+        return view[DatabaseQuery] is { Length: > 0 } selected && selected != AllDatabases && SchemaForms.IsName(selected) ? selected : null;
     }
 
     public static string ErrorRate(double rate) => rate is > 0 and < 0.0001

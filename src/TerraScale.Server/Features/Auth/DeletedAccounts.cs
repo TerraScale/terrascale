@@ -74,7 +74,7 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
     }
 
     public ValueTask<SystemStore.ExistingUserIdsOutcome> ResurrectedAsync(CancellationToken cancellationToken) =>
-        _systemStore.ExistingUserIdsAsync([.. _deleted.Keys], cancellationToken);
+        _systemStore.DeletedAccountsNeedingErasureAsync([.. _deleted.Keys], cancellationToken);
 
     public async ValueTask<DeletedAccountEraseOutcome> EraseAsync(string userId, CancellationToken cancellationToken)
     {
@@ -122,7 +122,7 @@ public sealed partial class DeletedAccounts : IServerInitializer, IDisposable
 
     private void OnCommitted(CommittedOpBatch batch)
     {
-        if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (!string.Equals(batch.DatabaseKey, PlatformStorage.AuthDb, StringComparison.Ordinal))
         {
             return;
         }

@@ -1,5 +1,4 @@
 using TerraScale.Engine.Replication;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -8,18 +7,22 @@ public sealed partial class ReplicationCoordinator
     private static List<DatabaseReplicationSummary> OrderDatabases(IReadOnlyList<DatabaseReplicationSummary> databases)
     {
         var ordered = new List<DatabaseReplicationSummary>(databases.Count);
-        for (var i = 0; i < databases.Count; i++)
+        var stores = PlatformReplication.Stores;
+        for (var s = 0; s < stores.Count; s++)
         {
-            if (databases[i].DatabaseKey == SystemStore.SystemDb)
+            for (var i = 0; i < databases.Count; i++)
             {
-                ordered.Add(databases[i]);
+                if (databases[i].DatabaseKey == stores[s])
+                {
+                    ordered.Add(databases[i]);
+                }
             }
         }
 
         var tenants = new List<DatabaseReplicationSummary>(databases.Count);
         for (var i = 0; i < databases.Count; i++)
         {
-            if (databases[i].DatabaseKey != SystemStore.SystemDb && IsReplicableDatabaseKey(databases[i].DatabaseKey))
+            if (IsTenantKey(databases[i].DatabaseKey))
             {
                 tenants.Add(databases[i]);
             }
@@ -66,6 +69,7 @@ public sealed partial class ReplicationCoordinator
         }
 
         pulse?.Completion.TrySetResult();
+        PulseSharedPlatformWaiters(databaseKey);
     }
 
     private void ForgetPushCursors(List<string> databaseKeys)

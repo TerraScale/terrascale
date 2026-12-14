@@ -46,6 +46,12 @@ public sealed partial class AuthCache
         "plans",
         "project_invites",
         SystemStore.ProjectFilePurgesCol,
+        SystemStore.TenantsCol,
+        SystemStore.TenancySettingsCol,
+        Features.Databases.SchemaVersions.SchemaTemplateStore.TemplatesCollection,
+        Features.Databases.SchemaVersions.SchemaTemplateStore.RolloutsCollection,
+        Features.Tenancy.PersonalTenantJobs.JobsCollection,
+        Features.Tenancy.PersonalTenantJobs.ProgressCollection,
         "signing_keys",
         "social_accounts",
         "social_states",
@@ -88,7 +94,7 @@ public sealed partial class AuthCache
 
     private void OnCommitted(CommittedOpBatch batch, bool remote)
     {
-        if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
         {
             return;
         }
@@ -120,7 +126,7 @@ public sealed partial class AuthCache
 
     private void OnRestored(DatabaseRestoredEvent restored)
     {
-        if (string.Equals(restored.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (PlatformStorage.IsIdentityStore(restored.DatabaseKey))
         {
             FlushAll();
         }
@@ -128,7 +134,7 @@ public sealed partial class AuthCache
 
     private void OnDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
     {
-        if (string.Equals(deleted.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (PlatformStorage.IsIdentityStore(deleted.DatabaseKey))
         {
             FlushAll();
         }

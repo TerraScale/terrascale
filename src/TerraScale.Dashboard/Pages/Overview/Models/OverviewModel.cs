@@ -14,9 +14,9 @@ public static class OverviewRoutes
     public static string PageUrl(string tab, string projectId, string anchor = "") => DashboardTabs.PageUrl(tab, projectId) + anchor;
 }
 
-public readonly record struct OverviewCount(int? Value, string Detail)
+public readonly record struct OverviewCount(int? Value, string Detail, bool AtLeast = false)
 {
-    public string Display => Value is { } count ? DashboardFormat.Count(count) : "—";
+    public string Display => Value is { } count ? (AtLeast ? $"{DashboardFormat.Count(count)}+" : DashboardFormat.Count(count)) : "—";
 
     public static OverviewCount Restricted => new(null, "Owners and admins only");
 

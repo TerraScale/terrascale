@@ -317,7 +317,7 @@ public sealed partial class DocumentEngine
         tally.AnnounceTo(
             (applied, changing) => RaiseRemoteApplied(databaseKey, applied, changing),
             timeProvider,
-            string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal) ? TimeSpan.Zero : RemoteAnnounceInterval);
+            IsPlatformDatabaseKey(databaseKey) ? TimeSpan.Zero : RemoteAnnounceInterval);
         await using (conn)
         {
             try
@@ -336,7 +336,7 @@ public sealed partial class DocumentEngine
     }
 
     private ValueTask<PeerCursorOutcome> ReadReplicationTombstoneAsync(string databaseKey, CancellationToken cancellationToken) =>
-        string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+        IsPlatformDatabaseKey(databaseKey)
             ? ValueTask.FromResult<PeerCursorOutcome>(0L)
             : ReadTombstoneHlcAsync(databaseKey, cancellationToken);
 

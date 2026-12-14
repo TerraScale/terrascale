@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Hosting;
 using TerraScale.Server.Features.Backups;
@@ -31,17 +32,55 @@ public readonly union DatabaseStorageOutcome(IReadOnlyDictionary<string, Databas
 
 public readonly union ProjectStorageOutcome(IReadOnlyDictionary<string, ProjectStorage>, BillingStorageError);
 
-public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCatalog)
+public sealed partial class StorageMeter : IDisposable
 {
     private const string Db = SystemStore.SystemDb;
+    private const string ProjectsCol = "projects";
+    private const string UsersCol = "users";
     private const string DatabasesCol = "databases";
-    private const int PageSize = 500;
+    private const int PageSize = 1000;
+    private const int MaxCachedProjects = 32_768;
 
-    private readonly union PageOutcome(QueryResponse, BillingStorageError);
+    private readonly record struct ProjectRegionKey(string ProjectId, string RegionKey);
 
-    private readonly union DocsOutcome(List<StoredDocument>, BillingStorageError);
+    private readonly record struct CachedProjectCold(long TotalExistingColdBytes, string[] ColdNodeIds);
 
     private readonly union RowsOutcome(IReadOnlyDictionary<string, JsonElement>[], BillingStorageError);
+
+    private readonly union CountMapOutcome(Dictionary<string, long>, BillingStorageError);
+
+    private readonly union ColdSummaryOutcome(Dictionary<string, CachedProjectCold>, BillingStorageError);
+
+    private readonly union LongOutcome(long, BillingStorageError);
+
+    private readonly DocumentEngine _engine;
+    private readonly FileCatalogStore _fileCatalog;
+    private readonly string _databasesDirectory;
+    private readonly EventInvalidatedCache<ProjectRegionKey, long> _databaseCounts = new(MaxCachedProjects, EqualityComparer<ProjectRegionKey>.Default);
+    private readonly EventInvalidatedCache<ProjectRegionKey, CachedProjectCold> _projectCold = new(MaxCachedProjects, EqualityComparer<ProjectRegionKey>.Default);
+    private readonly IDisposable _localCommitSub;
+    private readonly IDisposable _remoteApplySub;
+    private readonly IDisposable _restoredSub;
+    private readonly IDisposable _deletedSub;
+
+    public StorageMeter(DocumentEngine engine, FileCatalogStore fileCatalog)
+    {
+        _engine = engine;
+        _fileCatalog = fileCatalog;
+        _databasesDirectory = Path.GetDirectoryName(engine.ResolveDatabasePath(Db)) ?? string.Empty;
+        _localCommitSub = engine.AddLocalCommitListener(OnCommit);
+        _remoteApplySub = engine.AddRemoteApplyListener(OnCommit);
+        _restoredSub = engine.AddDatabaseRestoredListener(OnDatabaseRestored);
+        _deletedSub = engine.AddDatabaseDeletedListener(OnDatabaseDeleted);
+    }
+
+    public void Dispose()
+    {
+        _localCommitSub.Dispose();
+        _remoteApplySub.Dispose();
+        _restoredSub.Dispose();
+        _deletedSub.Dispose();
+    }
 
     public ValueTask<ProjectStorageOutcome> MeasureAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken)
         => MeasureAsync(projectIds, null, cancellationToken);
@@ -50,23 +89,20 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         IReadOnlyList<string> projectIds, (string Region, bool Primary)? region, CancellationToken cancellationToken)
     {
         var objects = await MeasureObjectsAsync(projectIds, cancellationToken);
-        if (objects is BillingStorageError objectFailure)
+        return objects switch
         {
-            return objectFailure;
-        }
-
-        var files = objects is IReadOnlyDictionary<string, ProjectFileStats> found ? found : new Dictionary<string, ProjectFileStats>();
-        var databases = await MeasureDatabasesAsync(projectIds, null, region, cancellationToken);
-        return databases switch
-        {
-            IReadOnlyDictionary<string, DatabaseStorage> dbs => Combine(projectIds, files, dbs),
+            IReadOnlyDictionary<string, ProjectFileStats> files => await MeasureDatabasesAsync(projectIds, region, cancellationToken) switch
+            {
+                IReadOnlyDictionary<string, DatabaseStorage> dbs => Combine(projectIds, files, dbs),
+                BillingStorageError failure => failure,
+            },
             BillingStorageError failure => failure,
         };
     }
 
     public async ValueTask<ObjectStorageOutcome> MeasureObjectsAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken)
     {
-        var stats = await fileCatalog.GetProjectsStatsAsync(projectIds, cancellationToken);
+        var stats = await _fileCatalog.GetProjectsStatsAsync(projectIds, cancellationToken);
         return stats switch
         {
             IReadOnlyList<ProjectFileStats> found => found.ToDictionary(static item => item.ProjectId, StringComparer.Ordinal),
@@ -75,17 +111,23 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
     }
 
     public ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(IReadOnlyList<string> projectIds, CancellationToken cancellationToken) =>
-        MeasureDatabasesAsync(projectIds, null, null, cancellationToken);
+        MeasureDatabasesAsync(projectIds, null, cancellationToken);
 
     internal async ValueTask<DatabaseStorageOutcome> MeasureDatabasesAsync(
         IReadOnlyList<string> projectIds,
-        List<string>? databaseKeys,
-        (string Region, bool Primary)? region, CancellationToken cancellationToken)
+        (string Region, bool Primary)? region,
+        CancellationToken cancellationToken)
     {
         var result = new Dictionary<string, DatabaseStorage>(StringComparer.Ordinal);
-        foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
+        if (projectIds.Count == 0)
         {
-            var failure = await MeasureChunkAsync(chunk, result, databaseKeys, region, cancellationToken);
+            return result;
+        }
+
+        var unique = Deduplicate(projectIds);
+        foreach (var chunk in unique.Chunk(QueryLimits.MaxInValues))
+        {
+            var failure = await MeasureChunkAsync(chunk, result, region, cancellationToken);
             if (failure is { } failed)
             {
                 return failed;
@@ -98,75 +140,87 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
     private async ValueTask<BillingStorageError?> MeasureChunkAsync(
         string[] chunk,
         Dictionary<string, DatabaseStorage> result,
-        List<string>? databaseKeys,
-        (string Region, bool Primary)? region, CancellationToken cancellationToken)
+        (string Region, bool Primary)? region,
+        CancellationToken cancellationToken)
     {
-        var inProjects = new FilterNode(FilterOperator.In, "project_id", Element(writer =>
-        {
-            writer.WriteStartArray();
-            foreach (var id in chunk)
-            {
-                writer.WriteStringValue(id);
-            }
-
-            writer.WriteEndArray();
-        }));
-        var databases = await ListAllAsync(DatabasesCol, inProjects, ["project_id", "name", "regions"], missingIsEmpty: false, cancellationToken);
-        if (databases is BillingStorageError databaseFailure)
-        {
-            return databaseFailure;
-        }
-
-        var coldStates = await ListAllAsync(
-            TieredStorageStore.Collection,
-            new FilterNode(FilterOperator.And, Children: [inProjects, Eq("tier", StorageTier.Cold)]),
-            null,
-            missingIsEmpty: true,
-            cancellationToken);
-        if (coldStates is BillingStorageError coldFailure)
-        {
-            return coldFailure;
-        }
+        var inProjects = ProjectFilter(chunk);
+        var regionKey = FormatRegionKey(region);
 
         var backups = await GroupedSumAsync(
             BackupStore.BackupsCollection,
             new FilterNode(FilterOperator.And, Children: [inProjects, Eq("status", BackupStatus.Completed)]),
             "compressed_bytes",
             cancellationToken);
+        var backupRows = backups switch
+        {
+            IReadOnlyDictionary<string, JsonElement>[] found => found,
+            BillingStorageError => null,
+        };
         if (backups is BillingStorageError backupFailure)
         {
             return backupFailure;
         }
 
-        var cold = ColdBytesByDatabase(coldStates is List<StoredDocument> states ? states : []);
-        var backupBytes = SumByProject(backups is IReadOnlyDictionary<string, JsonElement>[] rows ? rows : []);
-        foreach (var id in chunk)
+        var countsOutcome = await MeasureDatabaseCountsAsync(chunk, region, regionKey, cancellationToken);
+        var databaseCounts = countsOutcome switch
         {
-            result[id] = backupBytes.TryGetValue(id, out var bytes) ? DatabaseStorage.Empty with { BackupBytes = bytes } : DatabaseStorage.Empty;
+            Dictionary<string, long> found => found,
+            BillingStorageError => null,
+        };
+        if (countsOutcome is BillingStorageError countFailure)
+        {
+            return countFailure;
         }
 
-        foreach (var database in databases is List<StoredDocument> docs ? docs : [])
+        var disk = await MeasureHotDatabasesAsync(chunk, databaseCounts!.Values.Sum(), region, cancellationToken);
+        var hotMeasured = disk switch
         {
-            if (region is { } sample)
+            HotMeasurement found => found,
+            BillingStorageError => null,
+        };
+        if (disk is BillingStorageError diskFailure)
+        {
+            return diskFailure;
+        }
+
+        var coldOutcome = await MeasureColdDatabasesAsync(chunk, region, regionKey, cancellationToken);
+        var coldSummary = coldOutcome switch
+        {
+            Dictionary<string, CachedProjectCold> found => found,
+            BillingStorageError => null,
+        };
+        if (coldOutcome is BillingStorageError coldFailure)
+        {
+            return coldFailure;
+        }
+
+        var backupBytes = SumByProject(backupRows!);
+
+        for (var i = 0; i < chunk.Length; i++)
+        {
+            var id = chunk[i];
+            var dbCount = databaseCounts!.GetValueOrDefault(id);
+            var hotBytes = hotMeasured!.HotBytesByProject.GetValueOrDefault(id);
+            var coldBytes = 0L;
+            if (coldSummary!.TryGetValue(id, out var projectCold) && projectCold.TotalExistingColdBytes > 0)
             {
-                var selected = database.Data.TryGetValue("regions", out var regions)
-                    && regions.ValueKind == JsonValueKind.Array && regions.GetArrayLength() > 0
-                    ? string.Equals(regions[0].GetString(), sample.Region, StringComparison.OrdinalIgnoreCase)
-                    : sample.Primary;
-                if (!selected)
+                coldBytes = projectCold.TotalExistingColdBytes;
+                if (hotMeasured.HotKeysByProject.TryGetValue(id, out var hotKeys) && hotKeys.Count > 0 && projectCold.ColdNodeIds.Length > 0)
                 {
-                    continue;
+                    var overlap = await MeasureHotColdOverlapAsync(hotKeys, projectCold.ColdNodeIds, cancellationToken);
+                    var overlapError = overlap switch
+                    {
+                        long bytes => SubtractClamped(ref coldBytes, bytes),
+                        BillingStorageError failure => failure,
+                    };
+                    if (overlapError is { } failedOverlap)
+                    {
+                        return failedOverlap;
+                    }
                 }
             }
 
-            var projectId = SystemDocuments.ReadRequiredString(database, "project_id");
-            var key = SystemStore.ResolveEngineKey(projectId, SystemDocuments.ReadRequiredString(database, "name"));
-            databaseKeys?.Add(key);
-            var local = DatabaseFileBytes(engine.ResolveDatabasePath(key));
-            var current = result.GetValueOrDefault(projectId) ?? DatabaseStorage.Empty;
-            result[projectId] = local > 0
-                ? current with { DatabaseCount = current.DatabaseCount + 1, HotBytes = current.HotBytes + local }
-                : current with { DatabaseCount = current.DatabaseCount + 1, ColdBytes = current.ColdBytes + cold.GetValueOrDefault(key) };
+            result[id] = new DatabaseStorage(dbCount, hotBytes, coldBytes, backupBytes.GetValueOrDefault(id));
         }
 
         if (region is { Primary: false })
@@ -177,6 +231,82 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         return await AddHostingBytesAsync(HostingSchema.Releases, "component", inProjects, result, cancellationToken)
             ?? await AddHostingBytesAsync(HostingSchema.Payments, "payment", inProjects, result, cancellationToken)
             ?? await AddHostingBytesAsync(HostingSchema.State, "state", inProjects, result, cancellationToken);
+    }
+
+    private static BillingStorageError? SubtractClamped(ref long value, long delta)
+    {
+        value = Math.Max(0L, value - delta);
+        return null;
+    }
+
+    private void OnCommit(CommittedOpBatch batch)
+    {
+        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
+        {
+            return;
+        }
+
+        if (batch.SeqsChangingOtherRows.Count > 0)
+        {
+            _databaseCounts.Clear();
+            _projectCold.Clear();
+            return;
+        }
+
+        var clearDatabases = false;
+        var clearCold = false;
+        for (var i = 0; i < batch.Entries.Count; i++)
+        {
+            var entry = batch.Entries[i];
+            var collection = entry.Collection;
+            if (string.Equals(collection, DatabasesCol, StringComparison.Ordinal)
+                || string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
+            {
+                clearDatabases = true;
+                clearCold = true;
+                break;
+            }
+
+            if (string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal))
+            {
+                clearCold = true;
+            }
+            else if (string.Equals(collection, UsersCol, StringComparison.Ordinal)
+                && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop)
+            {
+                clearDatabases = true;
+                clearCold = true;
+                break;
+            }
+        }
+
+        if (clearDatabases)
+        {
+            _databaseCounts.Clear();
+        }
+
+        if (clearCold)
+        {
+            _projectCold.Clear();
+        }
+    }
+
+    private void OnDatabaseRestored(DatabaseRestoredEvent restored)
+    {
+        if (PlatformStorage.IsIdentityStore(restored.DatabaseKey))
+        {
+            _databaseCounts.Clear();
+            _projectCold.Clear();
+        }
+    }
+
+    private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
+    {
+        if (PlatformStorage.IsIdentityStore(deleted.DatabaseKey))
+        {
+            _databaseCounts.Clear();
+            _projectCold.Clear();
+        }
     }
 
     private async ValueTask<BillingStorageError?> AddHostingBytesAsync(
@@ -190,7 +320,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         string? cursor = null;
         do
         {
-            var page = await engine.QueryAsync(Db, collection, request with { Cursor = cursor }, cancellationToken);
+            var page = await _engine.QueryAsync(Db, collection, request with { Cursor = cursor }, cancellationToken);
             cursor = null;
             BillingStorageError? failure = page switch
             {
@@ -264,22 +394,6 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         return result;
     }
 
-    private static Dictionary<string, long> ColdBytesByDatabase(List<StoredDocument> states)
-    {
-        var result = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var state in states)
-        {
-            var key = SystemDocuments.ReadRequiredString(state, "database_key");
-            var bytes = OptionalLong(state.Data, "raw_bytes") ?? OptionalLong(state.Data, "compressed_bytes") ?? 0L;
-            if (!result.TryGetValue(key, out var existing) || bytes > existing)
-            {
-                result[key] = bytes;
-            }
-        }
-
-        return result;
-    }
-
     private static Dictionary<string, long> SumByProject(IReadOnlyList<IReadOnlyDictionary<string, JsonElement>> rows)
     {
         var result = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -297,7 +411,7 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
 
     private async ValueTask<RowsOutcome> GroupedSumAsync(string collection, FilterNode filter, string field, CancellationToken cancellationToken)
     {
-        var res = await engine.AggregateAsync(
+        var res = await _engine.AggregateAsync(
             Db,
             collection,
             new AggregateRequest(Where: filter, GroupBy: ["project_id"], Metrics: [new AggregateMetric("total", AggregateFunction.Sum, field)]),
@@ -309,51 +423,6 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
             EngineValidationFailure v => new BillingStorageError(v.Message),
             StorageFailure s => new BillingStorageError(s.Detail),
         };
-    }
-
-    private async ValueTask<DocsOutcome> ListAllAsync(
-        string collection,
-        FilterNode filter,
-        string[]? select,
-        bool missingIsEmpty,
-        CancellationToken cancellationToken)
-    {
-        var collected = new List<StoredDocument>();
-        while (true)
-        {
-            var res = await engine.QueryAsync(
-                Db,
-                collection,
-                new QueryRequest(Where: filter, Sort: [new SortSpec("id")], Select: select, Limit: PageSize, Offset: collected.Count, IncludeTotal: false),
-                cancellationToken);
-            PageOutcome page = res switch
-            {
-                QueryResponse r => r,
-                CollectionNotFound when missingIsEmpty => new QueryResponse([], 0, PageSize, 0),
-                CollectionNotFound nf => new BillingStorageError($"Collection '{nf.Name}' not found."),
-                EngineValidationFailure v => new BillingStorageError(v.Message),
-                StorageFailure s => new BillingStorageError(s.Detail),
-            };
-            var finished = page switch
-            {
-                QueryResponse response => Collect(collected, response.Items),
-                BillingStorageError => true,
-            };
-            if (finished)
-            {
-                return page switch
-                {
-                    QueryResponse => collected,
-                    BillingStorageError failure => failure,
-                };
-            }
-        }
-    }
-
-    private static bool Collect(List<StoredDocument> collected, IReadOnlyList<StoredDocument> items)
-    {
-        collected.AddRange(items);
-        return items.Count < PageSize;
     }
 
     public static long DatabaseFileBytes(string path) => FileBytes(path) + FileBytes(path + "-wal");
@@ -371,13 +440,70 @@ public sealed class StorageMeter(DocumentEngine engine, FileCatalogStore fileCat
         }
     }
 
+    private static string[] Deduplicate(IReadOnlyList<string> projectIds)
+    {
+        if (projectIds.Count == 1)
+        {
+            return [projectIds[0]];
+        }
+
+        var seen = new HashSet<string>(projectIds.Count, StringComparer.Ordinal);
+        var unique = new List<string>(projectIds.Count);
+        for (var i = 0; i < projectIds.Count; i++)
+        {
+            var id = projectIds[i];
+            if (seen.Add(id))
+            {
+                unique.Add(id);
+            }
+        }
+
+        return unique.ToArray();
+    }
+
+    private static string FormatRegionKey((string Region, bool Primary)? region) =>
+        region is { } sample
+            ? string.Concat(sample.Primary ? "1:" : "0:", sample.Region.ToLowerInvariant())
+            : string.Empty;
+
     private static long? OptionalLong(IReadOnlyDictionary<string, JsonElement> data, string field) =>
         data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var value)
             ? value
             : null;
 
+    private static string? OptionalString(IReadOnlyDictionary<string, JsonElement> data, string field) =>
+        data.TryGetValue(field, out var element) && element.ValueKind == JsonValueKind.String
+            ? element.GetString()
+            : null;
+
+    private static FilterNode ProjectFilter(IReadOnlyList<string> projectIds) =>
+        projectIds.Count == 1
+            ? Eq("project_id", projectIds[0])
+            : InStrings("project_id", projectIds);
+
+    private static FilterNode InStrings(string field, IReadOnlyList<string> values) =>
+        new(FilterOperator.In, field, Element(writer =>
+        {
+            writer.WriteStartArray();
+            for (var i = 0; i < values.Count; i++)
+            {
+                writer.WriteStringValue(values[i]);
+            }
+
+            writer.WriteEndArray();
+        }));
+
     private static FilterNode Eq(string field, string value) =>
         new(FilterOperator.Eq, field, Element(writer => writer.WriteStringValue(value)));
+
+    private static FilterNode Gt(string field, string value) =>
+        new(FilterOperator.Gt, field, Element(writer => writer.WriteStringValue(value)));
+
+    private static FilterNode Gte(string field, string value) =>
+        new(FilterOperator.Gte, field, Element(writer => writer.WriteStringValue(value)));
+
+    private static FilterNode Lt(string field, string value) =>
+        new(FilterOperator.Lt, field, Element(writer => writer.WriteStringValue(value)));
 
     private static JsonElement Element(Action<Utf8JsonWriter> write)
     {

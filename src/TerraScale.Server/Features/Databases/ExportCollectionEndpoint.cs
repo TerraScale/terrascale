@@ -17,7 +17,7 @@ public readonly record struct ExportPlan(CollectionExportFormat Format, QueryReq
 
 public readonly union ExportPlanOutcome(ExportPlan, DocumentQueryInvalid);
 
-public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<ExportCollectionRequest, IResult>
+public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<ExportCollectionRequest, IResult>
 {
     public const int DefaultLimit = 10_000;
 
@@ -47,7 +47,12 @@ public sealed class ExportCollectionEndpoint(DatabaseAccess dbAccess, DocumentEn
             AuthorizedDatabase db => Plan(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                ExportPlan plan => new CollectionExportResult(engine, db.EngineKey, collection, plan),
+                ExportPlan plan => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+                {
+                    ApiServiceUnavailable unavailable => unavailable,
+                    LiveDatabaseRead => new CollectionExportResult(engine, db.EngineKey, collection, plan),
+                    TemplateDatabaseRead template => TemplateReadResults.Export(template, collection, plan),
+                },
             },
         };
     }

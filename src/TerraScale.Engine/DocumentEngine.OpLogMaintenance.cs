@@ -275,7 +275,7 @@ public sealed partial class DocumentEngine
 
     private async ValueTask<TombstoneCheckOutcome> SnapshotPredatesTombstoneAsync(string databaseKey, string snapshotPath, CancellationToken cancellationToken)
     {
-        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        if (IsPlatformDatabaseKey(databaseKey))
         {
             return false;
         }

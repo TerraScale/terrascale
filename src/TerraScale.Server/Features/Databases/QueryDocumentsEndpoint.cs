@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : Endpoint<QueryRequest, IResult>
+public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : Endpoint<QueryRequest, IResult>
 {
     public override void Configure()
     {
@@ -25,7 +25,12 @@ public sealed class QueryDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await QueryAsync(db.EngineKey, collection, request, cancellationToken),
+            AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+            {
+                ApiServiceUnavailable unavailable => unavailable,
+                LiveDatabaseRead => await QueryAsync(db.EngineKey, collection, request, cancellationToken),
+                TemplateDatabaseRead template => TemplateReadResults.Query(HttpContext, template.Query(collection, request)),
+            },
         };
     }
 

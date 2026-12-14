@@ -37,6 +37,7 @@ export { DatabasesClient } from './databases.js';
 export { OAuthClientsClient } from './oauth.js';
 export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
 export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';
+export { TenancyClient, type DatabaseDirectoryOptions, type ListTenantsOptions } from './tenancy.js';
 export {
   CollectionSubscription,
   DEFAULT_IDLE_TIMEOUT_MS,
@@ -255,3 +256,4 @@ export type * from './types.js';
 export type * from './types-account.js';
 export type * from './projects-team.js';
 export type * from './types-data.js';
+export type * from './types-tenancy.js';

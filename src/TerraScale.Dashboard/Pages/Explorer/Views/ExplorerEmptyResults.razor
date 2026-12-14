@@ -29,5 +29,5 @@ else
 
     private bool Filtered => !State.CanQuery || State.IsSearch || State.FilterField.Length > 0 || State.Include.Count > 0;
 
-    private ExplorerState Initial => ExplorerState.Initial(State.Database, State.Collection);
+    private ExplorerState Initial => State.Reset();
 }

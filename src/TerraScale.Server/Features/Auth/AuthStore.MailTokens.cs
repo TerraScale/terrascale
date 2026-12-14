@@ -292,7 +292,7 @@ public sealed partial class AuthStore
         CancellationToken cancellationToken)
     {
         var userId = GetString(tokenDoc, "user_id");
-        var user = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var user = await engine.GetDocumentAsync(AuthDb, UsersCol, userId, cancellationToken: cancellationToken);
         var wasUnverified = user is StoredDocument existing && !GetOptionalBool(existing, "email_verified");
         var mismatch = user switch
         {
@@ -348,7 +348,7 @@ public sealed partial class AuthStore
             operations.Add(ledger.CutUserCredentials(userId, keepSessionId, null));
         }
 
-        var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
+        var committed = await engine.ExecuteTransactionAsync(AuthDb, new TransactionRequest(operations), cancellationToken);
         return committed switch
         {
             TransactionResponse => await CommittedUnlessReusedAsync(tokenHash, reset, wasUnverified, cancellationToken),

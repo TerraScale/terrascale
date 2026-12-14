@@ -1,6 +1,5 @@
 using System.Threading.Channels;
 using TerraScale.Engine.Replication;
-using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -163,7 +162,7 @@ public sealed partial class ReplicationCoordinator
                 totalBytes += next.EstimatedBytes;
             }
 
-            PrioritizeSystemFirst(items);
+            PrioritizePlatformFirst(items);
             return items;
         }
 
@@ -259,12 +258,12 @@ public sealed partial class ReplicationCoordinator
             return merged;
         }
 
-        private static void PrioritizeSystemFirst(List<QueuedPush> items)
+        private static void PrioritizePlatformFirst(List<QueuedPush> items)
         {
             var insertAt = 0;
             for (var i = 0; i < items.Count; i++)
             {
-                if (!string.Equals(items[i].Request.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+                if (!PlatformReplication.IsStore(items[i].Request.DatabaseKey))
                 {
                     continue;
                 }

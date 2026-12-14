@@ -54,7 +54,7 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audi
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
     {
-        if (PlatformIdentity.IsSystemDatabase(database.Project.Id, database.Database.Name))
+        if (PlatformIdentity.IsProtectedDatabase(database.Project.Id, database.Database.Name))
         {
             return new ApiConflict(TieredStorageService.SystemDatabaseProtectedMessage, "system_database_protected");
         }

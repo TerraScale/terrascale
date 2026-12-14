@@ -60,6 +60,21 @@ public sealed class TerraScaleStartupService(
             }
         }
 
+        if (PlatformStorage.IsSplit)
+        {
+            var references = await PlatformStorage.FindCrossStoreRefsAsync(engine, cancellationToken);
+            var problem = references switch
+            {
+                CrossStoreRefs { Fields.Count: 0 } => null,
+                CrossStoreRefs refs => $"System collections reference Auth fields across databases. Migrate {string.Join(", ", refs.Fields)}.",
+                SystemStorageError error => error.Message,
+            };
+            if (problem is not null)
+            {
+                throw new InvalidOperationException(problem);
+            }
+        }
+
         EngineTieringWiring.Wire(
             engine,
             services.GetRequiredService<TieredStorageService>(),

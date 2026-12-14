@@ -22,6 +22,8 @@ public sealed record ConvergenceSummary(
     public int UnfinishedCopies { get; init; }
 
     public IReadOnlyList<string> UnverifiedPeers { get; init; } = [];
+
+    public IReadOnlyList<string> PendingPlatformStores { get; init; } = [];
 }
 
 public sealed partial class ReplicationCoordinator
@@ -36,10 +38,10 @@ public sealed partial class ReplicationCoordinator
 
     private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
     private readonly Lock _settleLock = new();
-    private readonly HashSet<string> _systemSettled = new(StringComparer.Ordinal);
+    private readonly HashSet<(string Node, string Store)> _platformSettled = [];
+    private readonly HashSet<string> _platformPulled = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _platformNotFresh = new(StringComparer.Ordinal);
     private Func<string?, CancellationToken, ValueTask<ColdListOutcome>>? _coldLister;
-    private bool _systemPulled;
-    private int _systemFresh = -1;
     private int _initialSyncComplete;
     private int _catalogCurrent;
     private int _recoveryStarted;
@@ -61,21 +63,30 @@ public sealed partial class ReplicationCoordinator
             }
 
             var peers = _discovery.GetPeers();
-            bool fresh;
+            var stores = PlatformReplication.Stores;
+            var fresh = false;
             lock (_settleLock)
             {
                 for (var i = 0; i < peers.Count; i++)
                 {
-                    if (!_systemSettled.Contains(peers[i].Node))
+                    for (var s = 0; s < stores.Count; s++)
                     {
-                        return false;
+                        if (!_platformSettled.Contains((peers[i].Node, stores[s])))
+                        {
+                            return false;
+                        }
                     }
                 }
 
-                fresh = _systemFresh != 0;
-                if (peers.Count > 0 && fresh && !_systemPulled)
+                for (var s = 0; s < stores.Count; s++)
                 {
-                    return false;
+                    var storeFresh = !_platformNotFresh.Contains(stores[s]);
+                    if (peers.Count > 0 && storeFresh && !_platformPulled.Contains(stores[s]))
+                    {
+                        return false;
+                    }
+
+                    fresh |= storeFresh;
                 }
             }
 
@@ -111,7 +122,7 @@ public sealed partial class ReplicationCoordinator
             {
                 for (var i = 0; i < peers.Count; i++)
                 {
-                    if (!_systemSettled.Contains(peers[i].Node))
+                    if (!_platformSettled.Contains((peers[i].Node, SystemStore.SystemDb)))
                     {
                         return false;
                     }
@@ -188,6 +199,7 @@ public sealed partial class ReplicationCoordinator
         {
             UnfinishedCopies = _unfinished.Count,
             UnverifiedPeers = unverified,
+            PendingPlatformStores = PendingPlatformStores(),
         };
     }
 
@@ -230,34 +242,6 @@ public sealed partial class ReplicationCoordinator
         }
 
         return pending;
-    }
-
-    private void SettleSystem(string node, bool pulled)
-    {
-        lock (_settleLock)
-        {
-            _systemSettled.Add(node);
-            _systemPulled |= pulled;
-        }
-    }
-
-    private async ValueTask DetectFreshSystemAsync(CancellationToken cancellationToken)
-    {
-        var summary = await _engine.GetReplicationSummaryAsync(SystemStore.SystemDb, cancellationToken);
-        var fresh = summary switch
-        {
-            DatabaseReplicationSummary found => !found.PeerCursors.Any(static cursor => cursor.LastSeq > 0),
-            StorageFailure => true,
-        };
-        if (summary is DatabaseReplicationSummary known)
-        {
-            NoteSystemSummary(known.LastSeq, known.MaxHlc);
-        }
-
-        lock (_settleLock)
-        {
-            _systemFresh = fresh ? 1 : 0;
-        }
     }
 
     private List<PeerDescriptor> CollectSyncTargets(bool probeDeparted)
@@ -416,7 +400,7 @@ public sealed partial class ReplicationCoordinator
         new(row.DatabaseKey, row.LastSeq, row.MaxHlc, []) { RestoreEpoch = row.RestoreEpoch, Origins = row.Origins };
 
     private static bool IsTenantKey(string databaseKey) =>
-        IsReplicableDatabaseKey(databaseKey) && !string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
+        IsReplicableDatabaseKey(databaseKey) && !PlatformReplication.IsStore(databaseKey);
 
     private void StartIndexRecovery()
     {

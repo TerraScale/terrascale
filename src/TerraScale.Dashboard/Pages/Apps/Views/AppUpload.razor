@@ -118,7 +118,7 @@
 
         <div class="form-grid-2">
             <FormField Label="Project database" For="@dbInputId">
-                @if (dbOptions.Count > 0)
+                @if (dbOptions.Count > 0 && !Model.MoreDatabases)
                 {
                     <select class="ts-select select mono" id="@dbInputId" name="database" data-on:change="@DatabaseSyncExpr">
                         <option value="" selected="@(access is null)">No database</option>
@@ -130,7 +130,16 @@
                 }
                 else
                 {
-                    <input class="ts-input input mono" id="@dbInputId" name="database" value="@access?.Name" placeholder="Optional database name" autocomplete="off" spellcheck="false" data-on:input="@DatabaseSyncExpr" />
+                    <input class="ts-input input mono" id="@dbInputId" name="database" value="@access?.Name" list="@(dbOptions.Count > 0 ? $"{dbInputId}-options" : null)" maxlength="63" placeholder="@(Model.MoreDatabases ? "Type a project database name" : "Optional database name")" autocomplete="off" spellcheck="false" data-on:input="@DatabaseSyncExpr" />
+                    @if (dbOptions.Count > 0)
+                    {
+                        <datalist id="@($"{dbInputId}-options")">
+                            @foreach (var dbName in dbOptions)
+                            {
+                                <option value="@dbName"></option>
+                            }
+                        </datalist>
+                    }
                 }
             </FormField>
             <FormField Label="Database access" For="@accessInputId">

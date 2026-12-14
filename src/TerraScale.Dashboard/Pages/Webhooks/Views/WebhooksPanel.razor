@@ -21,7 +21,7 @@
                         @if (Model.Database is { } scopedDatabase)
                         {
                             <input type="hidden" name="database" value="@scopedDatabase" />
-                            <p class="ts-hint">@($"Receives events from {scopedDatabase} only.")</p>
+                            <p class="ts-hint">@($"Receives events from {Model.DatabaseLabel} only.")</p>
                         }
                         <FormField Label="Endpoint URL" For="webhooks-create-url" Required="true" Hint="Must be an absolute http or https URL reachable from TerraScale.">
                             <input id="webhooks-create-url" class="ts-input input mono" name="url" type="url" maxlength="2048" placeholder="https:&#47;&#47;hooks.yourdomain.com/terrascale" autocomplete="off" required />
@@ -61,7 +61,7 @@
         @if (Model.Scoped && Model.ProjectWideCount > 0)
         {
             <div class="ts-callout ts-callout-info ts-db-scope-note" id="webhooks-project-note">
-                <span>@($"{Model.ProjectWideCount} project {(Model.ProjectWideCount == 1 ? "webhook also receives" : "webhooks also receive")} events from {Model.Database}.")</span>
+                <span>@($"{Model.ProjectWideCount} project {(Model.ProjectWideCount == 1 ? "webhook also receives" : "webhooks also receive")} events from {Model.DatabaseLabel}.")</span>
                 <a href="@Model.ProjectWebhooksUrl" data-on:click="@DashboardNav.Page">View project webhooks</a>
             </div>
         }
@@ -341,11 +341,11 @@
     [Parameter, EditorRequired]
     public WebhooksTabModel Model { get; set; } = default!;
 
-    private string Description => Model.Database is { } database
-        ? $"Send a signed HTTP request to your server whenever documents, collections or backups in {database} change. Every delivery is retried and logged."
+    private string Description => Model.Database is not null
+        ? $"Send a signed HTTP request to your server whenever documents, collections or backups in {Model.DatabaseLabel} change. Every delivery is retried and logged."
         : "Webhooks that receive events from every database, plus file and billing events. Database webhooks live in each database's Webhooks tab.";
 
-    private string EmptyMessage => Model.Database is { } database
-        ? $"Point a webhook at your server to react to changes in {database} without polling."
+    private string EmptyMessage => Model.Database is not null
+        ? $"Point a webhook at your server to react to changes in {Model.DatabaseLabel} without polling."
         : "Create a project webhook for file, billing or cross-database events.";
 }

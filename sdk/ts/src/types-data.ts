@@ -1,6 +1,8 @@
 import type { FilterNode, JsonObject, StorageTier } from './types.js';
+import type { TenantDatabaseBinding } from './types-tenancy.js';
 
 export interface DatabaseDetails {
+  readonly tenant?: TenantDatabaseBinding | null;
   readonly id: string;
   readonly projectId: string;
   readonly name: string;

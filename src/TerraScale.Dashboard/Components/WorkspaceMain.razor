@@ -169,6 +169,14 @@
 
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 
+    public static string NavigationHref(string tabKey)
+    {
+        var href = DashboardNav.NavHref(tabKey);
+        return tabKey is DashboardTabs.DatabasesKey or DashboardTabs.MetricsKey or "explorer" or "webhooks"
+            ? $"window.tsDatabaseHref({href}, ${DashboardTabs.LoadingSignal})"
+            : href;
+    }
+
     private IReadOnlyList<CommandPaletteItem> CommandItems
     {
         get
@@ -184,7 +192,8 @@
                     Description: item.Description,
                     Icon: item.Icon,
                     Keywords: $"{item.Section} {item.Key}",
-                    OnClick: DashboardNav.Page));
+                    OnClick: DashboardNav.Page,
+                    HrefExpression: NavigationHref(item.Key)));
             }
 
             foreach (var section in DashboardAuthSections.All.Where(static section => section.Key != DashboardAuthSections.Overview))

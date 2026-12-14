@@ -1,0 +1,32 @@
+@if (!Model.Query.IsFirstPage || NextCursor is { Length: > 0 })
+{
+    <PaginationBar Id="@Id"
+                   Summary="@Summary"
+                   PrevLabel="First page"
+                   PrevHref="@(Model.Query.IsFirstPage ? null : Model.DirectoryUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search))"
+                   PrevOnClick="@DashboardNav.InTab(Model.DirectoryFragmentUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search))"
+                   NextHref="@(NextCursor is { Length: > 0 } next ? Model.DirectoryUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search, next) : null)"
+                   NextOnClick="@(NextCursor is { Length: > 0 } cursor ? DashboardNav.InTab(Model.DirectoryFragmentUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search, cursor)) : null)"
+                   AriaLabel="@($"{Noun} pages")" />
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter]
+    public string? NextCursor { get; set; }
+
+    [Parameter]
+    public int Count { get; set; }
+
+    [Parameter]
+    public string Noun { get; set; } = "Databases";
+
+    [Parameter]
+    public string Id { get; set; } = "databases-pager";
+
+    private string Summary => Model.Query.IsFirstPage
+        ? $"Showing the first {Count} {Noun.ToLowerInvariant()}"
+        : $"Showing {Count} more {Noun.ToLowerInvariant()}";
+}

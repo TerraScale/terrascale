@@ -65,7 +65,7 @@ public sealed partial class AuthLedger(
     internal const string DeletedPrefix = "d_";
     public const string WebhookPrefix = "w_";
 
-    private const string SystemDb = SystemStore.SystemDb;
+    private static string AuthDb => PlatformStorage.AuthDb;
     private const string KindField = "kind";
     private const string SubjectField = "subject";
     private const string UserIdField = "user_id";
@@ -183,7 +183,7 @@ public sealed partial class AuthLedger(
             return null;
         }
 
-        var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest(operations), cancellationToken);
+        var committed = await engine.ExecuteTransactionAsync(AuthDb, new TransactionRequest(operations), cancellationToken);
         return committed switch
         {
             TransactionResponse => null,
@@ -198,7 +198,7 @@ public sealed partial class AuthLedger(
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
-        var created = await engine.CreateCollectionAsync(SystemDb, Definition(), cancellationToken);
+        var created = await engine.CreateCollectionAsync(AuthDb, Definition(), cancellationToken);
         var failure = created switch
         {
             CollectionDefinition => null,
@@ -327,7 +327,7 @@ public sealed partial class AuthLedger(
 
     private async ValueTask<LedgerRowsOutcome> QueryAsync(FilterNode filter, int limit, IReadOnlyList<SortSpec>? sort, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, Collection, new QueryRequest(Where: filter, Sort: sort, Limit: limit, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, Collection, new QueryRequest(Where: filter, Sort: sort, Limit: limit, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse response => (LedgerRowsOutcome)response.Items,

@@ -55,7 +55,7 @@ public sealed partial class AuthStore
 
     public async ValueTask<AuthCodeCreateOutcome> CreateAuthCodeAsync(PendingAuthCode pending, CancellationToken cancellationToken)
     {
-        var user = await engine.GetDocumentAsync(SystemDb, UsersCol, pending.UserId, cancellationToken: cancellationToken);
+        var user = await engine.GetDocumentAsync(AuthDb, UsersCol, pending.UserId, cancellationToken: cancellationToken);
         var fingerprint = user is StoredDocument userDoc ? ledger.CredentialFingerprint(GetOptionalString(userDoc, "password_hash")) : null;
         var code = crypto.GenerateUrlSafeToken(32);
         var payload = Payload(writer =>
@@ -250,7 +250,7 @@ public sealed partial class AuthStore
         var userId = GetString(doc, "user_id");
         var redemption = new Redemption(RedemptionKind.AuthCode, codeHash, userId, familyId, null, ParseExpiry(doc));
         var committed = await engine.ExecuteTransactionAsync(
-            SystemDb,
+            AuthDb,
             new TransactionRequest(
             [
                 new TransactionOperation(
@@ -519,7 +519,7 @@ public sealed partial class AuthStore
                 Data: RefreshTokenPayload(token, clientId, userId, grantedScope, origin, doc.Id)),
             ledger.Redeem(redemption),
         ]);
-        var committed = await engine.ExecuteTransactionAsync(SystemDb, request, cancellationToken);
+        var committed = await engine.ExecuteTransactionAsync(AuthDb, request, cancellationToken);
         return committed switch
         {
             TransactionResponse => await RejectIfReusedAsync(tokenHash, new RotatedRefreshToken(userId, grantedScope, issuedScope, token, origin), cancellationToken),

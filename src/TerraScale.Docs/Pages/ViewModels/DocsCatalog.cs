@@ -26,7 +26,7 @@ public static class DocsCatalog
             "data-model",
             "Data Model",
             "Database Engine",
-            "Each project owns any number of databases, every database is isolated in its own file, and every collection inside it is a real table.",
+            "Choose ordinary or per-tenant databases, publish versioned schemas and connect collections with relationships inside each database.",
             typeof(DataModelPage)),
         new(
             "querying",
@@ -50,25 +50,25 @@ public static class DocsCatalog
             "sdk-dotnet",
             ".NET SDK",
             "SDKs",
-            "TerraScale.Sdk is the Native AOT-safe, trimmable .NET 11 client with exhaustive union outcomes, live queries and typed collections.",
+            "Use the .NET 11 SDK to provision tenant databases, roll out schemas and handle typed collections and live queries with exhaustive union outcomes.",
             typeof(SdkDotnetPage)),
         new(
             "sdk-typescript",
             "TypeScript SDK",
             "SDKs",
-            "@terrascale/sdk is the zero-dependency TypeScript client for Node.js, Bun, Deno, Cloudflare Workers, React and Next.js.",
+            "Use @terrascale/sdk for TypeScript applications and manage tenant databases and schema versions from a trusted backend.",
             typeof(SdkTypeScriptPage)),
         new(
             "sdk-go",
             "Go SDK",
             "SDKs",
-            "github.com/TerraScale/terrascale/sdk/go is the standard-library Go client with generics, streaming iterators and live queries.",
+            "Use the standard-library Go client for tenant databases, schema rollouts, typed documents, streaming iterators and live queries.",
             typeof(SdkGoPage)),
         new(
             "sdk-rust",
             "Rust SDK",
             "SDKs",
-            "terrascale-sdk is the typed, async, panic-free Rust client for Tokio using reqwest with rustls and SdkResult<T> error handling.",
+            "Manage tenants, versioned schemas and documents with the async Rust SDK for Tokio, reqwest with rustls and SdkResult<T> error handling.",
             typeof(SdkRustPage)),
         new(
             "auth-and-billing",

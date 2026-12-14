@@ -51,7 +51,7 @@ public sealed partial class AuthReuseMonitor : BackgroundService
 
     private void OnRemoteApplied(CommittedOpBatch batch)
     {
-        if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (!string.Equals(batch.DatabaseKey, SystemStore.AuthDb, StringComparison.Ordinal))
         {
             return;
         }

@@ -24,7 +24,7 @@ public sealed class GetProjectAnalyticsEndpoint(RequestAuth auth, AnalyticsClust
         AuthenticateInHandler();
         Tags("Analytics");
         Summary("Get project analytics");
-        Description("Returns request totals, a time series and a per-endpoint breakdown for range 1h, 24h, 7d or 30d, optionally for one database. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Returns request totals, a time series and a per-endpoint breakdown for range 1h, 24h, 7d or 30d, optionally for one database. Tenant database filters require a project admin or owner. API keys need read scope and also admin scope for tenant filters. When an API key omits /projects/{projectId}, the key determines the project.");
         Produces<ProjectAnalyticsResponse>(StatusCodes.Status200OK);
         Produces<ApiErrorBody>(StatusCodes.Status400BadRequest);
         Produces<ApiErrorBody>(StatusCodes.Status401Unauthorized);
@@ -69,13 +69,16 @@ public static class AnalyticsQuery
                 ApiNotFound notFound => notFound,
                 ApiInternalError error => error,
             },
-            AuthorizedProjectAccess granted => await QueryAsync(store, granted.Project.Id, Normalize(range), Normalize(database), summary, cancellationToken),
+            AuthorizedProjectAccess granted => await QueryAsync(
+                context, auth, store, granted.Project, Normalize(range), Normalize(database), summary, cancellationToken),
         };
     }
 
     private static async ValueTask<IResult> QueryAsync(
+        HttpContext context,
+        RequestAuth auth,
         AnalyticsCluster store,
-        string projectId,
+        ProjectInfo project,
         string? range,
         string? database,
         bool summary,
@@ -86,7 +89,23 @@ public static class AnalyticsQuery
             return new ApiBadRequest("database must match ^[a-z][a-z0-9_]{0,62}$.", "invalid_database");
         }
 
-        var outcome = await store.QueryAsync(projectId, range, database, summary, cancellationToken);
+        if (database is not null && TenantAccess.IsTenantHandle(database))
+        {
+            ReadCacheHeaders.ApplyNoStore(context.Response);
+            var scope = await auth.AuthorizeDatabaseScopeAsync(context, project, database, cancellationToken);
+            IResult? failure = scope switch
+            {
+                OrdinaryDatabaseScope => null,
+                TenantAccessGranted => null,
+                AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
+            };
+            if (failure is not null)
+            {
+                return failure;
+            }
+        }
+
+        var outcome = await store.QueryAsync(project.Id, range, database, summary, cancellationToken);
         return outcome switch
         {
             CachedAnalyticsJson cached => cached,

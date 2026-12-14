@@ -292,7 +292,7 @@ public sealed partial class ProjectTeamStore
         operations.Add(new TransactionOperation(TransactionOpKind.Update, InvitesCollection, invite.Id, accepted));
         var redemption = new Redemption(RedemptionKind.ProjectInvite, inviteTokenHash, user.UserId, grant, user.UserId, invite.ExpiresAt);
         operations.Add(ledger.Redeem(redemption));
-        var tx = await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(operations), cancellationToken);
+        var tx = await CommitMembershipAsync(operations, cancellationToken);
         return tx switch
         {
             TransactionResponse => await AcceptedUnlessReusedAsync(invite, inviteTokenHash, cancellationToken),
@@ -398,7 +398,7 @@ public sealed partial class ProjectTeamStore
     private async ValueTask<UserByEmailOutcome> FindUserByEmailAsync(string email, CancellationToken cancellationToken)
     {
         var res = await engine.QueryAsync(
-            SystemStore.SystemDb,
+            SystemStore.AuthDb,
             UsersCollection,
             new QueryRequest(Where: Eq("email", email), Limit: 1, IncludeTotal: false),
             cancellationToken);

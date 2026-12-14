@@ -32,7 +32,7 @@ public sealed partial class BillingStore
     private sealed class BillingStorageCache : IDisposable
     {
         private const int MaxOwners = 16_384;
-        private const int MaxDbOwnerEntries = 65_536;
+        private const int MaxProjectOwnerEntries = 65_536;
 
         private const long MaxStorageQuotaHeadroomBudgetBytes = 4L * 1024 * 1024;
         private const long MinBatchEstimateBytes = 512L;
@@ -63,7 +63,8 @@ public sealed partial class BillingStore
         private IReadOnlyList<PlanInfo>? _plans;
         private long _billingEpoch;
         private readonly EventInvalidatedCache<string, CachedOwnerStorage> _ownerStorage = new(MaxOwners, StringComparer.Ordinal);
-        private readonly ConcurrentDictionary<string, string> _ownerByDbKey = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, string> _ownerByProjectId = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, string> _underscoreProjectOwners = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<(string OwnerId, string ProjectId), CachedQuota> _requestQuota =
             new(OrdinalPairComparer.Instance);
         private readonly ConcurrentDictionary<string, StorageQuotaEntry> _storageQuota = new(StringComparer.Ordinal);
@@ -170,21 +171,63 @@ public sealed partial class BillingStore
         public bool TryGetOwnerStorage(string ownerId, out CachedOwnerStorage storage) =>
             _ownerStorage.TryGet(ownerId, out storage) && _timeProvider.GetElapsedTime(storage.MeasuredAt) < RequestQuotaCacheTtl;
 
-        public void SetOwnerStorage(string ownerId, CachedOwnerStorage storage, List<string> databaseKeys, long epoch)
+        public void SetOwnerStorage(string ownerId, CachedOwnerStorage storage, long epoch)
         {
-            if (_ownerByDbKey.Count + databaseKeys.Count > MaxDbOwnerEntries)
+            if (_ownerByProjectId.Count + storage.ProjectIds.Length > MaxProjectOwnerEntries)
             {
                 _ownerStorage.Clear();
-                _ownerByDbKey.Clear();
+                ClearProjectOwners();
                 ClearStorageQuotas();
             }
 
-            for (var i = 0; i < databaseKeys.Count; i++)
+            for (var i = 0; i < storage.ProjectIds.Length; i++)
             {
-                _ownerByDbKey[databaseKeys[i]] = ownerId;
+                var projectId = storage.ProjectIds[i];
+                _ownerByProjectId[projectId] = ownerId;
+                if (projectId.Contains('_'))
+                {
+                    _underscoreProjectOwners[projectId] = ownerId;
+                }
             }
 
             _ownerStorage.Set(ownerId, storage, epoch);
+        }
+
+        private void ClearProjectOwners()
+        {
+            _ownerByProjectId.Clear();
+            _underscoreProjectOwners.Clear();
+        }
+
+        private bool TryResolveOwnerByDbKey(string databaseKey, out string ownerId)
+        {
+            if (databaseKey.Length > 3 && databaseKey[0] == 'p' && databaseKey[1] == '_')
+            {
+                var sep = databaseKey.IndexOf('_', 2);
+                if (sep > 2 && _ownerByProjectId.TryGetValue(databaseKey[2..sep], out ownerId!))
+                {
+                    return true;
+                }
+
+                if (!_underscoreProjectOwners.IsEmpty)
+                {
+                    var rest = databaseKey.AsSpan(2);
+                    foreach (var pair in _underscoreProjectOwners)
+                    {
+                        var projectId = pair.Key;
+                        if (rest.Length > projectId.Length + 1
+                            && rest.StartsWith(projectId, StringComparison.Ordinal)
+                            && rest[projectId.Length] == '_')
+                        {
+                            ownerId = pair.Value;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            ownerId = string.Empty;
+            return false;
         }
 
         public bool TryGetRequestQuota((string OwnerId, string ProjectId) key, out QuotaCheckOutcome outcome)
@@ -326,9 +369,9 @@ public sealed partial class BillingStore
 
         private void OnCommit(CommittedOpBatch batch)
         {
-            if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+            if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
             {
-                if (_ownerByDbKey.TryGetValue(batch.DatabaseKey, out var ownerId))
+                if (TryResolveOwnerByDbKey(batch.DatabaseKey, out var ownerId))
                 {
                     _ownerStorage.Invalidate(ownerId);
                     if (_storageQuota.TryGetValue(ownerId, out var cached)
@@ -403,20 +446,20 @@ public sealed partial class BillingStore
             if (clearStorage)
             {
                 _ownerStorage.Clear();
-                _ownerByDbKey.Clear();
+                ClearProjectOwners();
                 ClearStorageQuotas();
             }
         }
 
         private void OnDatabaseRestored(DatabaseRestoredEvent restored)
         {
-            if (string.Equals(restored.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+            if (PlatformStorage.IsIdentityStore(restored.DatabaseKey))
             {
                 ClearAll();
                 return;
             }
 
-            if (_ownerByDbKey.TryGetValue(restored.DatabaseKey, out var ownerId))
+            if (TryResolveOwnerByDbKey(restored.DatabaseKey, out var ownerId))
             {
                 _ownerStorage.Invalidate(ownerId);
                 InvalidateStorageQuota(ownerId);
@@ -429,13 +472,13 @@ public sealed partial class BillingStore
 
         private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
         {
-            if (string.Equals(deleted.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+            if (PlatformStorage.IsIdentityStore(deleted.DatabaseKey))
             {
                 ClearAll();
                 return;
             }
 
-            if (_ownerByDbKey.TryRemove(deleted.DatabaseKey, out var ownerId))
+            if (TryResolveOwnerByDbKey(deleted.DatabaseKey, out var ownerId))
             {
                 _ownerStorage.Invalidate(ownerId);
                 InvalidateStorageQuota(ownerId);
@@ -450,7 +493,7 @@ public sealed partial class BillingStore
         {
             ClearBilling(clearPlans: true);
             _ownerStorage.Clear();
-            _ownerByDbKey.Clear();
+            ClearProjectOwners();
             lock (_billingGate)
             {
                 ClearRequestQuotas();
@@ -542,7 +585,7 @@ public sealed partial class BillingStore
     private CachedOwnerStorage CacheEmptyOwnerStorage(string ownerId, long epoch)
     {
         var empty = new CachedOwnerStorage([], 0, 0, timeProvider.GetTimestamp());
-        _cache.SetOwnerStorage(ownerId, empty, [], epoch);
+        _cache.SetOwnerStorage(ownerId, empty, epoch);
         return empty;
     }
 
@@ -552,11 +595,10 @@ public sealed partial class BillingStore
         long epoch,
         CancellationToken cancellationToken)
     {
-        var databaseKeys = new List<string>();
-        var measured = await storageMeter.MeasureDatabasesAsync(projectIds, databaseKeys, null, cancellationToken);
+        var measured = await storageMeter.MeasureDatabasesAsync(projectIds, null, cancellationToken);
         return measured switch
         {
-            IReadOnlyDictionary<string, DatabaseStorage> projects => CacheOwnerStorage(ownerId, projectIds, projects, databaseKeys, epoch),
+            IReadOnlyDictionary<string, DatabaseStorage> projects => CacheOwnerStorage(ownerId, projectIds, projects, epoch),
             BillingStorageError failure => failure,
         };
     }
@@ -565,7 +607,6 @@ public sealed partial class BillingStore
         string ownerId,
         string[] projectIds,
         IReadOnlyDictionary<string, DatabaseStorage> projects,
-        List<string> databaseKeys,
         long epoch)
     {
         var computed = new CachedOwnerStorage(
@@ -573,7 +614,7 @@ public sealed partial class BillingStore
             projects.Values.Sum(static storage => storage.DatabaseBytes),
             projects.Values.Sum(static storage => storage.BackupBytes),
             timeProvider.GetTimestamp());
-        _cache.SetOwnerStorage(ownerId, computed, databaseKeys, epoch);
+        _cache.SetOwnerStorage(ownerId, computed, epoch);
         return computed;
     }
 

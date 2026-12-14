@@ -2,24 +2,57 @@
 @inject DashboardAssets StaticAssets
 
 <div class="ts-db-frame" id="@($"db-workspace-{Database}")" data-database="@Database">
-    <header class="ts-db-frame-head" id="database-frame-header" data-database="@Database" data-documents-href="@DatabasesRoutes.DocumentsUrl(ProjectId, Database, Collection)">
+    <header class="ts-db-frame-head" id="database-frame-header" data-database="@Database" data-tenant="@Binding?.TenantId" data-documents-href="@DatabasesRoutes.DocumentsUrl(ProjectId, Database, Collection, Binding?.TenantId)">
         <nav class="ts-breadcrumb" aria-label="Breadcrumb">
             <a href="@DatabasesRoutes.ListUrl(ProjectId)" data-on:click="@DashboardNav.Page">Databases</a>
             <span aria-hidden="true">/</span>
-            <span class="ts-breadcrumb-current mono" aria-current="page">@Database</span>
+            @if (Binding is { } crumb)
+            {
+                <a href="@DatabasesRoutes.TenantsUrl(ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>
+                <span aria-hidden="true">/</span>
+                @if (TenantLinked)
+                {
+                    <a href="@DatabasesRoutes.TenantsUrl(ProjectId, crumb.TenantId)" data-on:click="@DashboardNav.Page">@TenantLabel</a>
+                }
+                else
+                {
+                    <span>@TenantLabel</span>
+                }
+                <span aria-hidden="true">/</span>
+            }
+            <span class="ts-breadcrumb-current mono" aria-current="page">@Title</span>
         </nav>
         <div class="ts-row-between ts-db-frame-title">
             <div class="ts-row">
-                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 18)</span>
-                <h2 class="card-title mono">@Database</h2>
+                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(Binding is null ? "Database" : "Users", 18)</span>
+                <div class="ts-db-frame-name">
+                    <h2 class="card-title mono">@Title</h2>
+                    @if (Binding is { } binding)
+                    {
+                        <span class="ts-db-frame-tenant" id="database-frame-tenant">
+                            <span class="ts-db-frame-tenant-name">@TenantLabel</span>
+                            <Badge Text="@binding.Environment" Mono="true" Title="Environment" />
+                            <Badge Text="@binding.Service" Mono="true" Title="Service" />
+                            @if (binding.Template is { Length: > 0 } template)
+                            {
+                                <Badge Text="@(binding.Version is { } version ? $"{template} v{version}" : template)" Mono="true" Tone="@DashboardTones.Info" Title="Pinned schema version" />
+                            }
+                            <code class="mono muted ts-db-frame-handle" title="@Database">@DatabasesRoutes.ShortHandle(Database)</code>
+                        </span>
+                    }
+                </div>
                 @if (TierLabel is { Length: > 0 } tier)
                 {
                     <StatusPill Label="@tier" Tone="@TierTone" />
                 }
-                @if (Regions.Count > 0)
+                @if (Binding is { State: not "ready" } pending)
+                {
+                    <StatusPill Label="@(pending.State == "pending" ? "Setup pending" : "Setup unknown")" Tone="@(pending.State == "pending" ? DashboardTones.Warn : DashboardTones.Muted)" Title="@($"Setup state: {pending.State}")" />
+                }
+                @if (PlacedRegions.Count > 0)
                 {
                     <span class="ts-db-regions" aria-label="Regions">
-                        @foreach (var code in Regions)
+                        @foreach (var code in PlacedRegions)
                         {
                             var meta = RegionCatalog.Resolve(code);
                             <span class="ts-region-chip" title="@($"{meta.Name}, {meta.Country}")">
@@ -43,7 +76,7 @@
     <SubTabBar AriaLabel="Database sections" Id="@($"db-tabs-{Database}")" Class="ts-db-tabs">
         @foreach (var tab in DatabasesRoutes.FrameTabs)
         {
-            var url = DatabasesRoutes.TabUrl(ProjectId, Database, tab.Key, Collection);
+            var url = DatabasesRoutes.TabUrl(ProjectId, Database, tab.Key, Collection, Binding?.TenantId);
             int? count = Counts is not null && Counts.TryGetValue(tab.Key, out var value) ? value : null;
             @if (InPage && DatabasesRoutes.IsInPage(tab.Key))
             {
@@ -113,6 +146,23 @@
 
     [Parameter]
     public RenderFragment? Actions { get; set; }
+
+    [Parameter]
+    public DatabaseInfo? Info { get; set; }
+
+    [Parameter]
+    public string? TenantDisplayName { get; set; }
+
+    [Parameter]
+    public bool TenantLinked { get; set; } = true;
+
+    private TenantDatabaseBinding? Binding => Info is { Tenant: { } binding } info && string.Equals(info.Name, Database, StringComparison.Ordinal) ? binding : null;
+
+    private string Title => Binding?.Name is { Length: > 0 } friendly ? friendly : Database;
+
+    private string TenantLabel => TenantDisplayName is { Length: > 0 } name ? name : Binding is { } binding ? $"Tenant {StorageText.ShortId(binding.TenantId)}" : string.Empty;
+
+    private IReadOnlyList<string> PlacedRegions => Regions.Count > 0 ? Regions : Info?.Regions ?? [];
 
     [Parameter]
     public RenderFragment? ChildContent { get; set; }

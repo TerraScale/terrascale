@@ -52,6 +52,7 @@
             <p>Inside <code>hello-terrascale</code>, create or replace the file named on the selected tab. Paste the whole example, save the file and run the command below it.</p>
             <DocsCodeGroup Id="quickstart-cg-program" AriaLabel="Quickstart program" Tabs="@QuickstartSdkSnippets.Program" />
             <InstallCommandBar Label="Run the program" Command="@QuickstartSdkSnippets.Run[0].Code" SecondaryCommands="@QuickstartSdkSnippets.Run" Id="quickstart-cg-run" />
+            <p>For private user or organization data, follow the <DocsLink Href="/docs/data-model#tenant-databases">tenant database guide</DocsLink> to configure a trusted backend and versioned schemas.</p>
             <p><strong>Expected result</strong> — the output includes <code>Hello TerraScale</code>. Each run adds another post with 42 views to the <code>posts</code> collection. The program reuses the database and collection if they already exist.</p>
             <p>Seeing <code>403 insufficient_scope</code>? Check that the setup key includes <code>admin</code> and that you exported it in this terminal.</p>
             <nav class="docs-task-links" aria-label="After your first query">

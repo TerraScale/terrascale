@@ -4,7 +4,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Projects.Models;
 
-public sealed record ProjectMetrics(int DatabaseCount, IReadOnlyList<string> Regions);
+public sealed record ProjectMetrics(int DatabaseCount, IReadOnlyList<string> Regions, bool AtLeast = false);
 
 public sealed record ProjectsModel(
     IReadOnlyList<ProjectInfo> Projects,
@@ -36,12 +36,14 @@ public sealed record ProjectsModel(
 
     public int TotalDatabases => Metrics.Values.Sum(static item => item.DatabaseCount);
 
+    public bool TotalDatabasesAtLeast => MetricsTruncated || Metrics.Values.Any(static item => item.AtLeast);
+
     public bool HasDatabaseMetrics => Projects.Count == 0 || Metrics.Count > 0;
 
     public string TotalDatabasesDisplay =>
         !HasDatabaseMetrics
             ? "—"
-            : MetricsTruncated
+            : TotalDatabasesAtLeast
                 ? $"{DashboardFormat.Count(TotalDatabases)}+"
                 : DashboardFormat.Count(TotalDatabases);
 
@@ -77,7 +79,7 @@ public sealed record ProjectsModel(
             }
 
             var regionText = regionCount == 1 ? "1 region" : $"{DashboardFormat.Count(regionCount)} regions";
-            return MetricsTruncated ? $"Sampled across {regionText}" : $"Across {regionText}";
+            return TotalDatabasesAtLeast ? $"Sampled across {regionText}" : $"Across {regionText}";
         }
     }
 
@@ -176,9 +178,11 @@ public sealed record ProjectsModel(
             return "—";
         }
 
-        return metric.DatabaseCount == 1
-            ? "1 database"
-            : $"{DashboardFormat.Count(metric.DatabaseCount)} databases";
+        return metric.AtLeast
+            ? $"{DashboardFormat.Count(metric.DatabaseCount)}+ databases"
+            : metric.DatabaseCount == 1
+                ? "1 database"
+                : $"{DashboardFormat.Count(metric.DatabaseCount)} databases";
     }
 
     public string RegionSummaryOf(ProjectInfo project)

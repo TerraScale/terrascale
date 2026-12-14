@@ -272,7 +272,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
 
     private async ValueTask<StoredDocument?> ReadAsync(string collection, string docId, CancellationToken cancellationToken)
     {
-        var found = await _engine.GetDocumentAsync(SystemStore.SystemDb, collection, docId, cancellationToken: cancellationToken);
+        var found = await _engine.GetDocumentAsync(PlatformStorage.DatabaseForCollection(collection), collection, docId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument document => document,
@@ -435,7 +435,7 @@ public sealed partial class MemberRemovalSweeper : BackgroundService, IServerIni
 
     private void OnCommitted(CommittedOpBatch batch)
     {
-        if (!string.Equals(batch.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal))
+        if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
         {
             return;
         }

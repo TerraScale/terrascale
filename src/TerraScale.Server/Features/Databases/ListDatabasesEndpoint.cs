@@ -17,7 +17,7 @@ public sealed class ListDatabasesEndpoint(
         AuthenticateInHandler();
         Tags("Databases");
         Summary("List databases");
-        Description("Lists the project's databases with limit/cursor paging. Requires the read scope for API keys. API keys may omit /projects/{projectId}; the project is inferred from the key.");
+        Description("Lists ordinary databases with limit and cursor paging. Use the database directory with a tenant ID for tenant databases. API keys need read scope and may omit /projects/{projectId} to infer the project from the key.");
         Produces<DatabaseListResponse>(StatusCodes.Status200OK);
     }
 

@@ -17,7 +17,11 @@ public sealed record DatabaseDetailsResponse(
     long LastSeq,
     long MaxHlc,
     long RestoreEpoch,
-    IReadOnlyList<string> Regions);
+    IReadOnlyList<string> Regions)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDatabaseBinding? Tenant { get; init; }
+}
 
 public sealed class GetDatabaseEndpoint(
     DatabaseAccess dbAccess,
@@ -32,7 +36,7 @@ public sealed class GetDatabaseEndpoint(
         AuthenticateInHandler();
         Tags("Databases");
         Summary("Get database");
-        Description("Returns a database's metadata. Requires the read scope for API keys.");
+        Description("Returns a database's metadata. Requires the read scope for API keys. Tenant databases also return their tenant binding and require a project admin API key or a signed-in project Admin or Owner.");
         Produces<DatabaseDetailsResponse>(StatusCodes.Status200OK);
     }
 
@@ -61,7 +65,10 @@ public sealed class GetDatabaseEndpoint(
                 info.LastSeq,
                 info.MaxHlc,
                 info.RestoreEpoch,
-                DatabaseRegions.EffectiveRegions(db.Database.Regions, DatabaseRegions.KnownRegions(config, discovery))),
+                DatabaseRegions.EffectiveRegions(db.Database.Regions, DatabaseRegions.KnownRegions(config, discovery)))
+            {
+                Tenant = db.Database.Tenant,
+            },
             ServerJson.Options),
         StorageFailure s => RequestAuth.MapEngineError(s),
     };

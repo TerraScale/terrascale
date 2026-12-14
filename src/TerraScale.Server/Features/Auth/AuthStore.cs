@@ -67,7 +67,7 @@ public sealed partial class AuthStore(
             AuthReady => new StartupReady(),
             AuthInitializeFailed failed => new StartupFailed(failed.Component, failed.Reason),
         };
-    private const string SystemDb = SystemStore.SystemDb;
+    private static string AuthDb => PlatformStorage.AuthDb;
     private const string UsersCol = "users";
     private const string SessionsCol = "sessions";
     private const string ProjectsCol = "projects";
@@ -96,6 +96,17 @@ public sealed partial class AuthStore(
 
     private readonly union PurgeOutcome(int, SystemStorageError);
 
+    private static string CollectionDatabase(string collection) =>
+        string.Equals(collection, FeatureGateStore.Collection, StringComparison.Ordinal)
+        || string.Equals(collection, AuthPageStore.Collection, StringComparison.Ordinal)
+            ? SystemStore.SystemDb
+            : AuthDb;
+
+    private static FieldDefinition ClientProjectField() =>
+        PlatformStorage.IsSplit
+            ? new FieldDefinition("project_id", FieldType.Text, Required: true)
+            : new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade);
+
     public async ValueTask<AuthInitializeOutcome> InitializeAsync(CancellationToken cancellationToken)
     {
         CreateCollectionRequest[] collections =
@@ -116,7 +127,7 @@ public sealed partial class AuthStore(
                 OAuthClientsCol,
                 CollectionMode.Schema,
                 [
-                    new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCol, OnDelete: OnDeleteAction.Cascade),
+                    ClientProjectField(),
                     new FieldDefinition("client_id", FieldType.Text, Required: true, Unique: true),
                     new FieldDefinition("client_secret_hash", FieldType.Text, Required: true),
                     new FieldDefinition("name", FieldType.Text, Required: true),
@@ -189,7 +200,7 @@ public sealed partial class AuthStore(
 
         foreach (var request in collections)
         {
-            var outcome = await engine.CreateCollectionAsync(SystemDb, request, cancellationToken);
+            var outcome = await engine.CreateCollectionAsync(CollectionDatabase(request.Name), request, cancellationToken);
             var failure = outcome switch
             {
                 CollectionDefinition => null,
@@ -208,7 +219,7 @@ public sealed partial class AuthStore(
 
     public async ValueTask<AuthUserLookupOutcome> GetUserByIdAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, select: SystemStore.UserProfileFields, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(AuthDb, UsersCol, userId, select: SystemStore.UserProfileFields, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc => await UserUnlessDeletedAsync(doc, cancellationToken),
@@ -269,7 +280,7 @@ public sealed partial class AuthStore(
 
     private async ValueTask<FindOneResult> FindOneAsync(string collection, FilterNode filter, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, collection, new QueryRequest(Where: filter, Limit: 1, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse r when r.Items.Count == 1 => r.Items[0],
@@ -282,7 +293,7 @@ public sealed partial class AuthStore(
 
     private async ValueTask<FindManyResult> FindManyAsync(string collection, QueryRequest query, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, collection, query, cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, collection, query, cancellationToken);
         return found switch
         {
             QueryResponse r => r.Items,
@@ -294,7 +305,7 @@ public sealed partial class AuthStore(
 
     private async ValueTask<InsertResult> InsertAsync(string collection, JsonElement payload, CancellationToken cancellationToken)
     {
-        var inserted = await engine.InsertDocumentAsync(SystemDb, collection, payload, cancellationToken: cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(AuthDb, collection, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
             StoredDocument doc => doc,
@@ -309,7 +320,7 @@ public sealed partial class AuthStore(
 
     private async ValueTask<UpdateResult> UpdateAsync(string collection, string id, JsonElement payload, CancellationToken cancellationToken)
     {
-        var updated = await engine.UpdateDocumentAsync(SystemDb, collection, id, payload, partial: true, cancellationToken: cancellationToken);
+        var updated = await engine.UpdateDocumentAsync(AuthDb, collection, id, payload, partial: true, cancellationToken: cancellationToken);
         return updated switch
         {
             StoredDocument doc => doc,
@@ -324,7 +335,7 @@ public sealed partial class AuthStore(
 
     private async ValueTask<RemoveResult> RemoveAsync(string collection, string id, CancellationToken cancellationToken)
     {
-        var removed = await engine.DeleteDocumentAsync(SystemDb, collection, id, cancellationToken);
+        var removed = await engine.DeleteDocumentAsync(AuthDb, collection, id, cancellationToken);
         return removed switch
         {
             DocumentDeleted deleted => deleted,

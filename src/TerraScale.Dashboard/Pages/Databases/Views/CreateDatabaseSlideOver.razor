@@ -1,0 +1,59 @@
+<SlideOverForm Id="@DatabasesRoutes.CreateSlideOverId"
+               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.CreateFormId, Model.ProjectId)"
+               Title="Create database"
+               Description="Create an isolated database with collections, indexes and multi-region placement."
+               TriggerLabel="@(ShowTrigger ? "New database" : null)"
+               TriggerIcon="@(ShowTrigger ? "Plus" : null)"
+               TriggerClass="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+               Action="@Model.StateActionUrl("create")"
+               SubmitLabel="Create database"
+               SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("create"))">
+    <input type="hidden" name="db" value="@Model.Detail?.Name" />
+    @if (Model.Capacity.DatabaseHint is { } hint)
+    {
+        <p class="@(Model.Capacity.AtDatabaseLimit ? "ts-hint ts-db-capacity is-danger" : Model.Capacity.DatabaseRatio is >= 0.8 ? "ts-hint ts-db-capacity is-warn" : "ts-hint ts-db-capacity")" id="databases-create-capacity" role="status">@hint</p>
+    }
+    <FormField Label="Database name" For="db-create-name" Required="true" Hint="Start with a lowercase letter. Use lowercase letters, digits or underscores (up to 63 characters).">
+        <input class="ts-input input mono" id="db-create-name" name="name" placeholder="app_main" required pattern="[a-z][a-z0-9_]{0,62}" autocomplete="off" spellcheck="false" />
+    </FormField>
+    @if (Model.Regions.Count > 1)
+    {
+        <fieldset class="ts-field ts-stack-sm" id="databases-create-regions" data-region-picker="databases-create-regions">
+            <legend class="ts-label">Regions</legend>
+            <RegionMap Regions="@RegionItems" Picker="true" ShowPinLabels="true" PickerTarget="databases-create-regions" Bleed="false" Compact="false" ShowCards="false" AriaLabel="Select database regions" />
+            <div class="ts-region-callouts">
+                @foreach (var peer in Model.Regions)
+                {
+                    var region = peer.Region;
+                    var meta = RegionCatalog.Resolve(region);
+                    <RegionSelectorCard Name="regions"
+                                        Code="@region"
+                                        DisplayName="@meta.Name"
+                                        Subtitle="@meta.Country"
+                                        Badge="@(IsBackupAnchor(region) ? "Backup anchor" : null)"
+                                        Id="@($"db-create-region-{region}")" />
+                }
+            </div>
+            <p class="ts-hint">Leave blank for the plan default. Free and Hobby use one region; Pro defaults to all regions.</p>
+            <p class="ts-hint">Hosted backups and cold storage use São Paulo (<code class="mono">gru</code>). <a href="/docs/operations#hosted-storage">Storage details</a></p>
+        </fieldset>
+    }
+    @if (Model.Tenancy.Enabled)
+    {
+        <p class="ts-hint">Databases that belong to a customer or workspace go under <a href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>, where each environment and service gets its own database.</p>
+    }
+</SlideOverForm>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter]
+    public bool ShowTrigger { get; set; }
+
+    private IReadOnlyList<RegionMap.RegionMapItem> RegionItems =>
+        Model.Regions.Select(static region => new RegionMap.RegionMapItem(region.Region, false)).ToArray();
+
+    private static bool IsBackupAnchor(string code) =>
+        string.Equals(code, "gru", StringComparison.OrdinalIgnoreCase);
+}

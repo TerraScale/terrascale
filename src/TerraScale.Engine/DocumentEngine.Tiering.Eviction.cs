@@ -78,6 +78,11 @@ public sealed partial class DocumentEngine
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
 
+        if (IsPlatformDatabaseKey(databaseKey))
+        {
+            return new EvictSkipped(databaseKey, "Platform databases always stay on local storage.");
+        }
+
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         var path = DatabasePath(databaseKey);
         if (!File.Exists(path))

@@ -1,0 +1,234 @@
+@{
+    var template = Draft.Template;
+    var prefix = $"sv-{SchemaVersionText.Count(Draft.Revision)}";
+    var json = SchemaDraftRules.ToJson(template);
+    var draftUrl = Model.ActionUrl(SchemaVersionsRoutes.DraftAction);
+    var busy = Model.Busy("draft");
+}
+<form class="ts-sv-author" id="@($"{SchemaDraftForm.FormId}-{SchemaVersionText.Count(Draft.Revision)}")"
+      action="@draftUrl" method="post" novalidate
+      aria-label="Schema version draft"
+      data-signals="@Signals(template)"
+      data-indicator="@busy"
+      data-on:submit__prevent="@SubmitExpression(draftUrl, template)">
+    @foreach (var (name, value) in Model.State.Hidden(SchemaVersionsRoutes.SectionField))
+    {
+        <input type="hidden" name="@name" value="@value" />
+    }
+    <input type="hidden" name="@SchemaVersionsRoutes.SectionField" value="@SchemaVersionsRoutes.AuthorSection" />
+    <input type="hidden" name="@SchemaDraftForm.Draft" value="@SchemaDraftRules.ToCompactJson(template)" />
+    <input type="hidden" name="@SchemaDraftForm.ActiveField" value="@SchemaVersionText.Count(Draft.Active)" />
+    <input type="hidden" name="@SchemaDraftForm.Revision" value="@SchemaVersionText.Count(Draft.Revision)" />
+    <input type="hidden" name="@SchemaDraftForm.Source" value="@Draft.Source" />
+
+    <div class="ts-sv-author-grid">
+        <aside class="ts-sv-author-side ts-stack" aria-label="Template and collections">
+            <div class="ts-stack-sm">
+                <span class="stat-label">@Draft.Source</span>
+                <div class="ts-sv-name-row">
+                    <FormField Label="Template" For="@($"{prefix}-name")" Required="true">
+                        <input class="ts-input input mono" id="@($"{prefix}-name")" name="@SchemaDraftForm.TemplateName" value="@template.Name" autocomplete="off" spellcheck="false" maxlength="63" />
+                    </FormField>
+                    <FormField Label="Version" For="@($"{prefix}-version")" Required="true">
+                        <input class="ts-input input mono" id="@($"{prefix}-version")" name="@SchemaDraftForm.TemplateVersion" value="@SchemaVersionText.Count(template.Version)" inputmode="numeric" />
+                    </FormField>
+                </div>
+                @if (Model.NextVersion(template.Name) is var next && next > 1 && template.Version < next)
+                {
+                    <p class="ts-hint">v@(next - 1) is the newest published @template.Name. Publish as v@(next) or higher.</p>
+                }
+            </div>
+
+            <nav class="ts-sv-collections" aria-label="Collections in this draft">
+                <h3 class="ts-label">Collections <span class="muted tabular-nums">@SchemaVersionText.Count(template.Collections.Count)</span></h3>
+                <ul>
+                    @for (var i = 0; i < template.Collections.Count; i++)
+                    {
+                        var collection = template.Collections[i];
+                        var active = i == Draft.Active;
+                        <li>
+                            <button type="submit" class="@(active ? "ts-sv-collection is-active" : "ts-sv-collection")"
+                                    name="@SchemaDraftForm.Op" value="@($"{SchemaDraftForm.SelectPrefix}{SchemaVersionText.Count(i)}")"
+                                    aria-current="@(active ? "true" : null)">
+                                <span class="mono">@(collection.Name.Length > 0 ? collection.Name : "unnamed")</span>
+                                <span class="muted tabular-nums">@SchemaVersionText.Count(collection.Fields?.Count ?? 0)</span>
+                            </button>
+                        </li>
+                    }
+                </ul>
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddCollection" disabled="@(template.Collections.Count >= SchemaDraftRules.MaxCollections)">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>Add collection</span>
+                </button>
+            </nav>
+
+            <details class="ts-sv-disclosure" open="@(template.Collections.Count == 0)">
+                <summary>Start from</summary>
+                <div class="ts-stack-sm">
+                    <div class="ts-sv-inline">
+                        <label class="sr-only" for="@($"{prefix}-preset")">Preset</label>
+                        <select class="ts-select select" id="@($"{prefix}-preset")" name="@SchemaDraftForm.Preset">
+                            @foreach (var preset in SchemaVersionPresets.All)
+                            {
+                                <option value="@preset.Key" title="@preset.Description">@preset.Label</option>
+                            }
+                        </select>
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.LoadPreset">Use preset</button>
+                    </div>
+                    <div class="ts-sv-inline">
+                        <label class="sr-only" for="@($"{prefix}-fromdb")">Existing database</label>
+                        <input class="ts-input input mono" id="@($"{prefix}-fromdb")" name="@SchemaDraftForm.FromDatabase" list="@($"{prefix}-dbs")" placeholder="database_name" autocomplete="off" spellcheck="false" maxlength="63" />
+                        <datalist id="@($"{prefix}-dbs")">
+                            @foreach (var database in Model.SchemaSources)
+                            {
+                                <option value="@database.Name" label="@SchemaVersionText.DatabaseLabel(database)"></option>
+                            }
+                        </datalist>
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.Generate">Capture</button>
+                    </div>
+                    <p class="ts-hint">Loading a preset, a database or a blank template replaces this draft.</p>
+                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.Blank">Blank template</button>
+                </div>
+            </details>
+        </aside>
+
+        <div class="ts-sv-author-main ts-stack">
+            <div class="ts-row-between ts-sv-modebar">
+                <div class="ts-sv-toggle" role="group" aria-label="Editor mode">
+                    <button type="button" class="ts-subtab" data-class:is-active="!$_svJson" data-attr:aria-pressed="!$_svJson ? 'true' : 'false'" data-on:click="$_svJson = false">
+                        @UiIcons.Svg("Sliders", 14)
+                        <span>Visual</span>
+                    </button>
+                    <button type="button" class="ts-subtab" data-class:is-active="$_svJson" data-attr:aria-pressed="$_svJson ? 'true' : 'false'" data-on:click="$_svJson = true">
+                        @UiIcons.Svg("Braces", 14)
+                        <span>JSON</span>
+                    </button>
+                </div>
+                <div class="ts-row">
+                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.Refresh" data-show="!$_svJson">
+                        @UiIcons.Svg("RefreshCw", 14)
+                        <span>Check and preview</span>
+                    </button>
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@SchemaDraftRules.DownloadHref(json)" download="@SchemaDraftRules.FileName">
+                        @UiIcons.Svg("Download", 14)
+                        <span>Export</span>
+                    </a>
+                </div>
+            </div>
+
+            @if (Draft.Notice is { Length: > 0 } notice)
+            {
+                <p class="ts-sv-notice" role="status">@UiIcons.Svg("Info", 14) <span>@notice</span></p>
+            }
+
+            <div class="ts-sv-pane" data-show="!$_svJson" style="@(Draft.JsonMode ? "display: none" : null)">
+                @if (Draft.ActiveCollection is not { } activeCollection)
+                {
+                    <EmptyState Title="No collections" Message="Add a collection or start from a preset." Icon="Layers" Compact="true" Flush="true" />
+                }
+                else if (!Draft.ActiveFitsVisual)
+                {
+                    <EmptyState Title="Edit this collection as JSON" Message="@($"{activeCollection.Name} is larger than the visual editor shows. Switch to JSON to edit it.")" Icon="Braces" Compact="true" Flush="true" />
+                }
+                else
+                {
+                    <div class="ts-row-between">
+                        <h3 class="card-title">Collection <span class="mono">@activeCollection.Name</span></h3>
+                        <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.RemoveCollection">
+                            @UiIcons.Svg("Trash2", 14)
+                            <span>Remove from draft</span>
+                        </button>
+                    </div>
+                    <SchemaVersionCollectionEditor Collection="@activeCollection" Collections="@template.Collections" Prefix="@prefix" />
+                }
+            </div>
+
+            <div class="ts-sv-pane ts-stack-sm" data-show="$_svJson" style="@(Draft.JsonMode ? null : "display: none")">
+                <JsonCodeEditor Name="@SchemaDraftForm.JsonText" Id="@($"{prefix}-json")" Label="Schema file" Value="@json" Rows="18"
+                                Hint="Same format the CLI reads and writes, with name, version and collections. Paste terrascale.schema.json or load the file, then apply."
+                                Error="@Draft.JsonError" />
+                <div class="ts-row">
+                    <label class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm ts-sv-file">
+                        @UiIcons.Svg("Upload", 14)
+                        <span>Load file</span>
+                        <input type="file" class="sr-only" accept=".json,application/json" data-on:change="@LoadFile($"{prefix}-json")" />
+                    </label>
+                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.ApplyJson">
+                        @UiIcons.Svg("Check", 14)
+                        <span>Apply JSON</span>
+                    </button>
+                </div>
+            </div>
+
+            <section class="ts-sv-checks" aria-labelledby="@($"{prefix}-checks")" aria-live="polite">
+                <h3 class="ts-label" id="@($"{prefix}-checks")">Checks</h3>
+                @if (Draft.Ready)
+                {
+                    <p class="ts-sv-check is-ok">@UiIcons.Svg("CircleCheck", 14) <span>Ready to publish as @template.Name v@(template.Version).</span></p>
+                }
+                else
+                {
+                    <ul class="ts-sv-issues">
+                        @foreach (var issue in Draft.Issues.Take(12))
+                        {
+                            <li class="ts-sv-check is-warn">@UiIcons.Svg("AlertTriangle", 14) <span>@issue</span></li>
+                        }
+                        @if (Draft.Issues.Count > 12)
+                        {
+                            <li class="muted">@SchemaVersionText.Count(Draft.Issues.Count - 12) more</li>
+                        }
+                    </ul>
+                }
+                <p class="ts-hint">Checks reflect the last update. Use Check and preview after typing.</p>
+            </section>
+
+            <section class="ts-stack-sm" aria-labelledby="@($"{prefix}-preview")">
+                <div class="ts-row-between">
+                    <h3 class="ts-label" id="@($"{prefix}-preview")">Preview</h3>
+                    <span class="muted tabular-nums">@SchemaVersionText.Summary(template.Collections)</span>
+                </div>
+                <SchemaVersionPreview Collections="@template.Collections" IdPrefix="@($"{prefix}-preview-map")" AriaLabel="Draft preview" />
+            </section>
+
+            <div class="ts-sv-publish">
+                <p class="ts-hint">Publishing stores this exact schema as @template.Name v@(template.Version). Published versions never change; rollouts only add collections, fields, indexes and relations.</p>
+                <SubmitButton Busy="@busy" Class="ts-btn ts-btn-primary btn btn-primary" Name="@SchemaDraftForm.Op" Value="@SchemaDraftForm.Publish" BusyLabel="Working…" Icon="Rocket">Publish v@(template.Version)</SubmitButton>
+            </div>
+        </div>
+    </div>
+</form>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaVersionsModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SchemaDraftView Draft { get; set; } = default!;
+
+    private string Signals(SchemaTemplateRequest template)
+    {
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal) { ["_svJson"] = Draft.JsonMode };
+        if (Draft.ActiveCollection is { Fields: { } fields } && Draft.ActiveFitsVisual)
+        {
+            for (var i = 0; i < fields.Count; i++)
+            {
+                values[SchemaDraftForm.TypeSignal(i)] = fields[i].Type.ToString();
+            }
+        }
+
+        return DashboardResponses.Signals(values);
+    }
+
+    private static string SubmitExpression(string url, SchemaTemplateRequest template) =>
+        $"evt.submitter && evt.submitter.value === {DashboardJson.JsString(SchemaDraftForm.Publish)} ? "
+        + DashboardConfirm.Guard(
+            ConsoleActions.Submit(url),
+            "Publish this version?",
+            $"{template.Name} v{template.Version} becomes permanent. To change it later, publish a higher version.",
+            "Publish",
+            danger: false)
+        + $" : {ConsoleActions.Submit(url)}";
+
+    private static string LoadFile(string targetId) =>
+        $"const file = el.files && el.files[0]; if (file) {{ file.text().then(text => {{ const area = document.getElementById({DashboardJson.JsString(targetId)}); if (area) {{ area.value = text; area.focus(); }} }}); el.value = ''; }}";
+}

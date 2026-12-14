@@ -35,7 +35,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
 
     public static readonly TimeSpan Memory = TimeSpan.FromDays(30);
 
-    private const string SystemDb = SystemStore.SystemDb;
+    private static string AuthDb => PlatformStorage.AuthDb;
     private const string UserIdField = "user_id";
     private const string NodeField = "node";
     private const string ExpiresAtField = "expires_at";
@@ -66,7 +66,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
 
     async ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
-        var created = await engine.CreateCollectionAsync(SystemDb, Definition(), cancellationToken);
+        var created = await engine.CreateCollectionAsync(AuthDb, Definition(), cancellationToken);
         return created switch
         {
             CollectionDefinition => new StartupReady(),
@@ -99,7 +99,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
         var pruned = 0;
         for (var page = 0; page < MaxPrunePages; page++)
         {
-            var found = await engine.QueryAsync(SystemDb, Collection, new QueryRequest(Where: filter, Limit: PruneBatch, IncludeTotal: false), cancellationToken);
+            var found = await engine.QueryAsync(AuthDb, Collection, new QueryRequest(Where: filter, Limit: PruneBatch, IncludeTotal: false), cancellationToken);
             var batch = found switch
             {
                 QueryResponse response => await DeleteAllAsync(response.Items, cancellationToken),
@@ -128,7 +128,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
         var deleted = 0;
         foreach (var doc in docs)
         {
-            var outcome = await engine.DeleteDocumentAsync(SystemDb, Collection, doc.Id, cancellationToken);
+            var outcome = await engine.DeleteDocumentAsync(AuthDb, Collection, doc.Id, cancellationToken);
             SystemStorageError? failure = outcome switch
             {
                 DocumentDeleted => null,
@@ -257,7 +257,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
 
     private async ValueTask<RowsOutcome> ReadRowsAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await engine.QueryAsync(SystemDb, Collection, new QueryRequest(Where: Eq(UserIdField, userId), Limit: MaxRowsPerAccount, IncludeTotal: false), cancellationToken);
+        var found = await engine.QueryAsync(AuthDb, Collection, new QueryRequest(Where: Eq(UserIdField, userId), Limit: MaxRowsPerAccount, IncludeTotal: false), cancellationToken);
         return found switch
         {
             QueryResponse response => await WithOwnRowAsync(userId, [.. response.Items.Select(Parse)], cancellationToken),
@@ -275,7 +275,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
             return rows;
         }
 
-        var own = await engine.GetDocumentAsync(SystemDb, Collection, ownId, cancellationToken: cancellationToken);
+        var own = await engine.GetDocumentAsync(AuthDb, Collection, ownId, cancellationToken: cancellationToken);
         return own switch
         {
             StoredDocument doc => (Row[])[.. rows, Parse(doc)],
@@ -300,7 +300,7 @@ public sealed partial class AuthFailures(DocumentEngine engine, AuthLedger ledge
             values[ResetFields[i]] = row.Resets[i];
         }
 
-        var written = await engine.UpsertDocumentAsync(SystemDb, Collection, row.Id, SystemDocuments.BuildJson(values), cancellationToken);
+        var written = await engine.UpsertDocumentAsync(AuthDb, Collection, row.Id, SystemDocuments.BuildJson(values), cancellationToken);
         SystemStorageError? failure = written switch
         {
             StoredDocument => null,

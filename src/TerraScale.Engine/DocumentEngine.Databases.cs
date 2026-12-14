@@ -54,7 +54,7 @@ public sealed partial class DocumentEngine
 
     public async ValueTask<DiscardLocalCopyOutcome> DiscardLocalCopyAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
-        if (!Identifiers.IsValidDatabaseKey(databaseKey) || string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        if (!Identifiers.IsValidDatabaseKey(databaseKey) || IsPlatformDatabaseKey(databaseKey))
         {
             return new StorageFailure(InvalidDatabaseKey(databaseKey).Detail);
         }
@@ -96,7 +96,7 @@ public sealed partial class DocumentEngine
             var removed = false;
             try
             {
-                var recorded = string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal)
+                var recorded = IsPlatformDatabaseKey(databaseKey)
                     ? 0L
                     : await RecordDatabaseTombstoneAsync(databaseKey, cancellationToken).ConfigureAwait(false);
                 var failure = recorded switch
@@ -133,7 +133,7 @@ public sealed partial class DocumentEngine
 
     public async ValueTask<DatabaseTombstoneOutcome> GetDatabaseTombstoneAsync(string databaseKey, CancellationToken cancellationToken = default)
     {
-        if (string.Equals(databaseKey, SystemDatabaseKey, StringComparison.Ordinal))
+        if (IsPlatformDatabaseKey(databaseKey))
         {
             return new DatabaseTombstoneMissing(databaseKey);
         }

@@ -33,7 +33,7 @@
                                 }
                                 @foreach (var item in DashboardTabs.Nav(section))
                                 {
-                                    <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" title="@item.Label" aria-current="@(item.Key == Tab.NavKey ? "page" : null)" data-class:active="@NavActive(item)" data-attr:aria-current="@($"({NavActive(item)}) ? 'page' : false")" data-attr:href="@DashboardNav.NavHref(item.Key)" data-on:click="@DashboardNav.Page">
+                                    <a class="@NavClass(item)" href="@DashboardTabs.PageUrl(item.Key, ActiveProjectId)" data-tab="@item.Key" title="@item.Label" aria-current="@(item.Key == Tab.NavKey ? "page" : null)" data-class:active="@NavActive(item)" data-attr:aria-current="@($"({NavActive(item)}) ? 'page' : false")" data-attr:href="@WorkspaceMain.NavigationHref(item.Key)" data-on:click="@DashboardNav.Page">
                                         <span class="nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
                                         <span class="nav-label">@item.Label</span>
                                     </a>

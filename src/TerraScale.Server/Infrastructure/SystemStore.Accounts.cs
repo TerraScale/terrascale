@@ -82,7 +82,7 @@ public sealed partial class SystemStore
         }
 
         var updated = await engine.UpdateDocumentAsync(
-            SystemDb,
+            AuthDb,
             UsersCol,
             userId,
             BuildJson(new Dictionary<string, object?> { ["name"] = name }),
@@ -133,7 +133,11 @@ public sealed partial class SystemStore
         var projects = await DeleteOwnedProjectsAsync(userId, cancellationToken);
         return projects switch
         {
-            int deletedProjects => await DeleteUserDocAsync(userId, deletedProjects, cancellationToken),
+            int deletedProjects => await EraseUserScopedRowsAsync(userId, cancellationToken) switch
+            {
+                int => await DeleteUserDocAsync(userId, deletedProjects, cancellationToken),
+                SystemStorageError s => s,
+            },
             SystemConflict conflict => conflict,
             SystemBusy busy => busy,
             SystemStorageError s => s,
@@ -200,7 +204,7 @@ public sealed partial class SystemStore
 
     private async ValueTask<UserDocOutcome> LoadUserDocAsync(string userId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, UsersCol, userId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(AuthDb, UsersCol, userId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc => doc,
@@ -287,7 +291,7 @@ public sealed partial class SystemStore
 
         var userId = user.Id;
         var deleted = await engine.ExecuteTransactionAsync(
-            SystemDb,
+            AuthDb,
             new TransactionRequest(
             [
                 authLedger.RecordDeletion(userId),

@@ -11,6 +11,20 @@ var security = SecurityConfig.FromEnvironment();
 var trustedProxies = TrustedProxies.FromEnvironment();
 var productionConfig = ProductionConfigValidator.ValidateOrThrow(config, trustedProxies.TrustAll);
 
+var layoutLease = PlatformMigrationLease.Acquire(config.DataDirectory, exclusive: false);
+var (lease, failure) = layoutLease switch
+{
+    FileStream held => (held, (string?)null),
+    PlatformLeaseUnavailable unavailable => ((FileStream?)null, unavailable.Detail),
+};
+if (lease is null)
+{
+    await Console.Error.WriteLineAsync(failure);
+    Environment.ExitCode = 1;
+    return;
+}
+
+await using var platformLease = lease;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,

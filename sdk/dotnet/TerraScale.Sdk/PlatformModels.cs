@@ -171,6 +171,9 @@ public sealed record CreateDatabaseRequest(string Name)
 
 public sealed record DatabaseInfo(string Id, string ProjectId, string Name, DateTimeOffset CreatedAt)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDatabaseBinding? Tenant { get; init; }
+
     public bool IsPlatform { get; init; }
 
     public IReadOnlyList<string> Regions { get; init; } = [];

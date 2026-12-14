@@ -24,6 +24,18 @@ public sealed partial class SystemStore
             ["name"] = trimmed,
         });
         using var lease = await _ownerProjectGates.AcquireAsync(ownerId, cancellationToken);
+        if (PlatformStorage.IsSplit)
+        {
+            if (await ActiveOwnerAsync(ownerId, cancellationToken) is { } refusal)
+            {
+                return refusal switch
+                {
+                    SystemConflict conflict => conflict,
+                    SystemStorageError s => s,
+                };
+            }
+        }
+
         var inserted = await engine.InsertDocumentAsync(SystemDb, ProjectsCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
@@ -34,6 +46,30 @@ public sealed partial class SystemStore
             DocumentNotFound dnf => new SystemStorageError(dnf.Id),
             ForeignKeyFailure => new SystemConflict("The project owner no longer exists."),
             StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    private readonly union OwnerRefusal(SystemConflict, SystemStorageError);
+
+    private async ValueTask<OwnerRefusal?> ActiveOwnerAsync(string ownerId, CancellationToken cancellationToken)
+    {
+        var user = await LoadUserDocAsync(ownerId, cancellationToken);
+        if (user is SystemStorageError loadFailure)
+        {
+            return loadFailure;
+        }
+
+        if (user is UserNotFound)
+        {
+            return new SystemConflict("The project owner no longer exists.");
+        }
+
+        var deleted = await authLedger.IsUserDeletedAsync(ownerId, cancellationToken);
+        return deleted switch
+        {
+            bool gone when gone => new SystemConflict("The project owner no longer exists."),
+            bool => null,
+            SystemStorageError s => s,
         };
     }
 
@@ -242,12 +278,70 @@ public sealed partial class SystemStore
         var databases = await DeleteProjectDatabasesAsync(projectId, cancellationToken);
         return databases switch
         {
-            bool => await DeleteProjectRecordAsync(projectId, cancellationToken),
+            bool => await PurgeProjectClientsAsync(projectId, cancellationToken) switch
+            {
+                null => await DeleteProjectRecordAsync(projectId, cancellationToken),
+                { } failure => failure,
+            },
             SystemNotFound nf => nf,
             SystemConflict conflict => conflict,
             SystemBusy busy => busy,
             SystemStorageError s => s,
         };
+    }
+
+    private async ValueTask<SystemStorageError?> PurgeProjectClientsAsync(string projectId, CancellationToken cancellationToken)
+    {
+        if (!PlatformStorage.IsSplit)
+        {
+            return null;
+        }
+
+        var filter = new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId));
+        for (var page = 0; page < MaxAccountProjectPages; page++)
+        {
+            var found = await engine.QueryAsync(
+                AuthDb,
+                AuthStore.OAuthClientsCol,
+                new QueryRequest(Where: filter, Select: ["id"], Limit: AccountProjectPageSize, IncludeTotal: false),
+                cancellationToken);
+            var listed = found switch
+            {
+                QueryResponse response => (DocumentPageOutcome)(IReadOnlyList<StoredDocument>)response.Items,
+                CollectionNotFound => (IReadOnlyList<StoredDocument>)[],
+                EngineValidationFailure v => new SystemStorageError(v.Message),
+                StorageFailure s => new SystemStorageError(s.Detail),
+            };
+            if (listed is SystemStorageError queryFailure)
+            {
+                return queryFailure;
+            }
+
+            var batch = listed is IReadOnlyList<StoredDocument> rows ? rows : [];
+            if (batch.Count == 0)
+            {
+                return null;
+            }
+
+            foreach (var client in batch)
+            {
+                var removed = await engine.DeleteDocumentAsync(AuthDb, AuthStore.OAuthClientsCol, client.Id, cancellationToken);
+                var failure = removed switch
+                {
+                    DocumentDeleted => (SystemStorageError?)null,
+                    DocumentNotFound => null,
+                    CollectionNotFound => null,
+                    ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+                    StorageFailure s => new SystemStorageError(s.Detail),
+                };
+                if (failure is { } stop)
+                {
+                    return stop;
+                }
+            }
+        }
+
+        return new SystemStorageError("Project OAuth client cleanup exceeded the page limit. Retry the deletion.");
     }
 
     private async ValueTask<ProjectDeleteOutcome> DeleteProjectRecordAsync(
@@ -289,6 +383,10 @@ public sealed partial class SystemStore
         if (!Identifiers.IsValidName(trimmed))
         {
             return new SystemValidation("Database name must match ^[a-z][a-z0-9_]{0,62}$.");
+        }
+        if (PlatformIdentity.IsReservedDatabaseName(projectId, trimmed))
+        {
+            return new SystemConflict($"Database name '{trimmed}' is reserved in the internal terrascale project.");
         }
         var data = new Dictionary<string, object?>
         {
@@ -348,7 +446,11 @@ public sealed partial class SystemStore
             SystemDb,
             DatabasesCol,
             new QueryRequest(
-                Where: new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
+                Where: new FilterNode(FilterOperator.And, Children:
+                [
+                    new FilterNode(FilterOperator.Eq, "project_id", ToElement(projectId)),
+                    new FilterNode(FilterOperator.IsNull, "tenant_id"),
+                ]),
                 Sort: [new SortSpec("name"), new SortSpec("id")],
                 Limit: page.Limit,
                 Offset: page.Offset),
@@ -410,9 +512,9 @@ public sealed partial class SystemStore
 
     public async ValueTask<DatabaseDeleteOutcome> DeleteDatabaseCheckedAsync(string projectId, string name, CancellationToken cancellationToken)
     {
-        if (PlatformIdentity.IsSystemDatabase(projectId, name))
+        if (PlatformIdentity.IsProtectedDatabase(projectId, name))
         {
-            return new SystemConflict("The internal system database cannot be deleted.");
+            return new SystemConflict($"The internal {name} database cannot be deleted.");
         }
 
         using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
@@ -514,10 +616,32 @@ public sealed partial class SystemStore
         var project = await EnsurePlatformProjectAsync(ownerUserId, cancellationToken);
         return project switch
         {
-            PlatformWorkspaceReady => await EnsurePlatformDatabaseAsync(cancellationToken),
+            PlatformWorkspaceReady => await EnsurePlatformDatabasesAsync(cancellationToken),
             SystemConflict conflict => conflict,
             SystemStorageError s => s,
         };
+    }
+
+    private async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformDatabasesAsync(CancellationToken cancellationToken)
+    {
+        (string Id, string Name)[] databases = PlatformStorage.IsSplit
+            ?
+            [
+                (PlatformIdentity.SystemDatabaseId, PlatformIdentity.SystemDatabaseName),
+                (PlatformIdentity.AuthDatabaseId, PlatformIdentity.AuthDatabaseName),
+                (PlatformIdentity.DashboardDatabaseId, PlatformIdentity.DashboardDatabaseName),
+            ]
+            : [(PlatformIdentity.SystemDatabaseId, PlatformIdentity.SystemDatabaseName)];
+        foreach (var (id, name) in databases)
+        {
+            var ensured = await EnsurePlatformDatabaseAsync(id, name, cancellationToken);
+            if (ensured is not PlatformWorkspaceReady)
+            {
+                return ensured;
+            }
+        }
+
+        return new PlatformWorkspaceReady();
     }
 
     private async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformProjectAsync(string ownerUserId, CancellationToken cancellationToken)
@@ -585,33 +709,33 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformDatabaseAsync(CancellationToken cancellationToken)
+    private async ValueTask<PlatformWorkspaceOutcome> EnsurePlatformDatabaseAsync(string id, string name, CancellationToken cancellationToken)
     {
-        var existing = await engine.GetDocumentAsync(SystemDb, DatabasesCol, PlatformIdentity.SystemDatabaseId, cancellationToken: cancellationToken);
+        var existing = await engine.GetDocumentAsync(SystemDb, DatabasesCol, id, cancellationToken: cancellationToken);
         return existing switch
         {
             StoredDocument doc when string.Equals(GetOptionalString(doc, "project_id"), PlatformIdentity.ProjectId, StringComparison.Ordinal)
-                && string.Equals(GetOptionalString(doc, "name"), PlatformIdentity.SystemDatabaseName, StringComparison.Ordinal) => new PlatformWorkspaceReady(),
-            StoredDocument => new SystemConflict("The internal system database identity does not match the platform project."),
-            DocumentNotFound => await InsertPlatformDatabaseAsync(cancellationToken),
+                && string.Equals(GetOptionalString(doc, "name"), name, StringComparison.Ordinal) => new PlatformWorkspaceReady(),
+            StoredDocument => new SystemConflict($"The internal {name} database identity does not match the platform project."),
+            DocumentNotFound => await InsertPlatformDatabaseAsync(id, name, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
 
-    private async ValueTask<PlatformWorkspaceOutcome> InsertPlatformDatabaseAsync(CancellationToken cancellationToken)
+    private async ValueTask<PlatformWorkspaceOutcome> InsertPlatformDatabaseAsync(string id, string name, CancellationToken cancellationToken)
     {
         var payload = BuildJson(new Dictionary<string, object?>
         {
             ["project_id"] = PlatformIdentity.ProjectId,
-            ["name"] = PlatformIdentity.SystemDatabaseName,
+            ["name"] = name,
         });
-        var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, PlatformIdentity.SystemDatabaseId, cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, id, cancellationToken);
         return inserted switch
         {
             StoredDocument => new PlatformWorkspaceReady(),
-            UniqueConstraintFailure => await ConfirmPlatformDatabaseAsync(cancellationToken),
+            UniqueConstraintFailure => await ConfirmPlatformDatabaseAsync(id, name, cancellationToken),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             DocumentNotFound dnf => new SystemStorageError(dnf.Id),
@@ -620,14 +744,14 @@ public sealed partial class SystemStore
         };
     }
 
-    private async ValueTask<PlatformWorkspaceOutcome> ConfirmPlatformDatabaseAsync(CancellationToken cancellationToken)
+    private async ValueTask<PlatformWorkspaceOutcome> ConfirmPlatformDatabaseAsync(string id, string name, CancellationToken cancellationToken)
     {
-        var lookup = await GetDatabaseByNameAsync(PlatformIdentity.ProjectId, PlatformIdentity.SystemDatabaseName, cancellationToken);
+        var lookup = await GetDatabaseByNameAsync(PlatformIdentity.ProjectId, name, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo db when string.Equals(db.Id, PlatformIdentity.SystemDatabaseId, StringComparison.Ordinal) => new PlatformWorkspaceReady(),
-            DatabaseInfo => new SystemConflict("The internal system database has an unexpected identifier."),
-            SystemNotFound => new SystemConflict("The internal system database record could not be provisioned."),
+            DatabaseInfo db when string.Equals(db.Id, id, StringComparison.Ordinal) => new PlatformWorkspaceReady(),
+            DatabaseInfo => new SystemConflict($"The internal {name} database has an unexpected identifier."),
+            SystemNotFound => new SystemConflict($"The internal {name} database record could not be provisioned."),
             SystemStorageError s => s,
         };
     }

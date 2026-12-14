@@ -34,7 +34,7 @@ internal static class SdkOperations
             "GET" or "HEAD" => true,
             "PUT" => !conditional,
             "DELETE" => !conditional && !route.StartsWith("auth/", StringComparison.Ordinal),
-            "POST" => Contains(ReadOnlyPosts, LastSegment(route)),
+            "POST" => Contains(ReadOnlyPosts, LastSegment(route)) || IsTenantEnsure(route),
             _ => false,
         };
         var replayable = content is null or PooledJsonContent or ByteArrayContent or ReadOnlyMemoryContent;
@@ -67,6 +67,34 @@ internal static class SdkOperations
             }
         }
         return false;
+    }
+
+    private static bool IsTenantEnsure(ReadOnlySpan<char> route)
+    {
+        const string projects = "projects/";
+        const string tenants = "tenants/";
+        if (!route.StartsWith(projects, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var scoped = route[projects.Length..];
+        var project = scoped.IndexOf('/');
+        if (project <= 0)
+        {
+            return false;
+        }
+        scoped = scoped[(project + 1)..];
+        if (scoped.SequenceEqual("tenants"))
+        {
+            return true;
+        }
+        if (!scoped.StartsWith(tenants, StringComparison.Ordinal))
+        {
+            return false;
+        }
+        var tenant = scoped[tenants.Length..];
+        var next = tenant.IndexOf('/');
+        return next > 0 && tenant[(next + 1)..].SequenceEqual("databases");
     }
 
     private static bool IsObjectTransfer(ReadOnlySpan<char> route)

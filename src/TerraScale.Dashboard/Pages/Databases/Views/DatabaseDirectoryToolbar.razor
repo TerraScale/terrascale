@@ -1,0 +1,123 @@
+<div class="ts-db-filters" id="@($"{Id}-toolbar")">
+    <form class="ts-db-search" action="@DashboardTabs.PageUrl(DatabasesRoutes.Key, null)" method="get" role="search" aria-label="@SearchLabel" data-on:submit__prevent="@SearchSubmit">
+        <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@Model.ProjectId" />
+        <input type="hidden" name="@DatabasesRoutes.ViewField" value="@Model.Query.View" />
+        @if (Model.Query.View == DatabasesViews.Tenants && Model.Query.Tenant.Length > 0)
+        {
+            <input type="hidden" name="@DatabasesRoutes.TenantField" value="@Model.Query.Tenant" />
+        }
+        <div class="table-filter-field ts-table-filter-field">
+            <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+            <input class="ts-input input ts-table-filter-input" type="search" name="@DatabasesRoutes.SearchField" value="@Model.Query.Search" maxlength="@DatabasesQuery.MaxSearchLength"
+                   placeholder="@Placeholder" autocomplete="off" spellcheck="false" aria-label="@SearchLabel" aria-controls="@Id" enterkeyhint="search" />
+        </div>
+        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Search</button>
+    </form>
+
+    @if (Model.Preferences.SavedViews.Count > 0)
+    {
+        <select class="ts-select select ts-db-saved" aria-label="Saved filters" data-on:change="@DashboardNav.SelectedPage">
+            <option value="" disabled selected="@(Active is null)">Saved filters</option>
+            @foreach (var saved in Model.Preferences.SavedViews)
+            {
+                var url = SavedUrl(saved);
+                var isDefault = saved.Id == Model.Preferences.DefaultViewId;
+                <option value="@saved.Id" data-url="@url" selected="@(Active?.Id == saved.Id)">@(isDefault ? $"{saved.Name} (default)" : saved.Name)</option>
+            }
+        </select>
+    }
+
+    <span class="ts-db-filters-meta">
+        @if (Filtered)
+        {
+            <span class="muted tabular-nums" role="status">@Summary</span>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@ClearUrl" data-on:click="@DashboardNav.InTab(ClearFragmentUrl)">Clear search</a>
+        }
+        @if (Model.Preferences.Views is not null)
+        {
+            @if (Active is { } active)
+            {
+                var isDefault = active.Id == Model.Preferences.DefaultViewId;
+                <form action="@Model.StateActionUrl("views/default")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("views/default"))">
+                    <input type="hidden" name="viewId" value="@(isDefault ? string.Empty : active.Id)" />
+                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm">@(isDefault ? "Clear default" : "Make default")</button>
+                </form>
+                <form action="@Model.StateActionUrl("views/delete")" method="post" data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.StateActionUrl("views/delete"), $"'{active.Name}' will be removed for everyone in this project.", "Delete saved filter?", "Delete filter")">
+                    <input type="hidden" name="viewId" value="@active.Id" />
+                    <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm">Delete filter</button>
+                </form>
+            }
+            else if (Saveable)
+            {
+                <SlideOverForm Id="@SaveSlideOverId"
+                               FormId="@DatabasesRoutes.FormId(DatabasesRoutes.SavedViewFormId, Model.ProjectId)"
+                               Title="Save filter"
+                               Description="Saved filters are shared with everyone in this project."
+                               TriggerLabel="Save filter"
+                               TriggerIcon="Bookmark"
+                               TriggerClass="ts-btn ts-btn-ghost ts-btn-sm"
+                               Action="@Model.StateActionUrl("views/save")"
+                               SubmitLabel="Save filter"
+                               SubmitExpression="@ConsoleActions.Submit(Model.StateActionUrl("views/save"))">
+                    <FormField Label="Name" For="@($"{SaveSlideOverId}-name")" Required="true">
+                        <input class="ts-input input" id="@($"{SaveSlideOverId}-name")" name="name" maxlength="80" required autocomplete="off" />
+                    </FormField>
+                    <KeyValueMetaRow AriaLabel="Filter">
+                        @if (Model.Query.Search.Length > 0)
+                        {
+                            <div class="ts-kv-item"><dt class="stat-label">Search</dt><dd class="mono">@Model.Query.Search</dd></div>
+                        }
+                        @if (Model.Query.Tenant.Length > 0)
+                        {
+                            <div class="ts-kv-item"><dt class="stat-label">Tenant</dt><dd class="mono">@StorageText.ShortId(Model.Query.Tenant)</dd></div>
+                        }
+                    </KeyValueMetaRow>
+                    <SwitchControl Name="makeDefault" Id="@($"{SaveSlideOverId}-default")" Label="Open by default" Description="Everyone who opens Databases without a filter lands here." />
+                </SlideOverForm>
+            }
+        }
+    </span>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = string.Empty;
+
+    [Parameter]
+    public string Placeholder { get; set; } = "Search by name…";
+
+    [Parameter]
+    public string SearchLabel { get; set; } = "Search databases";
+
+    [Parameter]
+    public string Noun { get; set; } = "databases";
+
+    [Parameter]
+    public int Count { get; set; }
+
+    [Parameter]
+    public bool More { get; set; }
+
+    private bool Filtered => Model.Query.Search.Length > 0;
+
+    private bool Saveable => Model.Query.Search.Length > 0 || Model.Query.Tenant.Length > 0;
+
+    private DirectoryView? Active => Model.Preferences.Matching(Model.Query);
+
+    private string SaveSlideOverId => $"{Id}-save-filter";
+
+    private string Summary => More ? $"First {Count} matching {Noun}" : Count == 1 ? $"1 matching {Noun.TrimEnd('s')}" : $"{Count} matching {Noun}";
+
+    private string ClearUrl => Model.DirectoryUrl(Model.Query.View, Model.Query.Tenant);
+
+    private string ClearFragmentUrl => Model.DirectoryFragmentUrl(Model.Query.View, Model.Query.Tenant);
+
+    private string SavedUrl(DirectoryView saved) => saved.Filter.TenantId is { Length: > 0 } tenant
+        ? Model.DirectoryUrl(DatabasesViews.Tenants, tenant, saved.Filter.Search)
+        : Model.DirectoryUrl(DatabasesViews.Standard, null, saved.Filter.Search);
+
+    private static readonly string SearchSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(DatabasesRoutes.Key, null));
+}

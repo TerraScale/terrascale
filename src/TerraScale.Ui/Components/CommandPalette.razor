@@ -21,7 +21,7 @@
                         var searchText = SearchText(item);
                         @if (item.Href is { Length: > 0 } href)
                         {
-                            <a id="@itemId" class="ts-cmdk-item" href="@href" role="option" tabindex="-1" aria-selected="false"
+                            <a id="@itemId" class="ts-cmdk-item" href="@href" data-attr:href="@item.HrefExpression" role="option" tabindex="-1" aria-selected="false"
                                data-cmdk-item data-cmdk-search="@searchText" data-on:click="@item.OnClick">
                                 @if (item.Icon is { Length: > 0 })
                                 {

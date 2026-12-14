@@ -21,6 +21,49 @@ public sealed partial class SystemStore
 
     private readonly union SessionResolution(CachedSession, UnknownSession, UnauthorizedCaller);
 
+    private Action<UserInfo>? _sessionObservers;
+
+    internal IDisposable ObserveIssuedSessions(Action<UserInfo> observer)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+        ChangeSessionObservers(current => (Action<UserInfo>?)Delegate.Combine(current, observer));
+        return new SessionObservation(this, observer);
+    }
+
+    private void ChangeSessionObservers(Func<Action<UserInfo>?, Action<UserInfo>?> change)
+    {
+        var current = Volatile.Read(ref _sessionObservers);
+        while (true)
+        {
+            var seen = Interlocked.CompareExchange(ref _sessionObservers, change(current), current);
+            if (ReferenceEquals(seen, current))
+            {
+                return;
+            }
+
+            current = seen;
+        }
+    }
+
+    private AuthResponse Announce(AuthResponse issued)
+    {
+        Volatile.Read(ref _sessionObservers)?.Invoke(issued.User);
+        return issued;
+    }
+
+    private sealed class SessionObservation(SystemStore store, Action<UserInfo> observer) : IDisposable
+    {
+        private int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                store.ChangeSessionObservers(current => (Action<UserInfo>?)Delegate.Remove(current, observer));
+            }
+        }
+    }
+
     private async ValueTask<SessionResolution> ResolveSessionAsync(string token, string tokenHash, CancellationToken cancellationToken)
     {
         var current = await ResolveSessionHashAsync(tokenHash, cancellationToken);
@@ -35,7 +78,7 @@ public sealed partial class SystemStore
     private async ValueTask<SessionResolution> ResolveSessionHashAsync(string tokenHash, CancellationToken cancellationToken)
     {
         var sessQuery = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             SessionsCol,
             new QueryRequest(
                 Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(tokenHash)),
@@ -168,7 +211,7 @@ public sealed partial class SystemStore
 
     public async ValueTask<SessionRevokeOutcome> RevokeUserSessionAsync(string userId, string sessionId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, SessionsCol, sessionId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(AuthDb, SessionsCol, sessionId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc when string.Equals(GetOptionalString(doc, "user_id"), userId, StringComparison.Ordinal) =>
@@ -220,7 +263,7 @@ public sealed partial class SystemStore
 
             foreach (var doc in targets)
             {
-                if (await DeleteDocQuietlyAsync(SessionsCol, doc.Id, cancellationToken))
+                if (await DeleteDocQuietlyAsync(AuthDb, SessionsCol, doc.Id, cancellationToken))
                 {
                     revoked++;
                 }
@@ -256,7 +299,7 @@ public sealed partial class SystemStore
 
         var hashes = SessionHashes(keepToken);
         var found = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             SessionsCol,
             new QueryRequest(Where: new FilterNode(FilterOperator.In, "token_hash", JsonSerializer.SerializeToElement(hashes, ServerJson.Options)), Limit: 1, IncludeTotal: false),
             cancellationToken);
@@ -289,10 +332,10 @@ public sealed partial class SystemStore
             fields[CredentialFingerprintField] = fingerprint;
         }
 
-        var inserted = await engine.InsertDocumentAsync(SystemDb, SessionsCol, BuildJson(fields), sessionId, cancellationToken);
+        var inserted = await engine.InsertDocumentAsync(AuthDb, SessionsCol, BuildJson(fields), sessionId, cancellationToken);
         return inserted switch
         {
-            StoredDocument => new AuthResponse(rawToken, user),
+            StoredDocument => Announce(new AuthResponse(rawToken, user)),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             DocumentNotFound dnf => new SystemStorageError(dnf.Id),
             EngineValidationFailure v => new SystemStorageError(v.Message),
@@ -304,7 +347,7 @@ public sealed partial class SystemStore
 
     private async ValueTask EnsureSessionFieldsAsync(CancellationToken cancellationToken)
     {
-        var existing = await engine.GetCollectionAsync(SystemDb, SessionsCol, cancellationToken);
+        var existing = await engine.GetCollectionAsync(AuthDb, SessionsCol, cancellationToken);
         var present = existing switch
         {
             CollectionDefinition definition => definition.Fields.Select(static field => field.Name).ToHashSet(StringComparer.Ordinal),
@@ -314,7 +357,7 @@ public sealed partial class SystemStore
         FieldDefinition[] fields = [new(IssuedHlcField, FieldType.Whole), new(CredentialFingerprintField, FieldType.Text)];
         foreach (var field in fields.Where(field => !present.Contains(field.Name)))
         {
-            var added = await engine.AddFieldAsync(SystemDb, SessionsCol, field, cancellationToken);
+            var added = await engine.AddFieldAsync(AuthDb, SessionsCol, field, cancellationToken);
             _ = added switch
             {
                 CollectionDefinition => 0,
@@ -337,7 +380,7 @@ public sealed partial class SystemStore
     private async ValueTask<SessionPageOutcome> ListUserSessionsAsync(string userId, int limit, string? cursor, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             SessionsCol,
             new QueryRequest(
                 Where: new FilterNode(FilterOperator.Eq, "user_id", ToElement(userId)),

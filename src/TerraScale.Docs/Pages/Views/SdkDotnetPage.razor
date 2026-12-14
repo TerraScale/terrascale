@@ -213,6 +213,46 @@
 <CodeSnippet Language="C#" Title="Drop fields, relations and list indexes" Code="@SdkDotnetSnippets.S15" Id="sdk-dotnet-code-15" />
 <p><code>DropFieldAsync</code> and <code>DropRelationAsync</code> return the updated <code>CollectionDefinition</code>. <code>CollectionClient</code> and <code>CollectionClient&lt;T&gt;</code> provide <code>DropFieldAsync(field)</code>, <code>DropRelationAsync(relation)</code> and <code>ListIndexesAsync()</code> without repeating the collection name. <code>ListIndexesAsync</code> includes the implicit <code>{field}_unique</code> index behind every unique field. <code>client.Projects.GetDatabaseAsync(projectId, database)</code> returns the same <code>DatabaseDetails</code> as <code>db.GetDetailsAsync()</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Tenant databases" />
+<p>Give each organization or person in your app a database of its own when their data must stay apart. <code>client.Tenancy(projectId)</code> returns a <code>TenancyClient</code> for tenant types, tenants, the database directory and versioned schemas. Read <DocsLink Href="/docs/data-model#tenant-databases">Tenant databases</DocsLink> to choose between ordinary and per-tenant databases.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Trusted backend only:</strong> Tenancy and schema calls need a project admin session or an API key with the <code>admin</code> scope, so make them from your server, never from a browser or mobile app. Your backend decides which of its own user or organization IDs becomes <code>ExternalId</code>, after checking that the caller belongs to it. <code>ListDatabaseDirectoryAsync</code> accepts the <code>read</code> scope for ordinary databases. Tenant filters require the <code>admin</code> scope.</div>
+</div>
+
+<DocsHeadingAnchor Level="3" Id="versioned-schemas" Text="Versioned schemas" />
+<p>A schema template version is immutable. Publishing the same name, version and collections again returns the stored version, while different collections under a published version are rejected, so publish the next version instead. Relations may point only at collections in the same template because relationships and transactions stay inside one database.</p>
+<CodeSnippet Language="C#" Title="Publish and read a schema template" Code="@SdkDotnetSnippets.TenancyTemplate" Id="sdk-dotnet-code-tenancy-template" />
+<p><code>GetSchemaTemplateAsync(template, version)</code> returns <code>ReadSchemaTemplateOutcome</code> and <code>ListSchemaTemplatesAsync(page)</code> pages through every published version.</p>
+
+<DocsHeadingAnchor Level="3" Id="tenant-types" Text="Tenant types" />
+<p>Tenancy is opt-in. Until <code>UpdateSettingsAsync</code> enables a type, <code>GetSettingsAsync</code> returns no types and tenants of that type are rejected with <code>ValidationFailed</code>. Use the built-in keys <code>person</code> and <code>organization</code> or your own, with typed fields and default databases that are reserved whenever a tenant is ensured. Pinned templates must already exist. <code>PersonalDatabases: true</code> requires a <code>person</code> type and gives each person a <code>main</code> database unless you list others.</p>
+<CodeSnippet Language="C#" Title="Enable an organization tenant type" Code="@SdkDotnetSnippets.TenancyTypes" Id="sdk-dotnet-code-tenancy-types" />
+
+<DocsHeadingAnchor Level="3" Id="provision-tenant-databases" Text="Provision tenant databases" />
+<p><code>ProvisionTenantDatabaseAsync(tenant, database)</code> ensures the tenant by type and external ID, then its database by environment, service and name (<code>production</code> and <code>app</code> by default). Retrying returns the same tenant and database and counts the database once. A pinned template starts the database as pending until its first write applies the schema.</p>
+<CodeSnippet Language="C#" Title="Provision an organization database from your backend" Code="@SdkDotnetSnippets.TenancyProvision" Id="sdk-dotnet-code-tenancy-provision" />
+<p>The returned <code>DatabaseInfo.Name</code> is a generated canonical name, not <code>main</code>. Open it with <code>tenancy.Database(info)</code> or <code>client.Database(info)</code> rather than building a name, and read <code>DatabaseInfo.Tenant</code> for its tenant, environment, service, template, version and state. <code>EnsureTenantAsync</code>, <code>EnsureTenantDatabaseAsync</code>, <code>GetTenantAsync</code> and <code>ListTenantsAsync</code> expose the individual steps. Relationships never cross databases, so store a person's or another tenant's stable ID in a text field such as <code>owner_user_id</code> and resolve it in your app.</p>
+
+<p>For a hosted app with personal databases enabled, call <code>GetPersonalTenantAsync(app, userId)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+
+<DocsHeadingAnchor Level="3" Id="schema-rollouts" Text="Schema rollouts" />
+<p>Publish the next version, collect the databases still on an older one from the directory, then preview and apply in batches of up to <span class="tabular-nums">25</span>. A preview changes nothing. Applying adds new collections, fields, indexes and relations. Changed fields, indexes, relations or modes, and required fields that existing documents lack, are blocked for review and nothing is applied to that database.</p>
+<p>Pass the tenant ID from provisioning (<code>tenantId</code>) to list that tenant’s databases. Omitting it lists ordinary databases. Repeat for each tenant in your rollout.</p>
+<CodeSnippet Language="C#" Title="Preview and apply a schema rollout" Code="@SdkDotnetSnippets.TenancyRollout" Id="sdk-dotnet-code-tenancy-rollout" />
+<ApiParameterTable Caption="SchemaRolloutItem states" Headers="@StateMeaningHeaders">
+    <tr><td><code>current</code></td><td>The database already matches the version</td></tr>
+    <tr><td><code>planned</code></td><td>The preview found additive changes, listed in <code>Changes</code></td></tr>
+    <tr><td><code>applied</code></td><td>The changes were applied</td></tr>
+    <tr><td><code>pending</code></td><td>The database is not loaded or has never been written; the template applies on its first write</td></tr>
+    <tr><td><code>blocked</code></td><td>A change needs a manual migration; <code>Error</code> and <code>Changes</code> explain it</td></tr>
+    <tr><td><code>failed</code></td><td>Retry, or run the rollout in a region named in <code>Error</code></td></tr>
+</ApiParameterTable>
+<p>Retrying skips databases already applied and finishes partial work. The helpers keep each switch out of the loops, as described in the <a href="#pagination"><code>CS8655</code> note</a>. See <DocsLink Href="/docs/data-model#roll-out-a-schema">Roll out a schema change</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="3" Id="console-preferences" Text="Console preferences" />
+<p>On deployments with separate Auth and Dashboard storage, the console keeps each person's pinned databases, the latest ten recent selections and a directory filter per project, and shares none of them with other members. <code>client.Projects</code> exposes them as <code>GetDashboardPreferencesAsync</code>, <code>PinDatabaseAsync</code>, <code>UnpinDatabaseAsync</code>, <code>RecordRecentDatabaseAsync</code>, <code>ClearRecentDatabasesAsync</code>, <code>SetDirectoryFilterAsync</code> and <code>ClearDirectoryFilterAsync</code>. They accept a signed-in member's session token, not an API key. Saved directory views are shared, and only owners and admins can change them or open tenant views.</p>
+<CodeSnippet Language="C#" Title="Pin a database and remember a directory filter" Code="@SdkDotnetSnippets.ConsolePreferences" Id="sdk-dotnet-code-console-preferences" />
+
 <DocsHeadingAnchor Level="2" Id="typed-documents" Text="Typed documents" />
 <p>Mark a document type with <code>[TerraScaleCollection("name")]</code>. The bundled source generator writes a JSON codec at compile time and binds the collection name. Properties serialize in camelCase, so map snake_case columns with <code>JsonPropertyName</code>:</p>
 <CodeSnippet Language="C#" Title="Declare a typed document model" Code="@SdkDotnetSnippets.S16" Id="sdk-dotnet-code-16" />
@@ -489,4 +529,5 @@
     private static readonly string[] LiveOptionHeaders = ["LiveSessionOptions", "Default", "Purpose"];
     private static readonly string[] SubscribeOptionHeaders = ["SubscribeOptions", "Default", "Purpose"];
     private static readonly string[] OptionEffectHeaders = ["Option", "Effect"];
+    private static readonly string[] StateMeaningHeaders = ["State", "Meaning"];
 }

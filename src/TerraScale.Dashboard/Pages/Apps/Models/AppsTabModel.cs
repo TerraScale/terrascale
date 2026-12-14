@@ -29,6 +29,8 @@ public sealed record AppsTabModel(
 
     public IReadOnlyList<string> DatabaseNames => Databases ?? [];
 
+    public bool MoreDatabases { get; init; }
+
     public int TotalReleases => Apps.Sum(static app => app.Releases.Count);
 
     public int ActiveDeployments => Apps.Count(static app => app.Version.Length > 0);

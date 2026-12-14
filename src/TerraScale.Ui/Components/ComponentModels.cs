@@ -9,7 +9,8 @@ public sealed record CommandPaletteItem(
     string? Shortcut = null,
     string? Icon = null,
     string? Keywords = null,
-    string? OnClick = null);
+    string? OnClick = null,
+    string? HrefExpression = null);
 
 public sealed record ScopePillOption(
     string Value,

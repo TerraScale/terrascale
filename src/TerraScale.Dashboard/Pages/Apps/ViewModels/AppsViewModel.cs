@@ -17,19 +17,31 @@ internal static class AppsViewModel
     private static async ValueTask<AppsTabModel> LoadProjectAppsAsync(TerraScaleClient client, ProjectInfo project, CancellationToken cancellationToken)
     {
         var appsTask = client.Apps.ListAsync(project.Id, cancellationToken);
-        var databasesTask = PagedListing.DatabasesAsync(client, project.Id, cancellationToken);
+        var databasesTask = DatabaseTargets.ChoicesAsync(client, project.Id, null, null, cancellationToken);
         var canManage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
-        IReadOnlyList<string> databases = await databasesTask switch
-        {
-            IReadOnlyList<DatabaseInfo> items => [.. items.Select(static db => db.Name).OrderBy(static name => name, StringComparer.Ordinal)],
-            ApiFailure => [],
-        };
+        await Task.WhenAll(appsTask, databasesTask);
+        var (databases, more) = OrdinaryOf(await databasesTask);
         return await appsTask switch
         {
-            HostedAppList apps => new AppsTabModel(project.Id, apps.Items, canManage, Databases: databases),
-            ApiFailure failure => new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(failure), databases),
+            HostedAppList apps => new AppsTabModel(project.Id, apps.Items, canManage, Databases: databases) { MoreDatabases = more },
+            ApiFailure failure => new AppsTabModel(project.Id, [], false, DashboardErrorMapper.Map(failure), databases) { MoreDatabases = more },
         };
     }
+
+    private static (IReadOnlyList<string> Names, bool More) OrdinaryOf(DatabaseChoicesOutcome outcome) => outcome switch
+    {
+        DatabaseChoices choices => (
+            [.. choices.Items.Where(static db => db.Tenant is null).Select(static db => db.Name)],
+            choices.HasMore),
+        ApiFailure => ([], true),
+    };
+
+    private static ConsoleCommandOutcome BindingProblemOf(DatabaseTargetOutcome outcome) => outcome switch
+    {
+        DatabaseTarget => new ConsoleInvalid("Choose a project database", "Apps can bind only ordinary project databases. Tenant databases are reached through the tenant APIs."),
+        DatabaseMissing missing => new ConsoleInvalid("Database not found", $"No project database named {missing.Name} is available. Pick one from the list or create it under Databases."),
+        ApiFailure failure => new ConsoleApiFailed(failure),
+    };
 
     internal static async ValueTask<ConsoleCommandOutcome> DeployAsync(
         TerraScaleClient client, string projectId, DashboardForm form, IFormFile? file, CancellationToken cancellationToken)
@@ -52,6 +64,10 @@ internal static class AppsViewModel
         {
             return new ConsoleInvalid("Check database access", "Choose a project database and access level, or select no database access.");
         }
+        if (access != "none" && !SchemaForms.IsName(database))
+        {
+            return new ConsoleInvalid("Check database access", "Database names start with a lowercase letter and use a-z, 0-9 or _.");
+        }
         if (file is null || file.Length is < 8 or > DeployAppRequest.MaxComponentBytes)
         {
             return new ConsoleInvalid("Choose an app bundle", "Select a .wasm file of up to 4 MiB produced by ts build.");
@@ -70,6 +86,12 @@ internal static class AppsViewModel
         if (request.Component.Length > DeployAppRequest.MaxPackageBytes)
         {
             return new ConsoleInvalid("App bundle too large", "The compressed bundle must fit within 1 MiB.");
+        }
+        if (access != "none"
+            && await DatabaseTargets.ResolveAsync(client, projectId, database, null, cancellationToken) is var binding
+            && binding is not DatabaseTarget { IsTenant: false })
+        {
+            return BindingProblemOf(binding);
         }
         return await client.Apps.DeployAsync(projectId, name, request, cancellationToken) switch
         {

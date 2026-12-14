@@ -18,7 +18,7 @@
                 @foreach (var collection in Model.Collections)
                 {
                     var isSelected = string.Equals(collection.Name, Model.State.Collection, StringComparison.Ordinal);
-                    <a class="@(isSelected ? "ts-studio-node active" : "ts-studio-node")" href="@SelectUrl(Model.State.Database, collection.Name)" aria-current="@(isSelected ? "page" : null)" data-on:click="@SelectClick(Model.State.Database, collection.Name)">
+                    <a class="@(isSelected ? "ts-studio-node active" : "ts-studio-node")" href="@SelectUrl(collection.Name)" aria-current="@(isSelected ? "page" : null)" data-on:click="@SelectClick(collection.Name)">
                         <span class="row truncate">@UiIcons.Svg("Table", 14)<span class="mono truncate">@collection.Name</span></span>
                         <Badge Tone="@StorageText.ModeTone(collection.Mode)" Text="@ShortMode(collection.Mode)" />
                     </a>
@@ -37,7 +37,7 @@
                 }
             </nav>
         }
-        else if (Model.Databases.Count > 0 && !Model.Cold)
+        else if (Model.HasDatabase && !Model.Cold)
         {
             <span class="muted">No collections in this database</span>
         }
@@ -48,12 +48,12 @@
     [Parameter, EditorRequired]
     public ExplorerModel Model { get; set; } = default!;
 
-    private bool CanOpenSchema => Model.Databases.Count > 0 && !Model.Cold && (Model.Definition is not null || Model.Error is null);
+    private bool CanOpenSchema => Model.HasDatabase && !Model.Cold && (Model.Definition is not null || Model.Error is null);
 
-    private string SelectUrl(string database, string collection) => ExplorerState.Initial(database, collection).PageUrl(Model.ProjectId);
+    private string SelectUrl(string collection) => Model.State.Select(collection).PageUrl(Model.ProjectId);
 
-    private string SelectClick(string database, string collection) =>
-        DashboardNav.InTab(ExplorerState.Initial(database, collection).FragmentUrl(Model.ProjectId));
+    private string SelectClick(string collection) =>
+        DashboardNav.InTab(Model.State.Select(collection).FragmentUrl(Model.ProjectId));
 
     private static string FieldFilterClick(string fieldName) =>
         $"$_explorerFiltersOpen = true; if ($_explorerView !== 'grid' && $_explorerView !== 'cards' && $_explorerView !== 'query') $_explorerView = 'grid'; "

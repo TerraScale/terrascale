@@ -72,7 +72,7 @@ public sealed partial class RequestAuth
 
     private async ValueTask<MembershipLookupOutcome> LookupMembershipAsync(string projectId, string userId, CancellationToken cancellationToken)
     {
-        if (authCache.FindMembership(projectId, userId) is { } cached)
+        if (authCache.FindMembership(projectId, userId) is { Role: < ProjectRole.Admin } cached)
         {
             return cached;
         }

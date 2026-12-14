@@ -9,6 +9,8 @@ import { FilesClient } from './files.js';
 import { tokenSource, Transport, type FetchLike, type TokenProvider, type TransportConfig } from './http.js';
 import { OAuthClientsClient } from './oauth.js';
 import { ProjectsClient } from './projects.js';
+import { TenancyClient } from './tenancy.js';
+import type { DatabaseInfo } from './types.js';
 import type { ReadBatchingOptions } from './read-batch.js';
 import type { ReadCacheOptions } from './read-cache.js';
 import { WebhooksClient } from './webhooks.js';
@@ -85,6 +87,14 @@ export class TerraScaleClient {
     return database === undefined
       ? new DatabaseClient(this.#transport, undefined, projectOrDatabase)
       : new DatabaseClient(this.#transport, projectOrDatabase, database);
+  }
+
+  dbFor(database: DatabaseInfo): DatabaseClient {
+    return new DatabaseClient(this.#transport, database.projectId === '' ? undefined : database.projectId, database.name);
+  }
+
+  tenancy(projectId: string): TenancyClient {
+    return new TenancyClient(this.#transport, projectId);
   }
 
   files(projectId?: string): FilesClient {

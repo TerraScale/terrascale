@@ -9,10 +9,14 @@ public readonly union PlatformWorkspaceOutcome(PlatformWorkspaceReady, SystemCon
 
 public static class PlatformIdentity
 {
-    public const string ProjectId = "00000000000000000000000001";
+    public const string ProjectId = PlatformMigrationLayout.ReservedProjectId;
     public const string ProjectName = "terrascale";
     public const string SystemDatabaseId = "00000000000000000000000002";
     public const string SystemDatabaseName = "system";
+    public const string AuthDatabaseId = PlatformMigrationLayout.ReservedAuthDatabaseId;
+    public const string AuthDatabaseName = PlatformMigrationLayout.ReservedAuthDatabaseName;
+    public const string DashboardDatabaseId = PlatformMigrationLayout.ReservedDashboardDatabaseId;
+    public const string DashboardDatabaseName = PlatformMigrationLayout.ReservedDashboardDatabaseName;
 
     private static readonly FrozenSet<string> CoreSystemCollections = FrozenSet.Create(
         StringComparer.Ordinal,
@@ -72,7 +76,16 @@ public static class PlatformIdentity
         "webhooks",
         "webhook_deliveries",
         "mail_outbox",
-        Features.Replication.ReplicationLatencyTracker.Collection);
+        Features.Replication.ReplicationLatencyTracker.Collection,
+        "tenants",
+        "tenancy_settings",
+        Features.Tenancy.PersonalTenantJobs.JobsCollection,
+        Features.Tenancy.PersonalTenantJobs.ProgressCollection,
+        "schema_templates",
+        "schema_rollouts",
+        Features.DashboardPreferences.DashboardPreferencesSchema.ViewsCollection,
+        Features.DashboardPreferences.DashboardPreferencesSchema.DefaultsCollection,
+        PlatformStorage.LayoutCollection);
 
     public static bool IsPlatformProject(string projectId) =>
         string.Equals(projectId, ProjectId, StringComparison.Ordinal);
@@ -80,6 +93,29 @@ public static class PlatformIdentity
     public static bool IsSystemDatabase(string projectId, string databaseName) =>
         IsPlatformProject(projectId) && string.Equals(databaseName, SystemDatabaseName, StringComparison.Ordinal);
 
+    public static bool IsAuthDatabase(string projectId, string databaseName) =>
+        IsPlatformProject(projectId) && string.Equals(databaseName, AuthDatabaseName, StringComparison.Ordinal);
+
+    public static bool IsDashboardDatabase(string projectId, string databaseName) =>
+        IsPlatformProject(projectId) && string.Equals(databaseName, DashboardDatabaseName, StringComparison.Ordinal);
+
+    public static bool IsProtectedDatabase(string projectId, string databaseName) =>
+        IsSystemDatabase(projectId, databaseName)
+        || (PlatformStorage.IsSplit && (IsAuthDatabase(projectId, databaseName) || IsDashboardDatabase(projectId, databaseName)));
+
+    public static bool IsReservedDatabaseName(string projectId, string databaseName) =>
+        IsPlatformProject(projectId) && IsReservedName(databaseName);
+
+    public static bool IsProtectedDatabaseId(string databaseId) =>
+        string.Equals(databaseId, SystemDatabaseId, StringComparison.Ordinal)
+        || string.Equals(databaseId, AuthDatabaseId, StringComparison.Ordinal)
+        || string.Equals(databaseId, DashboardDatabaseId, StringComparison.Ordinal);
+
     public static bool IsCoreSystemCollection(string collectionName) =>
         CoreSystemCollections.Contains(collectionName);
+
+    private static bool IsReservedName(string databaseName) =>
+        string.Equals(databaseName, SystemDatabaseName, StringComparison.Ordinal)
+        || string.Equals(databaseName, AuthDatabaseName, StringComparison.Ordinal)
+        || string.Equals(databaseName, DashboardDatabaseName, StringComparison.Ordinal);
 }

@@ -2,6 +2,41 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class DataModelSnippets
 {
+    public const string PublishWorkspace = """
+        ts schema generate --preset workspace
+        ts schema publish
+        """;
+
+    public const string TenantTypes = """
+        {
+          "personalDatabases": true,
+          "types": [
+            {
+              "key": "person",
+              "label": "Person",
+              "databases": [{ "name": "main", "template": "workspace", "version": 1 }]
+            },
+            {
+              "key": "organization",
+              "label": "Organization",
+              "databases": [
+                { "name": "main", "environment": "production", "service": "app", "template": "workspace", "version": 1 },
+                { "name": "main", "environment": "staging", "service": "app", "template": "workspace", "version": 1 }
+              ]
+            }
+          ]
+        }
+        """;
+
+    public const string Tenant = """
+        { "type": "organization", "externalId": "org_42", "displayName": "Acme" }
+        """;
+
+    public const string Rollout = """
+        ts schema preview --database "$DATABASE"
+        ts schema apply --database "$DATABASE" --yes
+        """;
+
     public const string S01 = """
         project
         └── database          collections replicated and backed up together

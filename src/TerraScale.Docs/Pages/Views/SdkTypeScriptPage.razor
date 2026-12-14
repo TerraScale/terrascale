@@ -173,6 +173,42 @@
 <CodeSnippet Language="TypeScript" Title="Drop fields, relations and list indexes" Code="@SdkTypeScriptSnippets.S13" Id="sdk-typescript-code-13" />
 <p><code>dropField</code> and <code>dropRelation</code> return the updated <code>CollectionDefinition</code> on both <code>db</code> and collection handles. <code>listIndexes</code> includes implicit <code>{field}_unique</code> indexes flagged <code>implicit: true</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Tenant databases" />
+<p>Give each organization or person in your app a database of its own when their data must stay apart. <code>ts.tenancy(projectId)</code> returns a <code>TenancyClient</code> for tenant types, tenants, the database directory and versioned schemas. Read <DocsLink Href="/docs/data-model#tenant-databases">Tenant databases</DocsLink> to choose between ordinary and per-tenant databases.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Trusted backend only:</strong> Tenancy and schema calls need a project admin session or an API key with the <code>admin</code> scope. Make them from a server, Route Handler or Worker, never from a browser bundle or a <code>'use client'</code> component. Your backend decides which of its own user or organization IDs becomes <code>externalId</code>, after checking that the caller belongs to it. <code>databaseDirectory</code> accepts the <code>read</code> scope for ordinary databases. Tenant filters require the <code>admin</code> scope.</div>
+</div>
+
+<DocsHeadingAnchor Level="3" Id="versioned-schemas" Text="Versioned schemas" />
+<p>Build template collections with the same <code>defineCollection</code> definitions and <code>toCreateRequest</code>. A template version is immutable. Publishing the same name, version and collections again returns the stored version, while different collections under a published version are rejected, so publish the next version instead. Relations may point only at collections in the same template because relationships and transactions stay inside one database.</p>
+<CodeSnippet Language="TypeScript" Title="Publish and read a schema template" Code="@SdkTypeScriptSnippets.TenancyTemplate" Id="sdk-typescript-code-tenancy-template" />
+<p><code>getSchemaTemplate(template, version)</code> returns <code>SdkResult&lt;SchemaTemplateInfo&gt;</code> and <code>listSchemaTemplates({ limit, cursor })</code> pages through every published version.</p>
+
+<DocsHeadingAnchor Level="3" Id="tenant-types" Text="Tenant types" />
+<p>Tenancy is opt-in. Until <code>updateSettings</code> enables a type, <code>settings()</code> returns no types and tenants of that type fail with <code>validation_error</code>. Use the built-in keys <code>person</code> and <code>organization</code> or your own, with typed fields and default databases that are reserved whenever a tenant is ensured. Pinned templates must already exist. <code>personalDatabases: true</code> requires a <code>person</code> type and gives each person a <code>main</code> database unless you list others.</p>
+<CodeSnippet Language="TypeScript" Title="Enable an organization tenant type" Code="@SdkTypeScriptSnippets.TenancyTypes" Id="sdk-typescript-code-tenancy-types" />
+
+<DocsHeadingAnchor Level="3" Id="provision-tenant-databases" Text="Provision tenant databases" />
+<p><code>provisionTenantDatabase(tenant, spec)</code> ensures the tenant by type and external ID, then its database by environment, service and name (<code>production</code> and <code>app</code> by default). Both requests are idempotent, so a retry returns the same tenant and database and counts the database once. A pinned template starts the database as pending until its first write applies the schema.</p>
+<CodeSnippet Language="TypeScript" Title="Provision an organization database from your backend" Code="@SdkTypeScriptSnippets.TenancyProvision" Id="sdk-typescript-code-tenancy-provision" />
+<p>The returned <code>database.name</code> is a generated canonical name, not <code>main</code>. Open it with <code>tenancy.db(database)</code> rather than building a name, and read <code>database.tenant</code> for its tenant, environment, service, template, version and state. <code>ensureTenant</code>, <code>ensureTenantDatabase</code>, <code>getTenant</code> and <code>listTenants</code> expose the individual steps. Relationships never cross databases, so store a person's or another tenant's stable ID in a text field such as <code>owner_user_id</code> and resolve it in your app.</p>
+
+<p>For a hosted app with personal databases enabled, call <code>getPersonalTenant(app, userId)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+
+<DocsHeadingAnchor Level="3" Id="schema-rollouts" Text="Schema rollouts" />
+<p>Publish the next version, collect the databases still on an older one from the directory, then preview and apply in batches of up to <span class="tabular-nums">25</span>. A preview changes nothing. Applying adds new collections, fields, indexes and relations. Changed fields, indexes, relations or modes, and required fields that existing documents lack, are blocked for review and nothing is applied to that database.</p>
+<p>Pass the tenant ID from provisioning (<code>tenant.id</code>) to list that tenant’s databases. Omitting it lists ordinary databases. Repeat for each tenant in your rollout.</p>
+<CodeSnippet Language="TypeScript" Title="Preview and apply a schema rollout" Code="@SdkTypeScriptSnippets.TenancyRollout" Id="sdk-typescript-code-tenancy-rollout" />
+<ApiParameterTable Caption="SchemaRolloutItem states" Headers="@StateMeaningHeaders">
+    <tr><td><code>current</code></td><td>The database already matches the version</td></tr>
+    <tr><td><code>planned</code></td><td>The preview found additive changes, listed in <code>changes</code></td></tr>
+    <tr><td><code>applied</code></td><td>The changes were applied</td></tr>
+    <tr><td><code>pending</code></td><td>The database is not loaded or has never been written; the template applies on its first write</td></tr>
+    <tr><td><code>blocked</code></td><td>A change needs a manual migration; <code>error</code> and <code>changes</code> explain it</td></tr>
+    <tr><td><code>failed</code></td><td>Retry, or run the rollout in a region named in <code>error</code></td></tr>
+</ApiParameterTable>
+<p>Retrying skips databases already applied and finishes partial work. See <DocsLink Href="/docs/data-model#roll-out-a-schema">Roll out a schema change</DocsLink>.</p>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
 <p><code>db.collection(definition)</code> returns a typed handle; <code>db.collection('name')</code> returns an untyped handle:</p>
 <CodeSnippet Language="TypeScript" Title="Typed document CRUD and getMany" Code="@SdkTypeScriptSnippets.S14" Id="sdk-typescript-code-14" />
@@ -536,4 +572,5 @@
     private static readonly string[] UseLiveQueryHeaders = ["useLiveQuery option", "Meaning"];
     private static readonly string[] StreamScopeHeaders = ["Call", "Stream", "Resume"];
     private static readonly string[] FileOptionHeaders = ["Option", "On", "Effect"];
+    private static readonly string[] StateMeaningHeaders = ["State", "Meaning"];
 }

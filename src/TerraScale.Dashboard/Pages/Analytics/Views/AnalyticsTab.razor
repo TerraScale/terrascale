@@ -1,22 +1,18 @@
 <div class="ts-page-standard stack-lg" data-tab="metrics" data-range="@Model.Range">
     <SectionHeader Title="Metrics" Description="@Subtitle" Level="2">
         <Actions>
-            @if (Model.Databases.Count > 0 || Model.Database is not null)
+            @if (Model.Choices.Items.Count > 0 || Model.Database is not null || Model.Choices.IsSearch || !Model.Choices.IsFirstPage)
             {
-                <div class="ts-row">
-                    <label class="ts-label muted" for="analytics-database">Database</label>
-                    <select id="analytics-database" class="ts-select select input-sm" data-on:change="@DashboardNav.SelectedPage">
-                        <option value="@AnalyticsRoutes.AllDatabases" data-url="@Model.DatabaseUrl(null)" selected="@(Model.Database is null)">All databases</option>
-                        @if (Model.Database is { } selected && !Model.Databases.Any(database => database.Name == selected))
-                        {
-                            <option value="@selected" data-url="@Model.DatabaseUrl(selected)" selected>@selected</option>
-                        }
-                        @foreach (var database in Model.Databases)
-                        {
-                            <option value="@database.Name" data-url="@Model.DatabaseUrl(database.Name)" selected="@(database.Name == Model.Database)">@database.Name</option>
-                        }
-                    </select>
-                </div>
+                <DatabasePicker Id="analytics-database"
+                                Choices="@Model.Choices"
+                                Selected="@Model.Database"
+                                SelectedLabel="@Model.TenantDisplayName"
+                                AllLabel="All databases"
+                                UrlFor="@Model.PickerUrl"
+                                BrowseUrl="@Model.BrowseUrl"
+                                FormAction="@AnalyticsTabModel.FormAction"
+                                FragmentRoute="@AnalyticsTabModel.FragmentRoute"
+                                Hidden="@Model.PickerFields" />
             }
             <RangeSegmentedControl AriaLabel="Time range">
                 @foreach (var range in AnalyticsRoutes.Ranges)

@@ -41,7 +41,9 @@ public sealed partial class BillingStore : IServerInitializer
             SubscriptionsCol,
             CollectionMode.Schema,
             [
-                new FieldDefinition("user_id", FieldType.Ref, Required: true, Unique: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                PlatformStorage.IsSplit
+                    ? new FieldDefinition("user_id", FieldType.Text, Required: true, Unique: true)
+                    : new FieldDefinition("user_id", FieldType.Ref, Required: true, Unique: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
                 new FieldDefinition("plan_id", FieldType.Ref, Required: true, RefCollection: PlansCol, OnDelete: OnDeleteAction.Restrict),
                 new FieldDefinition(
                     "status",
@@ -89,7 +91,9 @@ public sealed partial class BillingStore : IServerInitializer
             RequestBudgets,
             CollectionMode.Schema,
             [
-                new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                PlatformStorage.IsSplit
+                    ? new FieldDefinition("user_id", FieldType.Text, Required: true)
+                    : new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
                 new FieldDefinition("period", FieldType.Text, Required: true),
                 new FieldDefinition("plan_slug", FieldType.Text, Required: true),
                 new FieldDefinition("subscription_id", FieldType.Text, Required: true),
@@ -122,7 +126,9 @@ public sealed partial class BillingStore : IServerInitializer
             RequestAlerts,
             CollectionMode.Schema,
             [
-                new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
+                PlatformStorage.IsSplit
+                    ? new FieldDefinition("user_id", FieldType.Text, Required: true)
+                    : new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCol, OnDelete: OnDeleteAction.Cascade),
                 new FieldDefinition("period", FieldType.Text, Required: true),
                 new FieldDefinition("plan_slug", FieldType.Text, Required: true),
                 new FieldDefinition("threshold", FieldType.Whole, Required: true),

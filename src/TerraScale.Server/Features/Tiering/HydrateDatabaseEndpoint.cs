@@ -62,7 +62,7 @@ public sealed class HydrateDatabaseEndpoint(DatabaseAccess access, AuditStore au
         CancellationToken cancellationToken)
     {
         var databaseKey = SystemStore.ResolveEngineKey(database.Project.Id, database.Database.Name);
-        if (PlatformIdentity.IsSystemDatabase(database.Project.Id, database.Database.Name))
+        if (PlatformIdentity.IsProtectedDatabase(database.Project.Id, database.Database.Name))
         {
             return new HydrateDatabaseResponse(databaseKey, database.Database.Name, StorageTier.Hot, false, tiering.LocalBytes(databaseKey));
         }

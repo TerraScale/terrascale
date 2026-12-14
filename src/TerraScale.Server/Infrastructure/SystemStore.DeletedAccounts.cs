@@ -36,7 +36,7 @@ public sealed partial class SystemStore
         }
 
         var found = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             SessionsCol,
             new QueryRequest(Where: new FilterNode(FilterOperator.Eq, "token_hash", ToElement(crypto.HashToken(token))), Limit: 1, IncludeTotal: false),
             cancellationToken);
@@ -56,7 +56,7 @@ public sealed partial class SystemStore
         foreach (var batch in userIds.Chunk(ExistingUsersBatch))
         {
             var found = await engine.QueryAsync(
-                SystemDb,
+                AuthDb,
                 UsersCol,
                 new QueryRequest(
                     Where: new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(batch, ServerJson.Options)),
@@ -113,7 +113,11 @@ public sealed partial class SystemStore
         var projects = await DeleteOwnedProjectsAsync(userId, cancellationToken);
         return projects switch
         {
-            int count => count > 0,
+            int count => await EraseUserScopedRowsAsync(userId, cancellationToken) switch
+            {
+                int rows => count > 0 || rows > 0,
+                SystemStorageError s => s,
+            },
             SystemConflict conflict => new SystemStorageError(conflict.Message),
             SystemBusy busy => new SystemStorageError(busy.Message),
             SystemStorageError s => s,
@@ -131,7 +135,11 @@ public sealed partial class SystemStore
         var projects = await DeleteOwnedProjectsAsync(userId, cancellationToken);
         return projects switch
         {
-            int => await EraseUserRowAsync(userId, cancellationToken),
+            int => await EraseUserScopedRowsAsync(userId, cancellationToken) switch
+            {
+                int => await EraseUserRowAsync(userId, cancellationToken),
+                SystemStorageError s => s,
+            },
             SystemConflict conflict => new SystemStorageError(conflict.Message),
             SystemBusy busy => new SystemStorageError(busy.Message),
             SystemStorageError s => s,
@@ -215,7 +223,7 @@ public sealed partial class SystemStore
 
     private async ValueTask<DeletedAccountEraseOutcome> EraseUserRowAsync(string userId, CancellationToken cancellationToken)
     {
-        var removed = await engine.DeleteDocumentAsync(SystemDb, UsersCol, userId, cancellationToken);
+        var removed = await engine.DeleteDocumentAsync(AuthDb, UsersCol, userId, cancellationToken);
         return removed switch
         {
             DocumentDeleted => true,
@@ -225,6 +233,134 @@ public sealed partial class SystemStore
             StorageFailure s => new SystemStorageError(s.Detail),
         };
     }
+
+    public async ValueTask<ExistingUserIdsOutcome> DeletedAccountsNeedingErasureAsync(IReadOnlyList<string> userIds, CancellationToken cancellationToken)
+    {
+        var existing = await ExistingUserIdsAsync(userIds, cancellationToken);
+        if (existing is not IReadOnlyList<string> present || !PlatformStorage.IsSplit)
+        {
+            return existing;
+        }
+
+        var pending = new HashSet<string>(present, StringComparer.Ordinal);
+        foreach (var (collection, field) in UserScopedSystemFields())
+        {
+            foreach (var userId in userIds)
+            {
+                if (pending.Contains(userId))
+                {
+                    continue;
+                }
+
+                var found = await engine.QueryAsync(
+                    SystemDb,
+                    collection,
+                    new QueryRequest(Where: new FilterNode(FilterOperator.Eq, field, ToElement(userId)), Select: ["id"], Limit: 1, IncludeTotal: false),
+                    cancellationToken);
+                var failure = found switch
+                {
+                    QueryResponse { Items.Count: > 0 } => MarkPending(pending, userId),
+                    QueryResponse => null,
+                    CollectionNotFound => null,
+                    EngineValidationFailure v => new SystemStorageError(v.Message),
+                    StorageFailure s => new SystemStorageError(s.Detail),
+                };
+                if (failure is { } stop)
+                {
+                    return stop;
+                }
+            }
+        }
+
+        return pending.ToArray();
+    }
+
+    private static IEnumerable<(string Collection, string Field)> UserScopedSystemFields() =>
+        PlatformStorage.UserScopedSystemCollections
+            .Select(static collection => (Collection: collection, Field: "user_id"))
+            .Prepend((Collection: ProjectsCol, Field: "owner_id"));
+
+    private static SystemStorageError? MarkPending(HashSet<string> pending, string userId)
+    {
+        pending.Add(userId);
+        return null;
+    }
+
+    private async ValueTask<UserRowsErasure> EraseUserScopedRowsAsync(string userId, CancellationToken cancellationToken)
+    {
+        if (!PlatformStorage.IsSplit)
+        {
+            return 0;
+        }
+
+        var removed = 0;
+        foreach (var collection in PlatformStorage.UserScopedSystemCollections)
+        {
+            var erased = await EraseUserRowsAsync(collection, userId, cancellationToken);
+            if (erased is SystemStorageError failure)
+            {
+                return failure;
+            }
+
+            removed += erased is int count ? count : 0;
+        }
+
+        return removed;
+    }
+
+    private async ValueTask<UserRowsErasure> EraseUserRowsAsync(string collection, string userId, CancellationToken cancellationToken)
+    {
+        var filter = new FilterNode(FilterOperator.Eq, "user_id", ToElement(userId));
+        var removed = 0;
+        for (var page = 0; page < MaxInvitePurgePages; page++)
+        {
+            var found = await engine.QueryAsync(
+                SystemDb,
+                collection,
+                new QueryRequest(Where: filter, Select: ["id"], Limit: InvitePurgePageSize, IncludeTotal: false),
+                cancellationToken);
+            var listed = found switch
+            {
+                QueryResponse response => (DocumentPageOutcome)(IReadOnlyList<StoredDocument>)response.Items,
+                CollectionNotFound => (IReadOnlyList<StoredDocument>)[],
+                EngineValidationFailure v => new SystemStorageError(v.Message),
+                StorageFailure s => new SystemStorageError(s.Detail),
+            };
+            if (listed is SystemStorageError queryFailure)
+            {
+                return queryFailure;
+            }
+
+            var batch = listed is IReadOnlyList<StoredDocument> rows ? rows : [];
+            if (batch.Count == 0)
+            {
+                return removed;
+            }
+
+            foreach (var row in batch)
+            {
+                var deleted = await engine.DeleteDocumentAsync(SystemDb, collection, row.Id, cancellationToken);
+                var failure = deleted switch
+                {
+                    DocumentDeleted => (SystemStorageError?)null,
+                    DocumentNotFound => null,
+                    CollectionNotFound => null,
+                    ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+                    StorageFailure s => new SystemStorageError(s.Detail),
+                };
+                if (failure is { } stop)
+                {
+                    return stop;
+                }
+
+                removed++;
+            }
+        }
+
+        return new SystemStorageError($"Account cleanup of '{collection}' exceeded the page limit. Retry the deletion.");
+    }
+
+    private readonly union UserRowsErasure(int, SystemStorageError);
 
     private readonly record struct InvitePurgeMore;
 

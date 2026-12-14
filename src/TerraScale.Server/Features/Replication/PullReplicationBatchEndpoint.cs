@@ -129,6 +129,12 @@ public sealed class PullReplicationBatchEndpoint(
             return (new ReplicationPullBatchItemResult(databaseKey ?? string.Empty, StatusCodes.Status400BadRequest, "invalid_database", "Database key is not replicable."), 0);
         }
 
+        if (!PlatformReplication.AdmitsRequester(HttpContext, databaseKey))
+        {
+            var layout = PlatformReplication.RequesterLayout(HttpContext);
+            return (new ReplicationPullBatchItemResult(databaseKey, StatusCodes.Status409Conflict, PlatformReplication.LayoutMismatchCode, PlatformReplication.MismatchMessage(databaseKey, layout)), 0);
+        }
+
         if (item.Since < 0)
         {
             return (new ReplicationPullBatchItemResult(databaseKey, StatusCodes.Status400BadRequest, "invalid_since", "Since must be a non-negative integer."), 0);

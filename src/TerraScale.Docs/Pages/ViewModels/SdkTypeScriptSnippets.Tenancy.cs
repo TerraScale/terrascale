@@ -1,0 +1,101 @@
+namespace TerraScale.Docs.Pages.ViewModels;
+
+internal static partial class SdkTypeScriptSnippets
+{
+    public const string TenancyTemplate = """
+        import { defineCollection, field, toCreateRequest, type SchemaTemplateRequest } from '@terrascale/sdk'
+
+        const tenancy = ts.tenancy(projectId)
+
+        const projects = defineCollection({
+          name: 'projects',
+          mode: 'schema',
+          fields: {
+            name: field.text({ required: true, maxLength: 120 }),
+            owner_user_id: field.text({ required: true })
+          }
+        })
+
+        const tasks = defineCollection({
+          name: 'tasks',
+          mode: 'schema',
+          fields: {
+            title: field.text({ required: true, maxLength: 200 }),
+            done: field.bool({ defaultValue: 'false' }),
+            project_id: field.ref('projects', { required: true, onDelete: 'cascade' })
+          }
+        })
+
+        const workspace: SchemaTemplateRequest = {
+          name: 'workspace',
+          version: 1,
+          collections: [toCreateRequest(projects), toCreateRequest(tasks)]
+        }
+        unwrap(await tenancy.createSchemaTemplate(workspace))
+
+        const stored = unwrap(await tenancy.getSchemaTemplate('workspace', 1))
+        console.log(`${stored.name} v${stored.version}: ${stored.collections.length} collections`)
+        """;
+
+    public const string TenancyTypes = """
+        unwrap(await tenancy.updateSettings({
+          personalDatabases: false,
+          types: [{
+            key: 'organization',
+            label: 'Organization',
+            fields: [{ name: 'plan', type: 'text' }],
+            databases: [{ name: 'main', template: 'workspace', version: 1 }]
+          }]
+        }))
+        """;
+
+    public const string TenancyProvision = """
+        const { tenant, database } = unwrap(await tenancy.provisionTenantDatabase(
+          { type: 'organization', externalId: organization.id, displayName: organization.name, attributes: { plan: 'pro' } },
+          { name: 'main', template: 'workspace', version: 1 }
+        ))
+
+        const orgDb = tenancy.db(database)
+        unwrap(await orgDb.collection('projects').insert({ name: 'Launch', owner_user_id: user.id }))
+        """;
+
+    public const string TenancyRollout = """
+        import { defineCollection, toCreateRequest, type DatabaseDirectoryPage, type SchemaTemplateRequest } from '@terrascale/sdk'
+
+        const activity = defineCollection({ name: 'activity', mode: 'schemaless' })
+        const next: SchemaTemplateRequest = {
+          ...workspace,
+          version: 2,
+          collections: [...workspace.collections, toCreateRequest(activity)]
+        }
+        unwrap(await tenancy.createSchemaTemplate(next))
+
+        const targets: string[] = []
+        let cursor: string | null = null
+        do {
+          const page: DatabaseDirectoryPage = unwrap(await tenancy.databaseDirectory({ tenantId: tenant.id, limit: 200, cursor }))
+          for (const { database } of page.items) {
+            if (database.tenant?.template === 'workspace' && (database.tenant.version ?? 0) < 2) {
+              targets.push(database.name)
+            }
+          }
+          cursor = page.nextCursor ?? null
+        } while (cursor !== null)
+
+        for (let start = 0; start < targets.length; start += 25) {
+          const batch = targets.slice(start, start + 25)
+          const review = unwrap(await tenancy.previewSchemaRollout('workspace', 2, batch))
+          for (const item of review.items) {
+            if (item.state === 'blocked' || item.state === 'failed') {
+              console.warn(item.database, item.error, item.changes)
+            }
+          }
+
+          const ready = review.items.filter((item) => item.state === 'planned' || item.state === 'pending').map((item) => item.database)
+          if (ready.length > 0) {
+            const applied = unwrap(await tenancy.applySchemaRollout('workspace', 2, ready))
+            console.log(`${applied.items.filter((item) => item.state === 'applied').length} of ${ready.length} applied`)
+          }
+        }
+        """;
+}

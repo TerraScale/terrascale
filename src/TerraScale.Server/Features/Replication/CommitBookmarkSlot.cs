@@ -11,12 +11,18 @@ public sealed class CommitBookmarkSlot
     private bool _hasFirst;
     private Dictionary<string, CausalBookmark>? _byDatabase;
     private CausalBookmark? _latest;
+    private CausalBookmark? _latestPlatform;
 
     public void Record(string databaseKey, CausalBookmark bookmark)
     {
         lock (_gate)
         {
             _latest = bookmark;
+            if (PlatformStorage.IsSplit && PlatformReplication.IsStore(databaseKey))
+            {
+                _latestPlatform = bookmark;
+            }
+
             if (!_hasFirst)
             {
                 _firstDatabase = databaseKey;
@@ -49,6 +55,12 @@ public sealed class CommitBookmarkSlot
     {
         lock (_gate)
         {
+            var system = string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
+            if (system && PlatformStorage.IsSplit && _latestPlatform is { } platform)
+            {
+                return platform;
+            }
+
             if (_byDatabase is not null)
             {
                 if (_byDatabase.TryGetValue(databaseKey, out var bookmark))
@@ -61,7 +73,7 @@ public sealed class CommitBookmarkSlot
                 return _firstBookmark;
             }
 
-            return string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal) ? _latest : null;
+            return system ? _latest : null;
         }
     }
 

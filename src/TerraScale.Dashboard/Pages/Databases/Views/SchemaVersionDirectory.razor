@@ -1,0 +1,114 @@
+<div class="ts-sv-directory" id="schema-versions-directory">
+    @if (Model.Versions.Count == 0 && Model.State.Page.Length == 0)
+    {
+        <EmptyState Title="No schema versions yet" Message="Start from a preset, capture an existing database or import terrascale.schema.json from the CLI." Icon="Layers" Id="schema-versions-empty">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@AuthorUrl(SchemaVersionsRoutes.PresetBase + "workspace")" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Sparkles", 14)
+                <span>Start from a preset</span>
+            </a>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@AuthorUrl(string.Empty)" data-on:click="@DashboardNav.Page">Blank template</a>
+        </EmptyState>
+    }
+    else
+    {
+        <section class="ts-card ts-card-flush ts-sv-list" aria-labelledby="schema-versions-list-title">
+            <h3 class="sr-only" id="schema-versions-list-title">Published versions</h3>
+            <DataTable TItem="SchemaVersionRow" Items="@Model.Versions" Id="schema-versions-table" Flush="true" Caption="Published schema versions">
+                <Header>
+                    <th scope="col">Template</th>
+                    <th scope="col" class="ts-num">Version</th>
+                    <th scope="col" class="ts-num">Collections</th>
+                    <th scope="col">Published</th>
+                </Header>
+                <Row Context="row">
+                    @{
+                        var info = row.Info;
+                        var current = IsSelected(info);
+                    }
+                    <tr class="@(current ? "ts-sv-row is-selected" : "ts-sv-row")" aria-current="@(current ? "true" : null)">
+                        <td>
+                            <a class="row-link mono" href="@Model.VersionUrl(info, SchemaVersionsRoutes.VersionsSection)" data-on:click="@DashboardNav.Page">@info.Name</a>
+                            @if (row.Latest)
+                            {
+                                <span class="badge badge-ok">Latest</span>
+                            }
+                        </td>
+                        <td class="ts-num mono">v@(info.Version)</td>
+                        <td class="ts-num mono">@SchemaVersionText.Count(info.Collections.Count)</td>
+                        <td class="mono muted ts-nowrap">@SchemaVersionText.Published(info.CreatedAt)</td>
+                    </tr>
+                </Row>
+            </DataTable>
+            <PaginationBar Id="schema-versions-pages"
+                           AriaLabel="Schema version pages"
+                           Summary="@($"{SchemaVersionText.Count(Model.Versions.Count)} on this page")"
+                           PrevLabel="First page"
+                           PrevHref="@(Model.State.Page.Length > 0 ? Model.Url(Model.State with { Page = string.Empty }) : null)"
+                           PrevOnClick="@DashboardNav.Page"
+                           NextHref="@(Model.VersionsNextCursor is { } next ? Model.Url(Model.State with { Page = next }) : null)"
+                           NextOnClick="@DashboardNav.Page" />
+        </section>
+
+        @if (Model.Selected is { } selected)
+        {
+            var json = SchemaDraftRules.ToJson(selected);
+            <section class="ts-stack ts-sv-detail" id="schema-versions-detail" aria-labelledby="schema-versions-detail-title">
+                <div class="ts-row-between ts-sv-detail-head">
+                    <div class="ts-stack-xs">
+                        <div class="ts-row">
+                            <h3 class="card-title mono" id="schema-versions-detail-title">@selected.Name v@(selected.Version)</h3>
+                            <StatusPill Label="Published · immutable" Tone="@DashboardTones.Ok" />
+                        </div>
+                        <p class="card-sub">@SchemaVersionText.Summary(selected.Collections) · @SchemaVersionText.Published(selected.CreatedAt)</p>
+                    </div>
+                    <div class="ts-row ts-sv-actions">
+                        <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.VersionUrl(selected, SchemaVersionsRoutes.RolloutSection)" data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("Rocket", 14)
+                            <span>Pilot rollout</span>
+                        </a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@EditUrl(selected)" data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("Pencil", 14)
+                            <span>Edit as v@(Model.NextVersion(selected.Name))</span>
+                        </a>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@SchemaDraftRules.DownloadHref(json)" download="@SchemaDraftRules.FileName">
+                            @UiIcons.Svg("Download", 14)
+                            <span>Export JSON</span>
+                        </a>
+                    </div>
+                </div>
+
+                <SchemaVersionPreview Collections="@selected.Collections" IdPrefix="schema-versions-detail-preview" AriaLabel="@($"Collections in {selected.Name} v{selected.Version}")" />
+
+                <details class="ts-sv-disclosure">
+                    <summary>Schema file and CLI</summary>
+                    <div class="ts-stack-sm">
+                        <p class="ts-hint">The same JSON the CLI reads and writes. Keep it in version control as @SchemaDraftRules.FileName.</p>
+                        <CodeSnippet Code="@json" Title="@SchemaDraftRules.FileName" Language="json" Id="schema-versions-detail-json" />
+                        <CodeSnippet Code="@CliCommands" Title="CLI" Language="bash" Id="schema-versions-detail-cli" />
+                    </div>
+                </details>
+            </section>
+        }
+        else if (Model.State.HasVersion)
+        {
+            <EmptyState Title="Version not found" Message="@($"{Model.State.Name} v{Model.State.VersionText} is not published in this project. Pick a version from the list.")" Icon="Layers" Compact="true" />
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaVersionsModel Model { get; set; } = default!;
+
+    private bool IsSelected(SchemaTemplateInfo info) =>
+        Model.Selected is { } selected && selected.Version == info.Version && string.Equals(selected.Name, info.Name, StringComparison.Ordinal);
+
+    private string AuthorUrl(string source) =>
+        Model.Url(Model.State with { Section = SchemaVersionsRoutes.AuthorSection, Base = source, Name = string.Empty, Version = null });
+
+    private string EditUrl(SchemaTemplateInfo info) =>
+        Model.Url(Model.State.ToVersion(info.Name, info.Version) with { Section = SchemaVersionsRoutes.AuthorSection, Base = SchemaVersionsRoutes.VersionBase });
+
+    private static readonly string CliCommands =
+        $"ts schema preview {SchemaDraftRules.FileName} --database DATABASE\nts schema apply {SchemaDraftRules.FileName} --database DATABASE --yes";
+}

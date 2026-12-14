@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache) : Endpoint<ListDocumentsRequest, IResult>
+public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache, TenantReadView reads) : Endpoint<ListDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -28,7 +28,12 @@ public sealed class ListDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngin
             AuthorizedDocumentRead db => DocumentQueryStringParser.ParseQuery(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                QueryRequest query => await QueryAsync(db, collection, query, cancellationToken),
+                QueryRequest query => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+                {
+                    ApiServiceUnavailable unavailable => unavailable,
+                    LiveDatabaseRead => await QueryAsync(db, collection, query, cancellationToken),
+                    TemplateDatabaseRead template => TemplateReadResults.Query(HttpContext, template.Query(collection, query)),
+                },
             },
         };
     }

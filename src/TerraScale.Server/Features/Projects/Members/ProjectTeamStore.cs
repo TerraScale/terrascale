@@ -137,7 +137,7 @@ public sealed partial class ProjectTeamStore(
     public async ValueTask<DeleteRecordOutcome> RemoveAsync(ProjectMembership membership, IReadOnlyCollection<string> keep, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(membership);
-        var written = await ledger.WriteAsync(
+        var written = await CommitMembershipAsync(
             [
                 ledger.DenyMembership(membership.Grant, membership.UserId),
                 ledger.RecordRemoval(membership.ProjectId, membership.UserId, keep),
@@ -146,8 +146,43 @@ public sealed partial class ProjectTeamStore(
             cancellationToken);
         return written switch
         {
-            null => true,
-            { } failure => failure,
+            TransactionResponse => true,
+            DocumentNotFound dnf => new SystemNotFound(dnf.Id),
+            CollectionNotFound nf => Missing(nf),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
+            ForeignKeyFailure fk => new SystemStorageError(fk.Detail),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    internal async ValueTask<TransactionOutcome> CommitMembershipAsync(
+        IReadOnlyList<TransactionOperation> operations,
+        CancellationToken cancellationToken)
+    {
+        if (!PlatformStorage.IsSplit)
+        {
+            return await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(operations), cancellationToken);
+        }
+
+        var auth = new List<TransactionOperation>();
+        var system = new List<TransactionOperation>();
+        foreach (var operation in operations)
+        {
+            var target = PlatformStorage.AuthCollections.Contains(operation.Collection) ? auth : system;
+            target.Add(operation);
+        }
+
+        var recorded = await engine.ExecuteTransactionAsync(SystemStore.AuthDb, new TransactionRequest(auth), cancellationToken);
+        return recorded switch
+        {
+            TransactionResponse => await engine.ExecuteTransactionAsync(SystemStore.SystemDb, new TransactionRequest(system), cancellationToken),
+            DocumentNotFound missing => missing,
+            CollectionNotFound missing => missing,
+            EngineValidationFailure invalid => invalid,
+            UniqueConstraintFailure conflict => conflict,
+            ForeignKeyFailure foreign => foreign,
+            StorageFailure failure => failure,
         };
     }
 
@@ -264,7 +299,7 @@ public sealed partial class ProjectTeamStore(
         {
             var filter = new FilterNode(FilterOperator.In, "id", JsonSerializer.SerializeToElement(batch, ServerJson.Options));
             var result = await engine.QueryAsync(
-                SystemStore.SystemDb,
+                SystemStore.AuthDb,
                 UsersCollection,
                 new QueryRequest(Where: filter, Limit: batch.Length, IncludeTotal: false),
                 cancellationToken);
@@ -336,7 +371,9 @@ public sealed partial class ProjectTeamStore(
         CollectionMode.Schema,
         [
             new FieldDefinition("project_id", FieldType.Ref, Required: true, RefCollection: ProjectsCollection, OnDelete: OnDeleteAction.Cascade),
-            new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCollection, OnDelete: OnDeleteAction.Cascade),
+            PlatformStorage.IsSplit
+                ? new FieldDefinition("user_id", FieldType.Text, Required: true)
+                : new FieldDefinition("user_id", FieldType.Ref, Required: true, RefCollection: UsersCollection, OnDelete: OnDeleteAction.Cascade),
             new FieldDefinition("role", FieldType.Text, Required: true),
             new FieldDefinition("invited_by", FieldType.Text),
             new FieldDefinition("created_at", FieldType.DateTime, Required: true),

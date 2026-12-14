@@ -161,7 +161,7 @@ public sealed partial class BackupService
         var reconciled = 0;
         foreach (var (databaseKey, _) in _engine.EnumerateDatabaseFiles())
         {
-            if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal) || !Identifiers.IsValidDocumentId(databaseKey))
+            if (PlatformStorage.IsPlatformEngineKey(databaseKey) || !Identifiers.IsValidDocumentId(databaseKey))
             {
                 continue;
             }
@@ -389,7 +389,7 @@ public sealed partial class BackupService
             {
                 if (SystemDocuments.ReadString(document, "project_id") is { Length: > 0 } projectId
                     && SystemDocuments.ReadString(document, "name") is { Length: > 0 } name
-                    && !PlatformIdentity.IsSystemDatabase(projectId, name))
+                    && !PlatformIdentity.IsProtectedDatabase(projectId, name))
                 {
                     yield return new ScheduledBackupTarget(projectId, name, ReadTargetRegions(document));
                 }

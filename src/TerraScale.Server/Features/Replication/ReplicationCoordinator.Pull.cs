@@ -208,6 +208,11 @@ public sealed partial class ReplicationCoordinator
         long highWaterHint,
         CancellationToken cancellationToken)
     {
+        if (RefusesPlatformPull(peer, databaseKey))
+        {
+            return PullResult.Failed;
+        }
+
         await using var lease = await _pullGates.AcquireAsync($"{peer.Node}\n{databaseKey}", cancellationToken);
         return await PullDatabaseLockedAsync(peer, databaseKey, highWaterHint, cancellationToken);
     }

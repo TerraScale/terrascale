@@ -76,7 +76,7 @@ public sealed partial class CloudflarePurgeQueue(
 
     public void EnqueueDocument(string projectId, string database, string collection, string? documentId = null)
     {
-        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsSystemDatabase(projectId, database))
+        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
         {
             return;
         }
@@ -93,7 +93,7 @@ public sealed partial class CloudflarePurgeQueue(
 
     public void EnqueueCollection(string projectId, string database, string collection)
     {
-        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsSystemDatabase(projectId, database))
+        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
         {
             return;
         }
@@ -104,7 +104,7 @@ public sealed partial class CloudflarePurgeQueue(
 
     public void EnqueueDatabase(string projectId, string database)
     {
-        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsSystemDatabase(projectId, database))
+        if (!config.CloudflarePurgeEnabled || PlatformIdentity.IsProtectedDatabase(projectId, database))
         {
             return;
         }

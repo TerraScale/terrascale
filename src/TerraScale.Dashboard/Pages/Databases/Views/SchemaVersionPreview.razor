@@ -1,0 +1,79 @@
+<div class="ts-sv-preview" id="@IdPrefix" role="list" aria-label="@AriaLabel">
+    @if (Collections.Count == 0)
+    {
+        <EmptyState Title="No collections" Message="Add a collection to see its preview." Icon="Layers" Compact="true" Flush="true" />
+    }
+    @foreach (var collection in Collections)
+    {
+        var fields = collection.Fields ?? [];
+        var indexes = collection.Indexes ?? [];
+        var relations = collection.Relations ?? [];
+        <article class="ts-sv-entity" role="listitem" id="@($"{IdPrefix}-{collection.Name}")" aria-label="@($"Collection {collection.Name}")">
+            <header class="ts-sv-entity-head">
+                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Table", 14)</span>
+                <strong class="mono">@collection.Name</strong>
+                <StatusPill Label="@StorageText.ModeLabel(collection.Mode)" Tone="@StorageText.ModeTone(collection.Mode)" ShowDot="false" />
+            </header>
+            <ul class="ts-sv-entity-fields">
+                <li class="ts-sv-entity-field is-system"><code>id</code><span class="mono muted">Text · key</span></li>
+                @foreach (var field in fields)
+                {
+                    <li class="ts-sv-entity-field">
+                        <code>@field.Name</code>
+                        <span class="mono muted">@SchemaVersionText.Type(field.Type)</span>
+                        <span class="ts-sv-flags">
+                            @if (field.Required)
+                            {
+                                <span class="badge badge-info">Required</span>
+                            }
+                            @if (field.Unique)
+                            {
+                                <span class="badge badge-ok">Unique</span>
+                            }
+                            @if (field.Searchable)
+                            {
+                                <span class="badge badge-muted">Search</span>
+                            }
+                            @if (field.RefCollection is { Length: > 0 } target)
+                            {
+                                <span class="badge badge-muted mono" title="@($"On delete {field.OnDelete}")">@UiIcons.Svg("Link", 12) @target</span>
+                            }
+                        </span>
+                        @if (SchemaVersionText.Constraints(field) is { Length: > 0 } constraints)
+                        {
+                            <span class="ts-sv-constraints mono muted">@constraints</span>
+                        }
+                    </li>
+                }
+                @if (collection.Mode == CollectionMode.Hybrid)
+                {
+                    <li class="ts-sv-entity-field is-system"><code>…</code><span class="muted">Other properties stay schemaless</span></li>
+                }
+            </ul>
+            @if (indexes.Count > 0 || relations.Count > 0)
+            {
+                <footer class="ts-sv-entity-foot">
+                    @foreach (var index in indexes)
+                    {
+                        <span class="ts-sv-chip mono" title="@(index.Unique ? "Unique index" : "Index")">@UiIcons.Svg("Hash", 12) @index.Name (@string.Join(", ", index.Fields))</span>
+                    }
+                    @foreach (var relation in relations)
+                    {
+                        <span class="ts-sv-chip mono" title="@(relation.Many ? "Has many" : "Belongs to")">@UiIcons.Svg("ArrowRight", 12) @relation.Name → @($"{relation.TargetCollection}.{relation.TargetField}")</span>
+                    }
+                </footer>
+            }
+        </article>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CreateCollectionRequest> Collections { get; set; } = [];
+
+    [Parameter]
+    public string IdPrefix { get; set; } = "schema-versions-preview";
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Schema preview";
+}

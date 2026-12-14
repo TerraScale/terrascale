@@ -143,6 +143,10 @@ public sealed record ServerConfig(
 
     public string PlatformOwnerEmail { get; init; } = string.Empty;
 
+    public const string PlatformSplitVariable = "TS_PLATFORM_SPLIT";
+
+    public bool PlatformSplit { get; init; }
+
     public string? CloudflareZoneId { get; init; }
 
     public string? CloudflarePurgeToken { get; init; }
@@ -274,6 +278,7 @@ public sealed record ServerConfig(
             AllowedOrigins = ParseOrigins(Environment.GetEnvironmentVariable("TS_ALLOWED_ORIGINS")),
             ListenUrls = listenUrls,
             PlatformOwnerEmail = ReadPlatformOwnerEmail(),
+            PlatformSplit = ReadPlatformSplit(),
             CloudflareZoneId = cloudflareZoneId,
             CloudflarePurgeToken = cloudflarePurgeToken,
             CloudflarePurgeApiBaseUrl = cloudflarePurgeApiBaseUrl,
@@ -283,6 +288,14 @@ public sealed record ServerConfig(
             EdgeReadTokenTtlSeconds = edgeReadTokenTtlSeconds,
         };
     }
+
+    private static bool ReadPlatformSplit() =>
+        Environment.GetEnvironmentVariable(PlatformSplitVariable)?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "false" or "0" => false,
+            "true" or "1" => true,
+            { } other => throw new InvalidOperationException($"{PlatformSplitVariable} '{other}' must be true or false."),
+        };
 
     private static string ReadPlatformOwnerEmail() =>
         Environment.GetEnvironmentVariable("TS_PLATFORM_OWNER_EMAIL")?.Trim() is { Length: > 0 } email

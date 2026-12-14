@@ -8,9 +8,15 @@
      data-signals:_explorer-filters-open__ifmissing="@(HasActiveFilter ? "true" : "false")">
     <ErrorBanner Error="@Model.Error" Id="explorer-error" />
 
-    @if (Model.Databases.Count == 0)
+    @if (!Model.HasDatabase)
     {
-        @if (Model.Error is not null)
+        @if (Model.IsMissingDatabase)
+        {
+            <EmptyState Title="Database not found" Message="Open the database again from Databases. Tenant databases open from the tenant directory." Icon="Database">
+                <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DatabasesRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Databases</a>
+            </EmptyState>
+        }
+        else if (Model.Error is not null)
         {
             <EmptyState Title="Documents unavailable" Message="Check the error above and reload this view." Icon="Search">
                 <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.State.PageUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Retry</a>
@@ -28,11 +34,13 @@
     {
     <DatabaseFrame ProjectId="@Model.ProjectId"
                    Database="@Model.State.Database"
+                   Info="@Model.Info"
+                   TenantDisplayName="@Model.TenantDisplayName"
                    Active="@DatabasesRoutes.DocumentsTab"
                    Collection="@(Model.State.Collection.Length > 0 ? Model.State.Collection : null)"
                    TierLabel="@(Model.Cold ? StorageText.Tier(StorageTiers.Cold) : null)"
                    TierTone="@StorageText.TierTone(StorageTiers.Cold)"
-                   Regions="@(CurrentDatabase?.Regions ?? [])">
+                   Regions="@(Model.Info?.Regions ?? [])">
         <Actions>
             @if (CanCreateCollection)
             {
@@ -349,8 +357,6 @@
         + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
 
     private const string TotalExpression = $"(+${ExplorerRoutes.LiveTotalSignal} || 0).toLocaleString('en-US')";
-
-    private DatabaseInfo? CurrentDatabase => Model.Databases.FirstOrDefault(d => string.Equals(d.Name, Model.State.Database, StringComparison.Ordinal));
 
     private bool CanCreateCollection => !Model.Cold && (Model.Definition is not null || Model.Error is null);
 

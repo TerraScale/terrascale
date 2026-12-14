@@ -602,6 +602,7 @@ public sealed partial class PeerHttpClient : IDisposable
         var message = new HttpRequestMessage(method, new Uri($"{peer.Url}/{relativePath}", UriKind.Absolute));
         message.Headers.TryAddWithoutValidation(PeerAuth.HeaderName, _config.PeerSecretValue);
         message.Headers.TryAddWithoutValidation(PeerAuth.NodeHeaderName, _config.NodeId);
+        message.Headers.TryAddWithoutValidation(PlatformReplication.LayoutHeader, PlatformReplication.LocalLayout);
         message.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue(ReplicationCompression.Encoding));
         return message;
     }

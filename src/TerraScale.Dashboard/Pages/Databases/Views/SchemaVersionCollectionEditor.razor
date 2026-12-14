@@ -1,0 +1,212 @@
+@{
+    var fields = Collection.Fields ?? [];
+    var indexes = Collection.Indexes ?? [];
+    var relations = Collection.Relations ?? [];
+    var fieldNames = fields.Select(static field => field.Name).Where(static name => name.Length > 0).ToArray();
+    var targets = Collections.Select(static collection => collection.Name).Where(static name => name.Length > 0).ToArray();
+}
+<div class="ts-sv-editor ts-stack" id="@($"{Prefix}-editor")">
+    <input type="hidden" name="@SchemaDraftForm.Visual" value="1" />
+    <input type="hidden" name="@SchemaDraftForm.FieldCount" value="@SchemaVersionText.Count(fields.Count)" />
+    <input type="hidden" name="@SchemaDraftForm.IndexCount" value="@SchemaVersionText.Count(indexes.Count)" />
+    <input type="hidden" name="@SchemaDraftForm.RelationCount" value="@SchemaVersionText.Count(relations.Count)" />
+
+    <div class="grid-2">
+        <FormField Label="Collection name" For="@($"{Prefix}-cname")" Required="true" Hint="Lowercase letters, digits and underscores.">
+            <input class="ts-input input mono" id="@($"{Prefix}-cname")" name="@SchemaDraftForm.CollectionName" value="@Collection.Name" autocomplete="off" spellcheck="false" maxlength="63" />
+        </FormField>
+        <FormField Label="Mode" For="@($"{Prefix}-cmode")" Hint="Schema rejects undeclared properties. Hybrid keeps them as free data.">
+            <select class="ts-select select" id="@($"{Prefix}-cmode")" name="@SchemaDraftForm.ModeField">
+                @foreach (var mode in SchemaVersionText.Modes)
+                {
+                    <option value="@mode" selected="@(mode == Collection.Mode)">@SchemaVersionText.ModeHint(mode)</option>
+                }
+            </select>
+        </FormField>
+    </div>
+
+    <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-fields-title")">
+        <div class="ts-row-between">
+            <h4 class="ts-label" id="@($"{Prefix}-fields-title")">Fields <span class="muted tabular-nums">@SchemaVersionText.Count(fields.Count)</span></h4>
+            <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddField" disabled="@(fields.Count >= SchemaDraftRules.MaxVisualFields)">
+                @UiIcons.Svg("Plus", 14)
+                <span>Add field</span>
+            </button>
+        </div>
+        @if (fields.Count == 0)
+        {
+            <p class="ts-hint">No typed fields. Add one to validate values, or keep the collection schemaless.</p>
+        }
+        <ol class="ts-sv-rows" aria-label="@($"Fields of {Collection.Name}")">
+            <li class="ts-sv-row-system">
+                <code>id</code>
+                <span class="muted">Text · generated key, always present</span>
+            </li>
+            @for (var i = 0; i < fields.Count; i++)
+            {
+                var field = fields[i];
+                var n = i + 1;
+                var signal = SchemaDraftForm.TypeSignal(i);
+                var isText = field.Type == FieldType.Text;
+                var isNumber = field.Type is FieldType.Whole or FieldType.Real;
+                var isRef = field.Type == FieldType.Ref;
+                var id = $"{Prefix}-f{SchemaVersionText.Count(i)}";
+                <li class="ts-sv-field" id="@id">
+                    <div class="ts-sv-field-main">
+                        <label class="sr-only" for="@($"{id}-n")">Field @n name</label>
+                        <input class="ts-input input mono" id="@($"{id}-n")" name="@SchemaDraftForm.F(i, "n")" value="@field.Name" placeholder="field_name" autocomplete="off" spellcheck="false" maxlength="63" />
+                        <label class="sr-only" for="@($"{id}-t")">Field @n type</label>
+                        <select class="ts-select select" id="@($"{id}-t")" name="@SchemaDraftForm.F(i, "t")" data-bind="@signal">
+                            @foreach (var type in SchemaVersionText.Types)
+                            {
+                                <option value="@type" selected="@(type == field.Type)">@SchemaVersionText.TypeHint(type)</option>
+                            }
+                        </select>
+                        <label class="checkbox-row">
+                            <input type="checkbox" name="@SchemaDraftForm.F(i, "r")" value="true" checked="@field.Required" />
+                            <span>Required</span>
+                        </label>
+                        <label class="checkbox-row">
+                            <input type="checkbox" name="@SchemaDraftForm.F(i, "u")" value="true" checked="@field.Unique" />
+                            <span>Unique</span>
+                        </label>
+                        <span class="ts-sv-row-actions">
+                            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@($"{SchemaDraftForm.MoveFieldPrefix}{SchemaVersionText.Count(i)}")" disabled="@(i == 0)" aria-label="@($"Move field {n} up")" title="Move up">@UiIcons.Svg("ArrowUp", 14)</button>
+                            <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@($"{SchemaDraftForm.RemoveFieldPrefix}{SchemaVersionText.Count(i)}")" aria-label="@($"Remove field {n}")" title="Remove">@UiIcons.Svg("Trash2", 14)</button>
+                        </span>
+                    </div>
+                    <div class="ts-sv-field-extra">
+                        <span class="ts-sv-extra" data-show="@Is(signal, "Text")" style="@Hidden(isText)">
+                            <input class="ts-input input mono" name="@SchemaDraftForm.F(i, "ml")" value="@SchemaVersionText.Number(field.MinLength)" inputmode="numeric" placeholder="Min length" aria-label="@($"Field {n} minimum length")" data-attr:disabled="@Not(signal, "Text")" disabled="@(!isText)" />
+                            <input class="ts-input input mono" name="@SchemaDraftForm.F(i, "xl")" value="@SchemaVersionText.Number(field.MaxLength)" inputmode="numeric" placeholder="Max length" aria-label="@($"Field {n} maximum length")" data-attr:disabled="@Not(signal, "Text")" disabled="@(!isText)" />
+                            <input class="ts-input input ts-sv-wide" name="@SchemaDraftForm.F(i, "av")" value="@(field.AllowedValues is { } allowed ? string.Join(", ", allowed) : null)" placeholder="Allowed values, comma-separated" aria-label="@($"Field {n} allowed values")" data-attr:disabled="@Not(signal, "Text")" disabled="@(!isText)" />
+                            <label class="checkbox-row">
+                                <input type="checkbox" name="@SchemaDraftForm.F(i, "s")" value="true" checked="@field.Searchable" data-attr:disabled="@Not(signal, "Text")" disabled="@(!isText)" />
+                                <span>Searchable</span>
+                            </label>
+                        </span>
+                        <span class="ts-sv-extra" data-show="@Numeric(signal)" style="@Hidden(isNumber)">
+                            <input class="ts-input input mono" name="@SchemaDraftForm.F(i, "lo")" value="@SchemaVersionText.Number(field.Min)" inputmode="decimal" placeholder="Minimum" aria-label="@($"Field {n} minimum")" data-attr:disabled="@($"!({Numeric(signal)})")" disabled="@(!isNumber)" />
+                            <input class="ts-input input mono" name="@SchemaDraftForm.F(i, "hi")" value="@SchemaVersionText.Number(field.Max)" inputmode="decimal" placeholder="Maximum" aria-label="@($"Field {n} maximum")" data-attr:disabled="@($"!({Numeric(signal)})")" disabled="@(!isNumber)" />
+                        </span>
+                        <span class="ts-sv-extra" data-show="@Is(signal, "Ref")" style="@Hidden(isRef)">
+                            <select class="ts-select select" name="@SchemaDraftForm.F(i, "rc")" aria-label="@($"Field {n} referenced collection")" data-attr:disabled="@Not(signal, "Ref")" disabled="@(!isRef)">
+                                <option value="">References…</option>
+                                @foreach (var target in targets)
+                                {
+                                    <option value="@target" selected="@(target == field.RefCollection)">@target</option>
+                                }
+                            </select>
+                            <select class="ts-select select" name="@SchemaDraftForm.F(i, "od")" aria-label="@($"Field {n} on delete")" data-attr:disabled="@Not(signal, "Ref")" disabled="@(!isRef)">
+                                @foreach (var action in SchemaVersionText.DeleteActions)
+                                {
+                                    <option value="@action" selected="@(action == field.OnDelete)">On delete @action</option>
+                                }
+                            </select>
+                        </span>
+                        <span class="ts-sv-extra" data-show="@Not(signal, "Ref")" style="@Hidden(!isRef)">
+                            <input class="ts-input input mono" name="@SchemaDraftForm.F(i, "d")" value="@field.DefaultValue" placeholder="Default value" aria-label="@($"Field {n} default value")" data-attr:disabled="@Is(signal, "Ref")" disabled="@isRef" />
+                        </span>
+                    </div>
+                </li>
+            }
+        </ol>
+        @if (fields.Count >= SchemaDraftRules.MaxVisualFields)
+        {
+            <p class="ts-hint">The visual editor shows up to @SchemaDraftRules.MaxVisualFields fields per collection. Use JSON for larger collections.</p>
+        }
+    </fieldset>
+
+    <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-indexes-title")">
+        <div class="ts-row-between">
+            <h4 class="ts-label" id="@($"{Prefix}-indexes-title")">Indexes <span class="muted tabular-nums">@SchemaVersionText.Count(indexes.Count)</span></h4>
+            <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddIndex" disabled="@(indexes.Count >= SchemaDraftRules.MaxVisualIndexes)">
+                @UiIcons.Svg("Plus", 14)
+                <span>Add index</span>
+            </button>
+        </div>
+        <datalist id="@($"{Prefix}-paths")">
+            <option value="id"></option>
+            <option value="createdAt"></option>
+            <option value="updatedAt"></option>
+            @foreach (var name in fieldNames)
+            {
+                <option value="@name"></option>
+            }
+        </datalist>
+        @for (var i = 0; i < indexes.Count; i++)
+        {
+            var index = indexes[i];
+            var n = i + 1;
+            <div class="ts-sv-line">
+                <input class="ts-input input mono" name="@SchemaDraftForm.X(i, "n")" value="@index.Name" placeholder="index_name" aria-label="@($"Index {n} name")" autocomplete="off" spellcheck="false" maxlength="63" />
+                <input class="ts-input input mono ts-sv-wide" name="@SchemaDraftForm.X(i, "f")" value="@string.Join(", ", index.Fields)" placeholder="field, other_field" list="@($"{Prefix}-paths")" aria-label="@($"Index {n} fields, comma-separated, up to {SchemaDraftRules.MaxIndexFields}")" autocomplete="off" spellcheck="false" />
+                <label class="checkbox-row">
+                    <input type="checkbox" name="@SchemaDraftForm.X(i, "u")" value="true" checked="@index.Unique" />
+                    <span>Unique</span>
+                </label>
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@($"{SchemaDraftForm.RemoveIndexPrefix}{SchemaVersionText.Count(i)}")" aria-label="@($"Remove index {n}")" title="Remove">@UiIcons.Svg("Trash2", 14)</button>
+            </div>
+        }
+    </fieldset>
+
+    <fieldset class="ts-sv-group" aria-labelledby="@($"{Prefix}-relations-title")">
+        <div class="ts-row-between">
+            <h4 class="ts-label" id="@($"{Prefix}-relations-title")">Relations <span class="muted tabular-nums">@SchemaVersionText.Count(relations.Count)</span></h4>
+            <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" name="@SchemaDraftForm.Op" value="@SchemaDraftForm.AddRelation" disabled="@(relations.Count >= SchemaDraftRules.MaxVisualRelations)">
+                @UiIcons.Svg("Plus", 14)
+                <span>Add relation</span>
+            </button>
+        </div>
+        <p class="ts-hint">Relations join collections in this template, so every version stays self-contained.</p>
+        @for (var i = 0; i < relations.Count; i++)
+        {
+            var relation = relations[i];
+            var n = i + 1;
+            <div class="ts-sv-line">
+                <input class="ts-input input mono" name="@SchemaDraftForm.R(i, "n")" value="@relation.Name" placeholder="relation_name" aria-label="@($"Relation {n} name")" autocomplete="off" spellcheck="false" maxlength="63" />
+                <select class="ts-select select" name="@SchemaDraftForm.R(i, "l")" aria-label="@($"Relation {n} local field")">
+                    <option value="">Local field…</option>
+                    <option value="id" selected="@(relation.LocalField == "id")">id</option>
+                    @foreach (var name in fieldNames)
+                    {
+                        <option value="@name" selected="@(name == relation.LocalField)">@name</option>
+                    }
+                </select>
+                <span class="muted" aria-hidden="true">→</span>
+                <select class="ts-select select" name="@SchemaDraftForm.R(i, "t")" aria-label="@($"Relation {n} target collection")">
+                    <option value="">Target…</option>
+                    @foreach (var target in targets)
+                    {
+                        <option value="@target" selected="@(target == relation.TargetCollection)">@target</option>
+                    }
+                </select>
+                <input class="ts-input input mono" name="@SchemaDraftForm.R(i, "tf")" value="@relation.TargetField" placeholder="id" aria-label="@($"Relation {n} target field")" autocomplete="off" spellcheck="false" />
+                <label class="checkbox-row">
+                    <input type="checkbox" name="@SchemaDraftForm.R(i, "m")" value="true" checked="@relation.Many" />
+                    <span>Many</span>
+                </label>
+                <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" name="@SchemaDraftForm.Op" value="@($"{SchemaDraftForm.RemoveRelationPrefix}{SchemaVersionText.Count(i)}")" aria-label="@($"Remove relation {n}")" title="Remove">@UiIcons.Svg("Trash2", 14)</button>
+            </div>
+        }
+    </fieldset>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public CreateCollectionRequest Collection { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<CreateCollectionRequest> Collections { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public string Prefix { get; set; } = string.Empty;
+
+    private static string Is(string signal, string type) => $"${signal} === '{type}'";
+
+    private static string Not(string signal, string type) => $"${signal} !== '{type}'";
+
+    private static string Numeric(string signal) => $"${signal} === 'Whole' || ${signal} === 'Real'";
+
+    private static string? Hidden(bool visible) => visible ? null : "display: none";
+}

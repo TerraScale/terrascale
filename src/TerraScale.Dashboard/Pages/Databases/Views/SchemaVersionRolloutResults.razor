@@ -1,0 +1,187 @@
+@{
+    var rolloutUrl = Model.ActionUrl(SchemaVersionsRoutes.RolloutAction);
+    var eligible = Rollout.Eligible;
+    var failed = Rollout.Failed;
+    var title = Rollout.Preview ? "Preview" : "Apply";
+}
+<section class="ts-sv-step ts-stack-sm" id="schema-versions-results" aria-labelledby="schema-versions-results-title" aria-busy="@(Rollout.Running ? "true" : "false")">
+    <div class="ts-row-between">
+        <h4 class="ts-label" id="schema-versions-results-title"><span class="ts-sv-step-no" aria-hidden="true">3</span> @title · <span class="mono">@Rollout.Template v@(Rollout.Version)</span></h4>
+        <span class="muted mono tabular-nums">@DashboardFormat.Time(Rollout.StartedAt)@(Rollout.FinishedAt is { } finished ? $" – {DashboardFormat.Time(finished)}" : string.Empty)</span>
+    </div>
+
+    <div class="ts-sv-progress" role="status" aria-live="polite">
+        <progress max="@SchemaVersionText.Count(Math.Max(Rollout.Total, 1))" value="@SchemaVersionText.Count(Rollout.Done)" aria-label="@($"{title} progress")"></progress>
+        <span class="tabular-nums">
+            @if (Rollout.Running)
+            {
+                <span class="ts-spinner" aria-hidden="true"></span>
+                <span>@SchemaVersionText.Count(Rollout.Done) of @SchemaVersionText.Count(Rollout.Total) databases done</span>
+            }
+            else
+            {
+                <span>@SchemaVersionsActions.Summary(Rollout)</span>
+            }
+        </span>
+    </div>
+
+    <ul class="ts-sv-results" aria-label="@($"{title} results by database")">
+        @foreach (var item in Rollout.Items)
+        {
+            var lines = item.Changes.Select(SchemaChangeLine.Parse).ToArray();
+            var keeps = lines.Count(static line => line switch
+            {
+                SchemaKeepLine => true,
+                SchemaStepLine => false,
+                SchemaBackfillLine => false,
+                SchemaBlockerLine => false,
+            });
+            <li class="ts-sv-result" id="@($"schema-versions-result-{item.Database}")">
+                <div class="ts-row-between">
+                    <span class="ts-row">
+                        <strong class="mono" title="@item.Database">@TargetLabel(item.Database)</strong>
+                        <StatusPill Label="@SchemaRolloutStateNames.Label(item.State)" Tone="@SchemaRolloutStateNames.Tone(item.State)" />
+                    </span>
+                    <span class="muted tabular-nums">@SchemaVersionText.Count(lines.Length - keeps) changes</span>
+                </div>
+                @if (item.Error is { Length: > 0 } error)
+                {
+                    <p class="@(item.State == SchemaRolloutStateNames.Failed ? "ts-sv-check is-danger" : "ts-sv-check is-warn")">@UiIcons.Svg(item.State == SchemaRolloutStateNames.Failed ? "CircleX" : "AlertTriangle", 14) <span>@error</span></p>
+                }
+                @if (lines.Length - keeps > 0)
+                {
+                    <ul class="ts-sv-changes">
+                        @foreach (var line in lines)
+                        {
+                            @Line(line)
+                        }
+                    </ul>
+                }
+                @if (keeps > 0)
+                {
+                    <details class="ts-sv-disclosure">
+                        <summary>@SchemaVersionText.Count(keeps) kept as is</summary>
+                        <ul class="ts-sv-changes">
+                            @foreach (var line in lines)
+                            {
+                                @Kept(line)
+                            }
+                        </ul>
+                    </details>
+                }
+            </li>
+        }
+        @foreach (var waiting in Rollout.Requested.Skip(Rollout.Done))
+        {
+            <li class="ts-sv-result is-waiting">
+                <span class="ts-row"><strong class="mono" title="@waiting">@TargetLabel(waiting)</strong><span class="muted">Waiting</span></span>
+            </li>
+        }
+    </ul>
+
+    @if (!Rollout.Running && Rollout.Preview && eligible.Count > 0)
+    {
+        <form class="ts-sv-apply ts-stack-sm" action="@rolloutUrl" method="post" aria-label="Apply the previewed changes"
+              data-indicator="@Model.Busy("apply")"
+              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(rolloutUrl, $"Apply {Rollout.Template} v{Rollout.Version} to the checked databases. Only additive changes run; blocked databases are skipped.", "Apply this version?", "Apply", danger: false)">
+            @Pinned(SchemaVersionsActions.ApplyOp)
+            <fieldset class="ts-stack-xs">
+                <legend class="ts-label">Apply to</legend>
+                <div class="ts-sv-apply-list">
+                    @foreach (var name in eligible)
+                    {
+                        <label class="checkbox-row">
+                            <input type="checkbox" name="@SchemaVersionsActions.DatabasesField" value="@name" checked />
+                            <span class="mono" title="@name">@TargetLabel(name)</span>
+                        </label>
+                    }
+                </div>
+            </fieldset>
+            <label class="checkbox-row">
+                <input type="checkbox" name="@SchemaVersionsActions.ConfirmField" value="true" required />
+                <span>I reviewed the changes, backfills and blockers above.</span>
+            </label>
+            <div class="ts-row">
+                <SubmitButton Busy="@Model.Busy("apply")" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Rocket" BusyLabel="Applying…">Apply to @SchemaVersionText.Count(eligible.Count) databases</SubmitButton>
+                <span class="ts-hint">Runs in batches of @SchemaVersionsRoutes.RolloutChunk. Databases never written apply on their first write.</span>
+            </div>
+        </form>
+    }
+    else if (!Rollout.Running && Rollout.Preview && Rollout.Items.Count > 0)
+    {
+        <p class="ts-hint">Nothing to apply. Fix blocked databases with a manual migration, or pick other databases.</p>
+    }
+
+    @if (!Rollout.Running && failed.Count > 0)
+    {
+        <form class="ts-row" action="@rolloutUrl" method="post" aria-label="Retry failed databases"
+              data-indicator="@Model.Busy("retry")"
+              data-on:submit__prevent="@ConsoleActions.Submit(rolloutUrl)">
+            @Pinned(Rollout.Preview ? SchemaVersionsActions.PreviewOp : SchemaVersionsActions.RetryOp)
+            @foreach (var name in failed)
+            {
+                <input type="hidden" name="@SchemaVersionsActions.DatabasesField" value="@name" />
+            }
+            @if (!Rollout.Preview)
+            {
+                <input type="hidden" name="@SchemaVersionsActions.ConfirmField" value="true" />
+            }
+            <SubmitButton Busy="@Model.Busy("retry")" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Icon="RefreshCw" BusyLabel="Retrying…">Retry @SchemaVersionText.Count(failed.Count) failed</SubmitButton>
+            <span class="ts-hint">Completed databases are skipped on retry.</span>
+        </form>
+    }
+</section>
+
+@code {
+    private string TargetLabel(string handle)
+    {
+        var info = Model.Pilot?.Databases.FirstOrDefault(entry => entry.Database.Name == handle)?.Database;
+        return info is null ? handle : SchemaVersionText.DatabaseLabel(info);
+    }
+
+    [Parameter, EditorRequired]
+    public SchemaVersionsModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public SchemaRolloutView Rollout { get; set; } = default!;
+
+    private RenderFragment Pinned(string op) => __builder =>
+    {
+        foreach (var (name, value) in Model.State.Hidden(SchemaVersionsRoutes.SectionField, SchemaVersionsRoutes.NameField, SchemaVersionsRoutes.VersionField))
+        {
+            <input type="hidden" name="@name" value="@value" />
+        }
+        <input type="hidden" name="@SchemaVersionsRoutes.SectionField" value="@SchemaVersionsRoutes.RolloutSection" />
+        <input type="hidden" name="@SchemaVersionsRoutes.NameField" value="@Rollout.Template" />
+        <input type="hidden" name="@SchemaVersionsRoutes.VersionField" value="@SchemaVersionText.Count(Rollout.Version)" />
+        <input type="hidden" name="@SchemaDraftForm.Op" value="@op" />
+    };
+
+    private static RenderFragment Line(SchemaChangeLine line) => line switch
+    {
+        SchemaStepLine step => __builder =>
+        {
+            <li class="ts-sv-change">@UiIcons.Svg("Plus", 12) <span>@step.Text</span></li>
+        },
+        SchemaBackfillLine backfill => __builder =>
+        {
+            <li class="ts-sv-change is-info">@UiIcons.Svg("Database", 12) <span>@backfill.Text</span> <span class="badge badge-info">Backfill</span></li>
+        },
+        SchemaBlockerLine blocker => __builder =>
+        {
+            <li class="ts-sv-change is-warn">@UiIcons.Svg("AlertTriangle", 12) <span>@blocker.Text</span> <span class="badge badge-warn">Blocker</span></li>
+        },
+        SchemaKeepLine => static _ => { },
+    };
+
+    private static RenderFragment Kept(SchemaChangeLine line) => line switch
+    {
+        SchemaKeepLine keep => __builder =>
+        {
+            <li class="ts-sv-change is-muted"><span>@keep.Text</span></li>
+        },
+        SchemaStepLine => static _ => { },
+        SchemaBackfillLine => static _ => { },
+        SchemaBlockerLine => static _ => { },
+    };
+}

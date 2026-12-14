@@ -483,8 +483,8 @@ internal static partial class OpLogApplier
         return parsed switch
         {
             JsonParseFailed f => Invalid(entry, f.Message),
-            DatabaseDeletePayload payload when string.Equals(payload.DatabaseKey, DocumentEngine.SystemDatabaseKey, StringComparison.Ordinal) =>
-                Invalid(entry, "The system database cannot be deleted."),
+            DatabaseDeletePayload payload when DocumentEngine.IsPlatformDatabaseKey(payload.DatabaseKey) =>
+                Invalid(entry, "Platform databases cannot be deleted."),
             DatabaseDeletePayload payload => await CompleteAsync(
                 entry,
                 await SqliteAdapter.ExecuteAsync(

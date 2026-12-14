@@ -182,6 +182,7 @@
 
 <DocsHeadingAnchor Level="3" Id="scopes" Text="Scopes" />
 <p>Omit <code>scopes</code> for a full-access key. Otherwise list one or more of <code>read</code>, <code>write</code> and <code>admin</code>; they combine, and using a key outside its scopes returns <code>403 insufficient_scope</code>. An API key belongs to exactly one project; calling another project's routes returns <code>403 forbidden</code>.</p>
+<p>Tenant provisioning and tenant database access require an admin key or an owner or admin session. The backend must verify personal ownership or organization membership before selecting a database. See <DocsLink Href="/docs/data-model#tenant-databases">tenant databases</DocsLink> for the signup and rollout flow.</p>
 <ApiParameterTable Caption="API key scopes" Headers="@ScopeAllowsHeaders">
     <tr><td><code>read</code></td><td>Every <code>GET</code> and <code>HEAD</code> in the project (except admin areas below), plus <code>query</code>, <code>search</code>, <code>aggregate</code> and realtime <code>events</code></td></tr>
     <tr><td><code>write</code></td><td>Document create, update, upsert and delete, bulk inserts, updates and deletes, transactions, and object upload and delete</td></tr>

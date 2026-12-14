@@ -2,6 +2,7 @@ using TerraScale.Engine;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
@@ -14,7 +15,7 @@ public sealed partial class ReplicationCoordinator
     public int BootstrapGateCount => _bootstrapGates.Count;
 
     public async ValueTask<LocalColdOutcome> CheckLocalColdAsync(string databaseKey, CancellationToken cancellationToken) =>
-        Volatile.Read(ref _coldChecker) is { } checker
+        !PlatformReplication.IsStore(databaseKey) && Volatile.Read(ref _coldChecker) is { } checker
             ? await checker(databaseKey, cancellationToken)
             : new LocalNotCold(databaseKey);
 
@@ -98,7 +99,7 @@ public sealed partial class ReplicationCoordinator
             };
         }
 
-        var cold = Volatile.Read(ref _coldChecker) is { } coldChecker
+        var cold = !PlatformReplication.IsStore(databaseKey) && Volatile.Read(ref _coldChecker) is { } coldChecker
             ? await coldChecker(databaseKey, cancellationToken)
             : new LocalNotCold(databaseKey);
         return cold switch
@@ -122,7 +123,7 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
-        if (!IsTenantKey(batch.DatabaseKey))
+        if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
             var seq = 0L;
             var maxHlc = 0L;
@@ -135,7 +136,7 @@ public sealed partial class ReplicationCoordinator
             NoteSystemSummary(seq, maxHlc);
             InvalidateRegionsIfSystemChanged(batch.Entries);
         }
-        else if (!_unfinished.Contains(batch.DatabaseKey))
+        else if (IsTenantKey(batch.DatabaseKey) && !_unfinished.Contains(batch.DatabaseKey))
         {
             _index.NoteChange(batch.DatabaseKey, batch.Entries);
         }
@@ -161,7 +162,7 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    private void OnDatabaseDeleted(DatabaseDeletedEvent deleted)
+    private void OnDatabaseDeleted(TerraScale.Engine.DatabaseDeletedEvent deleted)
     {
         NoteFetchDeleted(deleted.DatabaseKey);
         _refusedPushes.TryRemove(deleted.DatabaseKey, out _);

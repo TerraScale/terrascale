@@ -85,6 +85,15 @@ public sealed partial class AuthStore
                 author.WriteTo(writer);
             }
         });
+        if (PlatformStorage.IsSplit && await ProjectMissingAsync(projectId, cancellationToken) is { } missing)
+        {
+            return missing switch
+            {
+                SystemValidation invalid => invalid,
+                SystemStorageError s => s,
+            };
+        }
+
         var inserted = await InsertAsync(OAuthClientsCol, payload, cancellationToken);
         return inserted switch
         {
@@ -94,10 +103,25 @@ public sealed partial class AuthStore
         };
     }
 
+    private readonly union ProjectMissing(SystemValidation, SystemStorageError);
+
+    private async ValueTask<ProjectMissing?> ProjectMissingAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, ProjectsCol, projectId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument => null,
+            DocumentNotFound => new SystemValidation("The project no longer exists."),
+            EngineValidationFailure => new SystemValidation("The project no longer exists."),
+            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     public async ValueTask<OAuthClientListOutcome> ListOAuthClientsAsync(string projectId, PageRequest page, CancellationToken cancellationToken)
     {
         var found = await engine.QueryAsync(
-            SystemDb,
+            AuthDb,
             OAuthClientsCol,
             new QueryRequest(
                 Where: Eq("project_id", projectId),
@@ -204,7 +228,7 @@ public sealed partial class AuthStore
 
     public async ValueTask<RevokedEraseOutcome> EraseRevokedClientDocumentByIdAsync(string documentId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, OAuthClientsCol, documentId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(AuthDb, OAuthClientsCol, documentId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument doc => await EraseRevokedClientDocumentAsync(doc, cancellationToken),
@@ -420,7 +444,7 @@ public sealed partial class AuthStore
         var secret = crypto.GenerateSecretToken("ts_cs");
         var secretHash = crypto.HashToken(secret);
         var committed = await engine.ExecuteTransactionAsync(
-            SystemDb,
+            AuthDb,
             new TransactionRequest(
             [
                 new TransactionOperation(

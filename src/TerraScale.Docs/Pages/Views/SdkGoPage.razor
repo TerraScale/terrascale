@@ -168,6 +168,36 @@
 <CodeSnippet Language="Go" Title="Add/drop fields, relations and list indexes" Code="@SdkGoSnippets.SchemaEvolution" Id="sdk-go-code-schema-evolution" />
 <p><code>AddField</code>, <code>DropField</code>, <code>AddRelation</code> and <code>DropRelation</code> return the updated <code>*CollectionDefinition</code>. <code>ListIndexes</code> includes implicit <code>{field}_unique</code> indexes flagged <code>Implicit</code>. See <DocsLink Href="/docs/data-model#schema-evolution">Schema evolution</DocsLink>.</p>
 
+<DocsHeadingAnchor Level="2" Id="tenant-databases" Text="Tenant databases" />
+<p>Give each person or organization a private database of its own. Tenant types are opt-in: until <code>UpdateSettings</code> declares one, the project keeps only ordinary databases. Each type has a key such as <code>person</code>, <code>organization</code> or your own, typed fields (<code>text</code>, <code>number</code>, <code>integer</code>, <code>boolean</code>, <code>date</code>, <code>datetime</code>, <code>email</code> or <code>url</code>) and default databases reserved when a tenant is ensured. See <DocsLink Href="/docs/data-model#tenant-databases">Tenant databases</DocsLink>.</p>
+<div class="ts-callout ts-callout-warn" role="note">
+    <div><strong>Trusted backend with admin scope:</strong> Every tenancy call needs a project admin session or an API key with <code>ApiKeyScopeAdmin</code>, so keep that key on your server. Your backend verifies the signed-in user, looks up their user or organization ID in its own records and passes it as <code>ExternalID</code>. Never accept a tenant ID from the browser.</div>
+</div>
+<CodeSnippet Language="Go" Title="Opt in and provision an organization database" Code="@SdkGoSnippets.TenantProvisioning" Id="sdk-go-code-tenant-provisioning" />
+<p><code>client.Tenancy(projectID)</code> and <code>Projects().Tenancy(projectID)</code> return a <code>*TenancyClient</code>. <code>ProvisionTenantDatabase</code> calls <code>EnsureTenant</code> and then <code>EnsureTenantDatabase</code>. Both are idempotent: a retry returns the same tenant and database and counts them once. A spec that pins a template version starts <code>pending</code> and receives that schema on its first write; any other spec is <code>ready</code>.</p>
+<p>Open the result with <code>client.DBFor(info)</code> or <code>tenancy.DB(info)</code>. <code>DatabaseInfo.Name</code> is the canonical database handle, not the spec's <code>main</code>, and <code>Tenant</code> carries the binding: <code>TenantID</code>, <code>Environment</code>, <code>Service</code>, <code>Template</code>, <code>Version</code> and <code>State</code>. <code>TenantDB</code> returns the handle and info together. Native relationships and transactions stay inside one database, so refer to records in other databases by stable ID.</p>
+<ApiParameterTable Caption="Tenancy methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>Settings(ctx)</code>, <code>UpdateSettings(ctx, settings)</code></td><td><code>GET</code>, <code>PUT /projects/{projectId}/tenancy</code></td></tr>
+    <tr><td><code>ListTenants(ctx, opts)</code>, <code>EnsureTenant(ctx, req)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/tenants</code></td></tr>
+    <tr><td><code>GetTenant(ctx, tenantID)</code></td><td><code>GET /projects/{projectId}/tenants/{tenantId}</code></td></tr>
+    <tr><td><code>GetPersonalTenant(ctx, app, userID)</code></td><td><code>GET /projects/{projectId}/apps/{app}/users/{userId}/tenant</code></td></tr>
+    <tr><td><code>EnsureTenantDatabase(ctx, tenantID, spec)</code></td><td><code>POST /projects/{projectId}/tenants/{tenantId}/databases</code></td></tr>
+    <tr><td><code>DatabaseDirectory(ctx, opts)</code></td><td><code>GET /projects/{projectId}/database-directory</code></td></tr>
+</ApiParameterTable>
+
+<p>For a hosted app with personal databases enabled, call <code>GetPersonalTenant(ctx, app, userID)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+
+<DocsHeadingAnchor Level="2" Id="versioned-schemas" Text="Versioned schemas" />
+<p>A schema template is an immutable, numbered version of collections built with the same <code>DefineCollection</code> builders. Relationships may only target the template's own collections, so they stay local to each database. Publishing the same name, version and collections again returns the stored version; changed collections need a new version.</p>
+<p>Pass the tenant ID from provisioning (<code>provisioned.Tenant.ID</code>) to list that tenant’s databases. Omitting it lists ordinary databases. Repeat for each tenant in your rollout.</p>
+<CodeSnippet Language="Go" Title="Publish a version, preview and apply the rollout" Code="@SdkGoSnippets.SchemaRollout" Id="sdk-go-code-schema-rollout" />
+<p><code>PreviewSchemaRollout</code> compares a version with up to <span class="tabular-nums">25</span> databases and changes nothing. <code>ApplySchemaRollout</code> applies additive changes: new collections, fields, indexes and relationships. Field, index, relationship and mode changes, and required fields that existing documents lack, come back <code>blocked</code> for review. Each item reports <code>current</code>, <code>planned</code>, <code>applied</code>, <code>pending</code>, <code>blocked</code> or <code>failed</code>, and a retry skips databases already applied. Follow <code>NextCursor</code> on the directory for more than one batch.</p>
+<ApiParameterTable Caption="Schema template methods" Headers="@MethodRouteHeaders">
+    <tr><td><code>ListSchemaTemplates(ctx, opts)</code>, <code>CreateSchemaTemplate(ctx, req)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/schema-templates</code></td></tr>
+    <tr><td><code>GetSchemaTemplate(ctx, template, version)</code></td><td><code>GET /projects/{projectId}/schema-templates/{template}/{version}</code></td></tr>
+    <tr><td><code>PreviewSchemaRollout</code>, <code>ApplySchemaRollout</code>, <code>RolloutSchema(ctx, req)</code></td><td><code>POST /projects/{projectId}/schema-rollouts</code></td></tr>
+</ApiParameterTable>
+
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
 <p>Bind a struct with <code>terrascale.CollectionOf[T](db, name)</code>. Struct <code>json</code> tags determine field names:</p>
 <CodeSnippet Language="Go" Title="Define a Go document struct" Code="@SdkGoSnippets.PostType" Id="sdk-go-code-post-type" />

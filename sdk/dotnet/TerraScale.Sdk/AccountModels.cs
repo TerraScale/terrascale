@@ -125,4 +125,7 @@ public sealed record DatabaseDetails(
     long RestoreEpoch)
 {
     public IReadOnlyList<string> Regions { get; init; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TenantDatabaseBinding? Tenant { get; init; }
 }

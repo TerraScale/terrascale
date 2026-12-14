@@ -11,21 +11,31 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         string? selectedId,
         string? before,
         string? database,
+        string? tenant,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         var client = sdk.Webhooks(projectId);
-        var (all, error) = UnwrapList(await client.ListAsync(cancellationToken));
+        var targetTask = database is null ? null : DatabaseTargets.ResolveAsync(sdk, projectId, database, tenant, cancellationToken);
+        var listTask = client.ListAsync(cancellationToken);
+        await Task.WhenAll(new Task?[] { targetTask, listTask }.OfType<Task>());
+        var (target, targetError) = targetTask is null ? (null, null) : TargetOf(await targetTask);
+        var (all, error) = UnwrapList(await listTask);
         IReadOnlyList<WebhookInfo> webhooks = database is null
             ? all
             : [.. all.Where(webhook => string.Equals(webhook.Database, database, StringComparison.Ordinal))];
         var chosen = webhooks.FirstOrDefault(webhook => string.Equals(webhook.Id, selectedId, StringComparison.Ordinal));
         var selected = chosen ?? (webhooks.Count > 0 ? webhooks[0] : null);
         var deliveries = await LoadDeliveriesAsync(client, projectId, selected, chosen is null ? null : before, cancellationToken);
-        return new WebhooksTabModel(projectId, webhooks, error, deliveries with { Database = database }, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
+        var scopedTenant = target?.TenantId ?? tenant;
+        return new WebhooksTabModel(projectId, webhooks, error, deliveries with { Database = database, Tenant = scopedTenant }, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
         {
             Database = database,
+            Tenant = scopedTenant,
+            Info = target?.Info,
+            TenantDisplayName = target?.TenantDisplayName,
+            DatabaseError = targetError,
             ProjectWideCount = all.Count(static webhook => webhook.Database is null && webhook.Events.Any(static name => WebhooksRoutes.DatabaseEvents.Contains(name, StringComparer.Ordinal))),
         };
     }
@@ -279,6 +289,13 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             ApiFailure failure => new WebhookDeliveriesModel(projectId, webhook, [], before, null, DashboardErrorMapper.Map(failure)),
         };
     }
+
+    private static (DatabaseTarget? Target, DashboardError? Error) TargetOf(DatabaseTargetOutcome outcome) => outcome switch
+    {
+        DatabaseTarget target => (target, null),
+        DatabaseMissing missing => (null, DatabaseTargets.MissingError(missing)),
+        ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Database unavailable" }),
+    };
 
     private static (IReadOnlyList<WebhookInfo> Items, DashboardError? Error) UnwrapList(ListWebhooksOutcome outcome) => outcome switch
     {

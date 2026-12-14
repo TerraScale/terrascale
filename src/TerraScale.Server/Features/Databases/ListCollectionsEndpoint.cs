@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class ListCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine) : EndpointWithoutRequest<IResult>
+public sealed class ListCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, TenantReadView reads) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -24,7 +24,12 @@ public sealed class ListCollectionsEndpoint(DatabaseAccess dbAccess, DocumentEng
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedDatabase db => await ListAsync(db.EngineKey, cancellationToken),
+            AuthorizedDatabase db => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+            {
+                ApiServiceUnavailable unavailable => unavailable,
+                LiveDatabaseRead => await ListAsync(db.EngineKey, cancellationToken),
+                TemplateDatabaseRead template => Results.Json(new CollectionListResponse(template.Collections), ServerJson.Options),
+            },
         };
     }
 

@@ -62,6 +62,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     private readonly KeyedGatePool _bootstrapGates = new();
     private readonly ActiveDatabaseSet _active;
     private readonly ReplicationChangeIndex _index;
+    private readonly PlatformSyncLedger _platformLedger;
     private readonly IDisposable[] _subscriptions;
     private readonly Lock _pushedLock = new();
     private Func<string, CancellationToken, ValueTask<LocalColdOutcome>>? _coldChecker;
@@ -94,6 +95,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _logger = logger;
         _active = new ActiveDatabaseSet(timeProvider, config.ActiveRetention);
         _index = new ReplicationChangeIndex(config.StateDirectory, config.TempDirectory, logger);
+        _platformLedger = new PlatformSyncLedger(config.StateDirectory);
         _uncleanStart = EnterUnverified(engine);
         _unfinished = new UnfinishedCopies(config.StateDirectory, timeProvider.GetUtcNow());
         OpLogHolds = new OpLogHolds(config.StateDirectory, timeProvider);
@@ -141,6 +143,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     public static bool IsReplicableDatabaseKey(string? databaseKey) =>
         databaseKey is { Length: > 0 } key
         && (key == SystemStore.SystemDb
+            || (key[0] == '_' && PlatformReplication.IsReplicatedStore(key))
             || (key.Length > 2
                 && key.StartsWith("p_", StringComparison.Ordinal)
                 && key.AsSpan().IndexOfAny('/', '\\', '\0') < 0
@@ -185,7 +188,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
     {
         using var timer = new PeriodicTimer(_config.AntiEntropyInterval, _timeProvider);
         SeedActiveFromRecentFiles();
-        await DetectFreshSystemAsync(cancellationToken);
+        await DetectFreshPlatformAsync(cancellationToken);
         var tick = 0L;
         do
         {
@@ -276,7 +279,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
                         ? true
                         : isFiles
                             ? await _blobSync.FileCatalog.HasReachedBookmarkAsync(effective, cancellationToken)
-                            : await _engine.HasReachedBookmarkAsync(databaseKey, effective, cancellationToken);
+                            : await HasReachedPlatformBookmarkAsync(databaseKey, effective, cancellationToken);
                     BookmarkWaitOutcome? outcome = check switch
                     {
                         bool reached when reached => new BookmarkReached(databaseKey),
@@ -393,7 +396,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         {
             _index.NoteChange(batch.DatabaseKey, batch.Entries);
         }
-        else
+        else if (string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
         {
             NoteSystemSummary(last.Seq, maxHlc);
             InvalidateRegionsIfSystemChanged(batch.Entries);
@@ -565,7 +568,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             if (status is PeerRejected { StatusCode: StatusCodes.Status403Forbidden })
             {
                 _discovery.RecordSystemSyncFinished(peer.Node);
-                SettleSystem(peer.Node, pulled: false);
+                SettleAllPlatform(peer.Node, pulled: false);
                 return;
             }
 
@@ -573,12 +576,19 @@ public sealed partial class ReplicationCoordinator : IDisposable
             return;
         }
 
+        var layoutMatches = NotePeerLayout(peer, response.PlatformLayout);
         var databases = OrderDatabases(response.Databases);
         List<DatabaseReplicationSummary>? pendingTenants = null;
         for (var i = 0; i < databases.Count; i++)
         {
+            var tenant = IsTenantKey(databases[i].DatabaseKey);
+            if (!tenant && !layoutMatches)
+            {
+                continue;
+            }
+
             NoteOpLogHold(peer.Node, databases[i]);
-            if (IsTenantKey(databases[i].DatabaseKey))
+            if (tenant)
             {
                 if (!await IsLocalRegionAllowedAsync(databases[i].DatabaseKey, cancellationToken))
                 {
@@ -600,8 +610,18 @@ public sealed partial class ReplicationCoordinator : IDisposable
             if (string.Equals(databases[i].DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
                 _discovery.RecordSystemSyncFinished(peer.Node);
-                SettleSystem(peer.Node, converged);
             }
+
+            SettlePlatform(peer.Node, databases[i].DatabaseKey, converged);
+        }
+
+        if (!layoutMatches)
+        {
+            SettleAllPlatform(peer.Node, pulled: false);
+        }
+        else
+        {
+            await SettleUnlistedPlatformAsync(peer, databases, cancellationToken);
         }
 
         if (pendingTenants is { Count: > 0 })
@@ -630,10 +650,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
             await WalkPeerAsync(peer, mark, cancellationToken);
         }
 
-        var pulled = _discovery.IsReachable(peer.Node)
-            && (await PullDatabaseAsync(peer, SystemStore.SystemDb, highWaterHint: -1, cancellationToken)).CaughtUp;
-        _discovery.RecordSystemSyncFinished(peer.Node);
-        SettleSystem(peer.Node, pulled);
+        await SyncPlatformWithoutStatusAsync(peer, cancellationToken);
     }
 
     private bool SkipsStatusPull(string node, DatabaseReplicationSummary remote)

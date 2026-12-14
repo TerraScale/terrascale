@@ -71,6 +71,11 @@ public sealed partial class ReadinessProbe(
             return new ReadyWarming();
         }
 
+        if (PlatformMigrationFence.IsFenced(config.DataDirectory))
+        {
+            return new ReadySystemUnavailable("platform_migration_fenced");
+        }
+
         if (!File.Exists(engine.ResolveDatabasePath(SystemStore.SystemDb)))
         {
             LogSystemUnavailable(logger, "The system database file is missing or inaccessible.");

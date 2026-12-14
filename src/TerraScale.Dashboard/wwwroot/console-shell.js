@@ -1,4 +1,18 @@
 (function () {
+  window.tsDatabaseHref = function (href, loading) {
+    if (loading || !/^\/app\/(databases|explorer|webhooks|metrics|analytics)\/?$/.test(location.pathname)) return href;
+    var current = new URLSearchParams(location.search);
+    var target = new URL(href, location.origin);
+    var project = target.searchParams.get('projectId');
+    if (!project || project !== current.get('projectId') || target.pathname === location.pathname) return href;
+    var database = current.get('db');
+    var tenant = current.get('tenant');
+    if (!/^tsdb_[0-9a-f]{32}$/.test(database || '') || !/^[a-zA-Z0-9_-]{1,128}$/.test(tenant || '')) return href;
+    target.searchParams.set('db', database);
+    target.searchParams.set('tenant', tenant);
+    return target.pathname + target.search;
+  };
+
   var storageKey = 'ts_console_variants';
   var root = document.documentElement;
   var namePattern = /^[a-z]{2,16}$/;

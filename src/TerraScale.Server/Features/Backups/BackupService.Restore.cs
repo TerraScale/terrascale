@@ -17,7 +17,7 @@ public sealed partial class BackupService
         string backupId,
         CancellationToken cancellationToken)
     {
-        if (PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        if (PlatformIdentity.IsProtectedDatabase(projectId, databaseName))
         {
             return new BackupConflict(SystemDatabaseRestoreMessage);
         }
@@ -27,7 +27,7 @@ public sealed partial class BackupService
         var lookup = await _store.GetAsync(projectId, databaseName, backupId, cancellationToken);
         return lookup switch
         {
-            BackupInfo { DatabaseKey: SystemStore.SystemDb } => new BackupConflict(SystemDatabaseRestoreMessage),
+            BackupInfo info when PlatformStorage.IsPlatformEngineKey(info.DatabaseKey) => new BackupConflict(SystemDatabaseRestoreMessage),
             BackupInfo { Status: BackupStatus.Completed } info => await RestoreFoundAsync(info, cancellationToken),
             BackupInfo info => new BackupConflict($"Backup '{info.Id}' has status '{info.Status}' and cannot be restored."),
             BackupNotFound missing => missing,
@@ -241,7 +241,7 @@ public sealed partial class BackupService
 
     private async Task PurgeDatabaseBackupsAsync(string projectId, string databaseName, DateTimeOffset deletedAt, CancellationToken cancellationToken)
     {
-        if (!Identifiers.IsValidName(databaseName) || PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        if (!Identifiers.IsValidName(databaseName) || PlatformIdentity.IsProtectedDatabase(projectId, databaseName))
         {
             return;
         }

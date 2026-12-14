@@ -15,6 +15,13 @@ public sealed partial class DocumentEngine
 {
     public const string SystemDatabaseKey = "_system";
 
+    public const string AuthDatabaseKey = "_auth";
+
+    public const string DashboardDatabaseKey = "_dashboard";
+
+    public static bool IsPlatformDatabaseKey(string? databaseKey) =>
+        databaseKey is SystemDatabaseKey or AuthDatabaseKey or DashboardDatabaseKey;
+
     public const string MaxHotDatabasesVariable = "TS_ENGINE_MAX_HOT_DBS";
 
     private const string DatabaseBootstrapSql = $"{SqliteAdapter.WalPragma}\n{SchemaCompiler.BootstrapSql}\n{SchemaCatalogCache.BootstrapSql}";

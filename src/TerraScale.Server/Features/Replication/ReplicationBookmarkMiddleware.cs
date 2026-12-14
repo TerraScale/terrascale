@@ -403,7 +403,7 @@ public sealed class ReplicationBookmarkMiddleware(
             return WaitAdmission.Denied;
         }
 
-        if (string.Equals(targetDatabase, SystemStore.SystemDb, StringComparison.Ordinal))
+        if (PlatformReplication.IsStore(targetDatabase))
         {
             return new WaitAdmission(true, slot, InvalidateCallerCache: true);
         }

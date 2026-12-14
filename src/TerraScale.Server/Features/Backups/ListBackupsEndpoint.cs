@@ -52,7 +52,7 @@ public sealed class ListBackupsEndpoint(DatabaseAccess access, BackupService? ba
         AuthorizedDatabase database,
         CancellationToken cancellationToken)
     {
-        var schedule = PlatformIdentity.IsSystemDatabase(database.Project.Id, database.Database.Name)
+        var schedule = PlatformIdentity.IsProtectedDatabase(database.Project.Id, database.Database.Name)
             ? new BackupSchedule(false, 0, 0, 0)
             : BackupSchedule.From(backups.Config);
         var listed = await backups.ListBackupsAsync(database.Project.Id, database.Database.Name, cancellationToken);

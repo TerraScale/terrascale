@@ -1,10 +1,24 @@
 @using TerraScale.Dashboard.Pages.Databases.Models
-@if (Model.Database is { } database)
+@if (Model.Database is { } database && Model.DatabaseResolved)
 {
-    <div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="webhooks" data-project="@Model.ProjectId">
-        <DatabaseFrame ProjectId="@Model.ProjectId" Database="@database" Active="@DatabasesRoutes.WebhooksTab">
+    <div class="ts-page-fluid ts-wrap-fluid ts-stack" data-tab="webhooks" data-project="@Model.ProjectId" data-tenant="@Model.Tenant">
+        <DatabaseFrame ProjectId="@Model.ProjectId"
+                       Database="@database"
+                       Info="@Model.Info"
+                       TenantDisplayName="@Model.TenantDisplayName"
+                       Active="@DatabasesRoutes.WebhooksTab">
             <WebhooksPanel Model="@Model" />
         </DatabaseFrame>
+    </div>
+}
+else if (Model.Database is { } missing)
+{
+    <div class="ts-page-standard stack-lg" data-tab="webhooks" data-project="@Model.ProjectId">
+        <ErrorBanner Error="@Model.DatabaseError" RetryUrl="@Model.ScopedPageUrl" Id="webhooks-database-error" />
+        <EmptyState Title="Database webhooks unavailable" Message="@($"Webhooks for {missing} cannot be shown until the database is found. Open the database again from Databases.")" Icon="Database">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DatabasesRoutes.ListUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Open Databases</a>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.ProjectWebhooksUrl" data-on:click="@DashboardNav.Page">Project webhooks</a>
+        </EmptyState>
     </div>
 }
 else

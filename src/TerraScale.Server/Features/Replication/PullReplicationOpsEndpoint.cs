@@ -50,6 +50,11 @@ public sealed class PullReplicationOpsEndpoint(
             return PeerAuth.ErrorResult(StatusCodes.Status400BadRequest, "invalid_database", "Query parameter 'db' is not a replicable database key.");
         }
 
+        if (!PlatformReplication.AdmitsRequester(HttpContext, databaseKey))
+        {
+            return PlatformReplication.MismatchResult(databaseKey, PlatformReplication.RequesterLayout(HttpContext));
+        }
+
         var peerRegion = coordinator.ResolvePeerRegion(HttpContext.Request.Headers[PeerAuth.NodeHeaderName].ToString());
         if (peerRegion is not null && !await coordinator.IsRegionAllowedForPeerAsync(databaseKey, peerRegion, cancellationToken))
         {

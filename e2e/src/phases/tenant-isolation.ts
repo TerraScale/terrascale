@@ -5,6 +5,7 @@ import { expectJson, expectStatus, type HttpClient } from "../http.ts";
 import type { Step } from "../runner.ts";
 import { SseStream, type SseEvent } from "../sse.ts";
 import { createTenant } from "../tenant.ts";
+import { tenantLifecycle } from "./tenant-lifecycle.ts";
 
 type Probe = {
   readonly family: string;
@@ -76,6 +77,8 @@ const without = (value: unknown, volatile: readonly string[]): unknown => {
 
 export async function tenantIsolationPhase(ctx: Context, step: Step): Promise<void> {
   const { http } = ctx;
+
+  await step("tenants reserve pinned databases once beside ordinary ones, activate on first write and keep data through a blocked rollout", () => tenantLifecycle(ctx));
 
   await step("tenant B with a same-name database is refused on every data route of tenant A and sees none of its data", async () => {
     const marker = `iso-${randomUUID()}`;

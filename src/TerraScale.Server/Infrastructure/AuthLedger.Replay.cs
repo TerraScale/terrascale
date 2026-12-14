@@ -12,7 +12,7 @@ public sealed partial class AuthLedger
     public async ValueTask<ReuseCheckOutcome> RecordAndCheckAsync(IReadOnlyList<Redemption> redemptions, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(redemptions);
-        var committed = await engine.ExecuteTransactionAsync(SystemDb, new TransactionRequest([.. redemptions.Select(Redeem)]), cancellationToken);
+        var committed = await engine.ExecuteTransactionAsync(AuthDb, new TransactionRequest([.. redemptions.Select(Redeem)]), cancellationToken);
         return committed switch
         {
             TransactionResponse => await CheckAllAsync(redemptions.Select(static redemption => redemption.TokenHash), cancellationToken),

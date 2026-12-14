@@ -32,6 +32,26 @@ public sealed record CreateIndexInput(string Database, string Collection, string
 
 public sealed record DropIndexInput(string Database, string Collection, string Index);
 
+public sealed record TenancyOptInInput(bool Enabled, bool PersonalDatabases);
+
+public sealed record TenantTypeInput(string OriginalKey, string Key, string Label, string FieldsRaw, string DatabasesRaw);
+
+public sealed record EnsureTenantInput(
+    string Type,
+    string ExternalId,
+    string DisplayName,
+    IReadOnlyDictionary<string, string> Attributes);
+
+public sealed record TenantDatabaseInput(
+    string TenantId,
+    string Name,
+    string Environment,
+    string Service,
+    string TemplateRaw,
+    IReadOnlyList<string>? Regions = null);
+
+public sealed record SavedViewInput(string Name, string Search, string TenantId, bool MakeDefault);
+
 public readonly record struct DatabaseRedirected(string Url);
 
 public readonly record struct DatabaseMutated(string SelectedDatabase, string Title, string Message, string? ResetFormId = null);

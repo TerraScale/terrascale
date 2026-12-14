@@ -58,7 +58,7 @@ public sealed class DatabaseRegionProxyMiddleware(
 
     private Task ContinueAfterProjectId(HttpContext context, string? projectId, string databaseName, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(projectId) || PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        if (string.IsNullOrEmpty(projectId) || PlatformIdentity.IsProtectedDatabase(projectId, databaseName))
         {
             return next(context);
         }
@@ -134,7 +134,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         DatabaseInfo db,
         CancellationToken cancellationToken)
     {
-        if (await AuthorizeForWrongRegionAsync(context, projectId, cancellationToken) is { } denied)
+        if (await AuthorizeForWrongRegionAsync(context, projectId, db, cancellationToken) is { } denied)
         {
             ReadCacheHeaders.ApplyNoStore(context.Response);
             await RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message).ExecuteAsync(context);
@@ -291,8 +291,10 @@ public sealed class DatabaseRegionProxyMiddleware(
     private async ValueTask<AccessDenied?> AuthorizeForWrongRegionAsync(
         HttpContext context,
         string projectId,
+        DatabaseInfo db,
         CancellationToken cancellationToken)
     {
+        var tenantBound = db.Tenant is not null;
         if (edgeReadToken.IsConfigured
             && context.Request.Headers.TryGetValue(ReadCacheHeaders.EdgeAuthHeader, out var edgeAuthValues)
             && edgeAuthValues.Count > 0)
@@ -304,6 +306,7 @@ public sealed class DatabaseRegionProxyMiddleware(
 
             return edgeReadToken.VerifyEdgeAuth(edgeAuthValues[0], projectId, context.Request.Path.Value ?? string.Empty) switch
             {
+                EdgeAuthVerified when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
                 EdgeAuthVerified => null,
                 EdgeAuthInvalid invalid => new AccessDenied(StatusCodes.Status401Unauthorized, new ApiError(invalid.Code, invalid.Reason)),
             };
@@ -314,6 +317,7 @@ public sealed class DatabaseRegionProxyMiddleware(
         {
             return edgeReadToken.VerifyToken(bearer, projectId, EdgeReadToken.ReadScope) switch
             {
+                EdgeReadTokenClaims when tenantBound => RequestAuth.TenantDatabaseHidden(db.Name),
                 EdgeReadTokenClaims => null,
                 EdgeReadTokenInvalid invalid => new AccessDenied(
                     invalid.Code is "project_mismatch" or "insufficient_scope"
@@ -326,7 +330,22 @@ public sealed class DatabaseRegionProxyMiddleware(
         var access = await auth.DecideProjectAccessAsync(context, projectId, cancellationToken);
         return access switch
         {
+            AuthorizedProjectAccess granted when tenantBound => await AuthorizeTenantForWrongRegionAsync(context, granted.Project, db, cancellationToken),
             AuthorizedProjectAccess => null,
+            AccessDenied denied => denied,
+        };
+    }
+
+    private async ValueTask<AccessDenied?> AuthorizeTenantForWrongRegionAsync(
+        HttpContext context,
+        ProjectInfo project,
+        DatabaseInfo db,
+        CancellationToken cancellationToken)
+    {
+        var tenant = await auth.AuthorizeTenantDatabaseAsync(context, project, db, cancellationToken);
+        return tenant switch
+        {
+            TenantAccessGranted => null,
             AccessDenied denied => denied,
         };
     }

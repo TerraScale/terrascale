@@ -142,7 +142,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupInvalid("Label 'scheduled' is reserved for automatic scheduled backups.");
         }
 
-        if (PlatformIdentity.IsSystemDatabase(projectId, databaseName))
+        if (PlatformIdentity.IsProtectedDatabase(projectId, databaseName))
         {
             return new BackupConflict("The internal system database cannot be backed up through project snapshots.");
         }

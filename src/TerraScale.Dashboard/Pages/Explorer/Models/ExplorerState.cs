@@ -85,6 +85,10 @@ public sealed record ExplorerState(
 
     public string? InputError { get; init; }
 
+    public string Tenant { get; init; } = string.Empty;
+
+    public string? TenantFilter => Tenant.Length > 0 ? Tenant : null;
+
     public bool CanQuery => InputError is null;
 
     public static ExplorerState From(WorkspaceView view)
@@ -140,6 +144,7 @@ public sealed record ExplorerState(
             view[ExplorerRoutes.FeedQuery] == "1")
         {
             InputError = problems.Count > 0 ? string.Join(" ", problems) : null,
+            Tenant = view[DatabaseTargets.DatabaseQuery].Length > 0 ? view[DatabaseTargets.TenantQuery] : string.Empty,
         };
     }
 
@@ -163,10 +168,15 @@ public sealed record ExplorerState(
     public static ExplorerState Initial(string database, string collection) =>
         new(database, collection, string.Empty, [], DefaultSort, DefaultLimit, 0, string.Empty, "eq", string.Empty);
 
+    public ExplorerState Reset() => Initial(Database, Collection) with { Tenant = Tenant };
+
+    public ExplorerState Select(string collection) => Initial(Database, collection) with { Tenant = Tenant };
+
     private string Url(string baseUrl) =>
         WorkspaceExpressions.WithQuery(
             baseUrl,
             ("db", Database),
+            (DatabaseTargets.TenantQuery, TenantFilter),
             ("col", Collection),
             ("q", Search),
             ("include", Include.Count > 0 ? string.Join(',', Include) : null),
@@ -179,7 +189,7 @@ public sealed record ExplorerState(
             (ExplorerRoutes.FeedQuery, Feed ? "1" : null));
 
     public string TargetKey(string projectId) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{projectId}\u001f{Database}\u001f{Collection}")))[..16];
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes($"{projectId}\u001f{Tenant}\u001f{Database}\u001f{Collection}")))[..16];
 
     public string FeedId(string projectId) => $"{ExplorerRoutes.FeedIdPrefix}-{TargetKey(projectId)}";
 
@@ -204,6 +214,7 @@ public sealed record ExplorerState(
             ExplorerRoutes.EditorRoute,
             (DashboardTabScopes.ProjectQuery, projectId),
             ("db", Database),
+            (DatabaseTargets.TenantQuery, TenantFilter),
             ("col", Collection),
             ("include", Include.Count > 0 ? string.Join(',', Include) : null),
             (ExplorerRoutes.DocumentQuery, documentId));
@@ -213,6 +224,7 @@ public sealed record ExplorerState(
             ExplorerRoutes.LiveRoute,
             (DashboardTabScopes.ProjectQuery, projectId),
             ("db", Database),
+            (DatabaseTargets.TenantQuery, TenantFilter),
             ("col", Collection));
 
     public string PageAt(string projectId, int offset) => (this with { Offset = Math.Max(0, offset) }).PageUrl(projectId);

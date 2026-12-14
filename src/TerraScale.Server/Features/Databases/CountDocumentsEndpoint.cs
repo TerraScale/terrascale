@@ -5,7 +5,7 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache) : Endpoint<CountDocumentsRequest, IResult>
+public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, ServerConfig config, ReadCacheDependencies cache, TenantReadView reads) : Endpoint<CountDocumentsRequest, IResult>
 {
     public override void Configure()
     {
@@ -28,7 +28,12 @@ public sealed class CountDocumentsEndpoint(DatabaseAccess dbAccess, DocumentEngi
             AuthorizedDocumentRead db => DocumentQueryStringParser.ParseCount(request) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                QueryRequest query => await CountAsync(db, collection, query, cancellationToken),
+                QueryRequest query => await reads.ResolveAsync(db.Database, db.EngineKey, cancellationToken) switch
+                {
+                    ApiServiceUnavailable unavailable => unavailable,
+                    LiveDatabaseRead => await CountAsync(db, collection, query, cancellationToken),
+                    TemplateDatabaseRead template => TemplateReadResults.Count(HttpContext, template.Count(collection, query)),
+                },
             },
         };
     }

@@ -218,6 +218,20 @@ public sealed partial class DocumentEngine
         }
 
         var schema = compiled?.Schema ?? schemas[collectionName];
+        return CompileAggregate(schema, request, schemas) switch
+        {
+            EngineValidationFailure failure => failure,
+            AggregatePlan plan => RunAggregateSql(db, state, schema, plan.Where, plan.Columns, plan.GroupParts, cancellationToken),
+        };
+    }
+
+    private readonly record struct AggregatePlan(CompiledWhere Where, List<AggregateColumn> Columns, List<string> GroupParts);
+
+    private readonly union AggregatePlanOutcome(AggregatePlan, EngineValidationFailure);
+
+    private static AggregatePlanOutcome CompileAggregate(
+        CollectionDefinition schema, AggregateRequest request, Dictionary<string, CollectionDefinition> schemas)
+    {
         var metrics = request.Metrics is { Count: > 0 } m ? m : [new AggregateMetric("count", AggregateFunction.Count)];
         var groupBy = request.GroupBy ?? [];
         if (groupBy.Count > QueryLimits.MaxGroupBy) { return new EngineValidationFailure($"GroupBy accepts at most {QueryLimits.MaxGroupBy} fields."); }
@@ -253,7 +267,7 @@ public sealed partial class DocumentEngine
         return whereOutcome switch
         {
             QueryCompileError err => new EngineValidationFailure(err.Message),
-            CompiledWhere compiledWhere => RunAggregateSql(db, state, schema, compiledWhere, columns, groupParts, cancellationToken),
+            CompiledWhere compiledWhere => new AggregatePlan(compiledWhere, columns, groupParts),
         };
     }
 

@@ -7,7 +7,11 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Replication;
 
-public readonly record struct DatabaseRecorded(string DatabaseKey, string RecordId, IReadOnlyList<string>? Regions = null);
+public readonly record struct DatabaseRecorded(
+    string DatabaseKey,
+    string RecordId,
+    IReadOnlyList<string>? Regions = null,
+    bool PendingTemplate = false);
 
 public readonly record struct DatabaseUnrecorded(string DatabaseKey);
 
@@ -380,6 +384,11 @@ public sealed partial class ReplicationCoordinator
         var databaseKey = run.Record.DatabaseKey;
         if (run.Holders == 0 && run.Unanswered.Count == 0)
         {
+            if (run.Record.PendingTemplate && !_unfinished.Contains(databaseKey) && !_engine.DatabaseExists(databaseKey))
+            {
+                return _refusedPushes.ContainsKey(databaseKey) ? new GateCatchingUp(databaseKey) : new GateOpen(databaseKey);
+            }
+
             var onlyCopy = string.Equals(_unfinished.RecordOf(databaseKey), UnfinishedCopies.UnknownRecord, StringComparison.Ordinal);
             return !onlyCopy && _unfinished.Contains(databaseKey) && !await DiscardUnfinishedAsync(databaseKey, cancellationToken)
                 ? new GateCatchingUp(databaseKey)

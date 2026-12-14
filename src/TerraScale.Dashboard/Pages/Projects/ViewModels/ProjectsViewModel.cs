@@ -198,22 +198,24 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
         TerraScaleClient sdk,
         string projectId,
         CancellationToken cancellationToken) =>
-        await PagedListing.DatabasesAsync(sdk, projectId, cancellationToken) switch
+        await DatabaseTargets.ChoicesAsync(sdk, projectId, null, null, cancellationToken) switch
         {
-            IReadOnlyList<DatabaseInfo> items => (projectId, MetricsOf(items)),
+            DatabaseChoices choices => (projectId, MetricsOf(choices)),
             ApiFailure => (projectId, null),
         };
 
-    private static ProjectMetrics MetricsOf(IReadOnlyList<DatabaseInfo> databases)
+    private static ProjectMetrics MetricsOf(DatabaseChoices choices)
     {
-        var regions = databases
+        var regions = choices.Items
             .SelectMany(static db => db.Regions)
             .Where(static region => !string.IsNullOrWhiteSpace(region))
             .Select(static region => region.Trim().ToUpperInvariant())
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        return new ProjectMetrics(databases.Count, regions);
+        return choices.Total is { } total
+            ? new ProjectMetrics((int)Math.Min(total, int.MaxValue), regions)
+            : new ProjectMetrics(choices.Items.Count, regions, AtLeast: true);
     }
 
     private static string? ActiveOf(IReadOnlyList<ProjectInfo> projects, string? requested) =>

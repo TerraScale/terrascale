@@ -1,0 +1,158 @@
+<div id="@Id" class="ts-database-picker">
+    <details class="ts-popover ts-picker" open="@(Choices.IsSearch || !Choices.IsFirstPage)">
+        <summary class="ts-picker-trigger" aria-label="@TriggerLabel" title="Switch database">
+            <span class="ts-context-tile ts-context-tile-empty" aria-hidden="true">@UiIcons.Svg("Database", 13)</span>
+            <span class="ts-picker-text">
+                <span class="ts-picker-eyebrow">@Label</span>
+                <span class="ts-picker-name truncate">@CurrentLabel</span>
+            </span>
+            <span class="ts-picker-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
+        </summary>
+        <div class="ts-popover-menu ts-picker-menu">
+            <form class="ts-picker-search" role="search" method="get" action="@FormActionOrDefault" data-on:submit__prevent="@SearchSubmit">
+                @UiIcons.Svg("Search", 14)
+                @foreach (var (name, value) in Hidden)
+                {
+                    @if (value is { Length: > 0 })
+                    {
+                        <input type="hidden" name="@name" value="@value" />
+                    }
+                }
+                <input type="search"
+                       class="ts-picker-input"
+                       name="@DatabaseTargets.SearchQuery"
+                       value="@Choices.Search"
+                       maxlength="@DatabaseTargets.MaxSearchLength"
+                       placeholder="@Placeholder"
+                       aria-label="@Placeholder"
+                       autocomplete="off"
+                       spellcheck="false" />
+            </form>
+            <div class="ts-picker-list">
+                <div class="ts-picker-group">
+                    <div class="ts-picker-group-label">@GroupLabel</div>
+                    @if (AllLabel is { Length: > 0 } all && !Choices.IsSearch && Choices.IsFirstPage)
+                    {
+                        <a class="ts-picker-item" href="@UrlFor(null)" data-on:click="@DashboardNav.Page" aria-current="@(Selected is null ? "true" : null)">
+                            <span class="ts-picker-item-text">
+                                <span class="ts-picker-item-name truncate">@all</span>
+                            </span>
+                            <span class="ts-picker-check" aria-hidden="true">@(Selected is null ? UiIcons.Svg("Check", 15) : default)</span>
+                        </a>
+                    }
+                    @if (Selected is { } current && !Choices.Items.Any(item => string.Equals(item.Name, current, StringComparison.Ordinal)))
+                    {
+                        <a class="ts-picker-item" href="@UrlFor(current)" data-on:click="@DashboardNav.Page" aria-current="true">
+                            <span class="ts-picker-item-text">
+                                <span class="ts-picker-item-name mono truncate">@(SelectedLabel ?? current)</span>
+                                @if (SelectedLabel is not null)
+                                {
+                                    <span class="ts-picker-item-meta mono truncate">@current</span>
+                                }
+                            </span>
+                            <span class="ts-picker-check" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>
+                        </a>
+                    }
+                    @foreach (var database in Choices.Items)
+                    {
+                        var selected = string.Equals(database.Name, Selected, StringComparison.Ordinal);
+                        <a class="ts-picker-item" href="@UrlFor(database.Name)" data-on:click="@DashboardNav.Page" aria-current="@(selected ? "true" : null)">
+                            <span class="ts-picker-item-text">
+                                <span class="ts-picker-item-name mono truncate">@database.Name</span>
+                                <span class="ts-picker-item-meta truncate">@MetaOf(database)</span>
+                            </span>
+                            <span class="ts-picker-check" aria-hidden="true">@(selected ? UiIcons.Svg("Check", 15) : default)</span>
+                        </a>
+                    }
+                </div>
+                @if (Choices.Items.Count == 0)
+                {
+                    <p class="ts-picker-empty">@EmptyMessage</p>
+                }
+            </div>
+            @if (Choices.IsSearch || !Choices.IsFirstPage || Choices.HasMore)
+            {
+                <div class="ts-picker-footer">
+                    @if (!Choices.IsFirstPage)
+                    {
+                        <a class="ts-menu-item" href="@BrowseUrl(Choices.Search, null)" data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("ChevronLeft", 15) <span>First page</span>
+                        </a>
+                    }
+                    @if (Choices.NextCursor is { } next)
+                    {
+                        <a class="ts-menu-item" href="@BrowseUrl(Choices.Search, next)" data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("ChevronRight", 15) <span>@($"Next {DatabaseTargets.PageSize}")</span>
+                        </a>
+                    }
+                    @if (Choices.IsSearch)
+                    {
+                        <a class="ts-menu-item" href="@BrowseUrl(null, null)" data-on:click="@DashboardNav.Page">
+                            @UiIcons.Svg("X", 15) <span>Clear search</span>
+                        </a>
+                    }
+                </div>
+            }
+        </div>
+    </details>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Id { get; set; } = "ts-database-picker";
+
+    [Parameter, EditorRequired]
+    public DatabaseChoices Choices { get; set; } = DatabaseChoices.Empty;
+
+    [Parameter, EditorRequired]
+    public Func<string?, string> UrlFor { get; set; } = static _ => "#";
+
+    [Parameter, EditorRequired]
+    public Func<string?, string?, string> BrowseUrl { get; set; } = static (_, _) => "#";
+
+    [Parameter, EditorRequired]
+    public string FormAction { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string FragmentRoute { get; set; } = string.Empty;
+
+    [Parameter]
+    public IReadOnlyList<(string Name, string? Value)> Hidden { get; set; } = [];
+
+    [Parameter]
+    public string? Selected { get; set; }
+
+    [Parameter]
+    public string? SelectedLabel { get; set; }
+
+    [Parameter]
+    public string? AllLabel { get; set; }
+
+    [Parameter]
+    public string Label { get; set; } = "Database";
+
+    [Parameter]
+    public string Placeholder { get; set; } = "Find a database by name";
+
+    private string FormActionOrDefault => FormAction.Length > 0 ? FormAction : "#";
+
+    private string SearchSubmit => FragmentRoute.Length > 0 ? DashboardNav.InTabForm(FragmentRoute) : "el.submit()";
+
+    private string CurrentLabel => Selected is { } current ? SelectedLabel ?? current : AllLabel ?? "Choose a database";
+
+    private string TriggerLabel => $"Switch database, current {CurrentLabel}";
+
+    private string GroupLabel => Choices.IsSearch
+        ? $"Matching “{Choices.Search}” · {Choices.CountLabel}"
+        : Choices.IsFirstPage ? $"Databases · {Choices.CountLabel}" : "More databases";
+
+    private string EmptyMessage => Choices.IsSearch
+        ? "No database name starts with that text."
+        : Choices.IsFirstPage ? "This project has no databases yet." : "No more databases.";
+
+    private static string MetaOf(DatabaseInfo database) => database.Tenant is { } tenant
+        ? $"Tenant database · {tenant.Environment} · {tenant.Service}"
+        : database.Regions.Count > 0
+            ? string.Join(" · ", database.Regions.Select(static region => region.ToUpperInvariant()))
+            : "Default regions";
+}

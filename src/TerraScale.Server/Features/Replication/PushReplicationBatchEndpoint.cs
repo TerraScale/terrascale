@@ -99,6 +99,7 @@ public sealed class PushReplicationBatchEndpoint(
         }
 
         var results = new List<ReplicationPushBatchItemResult>(request.Batches.Count);
+        var sourceLayout = PlatformReplication.RequesterLayout(HttpContext);
         for (var i = 0; i < request.Batches.Count; i++)
         {
             var item = request.Batches[i];
@@ -108,6 +109,7 @@ public sealed class PushReplicationBatchEndpoint(
                 config,
                 logger,
                 request.SourceNode,
+                sourceLayout,
                 item.DatabaseKey,
                 item.Entries,
                 item.Skipped,

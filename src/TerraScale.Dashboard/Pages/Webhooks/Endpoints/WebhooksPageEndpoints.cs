@@ -22,7 +22,7 @@ internal static class WebhooksRenderer
             return;
         }
 
-        var model = await viewModel.LoadAsync(scope.Client, projectId, WebhooksRoutes.SelectedOf(view), WebhooksRoutes.BeforeOf(view), WebhooksRoutes.DatabaseOf(view), trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope.Client, projectId, WebhooksRoutes.SelectedOf(view), WebhooksRoutes.BeforeOf(view), WebhooksRoutes.DatabaseOf(view), WebhooksRoutes.TenantOf(view), trigger, cancellationToken);
         await scope.PatchTabAsync<WebhooksTab>(writer, DashboardResponses.Parameters((nameof(WebhooksTab.Model), model)), cancellationToken);
     }
 }

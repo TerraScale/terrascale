@@ -1,0 +1,70 @@
+<header class="ts-db-directory-head" id="databases-header">
+    <div class="ts-row-between ts-db-directory-title">
+        <div class="ts-stack-xs">
+            <h2 class="card-title">Databases</h2>
+            <p class="card-sub">@Subtitle</p>
+        </div>
+        <div class="ts-row">
+            @if (Model.View == DatabasesViews.Standard)
+            {
+                <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId" aria-haspopup="dialog" aria-controls="@DatabasesRoutes.CreateSlideOverId">
+                    @UiIcons.Svg("Plus", 14)
+                    <span>New database</span>
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (Model.Capacity.Known && Model.View != DatabasesViews.Schemas)
+    {
+        <div class="ts-db-capacity-row" id="databases-capacity" role="group" aria-label="Project capacity">
+            <UsageMeter Label="Databases"
+                        Value="@DashboardFormat.Count(Model.Capacity.Databases)"
+                        Limit="@(Model.Capacity.DatabaseLimit is { } limit ? DashboardFormat.Count(limit) : null)"
+                        Ratio="@Model.Capacity.DatabaseRatio"
+                        Meta="@(Model.Capacity.DatabaseLimit is null ? "No plan limit" : "Standard and tenant databases")" />
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("billing", Model.ProjectId)" data-on:click="@DashboardNav.Page">View storage usage</a>
+        </div>
+    }
+
+    <SubTabBar AriaLabel="Database views" Id="databases-views" Class="ts-db-tabs">
+        @Tab(DatabasesViews.Standard, "Databases", "Database")
+        @if (Model.ShowTenants)
+        {
+            @Tab(DatabasesViews.Tenants, "Tenants", "Users")
+        }
+        @if (Model.Tenancy.Readable || Model.View == DatabasesViews.Schemas)
+        {
+            @Tab(DatabasesViews.Schemas, "Schema versions", "Layers")
+        }
+    </SubTabBar>
+</header>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    private string Subtitle => Model.View switch
+    {
+        DatabasesViews.Tenants => "Databases that belong to a person, organization or your own tenant type, separated by environment and service.",
+        DatabasesViews.Schemas => "Versioned collection schemas you can pin when creating databases and roll out across many at once.",
+        _ => "Requests and errors over the last 24 hours, storage, status and placement for this project's standard databases.",
+    };
+
+    private RenderFragment Tab(string view, string label, string icon)
+    {
+        var active = Model.View == view;
+        var scope = view is DatabasesViews.Tenants or DatabasesViews.Schemas ? Model.SelectedTenantId ?? Model.Query.Tenant : null;
+        var href = Model.DirectoryUrl(view, scope);
+        return @<a class="@(active ? "ts-subtab is-active" : "ts-subtab")" id="@($"databases-view-{view}")" href="@href"
+                   aria-current="@(active ? "page" : null)"
+                   data-on:click="@DashboardNav.InTab(Model.DirectoryFragmentUrl(view, scope))">
+            @UiIcons.Svg(icon, 14)
+            <span>@label</span>
+            @if (view == DatabasesViews.Tenants && !Model.Tenancy.Enabled)
+            {
+                <span class="ts-tab-count">Off</span>
+            }
+        </a>;
+    }
+}

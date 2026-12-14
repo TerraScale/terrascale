@@ -42,7 +42,7 @@ public sealed partial class AuthLedger
 
     public async ValueTask<MemberRemovalLookupOutcome> RemovalByIdAsync(string docId, CancellationToken cancellationToken)
     {
-        var found = await engine.GetDocumentAsync(SystemDb, Collection, docId, cancellationToken: cancellationToken);
+        var found = await engine.GetDocumentAsync(AuthDb, Collection, docId, cancellationToken: cancellationToken);
         return found switch
         {
             StoredDocument row => ToRemoval(row),
@@ -62,7 +62,7 @@ public sealed partial class AuthLedger
         {
             var range = And(IdBound(FilterOperator.Gt, after), IdBound(FilterOperator.Lt, upper));
             var page = await engine.QueryAsync(
-                SystemDb,
+                AuthDb,
                 Collection,
                 new QueryRequest(Where: range, Sort: [new SortSpec("id")], Limit: RemovalPageSize, IncludeTotal: false),
                 cancellationToken);

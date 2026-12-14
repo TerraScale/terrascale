@@ -47,7 +47,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
         IReadOnlyList<IncludeSpec>? include = null,
         string? id = null)
     {
-        if (!db.EdgeCacheable)
+        if (!db.EdgeCacheable || db.Database.Tenant is not null)
         {
             return null;
         }
@@ -97,7 +97,7 @@ public sealed class ReadCacheDependencies(DocumentEngine engine, ServerConfig co
 
     private void OnCommitted(CommittedOpBatch batch)
     {
-        if (batch.DatabaseKey == SystemStore.SystemDb)
+        if (PlatformStorage.IsPlatformEngineKey(batch.DatabaseKey))
         {
             return;
         }

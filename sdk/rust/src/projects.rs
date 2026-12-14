@@ -2,6 +2,7 @@ use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
 
+use crate::database::Database;
 use crate::enums::{ApiKeyScope, ProjectRole};
 use crate::error::SdkResult;
 use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page};
@@ -12,6 +13,7 @@ use crate::models_account::{
 use crate::pagination::PageOptions;
 use crate::path::path_of;
 use crate::realtime::{ChangeSubscription, SubscribeOptions};
+use crate::tenancy::Tenancy;
 use crate::transport::{Call, RequestOptions, Transport};
 
 #[derive(Debug, Clone, Default)]
@@ -49,6 +51,18 @@ pub struct Projects {
 impl Projects {
     pub(crate) fn new(transport: Transport) -> Self {
         Self { transport }
+    }
+
+    pub fn tenancy(&self, project_id: &str) -> Tenancy {
+        Tenancy::new(self.transport.clone(), project_id.to_owned())
+    }
+
+    pub fn db_for(&self, info: &DatabaseInfo) -> Database {
+        Database::new(
+            self.transport.clone(),
+            Some(info.project_id.clone()),
+            info.name.clone(),
+        )
     }
 
     pub async fn list_page(&self, page: Option<&PageOptions>, options: Option<&RequestOptions>) -> SdkResult<Page<ProjectInfo>> {

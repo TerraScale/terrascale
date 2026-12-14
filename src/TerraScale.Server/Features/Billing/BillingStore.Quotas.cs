@@ -20,6 +20,8 @@ public sealed partial class BillingStore
     public const string DatabasesResource = "databases";
     public const string BucketsResource = "buckets";
     public const string StorageResource = "storage_bytes";
+    public const string PersonalDashboardDatabasesResource = "personal_dashboard_databases";
+    public const int PersonalDashboardDatabaseLimit = 4;
 
     private const string PlatformPlanSlug = "platform";
 
@@ -68,6 +70,44 @@ public sealed partial class BillingStore
                 info,
                 info.Limits.MaxDatabasesPerProject,
                 await CountAsync(DatabasesCol, Eq("project_id", projectId), cancellationToken)),
+            BillingNotFound nf => new BillingStorageError(nf.Message),
+            BillingStorageError s => s,
+        };
+    }
+
+    public async ValueTask<QuotaCheckOutcome> CheckTenantDatabaseQuotaAsync(
+        string ownerId,
+        string projectId,
+        string tenantId,
+        bool personalDashboard,
+        int adding,
+        CancellationToken cancellationToken)
+    {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return personalDashboard
+                ? EvaluateAdding(
+                    PersonalDashboardDatabasesResource,
+                    PlatformPlanSlug,
+                    PersonalDashboardDatabaseLimit,
+                    await CountAsync(
+                        DatabasesCol,
+                        new FilterNode(FilterOperator.And, Children: [Eq("project_id", projectId), Eq("tenant_id", tenantId)]),
+                        cancellationToken),
+                    adding)
+                : PlatformExempt(DatabasesResource);
+        }
+
+        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
+        return plan switch
+        {
+            PlanInfo { Limits.MaxDatabasesPerProject: < 0 } info => new QuotaAvailable(DatabasesResource, info.Slug, long.MaxValue, 0),
+            PlanInfo info => EvaluateAdding(
+                DatabasesResource,
+                info.Slug,
+                info.Limits.MaxDatabasesPerProject,
+                await CountAsync(DatabasesCol, Eq("project_id", projectId), cancellationToken),
+                adding),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -177,6 +217,14 @@ public sealed partial class BillingStore
         {
             long count when count >= limit => new PlanLimitExceeded(resource, plan.Slug, limit, count),
             long count => new QuotaAvailable(resource, plan.Slug, limit, count),
+            BillingStorageError s => s,
+        };
+
+    private static QuotaCheckOutcome EvaluateAdding(string resource, string planSlug, long limit, CountOutcome used, int adding) =>
+        used switch
+        {
+            long count when count + adding > limit => new PlanLimitExceeded(resource, planSlug, limit, count),
+            long count => new QuotaAvailable(resource, planSlug, limit, count),
             BillingStorageError s => s,
         };
 }

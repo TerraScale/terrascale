@@ -24,6 +24,7 @@ import {
   type RemoveMemberOptions,
 } from './projects-team.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
+import { TenancyClient } from './tenancy.js';
 import { WebhooksClient } from './webhooks.js';
 import type { SdkResult } from './result.js';
 import type { ApiKeyInfo, CreatedApiKeyResponse, DatabaseInfo, DeletedResponse, ProjectInfo } from './types.js';
@@ -206,6 +207,10 @@ export class ProjectsClient {
 
   db(projectId: string, database: string): DatabaseClient {
     return new DatabaseClient(this.#transport, projectId, database);
+  }
+
+  tenancy(projectId: string): TenancyClient {
+    return new TenancyClient(this.#transport, projectId);
   }
 
   files(projectId: string): FilesClient {

@@ -60,15 +60,15 @@ public sealed partial class TieredStorageService
             return false;
         }
 
-        var rest = databaseKey[ProjectKeyPrefix.Length..];
-        var separator = rest.IndexOf('_', StringComparison.Ordinal);
+        var rest = databaseKey.AsSpan(ProjectKeyPrefix.Length);
+        var separator = rest.IndexOf('_');
         if (separator <= 0 || separator == rest.Length - 1)
         {
             return false;
         }
 
-        var parsedProject = rest[..separator];
-        var parsedName = rest[(separator + 1)..];
+        var parsedProject = new string(rest[..separator]);
+        var parsedName = new string(rest[(separator + 1)..]);
         if (!Identifiers.IsValidDocumentId(parsedProject) || !Identifiers.IsValidName(parsedName))
         {
             return false;
@@ -88,7 +88,7 @@ public sealed partial class TieredStorageService
     public const string SystemDatabaseProtectedMessage = "The internal system database cannot be evicted to cold storage.";
 
     public ValueTask<TierEvictOutcome> EvictDatabaseNowAsync(string projectId, string databaseName, CancellationToken cancellationToken) =>
-        PlatformIdentity.IsSystemDatabase(projectId, databaseName)
+        PlatformIdentity.IsProtectedDatabase(projectId, databaseName)
             ? ValueTask.FromResult<TierEvictOutcome>(new TierEvictConflict(SystemStore.SystemDb, SystemDatabaseProtectedMessage))
             : EvictKeyAsync(SystemStore.ProjectDbKey(projectId, databaseName), projectId, databaseName, automatic: false, cancellationToken);
 
@@ -374,7 +374,7 @@ public sealed partial class TieredStorageService
             }
             else
             {
-                var bytes = Math.Max(hot.DiskBytes, LocalBytes(hot.DatabaseKey));
+                var bytes = hot.DiskBytes > 0 ? hot.DiskBytes : LocalBytes(hot.DatabaseKey);
                 byKey[hot.DatabaseKey] = new EvictionCandidate(hot.DatabaseKey, projectId, databaseName, bytes, idleFor);
             }
         }

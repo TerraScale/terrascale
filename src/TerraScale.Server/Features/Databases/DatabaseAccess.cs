@@ -18,6 +18,7 @@ public sealed class DatabaseAccess(
     SystemStore systemStore,
     EdgeReadToken edgeReadToken,
     BillingStore billing,
+    TenantDatabaseActivation activation,
     ILogger<DatabaseAccess> logger)
 {
     private const string EdgeTokenPrefix = EdgeReadToken.Version + ".";
@@ -93,23 +94,67 @@ public sealed class DatabaseAccess(
         var resolvedTask = ResolveDatabaseAsync(context, project, databaseName, cancellationToken);
         if (resolvedTask.IsCompletedSuccessfully)
         {
-            return ValueTask.FromResult(FinalizeDatabaseAccess(context, resolvedTask.Result));
+            return FinalizeDatabaseAccessAsync(context, resolvedTask.Result, cancellationToken);
         }
 
-        return FinalizeDatabaseAccessSlowAsync(context, resolvedTask);
+        return FinalizeDatabaseAccessSlowAsync(context, resolvedTask, cancellationToken);
     }
 
-    private static async ValueTask<DatabaseAccessOutcome> FinalizeDatabaseAccessSlowAsync(
+    private async ValueTask<DatabaseAccessOutcome> FinalizeDatabaseAccessSlowAsync(
         HttpContext context,
-        ValueTask<DatabaseAccessOutcome> pendingAccess) =>
-        FinalizeDatabaseAccess(context, await pendingAccess);
+        ValueTask<DatabaseAccessOutcome> pendingAccess,
+        CancellationToken cancellationToken) =>
+        await FinalizeDatabaseAccessAsync(context, await pendingAccess, cancellationToken);
 
-    private static DatabaseAccessOutcome FinalizeDatabaseAccess(HttpContext context, DatabaseAccessOutcome access) =>
+    private ValueTask<DatabaseAccessOutcome> FinalizeDatabaseAccessAsync(
+        HttpContext context,
+        DatabaseAccessOutcome access,
+        CancellationToken cancellationToken) =>
         access switch
         {
-            AuthorizedDatabase granted => Stamp(context, granted),
-            AccessDenied denied => denied,
+            AuthorizedDatabase granted => PrepareMutationAsync(context, Stamp(context, granted), cancellationToken),
+            AccessDenied denied => ValueTask.FromResult<DatabaseAccessOutcome>(denied),
         };
+
+    private ValueTask<DatabaseAccessOutcome> PrepareMutationAsync(
+        HttpContext context,
+        AuthorizedDatabase granted,
+        CancellationToken cancellationToken)
+    {
+        if (!RequiresActivation(context))
+        {
+            return ValueTask.FromResult<DatabaseAccessOutcome>(granted);
+        }
+
+        var prepared = activation.PrepareAsync(context, granted, cancellationToken);
+        if (prepared.IsCompletedSuccessfully)
+        {
+            return ValueTask.FromResult(Prepared(granted, prepared.Result));
+        }
+
+        return PrepareMutationSlowAsync(granted, prepared);
+    }
+
+    private static async ValueTask<DatabaseAccessOutcome> PrepareMutationSlowAsync(
+        AuthorizedDatabase granted,
+        ValueTask<AccessDenied?> pendingPrepare) =>
+        Prepared(granted, await pendingPrepare);
+
+    private static DatabaseAccessOutcome Prepared(AuthorizedDatabase granted, AccessDenied? blocked) =>
+        blocked is { } denied ? denied : granted;
+
+    private static bool RequiresActivation(HttpContext context)
+    {
+        var method = context.Request.Method;
+        if (HttpMethods.IsGet(method) || HttpMethods.IsHead(method))
+        {
+            return false;
+        }
+
+        var rule = ProjectAccessPolicy.For(context);
+        return rule.KeyScope == ApiKeyScopes.Write
+            || (rule.KeyScope == ApiKeyScopes.Admin && rule.Route.StartsWith("/databases/{database}/collections", StringComparison.Ordinal));
+    }
 
     public async ValueTask<DatabaseReadAccessOutcome> AuthorizeDocumentReadAsync(HttpContext context, CancellationToken cancellationToken)
     {
@@ -163,7 +208,7 @@ public sealed class DatabaseAccess(
         CancellationToken cancellationToken)
     {
         ReadCacheHeaders.ApplyNoStore(context.Response);
-        if (!edgeReadToken.IsConfigured || PlatformIdentity.IsPlatformProject(db.Project.Id))
+        if (!edgeReadToken.IsConfigured || PlatformIdentity.IsPlatformProject(db.Project.Id) || db.Database.Tenant is not null)
         {
             return ValueTask.FromResult<DatabaseReadAccessOutcome>(new AuthorizedDocumentRead(db.Project, db.Database, db.EngineKey, EdgeCacheable: false));
         }
@@ -255,7 +300,7 @@ public sealed class DatabaseAccess(
                 context,
                 StatusCodes.Status403Forbidden,
                 "platform_owner_only",
-                "Only the signed-in platform owner can access the internal system database.");
+                "Only the signed-in platform owner can access this internal database.");
         }
 
         var projectLookup = await systemStore.GetProjectAsync(projectId, cancellationToken);
@@ -294,8 +339,13 @@ public sealed class DatabaseAccess(
         };
     }
 
-    private static AuthorizedDocumentRead StampEdgeRead(HttpContext context, ProjectInfo project, DatabaseInfo db)
+    private static DatabaseReadAccessOutcome StampEdgeRead(HttpContext context, ProjectInfo project, DatabaseInfo db)
     {
+        if (db.Tenant is not null)
+        {
+            return DenyNoStore(context, RequestAuth.TenantDatabaseHidden(db.Name));
+        }
+
         RequestAuth.MarkAuthorizedProject(context, project.Id);
         RequestAuth.MarkAuthorizedDatabase(context, db.Name);
         var edgeCacheable = !HasBookmarkHeader(context.Request) && RouteValue(context, "projectId") is { Length: > 0 };
@@ -323,6 +373,11 @@ public sealed class DatabaseAccess(
 
     private static AuthorizedDatabase Stamp(HttpContext context, AuthorizedDatabase granted)
     {
+        if (granted.Database.Tenant is not null)
+        {
+            ReadCacheHeaders.ApplyNoStore(context.Response);
+        }
+
         RequestAuth.MarkAuthorizedDatabase(context, granted.Database.Name);
         return granted;
     }
@@ -336,11 +391,13 @@ public sealed class DatabaseAccess(
         string databaseName,
         CancellationToken cancellationToken)
     {
-        if (!PlatformIdentity.IsSystemDatabase(project.Id, databaseName)
+        if (!PlatformIdentity.IsProtectedDatabase(project.Id, databaseName)
             && TryGetStashedDatabase(context, project.Id, databaseName, out var stashed))
         {
-            return ValueTask.FromResult<DatabaseAccessOutcome>(
-                new AuthorizedDatabase(project, stashed, SystemStore.ResolveEngineKey(project.Id, stashed.Name)));
+            return stashed.Tenant is null
+                ? ValueTask.FromResult<DatabaseAccessOutcome>(
+                    new AuthorizedDatabase(project, stashed, SystemStore.ResolveEngineKey(project.Id, stashed.Name)))
+                : AuthorizeTenantAsync(context, project, stashed, cancellationToken);
         }
 
         return ResolveDatabaseSlowAsync(context, project, databaseName, cancellationToken);
@@ -352,23 +409,38 @@ public sealed class DatabaseAccess(
         string databaseName,
         CancellationToken cancellationToken)
     {
-        if (PlatformIdentity.IsSystemDatabase(project.Id, databaseName))
+        if (PlatformIdentity.IsProtectedDatabase(project.Id, databaseName))
         {
             var caller = await auth.ResolveCallerAsync(context, cancellationToken);
             if (caller is not AuthenticatedUser user || !string.Equals(user.UserId, project.OwnerId, StringComparison.Ordinal))
             {
                 return new AccessDenied(
                     StatusCodes.Status403Forbidden,
-                    new ApiError("platform_owner_only", "Only the signed-in platform owner can access the internal system database."));
+                    new ApiError("platform_owner_only", "Only the signed-in platform owner can access this internal database."));
             }
         }
 
         var lookup = await systemStore.GetDatabaseByNameAsync(project.Id, databaseName, cancellationToken);
         return lookup switch
         {
-            DatabaseInfo db => new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)),
+            DatabaseInfo { Tenant: null } db => new AuthorizedDatabase(project, db, SystemStore.ResolveEngineKey(project.Id, db.Name)),
+            DatabaseInfo db => await AuthorizeTenantAsync(context, project, db, cancellationToken),
             SystemNotFound nf => new AccessDenied(StatusCodes.Status404NotFound, new ApiError("database_not_found", nf.Message)),
             SystemStorageError s => new AccessDenied(StatusCodes.Status500InternalServerError, new ApiError("storage_error", s.Message)),
+        };
+    }
+
+    private async ValueTask<DatabaseAccessOutcome> AuthorizeTenantAsync(
+        HttpContext context,
+        ProjectInfo project,
+        DatabaseInfo database,
+        CancellationToken cancellationToken)
+    {
+        var tenant = await auth.AuthorizeTenantDatabaseAsync(context, project, database, cancellationToken);
+        return tenant switch
+        {
+            TenantAccessGranted granted => new AuthorizedDatabase(project, granted.Database, SystemStore.ResolveEngineKey(project.Id, granted.Database.Name)),
+            AccessDenied denied => denied,
         };
     }
 }

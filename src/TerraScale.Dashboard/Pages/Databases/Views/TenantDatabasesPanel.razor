@@ -1,0 +1,80 @@
+@inject DashboardOptions Options
+
+<section class="ts-stack" id="databases-tenant" data-tenant="@Group.Tenant.Id">
+    <header class="ts-db-frame-head">
+        <nav class="ts-breadcrumb" aria-label="Breadcrumb">
+            <a href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>
+            <span aria-hidden="true">/</span>
+            <span class="ts-breadcrumb-current" aria-current="page">@Group.Tenant.DisplayName</span>
+        </nav>
+        <div class="ts-row-between ts-db-frame-title">
+            <div class="ts-row">
+                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(Group.Tenant.Type == "person" ? "UserRound" : "Users", 18)</span>
+                <h2 class="card-title">@Group.Tenant.DisplayName</h2>
+                <Badge Text="@Model.Tenancy.TypeLabel(Group.Tenant.Type)" />
+            </div>
+            <div class="ts-row">
+                @if (Model.ProjectId != Options.PlatformProjectId && Defaults.Count > 0)
+                {
+                    <form action="@Model.StateActionUrl("tenants/provision")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("tenants/provision"))">
+                        <input type="hidden" name="tenantId" value="@Group.Tenant.Id" />
+                        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" title="Create any default database this tenant is missing. Existing databases are left unchanged.">
+                            @UiIcons.Svg("Layers", 14)
+                            <span>Provision defaults</span>
+                        </button>
+                    </form>
+                }
+                @if (Model.ProjectId != Options.PlatformProjectId)
+                {
+                    <TenantDatabaseSlideOver Model="@Model" Tenant="@Group.Tenant" Templates="@Group.Templates" />
+                }
+            </div>
+        </div>
+        <KeyValueMetaRow AriaLabel="Tenant details" Id="databases-tenant-meta">
+            <div class="ts-kv-item">
+                <dt class="stat-label">External ID</dt>
+                <dd class="mono">@Group.Tenant.ExternalId</dd>
+            </div>
+            <div class="ts-kv-item">
+                <dt class="stat-label">Tenant ID</dt>
+                <dd class="mono" title="@Group.Tenant.Id">@StorageText.ShortId(Group.Tenant.Id)</dd>
+            </div>
+            @foreach (var attribute in Group.Tenant.Attributes.Take(4))
+            {
+                <div class="ts-kv-item">
+                    <dt class="stat-label">@(attribute.Key)</dt>
+                    <dd>@(attribute.Value)</dd>
+                </div>
+            }
+            <div class="ts-kv-item">
+                <dt class="stat-label">Default databases</dt>
+                <dd>@(Defaults.Count == 0 ? "None" : string.Join(", ", Defaults.Select(static spec => $"{spec.Environment}/{spec.Service}/{spec.Name}")))</dd>
+            </div>
+        </KeyValueMetaRow>
+    </header>
+
+    <section class="ts-card ts-card-flush ts-db-table" aria-label="@($"Databases for {Group.Tenant.DisplayName}")">
+        <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenant-dbs" Placeholder="Search databases…" SearchLabel="Search this tenant's databases by name" Count="@Group.Page.Rows.Count" More="@(Group.Page.NextCursor is not null)" />
+        <ErrorBanner Error="@Group.Page.Error" Id="databases-tenant-error" />
+        @if (Group.Page.Rows.Count > 0)
+        {
+            <DatabaseDirectoryTable Model="@Model" Page="@Group.Page" Grouped="true" Id="databases-tenant-table" Caption="@($"Databases for {Group.Tenant.DisplayName}, grouped by environment and service")" />
+        }
+        else if (Group.Page.Error is null)
+        {
+            <EmptyState Title="@(Model.Query.Search.Length > 0 ? "No matching databases" : "No databases yet")" Icon="Database" Flush="true" Id="databases-tenant-empty"
+                        Message="@(Model.Query.Search.Length > 0 ? $"No database name for this tenant starts with “{Model.Query.Search}”." : Defaults.Count > 0 ? "Provision the defaults for this tenant type or create a database for one environment and service." : "Create a database for one environment and service.")" />
+        }
+        <DirectoryPager Model="@Model" NextCursor="@Group.Page.NextCursor" Count="@Group.Page.Rows.Count" Id="databases-tenant-pager" />
+    </section>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public TenantDatabases Group { get; set; }
+
+    private IReadOnlyList<TenantDatabaseSpec> Defaults => Model.Tenancy.Type(Group.Tenant.Type)?.Databases ?? [];
+}

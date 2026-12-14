@@ -1,0 +1,65 @@
+<section class="ts-sv ts-stack" id="@SchemaVersionsRoutes.PanelId" aria-labelledby="schema-versions-title">
+    @if (Model.ActiveTenant is { } tenant)
+    {
+        <nav class="ts-breadcrumb" aria-label="Active tenant">
+            <a href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>
+            <span aria-hidden="true">/</span>
+            <a href="@DatabasesRoutes.TenantsUrl(Model.ProjectId, tenant.Id)" data-on:click="@DashboardNav.Page">@tenant.DisplayName</a>
+            <span aria-hidden="true">/</span>
+            <span class="ts-breadcrumb-current" aria-current="page">Schema versions</span>
+        </nav>
+    }
+    <ActionToolbar AriaLabel="Schema version actions" Class="ts-sv-head">
+        <LeftContent>
+            <div class="ts-stack-xs">
+                <div class="ts-row">
+                    <h2 class="card-title" id="schema-versions-title">Schema versions</h2>
+                    <StatusPill Label="@($"{DashboardFormat.Count(Model.Versions.Count)}{(Model.VersionsNextCursor is null ? string.Empty : "+")} published")" Tone="@DashboardTones.Muted" ShowDot="false" />
+                </div>
+                <p class="card-sub">Author a strict schema, publish it as an immutable version, preview it on a few databases, then apply the additive changes.</p>
+            </div>
+        </LeftContent>
+        <RightContent>
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm"
+               href="@Model.Url(Model.State with { Section = SchemaVersionsRoutes.AuthorSection, Base = string.Empty, Name = string.Empty, Version = null })"
+               data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("Plus", 14)
+                <span>New version</span>
+            </a>
+        </RightContent>
+    </ActionToolbar>
+
+    <ErrorBanner Error="@Model.Error" Id="schema-versions-error" RetryUrl="@Model.Url(Model.State)" />
+
+    <SubTabBar AriaLabel="Schema version sections" Id="schema-versions-sections" Class="ts-sv-sections">
+        @foreach (var (key, label, icon) in SchemaVersionsRoutes.Sections)
+        {
+            var active = key == Model.State.Section;
+            <a class="@(active ? "ts-subtab is-active" : "ts-subtab")"
+               href="@Model.SectionUrl(key)"
+               aria-current="@(active ? "page" : null)"
+               data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg(icon, 14)
+                <span>@label</span>
+            </a>
+        }
+    </SubTabBar>
+
+    @if (Model.State.Section == SchemaVersionsRoutes.AuthorSection && Model.Draft is { } draft)
+    {
+        <SchemaVersionAuthor Model="@Model" Draft="@draft" />
+    }
+    else if (Model.State.Section == SchemaVersionsRoutes.RolloutSection)
+    {
+        <SchemaVersionRollout Model="@Model" />
+    }
+    else
+    {
+        <SchemaVersionDirectory Model="@Model" />
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaVersionsModel Model { get; set; } = default!;
+}

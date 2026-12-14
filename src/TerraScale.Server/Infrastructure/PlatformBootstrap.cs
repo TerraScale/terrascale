@@ -1,10 +1,12 @@
 using TerraScale.Server.Features.Auth;
 using TerraScale.Server.Features.Replication;
+using TerraScale.Server.Features.Tenancy;
 
 namespace TerraScale.Server.Infrastructure;
 
 public sealed partial class PlatformBootstrap(
     SystemStore systemStore,
+    PersonalTenants personalTenants,
     ServerConfig config,
     TimeProvider timeProvider,
     ILogger<PlatformBootstrap> logger,
@@ -96,6 +98,7 @@ public sealed partial class PlatformBootstrap(
     private string? RecordOwner(string ownerUserId)
     {
         Volatile.Write(ref _ownerUserId, ownerUserId);
+        personalTenants.ConsoleWorkspaceProvisioned(ownerUserId);
         return null;
     }
 

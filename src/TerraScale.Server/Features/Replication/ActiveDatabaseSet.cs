@@ -5,6 +5,9 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
     private readonly Lock _lock = new();
     private readonly Dictionary<string, long> _touched = new(StringComparer.Ordinal);
     private readonly HashSet<string> _catchUp = new(StringComparer.Ordinal);
+    private IReadOnlyList<string>? _cachedSnapshot;
+    private long _oldestTimestamp = long.MaxValue;
+    private long _structureVersion;
 
     public TimeSpan Retention { get; } = retention;
 
@@ -36,7 +39,18 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
     {
         lock (_lock)
         {
-            if (!_touched.TryGetValue(databaseKey, out var current) || current < timestamp)
+            if (!_touched.TryGetValue(databaseKey, out var current))
+            {
+                _touched[databaseKey] = timestamp;
+                if (timestamp < _oldestTimestamp)
+                {
+                    _oldestTimestamp = timestamp;
+                }
+
+                _cachedSnapshot = null;
+                _structureVersion++;
+            }
+            else if (current < timestamp)
             {
                 _touched[databaseKey] = timestamp;
             }
@@ -45,9 +59,22 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
 
     public void RequestCatchUp(string databaseKey)
     {
+        var now = timeProvider.GetTimestamp();
         lock (_lock)
         {
-            _touched[databaseKey] = timeProvider.GetTimestamp();
+            var added = !_touched.ContainsKey(databaseKey);
+            _touched[databaseKey] = now;
+            if (added)
+            {
+                if (now < _oldestTimestamp)
+                {
+                    _oldestTimestamp = now;
+                }
+
+                _cachedSnapshot = null;
+                _structureVersion++;
+            }
+
             _catchUp.Add(databaseKey);
         }
     }
@@ -56,7 +83,16 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
     {
         lock (_lock)
         {
-            _touched.Remove(databaseKey);
+            if (_touched.Remove(databaseKey))
+            {
+                _cachedSnapshot = null;
+                _structureVersion++;
+                if (_touched.Count == 0)
+                {
+                    _oldestTimestamp = long.MaxValue;
+                }
+            }
+
             _catchUp.Remove(databaseKey);
         }
     }
@@ -74,16 +110,34 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
     public IReadOnlyList<string> Snapshot(List<string>? expiredSink)
     {
         var now = timeProvider.GetTimestamp();
+        string[] activeKeys;
+        long version;
         lock (_lock)
         {
+            if (_touched.Count == 0)
+            {
+                return [];
+            }
+
+            if (_cachedSnapshot is { } cached && timeProvider.GetElapsedTime(_oldestTimestamp, now) <= Retention)
+            {
+                return cached;
+            }
+
             var keys = new List<string>(_touched.Count);
             List<string>? expired = null;
+            var nextOldest = long.MaxValue;
             foreach (var (key, touched) in _touched)
             {
                 if (timeProvider.GetElapsedTime(touched, now) > Retention)
                 {
                     (expired ??= []).Add(key);
                     continue;
+                }
+
+                if (touched < nextOldest)
+                {
+                    nextOldest = touched;
                 }
 
                 keys.Add(key);
@@ -97,11 +151,36 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
                 }
 
                 expiredSink?.AddRange(expired);
+                _structureVersion++;
             }
 
-            keys.Sort(StringComparer.Ordinal);
-            return keys;
+            _oldestTimestamp = nextOldest;
+            if (keys.Count == 0)
+            {
+                _cachedSnapshot = [];
+                return [];
+            }
+
+            if (expired is null && _cachedSnapshot is { } stillValid)
+            {
+                return stillValid;
+            }
+
+            activeKeys = keys.ToArray();
+            version = _structureVersion;
         }
+
+        Array.Sort(activeKeys, StringComparer.Ordinal);
+        var readOnly = Array.AsReadOnly(activeKeys);
+        lock (_lock)
+        {
+            if (_structureVersion == version)
+            {
+                _cachedSnapshot = readOnly;
+            }
+        }
+
+        return readOnly;
     }
 
     public IReadOnlyList<string> DrainCatchUp()
@@ -113,9 +192,9 @@ public sealed class ActiveDatabaseSet(TimeProvider timeProvider, TimeSpan retent
                 return [];
             }
 
-            var keys = _catchUp.ToList();
+            var keys = _catchUp.ToArray();
             _catchUp.Clear();
-            keys.Sort(StringComparer.Ordinal);
+            Array.Sort(keys, StringComparer.Ordinal);
             return keys;
         }
     }

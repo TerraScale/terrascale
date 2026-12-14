@@ -58,7 +58,7 @@ public sealed partial class DocumentEngine
 
     private ValueTask<ColdReadOutcome?> TryReadColdAsync(string databaseKey, ColdReadRequest request, CancellationToken token) =>
         Volatile.Read(ref _coldReader) is { } read && Identifiers.IsValidDatabaseKey(databaseKey)
-            && databaseKey != SystemDatabaseKey && !DatabaseExists(databaseKey)
+            && !IsPlatformDatabaseKey(databaseKey) && !DatabaseExists(databaseKey)
                 ? read(databaseKey, request, token)
                 : ValueTask.FromResult<ColdReadOutcome?>(null);
 

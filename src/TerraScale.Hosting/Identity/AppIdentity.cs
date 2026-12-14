@@ -21,7 +21,17 @@ public sealed record AppLogin(AppUser User, string Token)
 public readonly union AppLoginResult(AppLogin, HostingError);
 public readonly union AppUserResult(AppUser, HostingError);
 
-public sealed class AppIdentity(DocumentEngine engine, HostingDatabase database, PasswordHasher hasher, TimeProvider time)
+public delegate void AppUserSignedIn(AppKey key, AppUser user);
+
+public delegate ValueTask<TransactionOperation?> AppRegistrationJob(AppKey key, AppUser user, CancellationToken cancellationToken);
+
+public sealed class AppIdentity(
+    DocumentEngine engine,
+    HostingDatabase database,
+    PasswordHasher hasher,
+    TimeProvider time,
+    AppUserSignedIn? signedIn = null,
+    AppRegistrationJob? registrationJob = null)
 {
     public const int LifetimeDays = 7;
     private const int MaxSessions = 5;
@@ -75,8 +85,8 @@ public sealed class AppIdentity(DocumentEngine engine, HostingDatabase database,
 
         return await ReadAsync(key, id, ct) switch
         {
-            Account account => await VerifyAsync(account, password, ct),
-            NoAccount => await VerifyAsync(null, password, ct),
+            Account account => await VerifyAsync(key, account, password, ct),
+            NoAccount => await VerifyAsync(key, null, password, ct),
             HostingError error => error,
         };
     }
@@ -105,33 +115,51 @@ public sealed class AppIdentity(DocumentEngine engine, HostingDatabase database,
             sessions = new[] { session },
         }, HostingJson.Options);
 
+        if (registrationJob is not null && await registrationJob(key, user, ct) is { } job)
+        {
+            var account = new TransactionOperation(TransactionOpKind.Create, HostingSchema.Users, id, payload);
+            return await engine.ExecuteTransactionAsync(database.DatabaseKey, new TransactionRequest([account, job]), ct) switch
+            {
+                TransactionResponse => Announce(key, login),
+                UniqueConstraintFailure => Rejected,
+                ForeignKeyFailure => HostingError.Missing(),
+                CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
+            };
+        }
+
         return await engine.InsertDocumentAsync(database.DatabaseKey, HostingSchema.Users, payload, id, ct) switch
         {
-            StoredDocument => login,
+            StoredDocument => Announce(key, login),
             UniqueConstraintFailure => Rejected,
             ForeignKeyFailure => HostingError.Missing(),
             CollectionNotFound or DocumentNotFound or EngineValidationFailure or StorageFailure => HostingError.Storage(),
         };
     }
 
-    private async ValueTask<AppLoginResult> VerifyAsync(Account? account, string password, CancellationToken ct) =>
+    private async ValueTask<AppLoginResult> VerifyAsync(AppKey key, Account? account, string password, CancellationToken ct) =>
         await hasher.VerifyAsync(account?.PasswordHash ?? string.Empty, password, ct) switch
         {
-            true when account is not null => await SignInAsync(account, ct),
+            true when account is not null => await SignInAsync(key, account, ct),
             bool => Rejected,
             HostingError error => error,
         };
 
-    private async ValueTask<AppLoginResult> SignInAsync(Account account, CancellationToken ct)
+    private async ValueTask<AppLoginResult> SignInAsync(AppKey key, Account account, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         var login = Issue(account.Id, account.User, now, out var session);
         var active = account.Sessions.Where(item => item.ExpiresAt > now).TakeLast(MaxSessions - 1);
         return await SaveSessionsAsync(account, [.. active, session], ct) switch
         {
-            HostingSuccess => login,
+            HostingSuccess => Announce(key, login),
             HostingError error => error,
         };
+    }
+
+    private AppLogin Announce(AppKey key, AppLogin login)
+    {
+        signedIn?.Invoke(key, login.User);
+        return login;
     }
 
     private static AppLogin Issue(string id, AppUser user, DateTimeOffset now, out Session session)
