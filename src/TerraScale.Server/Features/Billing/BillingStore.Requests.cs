@@ -130,6 +130,11 @@ public sealed partial class BillingStore
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
+        if (outcome is QuotaAvailable { Limit: < long.MaxValue } available)
+        {
+            outcome = available with { Operations = new OperationAllowance(available.Limit - available.Used) };
+        }
+
         if (IsCacheableQuota(outcome))
         {
             var expiresAt = now + RequestQuotaCacheTtl;

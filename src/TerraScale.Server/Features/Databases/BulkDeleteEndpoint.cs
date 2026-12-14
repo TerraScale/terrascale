@@ -1,5 +1,6 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -13,7 +14,8 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Bulk delete documents");
-        Description($"Atomically deletes every document matching the required where filter. The request fails if more than {DocumentEngine.MaxBulkDocuments} documents match. Returns matched and affected counts and the affected document ids. Requires the write scope for API keys.");
+        Description($"Atomically deletes every document matching the required where filter. The request fails if more than {DocumentEngine.MaxBulkDocuments} documents match. Returns matched and affected counts and the affected document ids. Each affected document counts as one database operation. No operations are charged if the batch rolls back or matches no documents. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<BulkWriteResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status409Conflict);
@@ -37,10 +39,11 @@ public sealed class BulkDeleteEndpoint(DatabaseAccess dbAccess, DocumentEngine e
             return blocked;
         }
 
-        var outcome = await engine.DeleteManyAsync(db.EngineKey, collection, request, cancellationToken);
+        using var batch = new BatchReservation(HttpContext);
+        var outcome = await engine.DeleteManyAsync(db.EngineKey, collection, request, batch.TryReserve, cancellationToken);
         if (outcome is BulkWriteResponse { Affected: > 0 } bulk)
         {
-            HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: bulk.Affected));
+            batch.Commit(bulk.Affected);
             purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
         }
 

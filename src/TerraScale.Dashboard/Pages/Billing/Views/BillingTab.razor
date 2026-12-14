@@ -157,7 +157,7 @@
                     }
                 </div>
             }
-            <p class="ts-hint">Each database request counts as one operation, even a bulk request. CDN hits and non-database tasks use zero operations.</p>
+            <p class="ts-hint">Bulk writes count one operation per affected document. Transactions count one per committed item. Other database requests count once. CDN hits and non-database tasks use zero operations.</p>
             <details class="ts-quick-connect" id="billing-cdn-savings" data-preserve-attr="open">
                 <summary class="ts-quick-connect-summary">
                     <span class="ts-quick-connect-heading">How much did CDN hits save?</span>
@@ -256,7 +256,7 @@
             </Actions>
         </SectionHeader>
         <ErrorBanner Error="@Model.PlansError" />
-        <p class="ts-hint"><strong>Each database request counts as one operation.</strong> This includes bulk requests, cache fills and refills. CDN hits and non-database tasks count as zero. <a href="@DashboardUrls.FreeReads">How free reads work</a> · <a href="@DashboardUrls.ReadCalculator">Estimate operations and storage</a></p>
+        <p class="ts-hint"><strong>Inserting 100 documents in bulk uses 100 operations.</strong> Each committed transaction item also counts once. A query uses one operation even if it returns many documents. Each cache fill or refill counts once. CDN hits and non-database tasks count as zero. <a href="@DashboardUrls.FreeReads">How free reads work</a> · <a href="@DashboardUrls.ReadCalculator">Estimate operations and storage</a></p>
         <div class="grid-3">
             @foreach (var plan in Model.SelfServePlans)
             {

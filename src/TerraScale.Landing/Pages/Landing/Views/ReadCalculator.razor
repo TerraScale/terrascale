@@ -89,7 +89,7 @@
         new("queries", "Distinct queries", "1", "1", "1000000000000", "1", "How many different reads your app makes. Identical requests with the same path and query string share one cache entry."),
         new("locations", "CDN locations per query", "1", "1", "1000", "1", "How many CDN locations serve each query. Visitors far apart usually reach different locations, and each location fills its own cache."),
         new("fills", "Fills per query per location", "1", "0", "1000000000000", "1", "How often each location reaches the database for a query this month. Start at 1 and add 1 for each refill after a write, expiry or eviction. Use 0 if the cache is already warm."),
-        new("other", "Other database operations", "0", "0", "1000000000000", "1", "Writes, reads that acquire a read token, bookmark reads and anything else that skips the cache. A bulk request counts once. Leave out non-database tasks."),
+        new("other", "Other database operations", "0", "0", "1000000000000", "1", "Writes, reads that acquire a read token, bookmark reads and anything else that skips the cache. For a bulk write affecting 100 documents, enter 100. For transactions, count each committed item. Leave out non-database tasks."),
         new("storage", "Storage in GiB", "1", "0", "1000000", "0.01", "Average data stored across the month. Each plan includes a fixed amount of storage. Enterprise bills every GiB-month."),
     ];
 

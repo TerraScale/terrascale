@@ -225,7 +225,7 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectJson(await http.post("/projects", { name: "q2" }, { token: user.token }), 201, "second project after pro upgrade");
   });
 
-  await step("billing: database operations reach monthly usage through the flush worker", async () => {
+  await step("billing: bulk documents and committed transaction items count separately, reads count once", async () => {
     const user = await registerFresh(http, "meter");
     const project = str(expectJson(await http.post("/projects", { name: "meter" }, { token: user.token }), 201, "meter project")["id"], "meter.id");
     const session = { token: user.token };
@@ -235,16 +235,28 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     expectStatus(await http.get(`${base}/buckets`, session), 200, "file management is free");
     expectStatus(await http.post(`${base}/databases`, { name: "main" }, session), 201, "create database");
     expectStatus(await http.post(`${base}/databases/main/collections`, { name: "posts", mode: "Schemaless" }, session), 201, "create collection");
-    expectStatus(await http.post(`${posts}/bulk/insert`, { documents: [{ id: "a", n: 1 }, { id: "b", n: 2 }] }, session), 201, "one bulk operation");
+    const key = expectJson(await http.post(`${base}/keys`, { name: "meter" }, session), 201, "create key");
+    const auth = { token: str(key["secret"], "key.secret") };
+    const documents = ["a", "b", "c"].map(id => ({ id, state: "new" }));
+    expectStatus(await http.post(`${posts}/bulk/insert`, { documents }, session), 201, "insert three documents");
     expectStatus(await http.get(`${posts}/documents`, session), 200, "one multi-row query");
     expectStatus(await http.get(`${posts}/documents/a`, session), 200, "one document read");
+    const update = { where: { state: "new" }, set: { state: "done" } };
+    equal(expectJson(await http.post("/databases/main/collections/posts/bulk/update", update, auth), 200, "short route bulk update")["affected"], 3, "three updates");
+    equal(expectJson(await http.post(`${posts}/bulk/update`, update, session), 200, "no matches")["affected"], 0, "no updates");
+    const operations = ["d", "e"].map(id => ({ op: "Create", collection: "posts", id, data: { state: "new" } }));
+    expectStatus(await http.post("/databases/main/transactions", { operations }, auth), 200, "commit two items");
+    const conflict = [{ op: "Create", collection: "posts", id: "f", data: { state: "new" } }, ...operations];
+    expectStatus(await http.post(`${base}/databases/main/transactions`, { operations: conflict }, session), 409, "rolled-back transaction");
+    equal(expectJson(await http.post(`${posts}/bulk/delete`, { where: { state: "done" } }, session), 200, "bulk delete")["affected"], 3, "three deletes");
+    const expected = 2 + 2 + 3 * documents.length + operations.length;
     const deadline = Date.now() + 5_000;
     let used = 0;
-    while (used < 5 && Date.now() < deadline) {
+    while (used < expected && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 250));
       used = Number(expectJson(await http.get(`/projects/${project}/usage`, { token: user.token }), 200, "project usage")["monthlyRequests"]);
     }
-    equal(used, 5, "monthlyRequests counts each metered request exactly once");
+    equal(used, expected, "only committed items count, with no bulk or transaction surcharge");
     const account = expectJson(await http.get("/billing/usage", { token: user.token }), 200, "account meter");
     equal(account["monthlyRequests"], used, "account database operations");
     ok(Number(account["monthlyBytesOut"]) > 0, "network traffic reaches account usage");

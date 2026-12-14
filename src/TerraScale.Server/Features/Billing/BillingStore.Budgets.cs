@@ -88,11 +88,11 @@ public sealed partial class BillingStore
         var limit = plan.Limits.MaxMonthlyRequests;
         return usage switch
         {
-            long used when used >= limit && BudgetRate(plan, billing.Subscription) > 0 =>
+            long used when BudgetRate(plan, billing.Subscription) > 0 =>
                 await ReadBudgetAsync(userId, period, plan, billing.Subscription, cancellationToken) switch
                 {
                     BudgetState state => Evaluate(MonthlyRequestsResource, plan, state.Limit, used),
-                    BillingStorageError => new PlanLimitExceeded(MonthlyRequestsResource, plan.Slug, limit, used),
+                    BillingStorageError => Evaluate(MonthlyRequestsResource, plan, limit, used),
                 },
             long used => Evaluate(MonthlyRequestsResource, plan, limit, used),
             BillingStorageError error => error,

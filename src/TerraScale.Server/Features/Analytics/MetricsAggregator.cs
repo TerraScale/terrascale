@@ -42,11 +42,12 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         long bytesIn,
         long bytesOut,
         long rowsRead = 0,
-        long rowsWritten = 0)
+        long rowsWritten = 0,
+        long operations = 1)
     {
         var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
         var key = new MetricBucketKey(minute, projectId, database ?? string.Empty, endpointGroup, region);
-        Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut, new OriginUsage(1, rowsRead, rowsWritten, 0, bytesIn, bytesOut));
+        Record(key, 1, statusCode, latencyUs, bytesIn, bytesOut, new OriginUsage(operations, rowsRead, rowsWritten, 0, bytesIn, bytesOut));
     }
 
     internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)

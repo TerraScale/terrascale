@@ -131,7 +131,7 @@
     </svg>
 </div>
 
-<p>A fresh SDK client may send an uncached read with its API key to get data and a read token. The SDK sends that token to the project URL on the next eligible read, which can fill the cache. Each database request served by the origin counts as one operation. Writes, expiry, eviction or a different location or query can trigger a new fill. Cache hits use none of the allowance. Keep authenticated responses and read tokens private to the requesting user. <DocsLink Href="@DashboardUrls.FreeReads">Verify a hit and estimate usage</DocsLink>.</p>
+<p>A fresh SDK client may send an uncached read with its API key to get data and a read token. The SDK sends that token to the project URL on the next eligible read, which can fill the cache. Each read served by the origin counts as one operation, regardless of how many documents it returns. Writes, expiry, eviction or a different location or query can trigger a new fill. Cache hits use none of the allowance. Keep authenticated responses and read tokens private to the requesting user. <DocsLink Href="@DashboardUrls.FreeReads">Verify a hit and estimate usage</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="tiered-storage" Text="Tiered storage" />
 <p>A read by ID can use a verified block from cold storage. Other operations may need to load the full database, so the first query or write can take longer. Use <DocsLink Href="/docs/operations#hydrate">Hydrate</DocsLink> to warm a cold database before traffic arrives.</p>

@@ -15,8 +15,11 @@ public sealed record BulkDeleteRequest(FilterNode? Where);
 
 public sealed record BulkWriteResponse(int Matched, int Affected, IReadOnlyList<string> Ids);
 
+public readonly record struct BulkWriteLimitExceeded;
+
 public readonly union BulkWriteOutcome(
     BulkWriteResponse,
+    BulkWriteLimitExceeded,
     CollectionNotFound,
     EngineValidationFailure,
     UniqueConstraintFailure,
@@ -31,11 +34,19 @@ public sealed partial class DocumentEngine
 
     private readonly record struct BulkApplied(BulkWriteOutcome Outcome, IReadOnlyList<PendingOp> Ops);
 
+    public ValueTask<BulkWriteOutcome> UpdateManyAsync(
+        string databaseKey,
+        string collectionName,
+        BulkUpdateRequest request,
+        CancellationToken cancellationToken = default) =>
+        UpdateManyAsync(databaseKey, collectionName, request, null, cancellationToken);
+
     public async ValueTask<BulkWriteOutcome> UpdateManyAsync(
         string databaseKey,
         string collectionName,
         BulkUpdateRequest request,
-        CancellationToken cancellationToken = default)
+        Func<int, bool>? tryReserve,
+        CancellationToken cancellationToken)
     {
         if (request?.Where is null)
         {
@@ -52,14 +63,22 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName ?? string.Empty);
         }
 
-        return await ApplyBulkUpdateLockedAsync(databaseKey, collectionName, request.Where, patch, cancellationToken).ConfigureAwait(false);
+        return await ApplyBulkUpdateLockedAsync(databaseKey, collectionName, request.Where, patch, tryReserve, cancellationToken).ConfigureAwait(false);
     }
+
+    public ValueTask<BulkWriteOutcome> DeleteManyAsync(
+        string databaseKey,
+        string collectionName,
+        BulkDeleteRequest request,
+        CancellationToken cancellationToken = default) =>
+        DeleteManyAsync(databaseKey, collectionName, request, null, cancellationToken);
 
     public async ValueTask<BulkWriteOutcome> DeleteManyAsync(
         string databaseKey,
         string collectionName,
         BulkDeleteRequest request,
-        CancellationToken cancellationToken = default)
+        Func<int, bool>? tryReserve,
+        CancellationToken cancellationToken)
     {
         if (request?.Where is null)
         {
@@ -71,7 +90,7 @@ public sealed partial class DocumentEngine
             return new CollectionNotFound(collectionName ?? string.Empty);
         }
 
-        return await ApplyBulkDeleteLockedAsync(databaseKey, collectionName, request.Where, cancellationToken).ConfigureAwait(false);
+        return await ApplyBulkDeleteLockedAsync(databaseKey, collectionName, request.Where, tryReserve, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<BulkWriteOutcome> ApplyBulkUpdateLockedAsync(
@@ -79,6 +98,7 @@ public sealed partial class DocumentEngine
         string collectionName,
         FilterNode where,
         JsonElement patch,
+        Func<int, bool>? tryReserve,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
@@ -86,7 +106,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunBulkUpdateOnConnectionAsync(conn, databaseKey, collectionName, where, patch, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunBulkUpdateOnConnectionAsync(conn, databaseKey, collectionName, where, patch, tryReserve, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -96,6 +116,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string collectionName,
         FilterNode where,
+        Func<int, bool>? tryReserve,
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
@@ -103,7 +124,7 @@ public sealed partial class DocumentEngine
         return openOutcome switch
         {
             DatabaseAbsent => new CollectionNotFound(collectionName),
-            SqliteConnection conn => await RunBulkDeleteOnConnectionAsync(conn, databaseKey, collectionName, where, cancellationToken).ConfigureAwait(false),
+            SqliteConnection conn => await RunBulkDeleteOnConnectionAsync(conn, databaseKey, collectionName, where, tryReserve, cancellationToken).ConfigureAwait(false),
             SqliteBusy b => StorageFailure.Busy(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
@@ -115,6 +136,7 @@ public sealed partial class DocumentEngine
         string collectionName,
         FilterNode where,
         JsonElement patch,
+        Func<int, bool>? tryReserve,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -166,6 +188,12 @@ public sealed partial class DocumentEngine
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return response;
+            }
+
+            if (tryReserve is not null && !tryReserve(response.Affected))
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new BulkWriteLimitExceeded();
             }
 
             var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, applied.Ops, cancellationToken).ConfigureAwait(false);

@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Ui.Runtime;
@@ -96,6 +97,12 @@ public sealed class RequestMetricsMiddleware(
 
                 var elapsed = timeProvider.GetElapsedTime(started);
                 var work = context.Features.Get<DocumentWork>();
+                var operations = route.IsBatchWrite ? work?.RowsWritten ?? 0 : 1;
+                if (!route.IsBatchWrite)
+                {
+                    context.Features.Get<OperationAllowance>()?.RecordSingle();
+                }
+
                 aggregator.Record(
                     projectId,
                     AuthorizedDatabase(context, route),
@@ -106,7 +113,8 @@ public sealed class RequestMetricsMiddleware(
                     bytesIn,
                     bytesOut,
                     status is >= 200 and < 300 ? work?.RowsRead ?? 0 : 0,
-                    work?.RowsWritten ?? 0);
+                    work?.RowsWritten ?? 0,
+                    operations);
             }
         }
     }
@@ -336,7 +344,8 @@ internal readonly record struct ParsedMetricsRoute(
     bool HasProjectId,
     Range Database,
     bool HasDatabase,
-    string EndpointGroup);
+    string EndpointGroup,
+    bool IsBatchWrite);
 
 public readonly record struct MetricsRoute(string? ProjectId, string? Database, string EndpointGroup)
 {
@@ -381,7 +390,8 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
                 HasProjectId: true,
                 databaseRange,
                 hasDatabase,
-                EndpointGroups.ClassifySection(span, resource));
+                EndpointGroups.ClassifySection(span, resource),
+                IsBatchWrite(span, resource));
             return true;
         }
 
@@ -398,7 +408,8 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
             HasProjectId: false,
             inferredDatabaseRange,
             hasInferredDatabase,
-            EndpointGroups.ClassifySection(span, segments));
+            EndpointGroups.ClassifySection(span, segments),
+            IsBatchWrite(span, segments));
         return true;
     }
 
@@ -417,6 +428,12 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
             parsed.EndpointGroup);
         return true;
     }
+
+    private static bool IsBatchWrite(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource) =>
+        resource.Length >= 3 && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
+        && (path[resource[2]].Equals("transactions", StringComparison.OrdinalIgnoreCase)
+            || (resource.Length >= 6 && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)
+                && path[resource[4]].Equals("bulk", StringComparison.OrdinalIgnoreCase)));
 
     private static bool TryGetDatabaseRange(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource, out Range databaseRange)
     {

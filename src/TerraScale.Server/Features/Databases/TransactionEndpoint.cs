@@ -1,6 +1,7 @@
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -14,7 +15,8 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         AuthenticateInHandler();
         Tags("Transactions");
         Summary("Run transaction");
-        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. Requires the write scope for API keys.");
+        Description("Atomically applies up to 250 Create, Update, Upsert and Delete operations across collections; all succeed or none do. Each committed transaction item counts as one database operation. A rollback counts as zero. Requires the write scope for API keys.");
+        Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<TransactionResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status409Conflict);
     }
@@ -36,10 +38,16 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
             return blocked;
         }
 
+        using var batch = new BatchReservation(HttpContext);
+        if (request.Operations is { Count: > 0 and <= DocumentEngine.MaxTransactionOperations } items && !batch.TryReserve(items.Count))
+        {
+            return BatchReservation.Exceeded();
+        }
+
         var res = await engine.ExecuteTransactionAsync(db.EngineKey, request, cancellationToken);
         return res switch
         {
-            TransactionResponse resp => Committed(db, resp),
+            TransactionResponse resp => Committed(db, resp, batch),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -49,9 +57,9 @@ public sealed class TransactionEndpoint(DatabaseAccess dbAccess, DocumentEngine 
         };
     }
 
-    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp)
+    private IResult Committed(AuthorizedDatabase db, TransactionResponse resp, BatchReservation batch)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: resp.Results.Count));
+        batch.Commit(resp.Results.Count);
         foreach (var item in resp.Results)
         {
             if (item.Collection is { Length: > 0 })

@@ -170,7 +170,9 @@ public sealed partial class BillingStore
         {
             if (_requestQuota.TryGetValue(key, out var cached) && cached.ExpiresAt > _timeProvider.GetUtcNow())
             {
-                outcome = cached.Outcome;
+                outcome = cached.Outcome is QuotaAvailable { Operations.Exhausted: true } spent
+                    ? new PlanLimitExceeded(spent.Resource, spent.PlanSlug, spent.Limit, spent.Limit)
+                    : cached.Outcome;
                 return true;
             }
 

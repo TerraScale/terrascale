@@ -294,7 +294,8 @@
     <tr><td><DocsLink Href="@DashboardUrls.FreeReads">Free Read CDN</DocsLink></td><td>Included</td><td>Included</td><td>Included</td><td>Included</td></tr>
     <tr><td>Regions per new database</td><td>1</td><td>1</td><td>Up to 3</td><td>Dedicated</td></tr>
 </ApiParameterTable>
-<p>Each database request that reaches the origin counts as one operation, including a bulk write or transaction that changes many documents. Signing in, managing projects or keys, inviting members and using file or backup tools do not consume the operations allowance. Storage for databases, files and backups is tracked separately.</p>
+<p>A read or single write that reaches the origin counts as one database operation. A query returning 100 documents counts once. A <DocsLink Href="/docs/querying#bulk-writes">bulk write</DocsLink> inserting, updating or deleting 100 documents counts as 100 operations. Each committed <DocsLink Href="/docs/querying#transactions">transaction</DocsLink> item counts once, even when several items target the same document. A batch that rolls back or affects no documents counts as zero.</p>
+<p>Signing in, managing projects or keys, inviting members and using file or backup tools do not consume the operations allowance. Storage for databases, files and backups is tracked separately.</p>
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong id="free-reads">One cache fill counts once. Every cache hit is free.</strong>
@@ -352,7 +353,7 @@
     <tr><td><code>maxDatabasesPerProject</code></td><td><code>POST .../databases</code></td><td>Databases in the project. Pro and Enterprise return <code>-1</code> for no database-count cap</td></tr>
     <tr><td><code>maxBucketsPerProject</code></td><td><code>POST .../buckets</code></td><td>Buckets in the project</td></tr>
     <tr><td><code>maxStorageBytes</code></td><td>Every object upload, and every <code>POST</code>, <code>PUT</code> and <code>PATCH</code> under <code>.../databases</code> except query, search, aggregate, live, evict, hydrate and bulk delete</td><td>Database files, backups and objects across all owned projects, plus uploads in flight</td></tr>
-    <tr><td><code>maxMonthlyRequests</code></td><td>Authenticated database requests (project-scoped or short API key form)</td><td>One operation per origin database request, including bulk requests. CDN hits and realtime frames are excluded. Enterprise uses <code>0</code> for metered operations without a fixed cap. Existing Scale plans retain per-project limits</td></tr>
+    <tr><td><code>maxMonthlyRequests</code></td><td>Authenticated database requests (project-scoped or short API key form)</td><td>Bulk writes count one operation per affected document. Transactions count one per committed item. Other database requests count once. CDN hits and realtime frames are excluded. Enterprise uses <code>0</code> for metered operations without a fixed cap. Existing Scale plans retain per-project limits</td></tr>
 </ApiParameterTable>
 <p>Exceeding a limit returns <code>402 plan_limit_exceeded</code>. Check <code>GET /billing/usage</code> for current usage and limits. <code>DELETE</code> requests stay open so you can always free space. Once stored bytes (including automatic backups) exceed <code>maxStorageBytes</code>, uploads and database writes answer <code>402</code> until you delete data or upgrade, while reads, queries and deletes keep working. The operation counter is cached for about 20 seconds, so usage can exceed the limit slightly.</p>
 

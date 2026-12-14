@@ -2,7 +2,7 @@
     <div class="wrap">
         <div class="grid head">
             <h2 id="plan-title">Plans and usage limits</h2>
-            <p>Each database request counts as one operation, even a bulk request. CDN hits and non-database tasks count as zero.</p>
+            <p>Bulk writes count one operation per affected document. Transactions count one per committed item. Other database requests count once. CDN hits and non-database tasks count as zero.</p>
         </div>
         <ErrorBanner Error="@Model.PlansError" RetryUrl="/#pricing" />
         <div class="pl-tiers">

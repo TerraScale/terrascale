@@ -5,7 +5,10 @@ using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
 
-public readonly record struct QuotaAvailable(string Resource, string PlanSlug, long Limit, long Used);
+public readonly record struct QuotaAvailable(string Resource, string PlanSlug, long Limit, long Used)
+{
+    internal OperationAllowance? Operations { get; init; }
+}
 
 public readonly record struct PlanLimitExceeded(string Resource, string PlanSlug, long Limit, long Used);
 

@@ -2,6 +2,7 @@ using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -23,7 +24,8 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         AuthenticateInHandler();
         Tags("Documents");
         Summary("Bulk insert documents");
-        Description($"Atomically inserts 1-{MaxDocuments} JSON object documents in one transaction: every document is created or none are. Each document may carry its own id. Requires the write scope.");
+        Description($"Atomically inserts 1-{MaxDocuments} JSON object documents in one transaction: every document is created or none are. Each document may carry its own id. Each inserted document counts as one database operation. A rollback counts as zero. Requires the write scope.");
+        Produces<ApiError>(StatusCodes.Status402PaymentRequired);
         Produces<BulkInsertResponse>(StatusCodes.Status201Created);
     }
 
@@ -66,10 +68,16 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
 
     private async ValueTask<IResult> InsertAsync(AuthorizedDatabase db, string collection, TransactionRequest transaction, CancellationToken cancellationToken)
     {
+        using var batch = new BatchReservation(HttpContext);
+        if (!batch.TryReserve(transaction.Operations.Count))
+        {
+            return BatchReservation.Exceeded();
+        }
+
         var res = await engine.ExecuteTransactionAsync(db.EngineKey, transaction, cancellationToken);
         return res switch
         {
-            TransactionResponse resp => Inserted(db, collection, resp),
+            TransactionResponse resp => Inserted(db, collection, resp, batch),
             CollectionNotFound nf => RequestAuth.MapEngineError(nf),
             DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
             EngineValidationFailure v => RequestAuth.MapEngineError(v),
@@ -79,9 +87,9 @@ public sealed class BulkInsertEndpoint(DatabaseAccess dbAccess, DocumentEngine e
         };
     }
 
-    private IResult Inserted(AuthorizedDatabase db, string collection, TransactionResponse resp)
+    private IResult Inserted(AuthorizedDatabase db, string collection, TransactionResponse resp, BatchReservation batch)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: resp.Results.Count));
+        batch.Commit(resp.Results.Count);
         purgeQueue.EnqueueCollection(db.Project.Id, db.Database.Name, collection);
         return DirectJson.BulkInsert(resp);
     }

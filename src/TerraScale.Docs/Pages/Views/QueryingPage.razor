@@ -241,6 +241,8 @@
 </div>
 
 <DocsHeadingAnchor Level="2" Id="bulk-writes" Text="Bulk writes" />
+<p>Each document inserted, updated or deleted uses one <DocsLink Href="/docs/auth-and-billing#plans">database operation</DocsLink>. For inserts, use the response’s <code>count</code>. For updates and deletes, use <code>affected</code>. A batch that rolls back or matches no documents uses zero operations. There is no extra operation for the request itself.</p>
+<p>If a bulk write or transaction exceeds the remaining operation allowance, the service returns <code>402 plan_limit_exceeded</code> without committing any part of the batch. Reduce the batch size or check your allowance in Billing.</p>
 <DocsHeadingAnchor Level="3" Id="bulk-insert" Text="Bulk insert" />
 <p><code>POST .../bulk/insert</code> creates 1 to 250 documents in one transaction: every document is created, or none are. Each document is a JSON object and may carry its own <code>id</code>.</p>
 <CodeSnippet Title="Request: bulk insert" Language="JSON" Code="@QueryingSnippets.S25" Id="querying-code-25" />
@@ -275,7 +277,7 @@
 <p>The console Explorer has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 2 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
-<p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one transaction across any collections in the database. Either all operations commit, or none do.</p>
+<p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one transaction across any collections in the database. Each committed item uses one database operation. A transaction with three writes uses three operations, even if all three target the same document. If the transaction rolls back, it uses zero.</p>
 <CodeSnippet Title="Request: multi-collection transaction" Language="JSON" Code="@QueryingSnippets.S29" Id="querying-code-29" />
 <ApiParameterTable Caption="Transaction operation types" Headers="@TransactionOpHeaders">
     <tr><td><code>Create</code></td><td>Optional</td><td>Required</td><td>Inserts a document. A ULID is generated without <code>id</code></td></tr>

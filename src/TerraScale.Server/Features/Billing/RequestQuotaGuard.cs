@@ -60,11 +60,12 @@ public sealed class RequestQuotaGuard(
 
     private bool IsCachedQuotaAllowed(HttpRequest request, string ownerId, string projectId)
     {
-        if (!store.TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var reqQuota) || reqQuota is not QuotaAvailable)
+        if (!store.TryGetCachedMonthlyRequestQuota(ownerId, projectId, out var reqQuota) || reqQuota is not QuotaAvailable available)
         {
             return false;
         }
 
+        request.HttpContext.Features.Set(available.Operations);
         if (!IsStorageWriteRequest(request))
         {
             return true;
@@ -85,6 +86,11 @@ public sealed class RequestQuotaGuard(
 
         if (rejection is not { } denied)
         {
+            if (quota is QuotaAvailable available)
+            {
+                context.Features.Set(available.Operations);
+            }
+
             await next(context);
             return;
         }

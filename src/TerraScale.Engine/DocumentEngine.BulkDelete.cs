@@ -19,6 +19,7 @@ public sealed partial class DocumentEngine
         string databaseKey,
         string collectionName,
         FilterNode where,
+        Func<int, bool>? tryReserve,
         CancellationToken cancellationToken)
     {
         await using (conn)
@@ -70,6 +71,12 @@ public sealed partial class DocumentEngine
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return response;
+            }
+
+            if (tryReserve is not null && !tryReserve(response.Affected))
+            {
+                await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                return new BulkWriteLimitExceeded();
             }
 
             var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, applied.Ops, cancellationToken).ConfigureAwait(false);
