@@ -6,17 +6,25 @@ runs:
     - shell: bash
       id: inputs
       env:
+        PACKAGE_KEY: nuget-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'NuGet.config', 'Directory.*.props', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'tools/TerraScale.Cli/*.csproj') }}
         RECIPE: ${{ hashFiles('.github/scripts/CompileCache.targets', '.github/actions/compile-cache/action.yml', '.github/workflows/ci.yml', 'scripts/verify.sh', 'global.json', 'Directory.*.props', 'Directory.*.targets', 'NuGet.config', 'TerraScale.slnx', '.editorconfig', 'BannedSymbols.txt', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'tools/TerraScale.Cli/*.csproj', 'src/**/*.targets', 'src/**/*.props', 'sdk/dotnet/**/*.targets', 'sdk/dotnet/**/*.props') }}
       run: |
         set -euo pipefail
         sdk=$(dotnet --version)
+        echo "packages=$PACKAGE_KEY" >> "$GITHUB_OUTPUT"
         echo "prefix=compile-$RUNNER_OS-$RUNNER_ARCH-$GITHUB_JOB-$sdk-${RECIPE:?}-" >> "$GITHUB_OUTPUT"
         echo "TS_COMPILE_CACHE=$RUNNER_TEMP/compile" >> "$GITHUB_ENV"
         echo "NUGET_HTTP_CACHE_PATH=$RUNNER_TEMP/nuget-http" >> "$GITHUB_ENV"
-    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      if: github.job == 'e2e'
       with:
         path: ${{ runner.temp }}/nuget-http/*/nupkg_*.dat
-        key: nuget-packages-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('global.json', 'NuGet.config', 'Directory.*.props', 'src/**/*.csproj', 'sdk/dotnet/**/*.csproj', 'tools/TerraScale.Cli/*.csproj') }}
+        key: ${{ steps.inputs.outputs.packages }}
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      if: github.job != 'e2e'
+      with:
+        path: ${{ runner.temp }}/nuget-http/*/nupkg_*.dat
+        key: ${{ steps.inputs.outputs.packages }}
     - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ${{ runner.temp }}/compile
