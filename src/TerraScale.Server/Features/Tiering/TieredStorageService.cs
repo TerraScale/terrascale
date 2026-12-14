@@ -57,6 +57,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         ArgumentNullException.ThrowIfNull(livePins);
         _config = config;
         _serverConfig = serverConfig;
+        _metadata = new SnapshotMetadataCache(serverConfig.DataDirectory);
         _s3 = s3;
         _codec = codec;
         _engine = engine;
@@ -248,6 +249,11 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             ManifestKey = ManifestKey(databaseKey),
         };
         var saved = await _store.SaveAsync(updatedState, cancellationToken);
+        if (saved is TierStateSaved)
+        {
+            await RememberIndexAsync(updatedState, manifest, null);
+        }
+
         return saved switch
         {
             TierStateSaved => new EvictDatabaseResponse(
@@ -475,11 +481,6 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             return failedManifest;
         }
 
-        if (manifest.Ranges is not null)
-        {
-            _indexedSnapshots.Set(snapshotKey, manifest);
-        }
-
         if (previous?.SnapshotKey is { Length: > 0 } stale
             && stale.StartsWith($"{NodePrefix(NodeId, databaseKey)}snapshots/", StringComparison.Ordinal)
             && !string.Equals(stale, snapshotKey, StringComparison.Ordinal))
@@ -514,6 +515,11 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             ManifestKey = ManifestKey(databaseKey),
         };
         var saved = await _store.SaveAsync(state, cancellationToken);
+        if (saved is TierStateSaved)
+        {
+            await RememberIndexAsync(state, manifest, info.Directories);
+        }
+
         return saved switch
         {
             TierStateSaved => new EvictDatabaseResponse(

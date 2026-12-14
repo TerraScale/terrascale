@@ -16,11 +16,15 @@ namespace TerraScale.Server.Features.Tiering;
 
 public sealed partial class TieredStorageService
 {
+    private enum BlockKind { Data, Directory, WholeSnapshot }
+
     private const string DocumentSuffix = ".points";
     private readonly BoundedLruCache<byte[]> _blocks = new(16 * 1024 * 1024, static bytes => Math.Max(4096, bytes.Length));
     private readonly BoundedLruCache<bool> _independentDeletes = new(1024);
     private readonly SemaphoreSlim _coldReads = new(8);
-    private readonly BoundedLruCache<TieredManifest> _indexedSnapshots = new(1024);
+    private sealed record ReadIndex(DatabaseStorageState State, SnapshotRanges? Ranges, ColdDocumentIndex? Documents);
+    private readonly SnapshotMetadataCache _metadata;
+    private readonly BoundedLruCache<ReadIndex> _indexedSnapshots = new(1024);
     private readonly KeyedGatePool _fetchGates = new();
 
     private static string BlockCacheKey(string key, SnapshotBlock block) => $"{key}:{block.Offset}:{block.Sha256}";
@@ -42,27 +46,9 @@ public sealed partial class TieredStorageService
             return null;
         }
 
-        if (!_indexedSnapshots.TryGet(key, out var manifest))
-        {
-            using var fetch = await _fetchGates.AcquireAsync(key, token);
-            if (!_indexedSnapshots.TryGet(key, out manifest))
-            {
-                if (await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, token) is not TieredManifest current
-                    || current.SnapshotKey != key || (current.Ranges is null && current.Documents is null))
-                {
-                    return null;
-                }
-
-                manifest = current;
-                _indexedSnapshots.Set(key, manifest);
-            }
-        }
-
-        if (manifest.EvictedByNode != NodeId || manifest.RawSha256 != state.RawSha256
-            || manifest.LastSeq != state.LastSeq || manifest.Hlc != state.MaxHlc || manifest.RestoreEpoch != state.RestoreEpoch
-            || manifest.RawBytes != state.RawBytes || manifest.CompressedBytes != state.CompressedBytes
-            || manifest.RawBytes <= 0 || manifest.RawBytes > _config.MaxSnapshotBytes
-            || manifest.CompressedBytes <= 0 || manifest.CompressedBytes > _config.MaxSnapshotBytes)
+        if (state.DatabaseKey != databaseKey || state.RawBytes <= 0 || state.RawBytes > _config.MaxSnapshotBytes
+            || state.CompressedBytes <= 0 || state.CompressedBytes > _config.MaxSnapshotBytes
+            || state.RawSha256 is not { Length: 64 } || state.LastEvictedNode != NodeId)
         {
             return null;
         }
@@ -71,17 +57,33 @@ public sealed partial class TieredStorageService
         await _coldReads.WaitAsync(token);
         try
         {
-            if (manifest.Ranges is { } ranges && ranges.HasValidRoot(manifest.CompressedBytes))
+            var single = FitsSingleBlock(state);
+            var index = single ? null : await GetIndexAsync(state, key, token);
+            if (single)
             {
-                result = await _engine.ReadSnapshotAsync(request, manifest.RawBytes, manifest.RestoreEpoch,
-                    (offset, raw, compressed, ct) => ReadFrameAsync(manifest, ranges, offset, raw, compressed, ct),
+                var block = new SnapshotBlock(0, (int)state.CompressedBytes, (int)state.RawBytes, state.RawSha256);
+                var data = await ReadBlockAsync(key, block, state.CompressedBytes, token, BlockKind.WholeSnapshot);
+                if (data is null)
+                {
+                    return null;
+                }
+
+                result = await _engine.ReadSnapshotAsync(request, state.RawBytes, state.RestoreEpoch,
+                    (offset, raw, compressed, ct) => ValueTask.FromResult<SnapshotSegment?>(
+                        offset == 0 ? new SnapshotSegment(0, data, block.Length) : null),
+                    independent => _independentDeletes.Set(key, independent), token);
+            }
+            else if (index?.Ranges is { } ranges && ranges.HasValidRoot(state.CompressedBytes))
+            {
+                result = await _engine.ReadSnapshotAsync(request, state.RawBytes, state.RestoreEpoch,
+                    (offset, raw, compressed, ct) => ReadFrameAsync(state, ranges, offset, raw, compressed, ct),
                     independent => _independentDeletes.Set(key, independent), token);
             }
             else if (request.Operation is ColdDocumentLookup { Include: not { Count: > 0 } } lookup
-                && manifest.Documents is { Levels: >= 1 and <= 6, Root: { } root } index
+                && index?.Documents is { Levels: >= 1 and <= 6, Root: { } root } legacyIndex
                 && root.Offset >= 0 && root.Offset <= _config.MaxSnapshotBytes - root.Length)
             {
-                var legacy = await LookupAsync(key + DocumentSuffix, index, request.Collection, lookup.Id, token);
+                var legacy = await LookupAsync(key + DocumentSuffix, legacyIndex, request.Collection, lookup.Id, token);
                 result = legacy is { } doc ? (ColdReadOutcome)doc : null;
             }
             else
@@ -113,7 +115,7 @@ public sealed partial class TieredStorageService
 
         _store.Invalidate(_store.LocalDocumentId(databaseKey));
         if (await _store.GetAsync(databaseKey, token) is not DatabaseStorageState latest || latest != state
-            || await _backups.GetAuthoritativeEpochAsync(databaseKey, token) is not long epoch || epoch != manifest.RestoreEpoch)
+            || await _backups.GetAuthoritativeEpochAsync(databaseKey, token) is not long epoch || epoch != state.RestoreEpoch)
         {
             return null;
         }
@@ -121,19 +123,76 @@ public sealed partial class TieredStorageService
         var tombstone = await _engine.GetDatabaseTombstoneAsync(databaseKey, token);
         return tombstone switch
         {
-            DatabaseTombstone deleted when deleted.Hlc >= manifest.Hlc => null,
+            DatabaseTombstone deleted when deleted.Hlc >= state.MaxHlc => null,
             DatabaseTombstone => result,
             DatabaseTombstoneMissing => result,
             StorageFailure => null,
         };
     }
 
+    private static bool FitsSingleBlock(DatabaseStorageState state) =>
+        state.RawBytes is > 0 and <= SnapshotRanges.FrameSize && state.CompressedBytes > 0
+            && state.CompressedBytes <= Compressor.GetCompressBound((int)state.RawBytes);
+
+    private async ValueTask<ReadIndex?> GetIndexAsync(DatabaseStorageState state, string key, CancellationToken token)
+    {
+        if (_indexedSnapshots.TryGet(key, out var cached) && cached.State == state)
+        {
+            return cached;
+        }
+
+        using var fetch = await _fetchGates.AcquireAsync(key, token);
+        if (_indexedSnapshots.TryGet(key, out cached) && cached.State == state)
+        {
+            return cached;
+        }
+
+        if (await _metadata.ReadIndexAsync(state, token) is { } local)
+        {
+            var index = new ReadIndex(state, local, null);
+            _indexedSnapshots.Set(key, index);
+            return index;
+        }
+
+        return await ReadManifestAsync(ManifestKey(state.DatabaseKey), state.DatabaseKey, token) is TieredManifest manifest
+            ? await RememberIndexAsync(state, manifest, null) : null;
+    }
+
+    private async ValueTask<ReadIndex?> RememberIndexAsync(
+        DatabaseStorageState state, TieredManifest manifest, IReadOnlyList<SnapshotDirectory>? directories)
+    {
+        if (FitsSingleBlock(state) || state.S3Key is not { } key || manifest.SnapshotKey != key || manifest.DatabaseKey != state.DatabaseKey
+            || manifest.EvictedByNode != NodeId || manifest.RawSha256 != state.RawSha256
+            || manifest.LastSeq != state.LastSeq || manifest.Hlc != state.MaxHlc || manifest.RestoreEpoch != state.RestoreEpoch
+            || manifest.RawBytes != state.RawBytes || manifest.CompressedBytes != state.CompressedBytes
+            || (manifest.Ranges is null && manifest.Documents is null))
+        {
+            return null;
+        }
+
+        var index = new ReadIndex(state, manifest.Ranges, manifest.Documents);
+        _indexedSnapshots.Set(key, index);
+        if (manifest.Ranges is { } ranges && ranges.HasValidRoot(state.CompressedBytes))
+        {
+            await _metadata.SaveIndexAsync(state, ranges);
+            if (directories is not null)
+            {
+                foreach (var directory in directories)
+                {
+                    await _metadata.SaveDirectoryAsync(directory.Sha256, directory.Compressed);
+                }
+            }
+        }
+
+        return index;
+    }
+
     private async ValueTask<SnapshotSegment?> ReadFrameAsync(
-        TieredManifest manifest, SnapshotRanges ranges, long offset, int remainingRaw, int remainingCompressed, CancellationToken token)
+        DatabaseStorageState state, SnapshotRanges ranges, long offset, int remainingRaw, int remainingCompressed, CancellationToken token)
     {
         long start = 0;
-        var end = manifest.RawBytes;
-        if (manifest.SnapshotKey is not { } key || offset < 0 || offset >= end)
+        var end = state.RawBytes;
+        if (state.S3Key is not { } key || offset < 0 || offset >= end)
         {
             return null;
         }
@@ -159,7 +218,7 @@ public sealed partial class TieredStorageService
             }
 
             var page = level == ranges.Levels - 1 && ranges.InlineDirectory is { } inline
-                ? inline : await ReadBlockAsync(key, block, manifest.CompressedBytes, token);
+                ? inline : await ReadBlockAsync(key, block, state.CompressedBytes, token, BlockKind.Directory);
             if (page is null || ranges.Child(page, level, offset, ref start, ref end) is not { } child || child.Length <= 0
                 || child.Offset > block.Offset - child.Length)
             {
@@ -171,7 +230,7 @@ public sealed partial class TieredStorageService
 
         return block.RawLength == end - start && block.RawLength <= SnapshotRanges.FrameSize && block.RawLength <= remainingRaw
             && block.Length <= remainingCompressed
-            && await ReadBlockAsync(key, block, manifest.CompressedBytes, token) is { } data
+            && await ReadBlockAsync(key, block, state.CompressedBytes, token) is { } data
             && data.Length == block.RawLength ? new SnapshotSegment(start, data, block.Length) : null;
     }
 
@@ -253,7 +312,8 @@ public sealed partial class TieredStorageService
         return new DocumentNotFound(collection, id);
     }
 
-    private async ValueTask<byte[]?> ReadBlockAsync(string key, SnapshotBlock block, long total, CancellationToken token)
+    private async ValueTask<byte[]?> ReadBlockAsync(
+        string key, SnapshotBlock block, long total, CancellationToken token, BlockKind kind = BlockKind.Data)
     {
         if (block.RawLength is < 0 or > 8 * 1024 * 1024 || block.Length < 1
             || block.Length > Compressor.GetCompressBound(block.RawLength) || block.Offset < 0
@@ -272,6 +332,17 @@ public sealed partial class TieredStorageService
         if (_blocks.TryGet(cacheKey, out cached))
         {
             return cached;
+        }
+
+        if (kind == BlockKind.Directory && await _metadata.ReadDirectoryAsync(block, token) is { } local
+            && local.Length == block.Length && Convert.ToHexStringLower(SHA256.HashData(local)) == block.Sha256)
+        {
+            var decoded = GC.AllocateUninitializedArray<byte>(block.RawLength);
+            if (SnapshotStreamCodec.TryDecodeBlock(local, decoded))
+            {
+                _blocks.Set(cacheKey, decoded);
+                return decoded;
+            }
         }
 
         var end = block.Offset + block.Length - 1;
@@ -293,15 +364,21 @@ public sealed partial class TieredStorageService
         {
             await reader.Content.ReadExactlyAsync(compressed.AsMemory(0, block.Length), token);
             var data = compressed.AsSpan(0, block.Length);
-            if (Convert.ToHexStringLower(SHA256.HashData(data)) != block.Sha256)
+            if (kind != BlockKind.WholeSnapshot && Convert.ToHexStringLower(SHA256.HashData(data)) != block.Sha256)
             {
                 return null;
             }
 
             bytes = GC.AllocateUninitializedArray<byte>(block.RawLength);
-            if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes))
+            if (!SnapshotStreamCodec.TryDecodeBlock(data, bytes)
+                || (kind == BlockKind.WholeSnapshot && Convert.ToHexStringLower(SHA256.HashData(bytes)) != block.Sha256))
             {
                 return null;
+            }
+
+            if (kind == BlockKind.Directory)
+            {
+                await _metadata.SaveDirectoryAsync(block.Sha256, compressed.AsMemory(0, block.Length));
             }
         }
         finally

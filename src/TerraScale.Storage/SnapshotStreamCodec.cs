@@ -18,6 +18,7 @@ public readonly record struct UploadedSnapshotInfo(
     uint? Crc32C)
 {
     public SnapshotRanges? Ranges { get; init; }
+    public IReadOnlyList<SnapshotDirectory>? Directories { get; init; }
 }
 
 public readonly record struct DecompressedSnapshotInfo(
@@ -151,7 +152,7 @@ public sealed partial class SnapshotStreamCodec
                 ok.SizeBytes,
                 produced.RawSha256,
                 ok.Sha256,
-                ok.Crc32C) { Ranges = produced.Ranges },
+                ok.Crc32C) { Ranges = produced.Ranges, Directories = produced.Directories },
             StorageError err => err,
         };
     }
@@ -774,5 +775,6 @@ public sealed partial class SnapshotStreamCodec
         return chunk[..length].SequenceEqual(SqliteMagic.Slice(start, length));
     }
 
-    private readonly record struct ProducerResult(long RawBytes, string RawSha256, SnapshotCodecError? Error, SnapshotRanges? Ranges = null);
+    private readonly record struct ProducerResult(long RawBytes, string RawSha256, SnapshotCodecError? Error,
+        SnapshotRanges? Ranges = null, IReadOnlyList<SnapshotDirectory>? Directories = null);
 }

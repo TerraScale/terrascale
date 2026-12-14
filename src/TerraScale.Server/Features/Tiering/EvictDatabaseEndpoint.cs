@@ -25,7 +25,7 @@ public sealed class EvictDatabaseEndpoint(DatabaseAccess access, AuditStore audi
         AuthenticateInHandler();
         Tags("Storage");
         Summary("Evict database");
-        Description("Moves a database to a compressed snapshot in cold object storage. Reads by ID and small queries can fetch individual blocks. New snapshots use variable block sizes to reduce transfer on uncached reads. Writes and broader queries load the database automatically. Requires the admin scope for API keys.");
+        Description("Moves a database to a compressed snapshot in cold object storage. Reads by ID and small queries can fetch individual blocks. New snapshots use variable block sizes to reduce transfer on uncached reads. Nodes can reuse block locations across restarts to avoid extra storage requests. Writes and broader queries load the database automatically. Requires the admin scope for API keys.");
     }
 
     public override async ValueTask<EvictDatabaseResult> HandleAsync(CancellationToken cancellationToken)

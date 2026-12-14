@@ -7,6 +7,8 @@ using ZstdSharp.Unsafe;
 
 namespace TerraScale.Storage;
 
+public sealed record SnapshotDirectory(string Sha256, ReadOnlyMemory<byte> Compressed);
+
 public sealed record SnapshotBlock(long Offset, int Length, int RawLength, string Sha256);
 
 public sealed record SnapshotRanges(int FrameBytes, int Levels, SnapshotBlock Root)
@@ -132,7 +134,7 @@ public sealed partial class SnapshotStreamCodec
             var ranges = frames.Finish();
             await writer.FlushAsync(token).ConfigureAwait(false);
             await writer.CompleteAsync().ConfigureAwait(false);
-            return new ProducerResult(total, Convert.ToHexStringLower(hash.GetCurrentHash()), null, ranges);
+            return new ProducerResult(total, Convert.ToHexStringLower(hash.GetCurrentHash()), null, ranges, frames.Directories);
         }
         catch (OperationCanceledException ex)
         {
@@ -169,6 +171,7 @@ public sealed partial class SnapshotStreamCodec
         private readonly List<List<(SnapshotBlock Block, long Start)>> _levels = [[]];
         private SnapshotFramePlanner? _planner;
         private byte[]? _directory;
+        public List<SnapshotDirectory> Directories { get; } = [];
         private long _rawOffset;
         private long _offset;
 
@@ -267,6 +270,19 @@ public sealed partial class SnapshotStreamCodec
             }
 
             var sha = Convert.ToHexStringLower(SHA256.HashData(buffer.Slice(prefix, length)));
+            if (skippable)
+            {
+                var directory = new SnapshotDirectory(sha, buffer.Slice(prefix, length).ToArray());
+                if (Directories.Count < 2)
+                {
+                    Directories.Add(directory);
+                }
+                else
+                {
+                    Directories[1] = directory;
+                }
+            }
+
             var result = new SnapshotBlock(_offset + prefix, length, data.Length, sha);
             writer.Advance(prefix + length);
             _offset += prefix + length;
