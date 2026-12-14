@@ -189,10 +189,7 @@ public sealed record ServerConfig(
             ? Path.GetFullPath(dir)
             : Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), ".terrascale-data"));
 
-        var port = Environment.GetEnvironmentVariable("TS_PORT") is { Length: > 0 } rawPort
-            ? ReadPort("TS_PORT") ?? throw new InvalidOperationException($"TS_PORT '{rawPort}' is not a valid TCP port.")
-            : 8080;
-
+        var (port, resolvedInternalBind, internalPort, listenUrls) = ReadListeners();
         var region = Environment.GetEnvironmentVariable("TS_REGION") is { Length: > 0 } r ? r : "local";
         var node = Environment.GetEnvironmentVariable("TS_NODE") is { Length: > 0 } n ? n : $"{region}-1";
         var explicitPublicUrl = Environment.GetEnvironmentVariable("TS_PUBLIC_URL") is { Length: > 0 } u ? ValidatePublicUrl(u.Trim().TrimEnd('/')) : null;
@@ -233,26 +230,6 @@ public sealed record ServerConfig(
                 : StripeConfig.DefaultApiBase,
         };
 
-        var internalBind = Environment.GetEnvironmentVariable("TS_INTERNAL_BIND") is { Length: > 0 } bind ? bind.Trim() : null;
-        var internalPortRaw = Environment.GetEnvironmentVariable("TS_INTERNAL_PORT");
-        int? internalPort = null;
-        if (internalPortRaw is { Length: > 0 })
-        {
-            internalPort = ReadPort("TS_INTERNAL_PORT")
-                ?? throw new InvalidOperationException($"TS_INTERNAL_PORT '{internalPortRaw}' is not a valid TCP port.");
-        }
-        else if (internalBind is not null)
-        {
-            internalPort = DefaultInternalPort;
-        }
-
-        if (internalPort == port)
-        {
-            throw new InvalidOperationException($"TS_INTERNAL_PORT ({port.ToString(CultureInfo.InvariantCulture)}) must differ from TS_PORT.");
-        }
-
-        var resolvedInternalBind = internalPort is null ? null : internalBind ?? "0.0.0.0";
-        var listenUrls = BuildListenUrls(port, resolvedInternalBind, internalPort);
         var cloudflareZoneId = ReadCloudflareZoneId();
         var cloudflarePurgeToken = ReadSecret(["TS_CF_PURGE_TOKEN"], ["TS_CF_PURGE_TOKEN_FILE"], allowEmpty: true) is { Length: > 0 } cfPurgeToken
             ? cfPurgeToken
@@ -464,6 +441,35 @@ public sealed record ServerConfig(
         && parsed is > 0 and <= 65535
             ? parsed
             : null;
+
+    internal static (int Port, string? InternalBind, int? InternalPort, string[] Urls) ReadListeners()
+    {
+        var port = Environment.GetEnvironmentVariable("TS_PORT") is { Length: > 0 } rawPort
+            ? ReadPort("TS_PORT") ?? throw new InvalidOperationException($"TS_PORT '{rawPort}' is not a valid TCP port.")
+            : 8080;
+
+        var internalBind = Environment.GetEnvironmentVariable("TS_INTERNAL_BIND") is { Length: > 0 } bind ? bind.Trim() : null;
+        var internalPortRaw = Environment.GetEnvironmentVariable("TS_INTERNAL_PORT");
+        int? internalPort = null;
+        if (internalPortRaw is { Length: > 0 })
+        {
+            internalPort = ReadPort("TS_INTERNAL_PORT")
+                ?? throw new InvalidOperationException($"TS_INTERNAL_PORT '{internalPortRaw}' is not a valid TCP port.");
+        }
+        else if (internalBind is not null)
+        {
+            internalPort = DefaultInternalPort;
+        }
+
+        if (internalPort == port)
+        {
+            throw new InvalidOperationException($"TS_INTERNAL_PORT ({port.ToString(CultureInfo.InvariantCulture)}) must differ from TS_PORT.");
+        }
+
+        var resolvedInternalBind = internalPort is null ? null : internalBind ?? "0.0.0.0";
+        var listenUrls = BuildListenUrls(port, resolvedInternalBind, internalPort);
+        return (port, resolvedInternalBind, internalPort, listenUrls);
+    }
 
     private static string[] BuildListenUrls(int port, string? internalBind, int? internalPort)
     {

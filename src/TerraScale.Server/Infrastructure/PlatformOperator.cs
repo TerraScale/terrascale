@@ -19,9 +19,8 @@ internal static class PlatformOperator
         }
 
         var builder = WebApplication.CreateSlimBuilder();
-        var port = Environment.GetEnvironmentVariable("TS_PORT") ?? "8080";
         builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(options => options.ListenAnyIP(int.Parse(port, CultureInfo.InvariantCulture)));
+        builder.WebHost.UseUrls(ServerConfig.ReadListeners().Urls);
         await using var host = builder.Build();
         host.Run(static async context =>
         {
