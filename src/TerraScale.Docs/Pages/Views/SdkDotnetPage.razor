@@ -5,7 +5,7 @@
                Version="0.1.0"
                RuntimeRequirement=".NET 11 · C# 15 · Native AOT"
                IconSrc="@StaticAssets["assets/language-icons/dotnet.svg"]"
-               Description="Use .NET 11 and Git to build the local package. The client returns typed results for successful calls and API errors."
+               Description="Install the .NET 11 package from GitHub Releases. The client returns typed results for successful calls and API errors."
                InstallLabel="From your .NET project directory"
                InstallCommand="@SdkDotnetSnippets.S01"
                DocsUrl="@DashboardUrls.ApiDocs"
@@ -24,7 +24,7 @@
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-dotnet-cg-install" AriaLabel="Install .NET SDK" Tabs="@InstallTabs" />
-<p>The package is not published to NuGet yet, so pack it from a repository checkout or reference the project directly. The shell example includes the Git revision in the local version so NuGet can distinguish builds. The package bundles <code>TerraScale.Sdk.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
+<p>Download the package from <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">GitHub Releases</a>. Keep the package directory available for future restores. If you previously built this same version locally, clear the cached copy of <code>TerraScale.Sdk</code> before installing. The package bundles <code>TerraScale.Sdk.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
 <ApiParameterTable Caption=".NET SDK package summary" Headers="@PropertyHeaders">
     <tr><td>Package</td><td><code>TerraScale.Sdk</code> (MIT, version <span class="tabular-nums">0.1.0</span>)</td></tr>
     <tr><td>Runtime</td><td>.NET 11 / C# 15</td></tr>
@@ -513,7 +513,7 @@
 @code {
     private static readonly DocsCodeTab[] InstallTabs =
     [
-        new("Pack & install", "Shell", SdkDotnetSnippets.S01),
+        new("Download & install", "Shell", SdkDotnetSnippets.S01),
         new("ProjectReference", "XML", SdkDotnetSnippets.S02),
     ];
 

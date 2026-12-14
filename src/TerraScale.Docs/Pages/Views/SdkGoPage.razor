@@ -2,7 +2,7 @@
 <h1>Go SDK</h1>
 <SdkHeaderCard Language="Go"
                PackageName="github.com/TerraScale/terrascale/sdk/go"
-               Version="@("@main")"
+               Version="v0.1.0"
                RuntimeRequirement="Go 1.24+ · Zero deps · CGO_ENABLED=0"
                IconSrc="@StaticAssets["assets/language-icons/go.svg"]"
                Description="Install from GitHub in a Go 1.24+ module. Use standard Go contexts to manage requests and streaming queries."
@@ -24,7 +24,7 @@
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-go-cg-install" AriaLabel="Install Go SDK" Tabs="@SdkGoSnippets.InstallGroup" />
-<p>Include <code>@@main</code> in the install command. The older release tags use a different module path. Commit <code>go.mod</code> and <code>go.sum</code> to keep the resolved version.</p>
+<p>Pin <code>@@v0.1.0</code> in the install command. Commit <code>go.mod</code> and <code>go.sum</code> to keep the resolved version.</p>
 <p>The module requires Go <span class="tabular-nums">1.24</span> or newer and imports as package <code>terrascale</code>. Streaming helpers return <code>iter.Seq2</code> for native <code>for ... range</code> iteration.</p>
 <ApiParameterTable Caption="Go SDK module summary" Headers="@PropertyHeaders">
     <tr><td>Module</td><td><code>github.com/TerraScale/terrascale/sdk/go</code></td></tr>
@@ -406,7 +406,7 @@
 @code {
     private static readonly DocsCodeTab[] QuickInstallTabs =
     [
-        new("go get", "Shell", "go get github.com/TerraScale/terrascale/sdk/go@main"),
+        new("go get", "Shell", "go get github.com/TerraScale/terrascale/sdk/go@v0.1.0"),
         new("replace", "Shell", "go mod edit -replace github.com/TerraScale/terrascale/sdk/go=../terrascale/sdk/go"),
     ];
 

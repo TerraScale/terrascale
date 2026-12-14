@@ -24,7 +24,7 @@
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-rust-cg-install" AriaLabel="Install Rust SDK" Tabs="@SdkRustSnippets.InstallGroup" />
-<p>The crate is not published to crates.io yet, so add it from Git or a checkout. It requires Rust <span class="tabular-nums">1.88</span> or newer (edition <span class="tabular-nums">2021</span>). Most items are re-exported from the crate root (<code>use terrascale_sdk::*;</code>); specialized option types live in <code>live</code>, <code>files</code>, <code>webhooks</code>, <code>webhook_sig</code>, <code>platform</code>, <code>projects</code> and <code>unset</code>.</p>
+<p>Use the <code>sdks-v0.1.0</code> Git tag for a reproducible install. It requires Rust <span class="tabular-nums">1.88</span> or newer (edition <span class="tabular-nums">2021</span>). Most items are re-exported from the crate root (<code>use terrascale_sdk::*;</code>); specialized option types live in <code>live</code>, <code>files</code>, <code>webhooks</code>, <code>webhook_sig</code>, <code>platform</code>, <code>projects</code> and <code>unset</code>.</p>
 <ApiParameterTable Caption="Rust SDK crate summary" Headers="@PropertyHeaders">
     <tr><td>Crate</td><td><code>terrascale-sdk</code>, imported as <code>terrascale_sdk</code></td></tr>
     <tr><td>Runtime</td><td>Tokio (live sessions and caches spawn tasks inside a runtime)</td></tr>
@@ -399,7 +399,7 @@
 @code {
     private static readonly DocsCodeTab[] QuickInstallTabs =
     [
-        new("cargo add", "Shell", "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale"),
+        new("cargo add", "Shell", "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale --tag sdks-v0.1.0"),
         new("Local path", "Shell", "cargo add terrascale-sdk --path ../terrascale/sdk/rust"),
     ];
 

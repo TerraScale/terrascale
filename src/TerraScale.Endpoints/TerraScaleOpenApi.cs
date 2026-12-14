@@ -217,19 +217,19 @@ internal static class TerraScaleOpenApi
         SdkEntry(
             "C#",
             "Install the official .NET SDK with typed collections, relations, live queries, and exhaustive union outcomes. [Read the .NET SDK docs](/docs/sdk-dotnet).",
-            "git clone https://github.com/TerraScale/terrascale\nversion=0.1.0-local.g$(git -C terrascale rev-parse --short HEAD)\ndotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:PackageVersion=$version -o terrascale-packages\ndotnet add package TerraScale.Sdk --version $version --source ./terrascale-packages"),
+            "mkdir -p terrascale-packages\ncurl -fsSL https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/TerraScale.Sdk.0.1.0.nupkg -o terrascale-packages/TerraScale.Sdk.0.1.0.nupkg\ndotnet add package TerraScale.Sdk --version 0.1.0 --source ./terrascale-packages"),
         SdkEntry(
             "TypeScript",
             "Install the official TypeScript, React, and Next.js SDK with live queries and signals. [Read the TypeScript SDK docs](/docs/sdk-typescript).",
-            "git clone https://github.com/TerraScale/terrascale\n(cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)\nbun add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz"),
+            "bun add https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz"),
         SdkEntry(
             "Go",
             "Install the zero-dependency Go SDK with `iter.Seq2` streaming and live query cache. [Read the Go SDK docs](/docs/sdk-go).",
-            "go get github.com/TerraScale/terrascale/sdk/go@main"),
+            "go get github.com/TerraScale/terrascale/sdk/go@v0.1.0"),
         SdkEntry(
             "Rust",
             "Install the async Rust SDK with Tokio watch streams and causal bookmarks. [Read the Rust SDK docs](/docs/sdk-rust).",
-            "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale"),
+            "cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale --tag sdks-v0.1.0"),
     ];
 
     private static JsonObject SdkEntry(string lang, string description, string source) => new()

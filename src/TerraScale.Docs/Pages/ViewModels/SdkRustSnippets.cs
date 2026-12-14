@@ -7,14 +7,14 @@ internal static partial class SdkRustSnippets
     public static readonly DocsCodeTab[] InstallGroup =
     [
         new("cargo add", "Shell", """
-            cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale
+            cargo add terrascale-sdk --git https://github.com/TerraScale/terrascale --tag sdks-v0.1.0
             cargo add tokio --features rt-multi-thread,macros
             cargo add serde --features derive
             cargo add serde_json futures-util
             """),
         new("Cargo.toml", "TOML", """
             [dependencies]
-            terrascale-sdk = { git = "https://github.com/TerraScale/terrascale" }
+            terrascale-sdk = { git = "https://github.com/TerraScale/terrascale", tag = "sdks-v0.1.0" }
             tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
             serde = { version = "1", features = ["derive"] }
             serde_json = "1"

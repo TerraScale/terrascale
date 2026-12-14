@@ -3,10 +3,9 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkDotnetSnippets
 {
     public const string S01 = """
-        git clone https://github.com/TerraScale/terrascale.git
-        version=0.1.0-local.g$(git -C terrascale rev-parse --short HEAD)
-        dotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:PackageVersion=$version -o terrascale-packages
-        dotnet add package TerraScale.Sdk --version $version --source terrascale-packages
+        mkdir -p terrascale-packages
+        curl -fsSL https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/TerraScale.Sdk.0.1.0.nupkg -o terrascale-packages/TerraScale.Sdk.0.1.0.nupkg
+        dotnet add package TerraScale.Sdk --version 0.1.0 --source ./terrascale-packages
         """;
 
     public const string S02 = """

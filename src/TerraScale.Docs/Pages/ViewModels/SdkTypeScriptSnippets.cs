@@ -701,19 +701,13 @@ internal static partial class SdkTypeScriptSnippets
     public static readonly DocsCodeTab[] Group01 =
     [
         new("npm", "Shell", """
-            git clone https://github.com/TerraScale/terrascale.git
-            (cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)
-            npm install ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
+            npm install https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
             """),
         new("pnpm", "Shell", """
-            git clone https://github.com/TerraScale/terrascale.git
-            (cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)
-            pnpm add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
+            pnpm add https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
             """),
         new("bun", "Shell", """
-            git clone https://github.com/TerraScale/terrascale.git
-            (cd terrascale/sdk/ts && bun install --frozen-lockfile && bun pm pack)
-            bun add ./terrascale/sdk/ts/terrascale-sdk-0.1.0.tgz
+            bun add https://github.com/TerraScale/terrascale/releases/download/sdks-v0.1.0/terrascale-sdk-0.1.0.tgz
             """),
     ];
 }

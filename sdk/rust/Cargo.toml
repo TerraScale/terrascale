@@ -6,7 +6,7 @@ rust-version = "1.88"
 license = "MIT"
 description = "Zero-copy, panic-free Rust SDK for TerraScale"
 repository = "https://github.com/TerraScale/terrascale"
-publish = false
+include = ["src/**", "Cargo.toml", "Cargo.lock"]
 
 [lib]
 doctest = false

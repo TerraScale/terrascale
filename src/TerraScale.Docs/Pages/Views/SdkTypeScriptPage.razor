@@ -5,7 +5,7 @@
                Version="0.1.0"
                RuntimeRequirement="Node.js 20+ · ESM · Zero deps"
                IconSrc="@StaticAssets["assets/language-icons/typescript.svg"]"
-               Description="Use Git and Bun to build the package. Connect from a server or use the React hooks in your app."
+               Description="Install the prebuilt package from GitHub Releases. Connect from a server or use the React hooks in your app."
                InstallLabel="Install TypeScript SDK"
                SecondaryCommands="@SdkTypeScriptSnippets.Group01"
                DocsUrl="@DashboardUrls.ApiDocs"
@@ -24,7 +24,7 @@
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-typescript-cg-01" AriaLabel="Install TypeScript SDK" Tabs="@SdkTypeScriptSnippets.Group01" />
-<p>Pack and install <code>@@terrascale/sdk</code> from the repository checkout. The npm release <code>0.0.17</code> lacks the <code>createClient</code> API used in this guide. The current SDK is ESM only, requires Node.js <span class="tabular-nums">20</span> or newer and exposes three entry points. Deep imports like <code>dist/http.js</code> are unsupported.</p>
+<p>Install <code>@@terrascale/sdk</code> from the <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">versioned release</a>. The npm release <code>0.0.17</code> lacks the <code>createClient</code> API used in this guide. The current SDK is ESM only, requires Node.js <span class="tabular-nums">20</span> or newer and exposes three entry points. Deep imports like <code>dist/http.js</code> are unsupported.</p>
 <ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
     <tr><td><code>@@terrascale/sdk</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
     <tr><td><code>@@terrascale/sdk/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
