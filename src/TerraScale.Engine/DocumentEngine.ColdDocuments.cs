@@ -64,30 +64,37 @@ public sealed partial class DocumentEngine
 
     public async ValueTask<ColdReadOutcome?> ReadSnapshotAsync(
         ColdReadRequest request, long rawBytes, long expectedEpoch,
-        Func<long, int, int, CancellationToken, ValueTask<SnapshotSegment?>> fetch, Action<bool> rememberDeletes, CancellationToken token)
+        Func<long, int, int, CancellationToken, ValueTask<SnapshotSegment?>> fetch, Action<bool> rememberDeletes, CancellationToken token,
+        SnapshotNavigation? navigation = null)
     {
         if (!SnapshotFile.Available || rawBytes <= 0)
         {
             return null;
         }
 
-        var file = new SnapshotFile(rawBytes);
+        var file = new SnapshotFile(rawBytes, navigation);
         var remainingRaw = 8 * 1024 * 1024;
         var remainingCompressed = 4 * 1024 * 1024;
         CompiledSchemaCatalog? catalog = null;
-        long next = 0;
-        for (var attempt = 0; attempt < 24 && remainingRaw > 0 && remainingCompressed > 0; attempt++)
+        long? next = navigation is null ? 0 : null;
+        var fetched = 0;
+        while (true)
         {
             token.ThrowIfCancellationRequested();
-            if (await fetch(next, remainingRaw, remainingCompressed, token).ConfigureAwait(false) is not { } segment
-                || segment.Data.Length > remainingRaw || segment.CompressedBytes <= 0
-                || segment.CompressedBytes > remainingCompressed || !file.TryAdd(next, segment))
+            if (next is long offset)
             {
-                return null;
+                if (fetched++ >= 24 || remainingRaw <= 0 || remainingCompressed <= 0
+                    || await fetch(offset, remainingRaw, remainingCompressed, token).ConfigureAwait(false) is not { } segment
+                    || segment.Data.Length > remainingRaw || segment.CompressedBytes <= 0
+                    || segment.CompressedBytes > remainingCompressed || !file.TryAdd(offset, segment))
+                {
+                    return null;
+                }
+
+                remainingRaw -= segment.Data.Length;
+                remainingCompressed -= segment.CompressedBytes;
             }
 
-            remainingRaw -= segment.Data.Length;
-            remainingCompressed -= segment.CompressedBytes;
             try
             {
                 using var connection = SnapshotFile.CreateConnection();
@@ -129,8 +136,6 @@ public sealed partial class DocumentEngine
 
             next = missing;
         }
-
-        return null;
     }
 
     private static async ValueTask<ColdReadOutcome?> ExecuteColdReadAsync(

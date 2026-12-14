@@ -273,13 +273,13 @@ public sealed partial class SnapshotStreamCodec
             if (skippable)
             {
                 var directory = new SnapshotDirectory(sha, buffer.Slice(prefix, length).ToArray());
-                if (Directories.Count < 2)
+                if (Directories.Count < 16)
                 {
                     Directories.Add(directory);
                 }
                 else
                 {
-                    Directories[1] = directory;
+                    Directories[^1] = directory;
                 }
             }
 

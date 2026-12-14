@@ -5,7 +5,7 @@ using SQLitePCL;
 
 namespace TerraScale.Engine.Storage;
 
-internal sealed unsafe class SnapshotFile(long length)
+internal sealed unsafe class SnapshotFile(long length, SnapshotNavigation? navigation)
 {
     private const string Name = "ts_immutable";
     private static readonly Methods* Io = CreateMethods();
@@ -79,6 +79,11 @@ internal sealed unsafe class SnapshotFile(long length)
                     segment.Data.AsSpan((int)index, count).CopyTo(target);
                     break;
                 }
+            }
+
+            if (count == 0 && navigation is not null)
+            {
+                count = navigation.Copy(offset, target);
             }
 
             if (count == 0)

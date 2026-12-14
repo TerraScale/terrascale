@@ -79,7 +79,7 @@ async function main(): Promise<number> {
       console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
       return 1;
     }
-    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture);
+    const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir);
     const runner = new Runner(server);
     if (selected.includes("replication")) {
       replicationCheck = runner.phase("replication", (step) => phases.replication(ctx, step));

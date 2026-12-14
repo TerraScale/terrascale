@@ -3,8 +3,10 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using TerraScale.Engine.Storage;
 using TerraScale.Server.Infrastructure;
 using TerraScale.Storage;
+using ZstdSharp;
 
 namespace TerraScale.Server.Features.Tiering;
 
@@ -63,6 +65,143 @@ internal sealed class SnapshotMetadataCache(string dataDirectory)
     internal ValueTask SaveDirectoryAsync(string sha256, ReadOnlyMemory<byte> compressed) =>
         compressed.Length <= DirectoryBytes ? WriteAsync(DirectoryPath(sha256), compressed) : ValueTask.CompletedTask;
 
+    private const int NavigationBytes = 512 * 1024;
+    private const int NavigationBudget = 64 * 1024 * 1024;
+    private const int NavigationFiles = 512;
+    private readonly Lock _publish = new();
+
+    internal async ValueTask SaveNavigationAsync(DatabaseStorageState state, string path, CancellationToken token)
+    {
+        var pages = SnapshotNavigation.Capture(path, state.RawBytes, token);
+        if (pages is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var compressor = new Compressor(3);
+            var stamp = Stamp(state);
+            for (var count = pages.Length / SnapshotNavigation.EntryBytes; count > 0; count /= 2)
+            {
+                var compressed = compressor.Wrap(pages.AsSpan(0, count * SnapshotNavigation.EntryBytes));
+                if (compressed.Length > NavigationBytes - SHA256.HashSizeInBytes)
+                {
+                    continue;
+                }
+
+                var bytes = new byte[SHA256.HashSizeInBytes + compressed.Length];
+                HMACSHA256.HashData(stamp, compressed, bytes);
+                compressed.CopyTo(bytes.AsSpan(SHA256.HashSizeInBytes));
+                await WriteAsync(NavigationPath(state.ProjectId, state.DatabaseKey), bytes, navigation: true);
+                return;
+            }
+        }
+        catch (ZstdException)
+        {
+            return;
+        }
+    }
+
+    internal async ValueTask<SnapshotNavigation?> ReadNavigationAsync(DatabaseStorageState state, CancellationToken token)
+    {
+        var bytes = await ReadAsync(NavigationPath(state.ProjectId, state.DatabaseKey), NavigationBytes, token);
+        if (bytes is not { Length: > SHA256.HashSizeInBytes })
+        {
+            return null;
+        }
+
+        var compressed = bytes.AsSpan(SHA256.HashSizeInBytes);
+        if (!HMACSHA256.HashData(Stamp(state), compressed).AsSpan().SequenceEqual(bytes.AsSpan(0, SHA256.HashSizeInBytes)))
+        {
+            return null;
+        }
+
+        try
+        {
+            var length = Decompressor.GetDecompressedSize(compressed);
+            if (length is 0 or > SnapshotNavigation.MaxBytes)
+            {
+                return null;
+            }
+
+            var pages = GC.AllocateUninitializedArray<byte>((int)length);
+            return SnapshotStreamCodec.TryDecodeBlock(compressed, pages) ? SnapshotNavigation.Decode(pages, state.RawBytes) : null;
+        }
+        catch (ZstdException)
+        {
+            return null;
+        }
+    }
+
+    private static string Digest(string key) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+
+    private string NavigationPath(string projectId, string databaseKey) =>
+        Path.Combine(_folder, $"p-{Digest(projectId)}-{Digest(databaseKey)}");
+
+    internal void RemoveDatabase(string databaseKey)
+    {
+        if (TieredStorageService.TryParseDatabaseKey(databaseKey, out var projectId, out _))
+        {
+            Delete(NavigationPath(projectId, databaseKey));
+        }
+    }
+
+    internal void RemoveProject(string projectId)
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(_folder, $"p-{Digest(projectId)}-*"))
+            {
+                Delete(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+    }
+
+    private void PublishNavigation(string temporary, string path, int length)
+    {
+        lock (_publish)
+        {
+            var files = new DirectoryInfo(_folder).GetFiles("p-*");
+            var remaining = NavigationBudget - length;
+            var slots = NavigationFiles - 1;
+            foreach (var file in files.OrderByDescending(static file => file.LastWriteTimeUtc))
+            {
+                if (file.FullName == path)
+                {
+                    continue;
+                }
+
+                if (slots == 0 || file.Length > remaining)
+                {
+                    file.Delete();
+                    continue;
+                }
+
+                remaining -= (int)file.Length;
+                slots--;
+            }
+
+            File.Move(temporary, path, true);
+        }
+    }
+
+    private static void Delete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+    }
+
     private static byte[] Stamp(DatabaseStorageState state)
     {
         var value = string.Create(CultureInfo.InvariantCulture,
@@ -99,12 +238,28 @@ internal sealed class SnapshotMetadataCache(string dataDirectory)
         }
     }
 
-    private async ValueTask WriteAsync(string path, ReadOnlyMemory<byte> bytes)
+    private async ValueTask WriteAsync(string path, ReadOnlyMemory<byte> bytes, bool navigation = false)
     {
         try
         {
             Directory.CreateDirectory(_folder);
-            await File.WriteAllBytesAsync(path, bytes);
+            var temporary = Path.Combine(_folder, Path.GetRandomFileName());
+            try
+            {
+                await File.WriteAllBytesAsync(temporary, bytes);
+                if (navigation)
+                {
+                    PublishNavigation(temporary, path, bytes.Length);
+                }
+                else
+                {
+                    File.Move(temporary, path, true);
+                }
+            }
+            finally
+            {
+                Delete(temporary);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

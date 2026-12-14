@@ -28,6 +28,7 @@ export type Account = {
 export class Context {
   readonly http: HttpClient;
   readonly dataDir: string;
+  readonly s3Dir: string;
   readonly mailDir: string;
   readonly purgeCapture: CloudflarePurgeCapture;
   readonly account: Account;
@@ -38,9 +39,10 @@ export class Context {
   apiKey: ApiKey | undefined;
   databaseReady = false;
 
-  constructor(http: HttpClient, dataDir: string, mailDir: string, purgeCapture: CloudflarePurgeCapture) {
+  constructor(http: HttpClient, dataDir: string, mailDir: string, purgeCapture: CloudflarePurgeCapture, s3Dir: string) {
     this.http = http;
     this.dataDir = dataDir;
+    this.s3Dir = s3Dir;
     this.mailDir = mailDir;
     this.purgeCapture = purgeCapture;
     const suffix = randomUUID().slice(0, 8);

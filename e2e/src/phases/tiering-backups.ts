@@ -1,3 +1,5 @@
+import { closeSync, globSync, openSync, readSync, writeSync } from "node:fs";
+import { join } from "node:path";
 import { arr, equal, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
@@ -43,13 +45,26 @@ export async function tieringBackupsPhase(ctx: Context, step: Step): Promise<voi
     ok(num(evicted["compressedBytes"], "compressedBytes") < num(evicted["rawBytes"], "rawBytes"), "Zstd must compress below rawBytes");
     equal(expectJson(await http.get(`${base}/storage`, { token }), 200, "storage cold")["tier"], "cold", "cold storage");
     const documents = `${base}/collections/ledger/documents`;
+    ok(num(evicted["rawBytes"], "rawBytes") > 512 * 1024, "exercise a multi-block snapshot");
+    const pattern = `**/${str(evicted["s3Key"], "snapshot key")}`;
+    const [file] = globSync(pattern, { cwd: ctx.s3Dir });
+    if (!file) throw new Error("cold snapshot missing");
+    const fd = openSync(join(ctx.s3Dir, file), "r+");
+    const first = Buffer.alloc(1);
+    try {
+      equal(readSync(fd, first, 0, 1, 0), 1, "read snapshot header");
+      writeSync(fd, Buffer.from([first[0]! ^ 1]), 0, 1, 0);
+      expectStatus(await http.get(`${documents}/missing`, { token }), 404, "resolve a missing ID without fetching the snapshot header");
+    } finally {
+      writeSync(fd, first, 0, 1, 0);
+      closeSync(fd);
+    }
     const read = await http.get(`${documents}/led_05`, { token });
     equal(expectJson(read, 200, "cold read"), hot[5], "cold document body");
     const readToken = str(read.headers.get("x-terrascale-read-token"), "cold read token");
     const projected = await http.get(`${documents}/led_14?select=n`, { token: readToken });
     equal(expectJson(projected, 200, "cold projection")["data"], { n: 14 }, "cold projected fields");
     ok(projected.headers.has("cache-tag"), "cold read supports edge invalidation");
-    expectStatus(await http.get(`${documents}/missing`, { token }), 404, "cold miss");
     equal(expectJson(await http.get(receipt, { token }), 200, "cold include"), expanded, "cold related document");
     equal(expectJson(await http.post(`${base}/collections/ledger/query`, byIds, { token }), 200, "cold IDs"), page, "cold IDs with cursor and total");
     const cold = expectJson(await http.get(`${base}/storage`, { token }), 200, "storage after point reads");

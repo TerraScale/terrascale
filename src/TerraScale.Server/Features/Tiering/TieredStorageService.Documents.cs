@@ -24,6 +24,7 @@ public sealed partial class TieredStorageService
     private readonly SemaphoreSlim _coldReads = new(8);
     private sealed record ReadIndex(DatabaseStorageState State, SnapshotRanges? Ranges, ColdDocumentIndex? Documents);
     private readonly SnapshotMetadataCache _metadata;
+    private readonly BoundedLruCache<SnapshotNavigation?> _navigation = new(8 * 1024 * 1024, static pages => pages?.Length ?? 4096);
     private readonly BoundedLruCache<ReadIndex> _indexedSnapshots = new(1024);
     private readonly KeyedGatePool _fetchGates = new();
 
@@ -77,7 +78,8 @@ public sealed partial class TieredStorageService
             {
                 result = await _engine.ReadSnapshotAsync(request, state.RawBytes, state.RestoreEpoch,
                     (offset, raw, compressed, ct) => ReadFrameAsync(state, ranges, offset, raw, compressed, ct),
-                    independent => _independentDeletes.Set(key, independent), token);
+                    independent => _independentDeletes.Set(key, independent), token,
+                    await GetNavigationAsync(state, key, token));
             }
             else if (request.Operation is ColdDocumentLookup { Include: not { Count: > 0 } } lookup
                 && index?.Documents is { Levels: >= 1 and <= 6, Root: { } root } legacyIndex
@@ -133,6 +135,24 @@ public sealed partial class TieredStorageService
     private static bool FitsSingleBlock(DatabaseStorageState state) =>
         state.RawBytes is > 0 and <= SnapshotRanges.FrameSize && state.CompressedBytes > 0
             && state.CompressedBytes <= Compressor.GetCompressBound((int)state.RawBytes);
+
+    private async ValueTask<SnapshotNavigation?> GetNavigationAsync(DatabaseStorageState state, string key, CancellationToken token)
+    {
+        if (_navigation.TryGet(key, out var pages))
+        {
+            return pages;
+        }
+
+        using var lease = await _fetchGates.AcquireAsync(key, token);
+        if (_navigation.TryGet(key, out pages))
+        {
+            return pages;
+        }
+
+        var local = await _metadata.ReadNavigationAsync(state, token);
+        _navigation.Set(key, local);
+        return local;
+    }
 
     private async ValueTask<ReadIndex?> GetIndexAsync(DatabaseStorageState state, string key, CancellationToken token)
     {

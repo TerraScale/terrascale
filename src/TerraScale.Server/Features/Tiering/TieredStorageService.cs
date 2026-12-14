@@ -342,6 +342,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
                 projectId,
                 databaseName,
                 snapshotKey,
+                rawSnapshotPath,
                 info,
                 lastSeq,
                 maxHlc,
@@ -428,6 +429,7 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         string projectId,
         string databaseName,
         string snapshotKey,
+        string rawSnapshotPath,
         UploadedSnapshotInfo info,
         long lastSeq,
         long maxHlc,
@@ -487,6 +489,8 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
         {
             await RemoveSnapshotOrEnqueueAsync(stale, cancellationToken);
             _indexedSnapshots.Remove(stale);
+            _navigation.Remove(stale);
+            _metadata.RemoveDatabase(databaseKey);
             _independentDeletes.Remove(stale);
             _blocks.RemovePrefix(stale + ":");
             if (previous.Documents is not null)
@@ -515,9 +519,9 @@ public sealed partial class TieredStorageService : IDisposable, IServerInitializ
             ManifestKey = ManifestKey(databaseKey),
         };
         var saved = await _store.SaveAsync(state, cancellationToken);
-        if (saved is TierStateSaved)
+        if (saved is TierStateSaved && await RememberIndexAsync(state, manifest, info.Directories) is { Ranges: not null })
         {
-            await RememberIndexAsync(state, manifest, info.Directories);
+            await _metadata.SaveNavigationAsync(state, rawSnapshotPath, cancellationToken);
         }
 
         return saved switch

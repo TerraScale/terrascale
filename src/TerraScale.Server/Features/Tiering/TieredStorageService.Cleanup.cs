@@ -59,6 +59,7 @@ public sealed partial class TieredStorageService
         }
 
         using var lease = await _snapshotGates.AcquireAsync(databaseKey, cancellationToken);
+        _metadata.RemoveDatabase(databaseKey);
         var deleted = 0;
         if (_s3.IsEnabled)
         {
@@ -102,6 +103,7 @@ public sealed partial class TieredStorageService
             return new TierStorageFailure($"Project id '{projectId}' is not valid.");
         }
 
+        _metadata.RemoveProject(projectId);
         var keyPrefix = SystemStore.ProjectDbKey(projectId, string.Empty);
         var deleted = 0;
         if (_s3.IsEnabled)
@@ -233,6 +235,7 @@ public sealed partial class TieredStorageService
             return;
         }
 
+        _metadata.RemoveDatabase(databaseKey);
         await EnqueuePurgeAsync(NodePrefix(NodeId, databaseKey), $"database:{databaseKey}", cancellationToken);
         await EnqueuePurgeAsync(LegacyManifestKey(databaseKey), $"database:{databaseKey}", cancellationToken);
         await EnqueuePurgeAsync(LegacySnapshotKey(databaseKey), $"database:{databaseKey}", cancellationToken);
@@ -251,6 +254,7 @@ public sealed partial class TieredStorageService
             return;
         }
 
+        _metadata.RemoveProject(projectId);
         var keyPrefix = SystemStore.ProjectDbKey(projectId, string.Empty);
         _store.ForgetAll();
         await EnqueuePurgeAsync($"dbs/{NodeId}/{keyPrefix}", $"project:{projectId}", cancellationToken);
@@ -341,6 +345,11 @@ public sealed partial class TieredStorageService
     private async ValueTask<TierPurgeOutcome> PurgeDeletedSnapshotAsync(string databaseKey, string target, long cutoff, CancellationToken cancellationToken)
     {
         var manifest = await ReadManifestAsync(ManifestKey(databaseKey), databaseKey, cancellationToken);
+        if (manifest is ManifestMissing || manifest is TieredManifest snapshot && snapshot.Hlc <= cutoff)
+        {
+            _metadata.RemoveDatabase(databaseKey);
+        }
+
         return manifest switch
         {
             TieredManifest current when current.Hlc > cutoff => new TierPurged(databaseKey, 0),
@@ -354,6 +363,7 @@ public sealed partial class TieredStorageService
     {
         _blocks.RemovePrefix(prefix);
         _indexedSnapshots.RemovePrefix(prefix);
+        _navigation.RemovePrefix(prefix);
         _independentDeletes.RemovePrefix(prefix);
         var deleted = 0;
         string? previousFirst = null;
