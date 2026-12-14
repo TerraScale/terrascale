@@ -150,7 +150,7 @@ public sealed partial class BillingStore
             return storage is BillingStorageError storageFailure ? storageFailure : new BillingStorageError("Storage measurement failed.");
         }
 
-        var apiKeys = await SumByProjectAsync(ApiKeysCol, projectIds, static filter => filter, new AggregateMetric("total", AggregateFunction.Count), cancellationToken);
+        var apiKeys = await SumAcrossProjectsAsync(ApiKeysCol, projectIds, static filter => filter, new AggregateMetric("total", AggregateFunction.Count), cancellationToken);
         if (apiKeys is not Dictionary<string, long> keyCounts)
         {
             return apiKeys is BillingStorageError keyFailure ? keyFailure : new BillingStorageError("API key count failed.");
@@ -253,39 +253,11 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<GroupedTotalsOutcome> SumRequestsByProjectAsync(string[] projectIds, string period, CancellationToken cancellationToken)
-    {
-        var current = await SumPeriodRequestsAsync(UsageRequestsCol, projectIds, period, cancellationToken);
-        return current switch
-        {
-            Dictionary<string, long> counts => await AddLegacyRequestsAsync(counts, projectIds, period, cancellationToken),
-            BillingStorageError s => s,
-        };
-    }
-
-    private async ValueTask<GroupedTotalsOutcome> AddLegacyRequestsAsync(
-        Dictionary<string, long> counts,
-        string[] projectIds,
-        string period,
-        CancellationToken cancellationToken)
-    {
-        var legacy = await SumPeriodRequestsAsync(LegacyUsageCol, projectIds, period, cancellationToken);
-        return legacy switch
-        {
-            Dictionary<string, long> folded => folded.Aggregate(counts, static (sum, entry) =>
-            {
-                sum[entry.Key] = sum.GetValueOrDefault(entry.Key) + entry.Value;
-                return sum;
-            }),
-            BillingStorageError s => s,
-        };
-    }
-
-    private ValueTask<GroupedTotalsOutcome> SumPeriodRequestsAsync(string collection, string[] projectIds, string period, CancellationToken cancellationToken) =>
-        SumByProjectAsync(
+    private ValueTask<GroupedTotalsOutcome> SumPeriodRequestsAsync(string collection, string[] projectIds, string period, CancellationToken cancellationToken, string groupBy = "project_id") =>
+        SumAcrossProjectsAsync(
             collection,
             projectIds,
             filter => new FilterNode(FilterOperator.And, Children: [filter, Eq("period", period)]),
             new AggregateMetric("total", AggregateFunction.Sum, "requests_count"),
-            cancellationToken);
+            cancellationToken, groupBy);
 }

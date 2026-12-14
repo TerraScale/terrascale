@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::client::{ClientOptions, TerraScaleClient};
 use crate::handler::{HandlerFuture, HeaderMap, HttpRequest, HttpResponse, StatusCode};
-use crate::models_account::{MemberCreatedCredentials, MemberRevokedCredentials, RemovedProjectMemberResponse};
+use crate::models_account::{MemberCreatedCredentials, MemberCredentialEntry, MemberRevokedCredentials, RemovedProjectMemberResponse};
 use crate::projects::RemoveMemberOptions;
 
 fn members_handler(seen: &Arc<Mutex<Vec<String>>>) -> impl Fn(HttpRequest) -> HandlerFuture + Send + Sync + 'static {
@@ -51,17 +51,20 @@ async fn remove_member_sends_revoke_created_and_decodes_credential_counts() {
 
 #[test]
 fn removed_member_response_round_trips_wire_shape() {
-    let raw = r#"{"removed":true,"userId":"u1","createdCredentials":{"apiKeys":1,"webhooks":2,"oauthClients":3},"revokedCredentials":{"apiKeys":4,"webhooks":5,"oauthClients":6}}"#;
+    let raw = r#"{"removed":true,"userId":"u1","createdCredentials":{"apiKeys":1,"webhooks":2,"oauthClients":3},"revokedCredentials":{"apiKeys":4,"webhooks":5,"oauthClients":6},"revoked":[{"kind":"api_key","id":"k1","name":"ci"}],"kept":[]}"#;
     let decoded: RemovedProjectMemberResponse = serde_json::from_str(raw).unwrap();
     let expected = RemovedProjectMemberResponse {
         removed: true,
         user_id: String::from("u1"),
         created_credentials: MemberCreatedCredentials { api_keys: 1, webhooks: 2, oauth_clients: 3 },
         revoked_credentials: MemberRevokedCredentials { api_keys: 4, webhooks: 5, oauth_clients: 6 },
+        revoked: vec![MemberCredentialEntry { kind: String::from("api_key"), id: String::from("k1"), name: String::from("ci") }],
+        kept: Vec::new(),
     };
     assert_eq!(decoded, expected);
     assert_eq!(serde_json::to_value(&decoded).unwrap(), serde_json::from_str::<serde_json::Value>(raw).unwrap());
     let sparse: RemovedProjectMemberResponse = serde_json::from_str(r#"{"removed":true,"userId":"u1"}"#).unwrap();
     assert_eq!(sparse.created_credentials, MemberCreatedCredentials::default());
     assert_eq!(sparse.revoked_credentials, MemberRevokedCredentials::default());
+    assert!(sparse.revoked.is_empty() && sparse.kept.is_empty());
 }

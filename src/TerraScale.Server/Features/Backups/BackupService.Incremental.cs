@@ -562,7 +562,7 @@ public sealed partial class BackupService
             var compressed = await IncrementalSnapshotCodec.CompressFileToTempAsync(rawPath, zstPath, cancellationToken);
             return compressed switch
             {
-                CompressedSnapshotFile file => TransferDownloadFile(file, $"{info.DatabaseName}-{info.Id}.sqlite.zst", out transferred),
+                CompressedSnapshotFile file => TransferDownloadFile(file, $"{info.DatabaseName}-{info.Id}.snapshot.zst", out transferred),
                 SnapshotCodecError error => new BackupStorageFailure($"Compressing backup for download failed: {error.Reason}"),
             };
         }

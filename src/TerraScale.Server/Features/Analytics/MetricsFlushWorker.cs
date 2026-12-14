@@ -80,6 +80,16 @@ public sealed partial class MetricsFlushWorker(
         return ValueTask.CompletedTask;
     }
 
+    public override async Task StartAsync(CancellationToken cancellationToken)
+    {
+        if (_billingQueue)
+        {
+            await MeterBillingAsync(cancellationToken, recover: true);
+        }
+
+        await base.StartAsync(cancellationToken);
+    }
+
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken);
@@ -134,19 +144,27 @@ public sealed partial class MetricsFlushWorker(
         }
     }
 
-    private async ValueTask MeterBillingAsync(CancellationToken cancellationToken)
+    private async ValueTask MeterBillingAsync(CancellationToken cancellationToken, bool recover = false)
     {
         if (billing is not { } meter)
         {
             return;
         }
 
-        var claimed = await store.ClaimPendingBillingAsync(BillingBatch, cancellationToken);
-        await (claimed switch
+        while (true)
         {
-            IReadOnlyList<PendingBillingDelta> pending => SettleBillingAsync(meter, pending, cancellationToken),
-            AnalyticsStorageFailure failure => Failed(failure),
-        });
+            var failures = BillingFailures;
+            var claimed = await store.ClaimPendingBillingAsync(BillingBatch, cancellationToken);
+            await (claimed switch
+            {
+                IReadOnlyList<PendingBillingDelta> pending => SettleBillingAsync(meter, pending, cancellationToken),
+                AnalyticsStorageFailure failure => Failed(failure),
+            });
+            if (!recover || claimed is not IReadOnlyList<PendingBillingDelta> { Count: BillingBatch } || BillingFailures != failures)
+            {
+                return;
+            }
+        }
     }
 
     private async ValueTask SettleBillingAsync(BillingStore meter, IReadOnlyList<PendingBillingDelta> pending, CancellationToken cancellationToken)
@@ -171,6 +189,7 @@ public sealed partial class MetricsFlushWorker(
 
     private ValueTask Failed(AnalyticsStorageFailure failure)
     {
+        Interlocked.Increment(ref _billingFailures);
         LogFlushFailed(logger, failure.Message);
         return ValueTask.CompletedTask;
     }

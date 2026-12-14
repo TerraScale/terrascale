@@ -7,6 +7,8 @@ import {
   inviteMember,
   listAuditLogs,
   listMembers,
+  previewInvite,
+  previewRemoveMember,
   removeMember,
   revokeInvite,
   updateMemberRole,
@@ -15,6 +17,7 @@ import {
   type AuditLogEntry,
   type CreatedProjectInviteResponse,
   type ListAuditLogsOptions,
+  type ProjectInvitePreview,
   type ProjectMemberRoleResponse,
   type ProjectMembersResponse,
   type RemovedMemberResponse,
@@ -175,6 +178,14 @@ export class ProjectsClient {
 
   acceptInvite(token: string, options?: RequestOptions): Promise<SdkResult<AcceptedProjectInviteResponse>> {
     return acceptInvite(this.#transport, token, options);
+  }
+
+  previewInvite(token: string, options?: RequestOptions): Promise<SdkResult<ProjectInvitePreview>> {
+    return previewInvite(this.#transport, token, options);
+  }
+
+  previewRemoveMember(projectId: string, userId: string, options?: RequestOptions): Promise<SdkResult<RemovedMemberResponse>> {
+    return previewRemoveMember(this.#transport, projectId, userId, options);
   }
 
   updateMemberRole(projectId: string, userId: string, role: AssignableProjectRole, options?: RequestOptions): Promise<SdkResult<ProjectMemberRoleResponse>> {

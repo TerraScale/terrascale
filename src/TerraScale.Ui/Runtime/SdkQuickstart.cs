@@ -6,10 +6,11 @@ public static class SdkQuickstart
     [
         new(".NET", "Shell", """
             git clone https://github.com/TerraScale/terrascale
-            dotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o terrascale-packages
+            version=0.1.0-local.g$(git -C terrascale rev-parse --short HEAD)
+            dotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:PackageVersion=$version -o terrascale-packages
             dotnet new console -o hello-terrascale
             cd hello-terrascale
-            dotnet add package TerraScale.Sdk --version 0.1.0 --source ../terrascale-packages
+            dotnet add package TerraScale.Sdk --version $version --source ../terrascale-packages
             """),
         new("TypeScript", "Shell", """
             git clone https://github.com/TerraScale/terrascale

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { createClient } from "../../../sdk/ts/dist/index.js";
 import { arr, equal, field, isObject, num, obj, ok, str, type JsonObject } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus, type HttpClient } from "../http.ts";
@@ -187,11 +188,14 @@ export async function teamAuditPhase(ctx: Context, step: Step): Promise<void> {
       "owner creates OAuth client",
     );
 
+    const preview = await createClient({ url: http.baseUrl }).withToken(owner.userToken).projects.previewRemoveMember(owner.projectId, viewer.userId);
+    ok(preview.ok && !preview.data.removed, "preview leaves admin in place");
     const removed = expectJson(
       await http.delete(`${base}/members/${viewer.userId}`, { token: owner.userToken }),
       200,
       "owner removes admin",
     );
+    equal(removed["revoked"], preview.data.revoked, "removal matches preview");
     equal(removed["removed"], true, "removed flag");
     equal(removed["userId"], viewer.userId, "removed userId");
     ok(num(field(removed, "createdCredentials.apiKeys", "removed"), "created apiKeys") >= 1, "created api keys counted");

@@ -44,16 +44,17 @@ public sealed partial class BillingStore
     private string? BudgetCustomer(SubscriptionInfo subscription) =>
         config.PreviewUsageBilling ? "preview" : subscription.StripeCustomerId;
 
-    private int BudgetRate(PlanInfo plan, SubscriptionInfo subscription) =>
+    private int BudgetRate(PlanInfo plan, SubscriptionInfo subscription, bool settlement = false) =>
         (config.AutomaticUsageBilling || config.PreviewUsageBilling) && plan is { Slug: "pro", PerMillionRequestsCents: { } rate }
-            && subscription is { PlanSlug: "pro", Status: ActiveStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0 }
+            && subscription is { PlanSlug: "pro", StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0 }
+            && (subscription.Status == ActiveStatus || (settlement && subscription.Status == PastDueStatus))
             ? rate
             : 0;
 
     private async ValueTask<BudgetReadOutcome> ReadBudgetAsync(
-        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, CancellationToken cancellationToken)
+        string userId, string period, PlanInfo plan, SubscriptionInfo subscription, CancellationToken cancellationToken, bool settlement = false)
     {
-        var rate = BudgetRate(plan, subscription);
+        var rate = BudgetRate(plan, subscription, settlement);
         var included = plan.Limits.MaxMonthlyRequests;
         var inactive = new BudgetState(0, 0, included, included, null);
         if (rate == 0)
@@ -81,22 +82,19 @@ public sealed partial class BillingStore
     }
 
     private async ValueTask<QuotaCheckOutcome> AccountQuotaAsync(
-        AccountBilling billing, string userId, string period, CancellationToken cancellationToken)
+        AccountBilling billing, string userId, string period, long used, CancellationToken cancellationToken)
     {
         var plan = billing.Effective;
-        var usage = await SumAccountRequestsAsync(userId, period, cancellationToken);
         var limit = plan.Limits.MaxMonthlyRequests;
-        return usage switch
+        if (BudgetRate(plan, billing.Subscription) > 0)
         {
-            long used when BudgetRate(plan, billing.Subscription) > 0 =>
-                await ReadBudgetAsync(userId, period, plan, billing.Subscription, cancellationToken) switch
-                {
-                    BudgetState state => Evaluate(MonthlyRequestsResource, plan, state.Limit, used),
-                    BillingStorageError => Evaluate(MonthlyRequestsResource, plan, limit, used),
-                },
-            long used => Evaluate(MonthlyRequestsResource, plan, limit, used),
-            BillingStorageError error => error,
-        };
+            limit = await ReadBudgetAsync(userId, period, plan, billing.Subscription, cancellationToken) switch
+            {
+                BudgetState state => state.Limit,
+                BillingStorageError => limit,
+            };
+        }
+        return Evaluate(MonthlyRequestsResource, plan, limit, used);
     }
 
     public async ValueTask<BudgetUpdateOutcome> SetBudgetAsync(string userId, SetRequestBudget request, CancellationToken cancellationToken)

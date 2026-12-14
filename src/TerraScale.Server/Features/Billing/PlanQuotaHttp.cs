@@ -45,10 +45,11 @@ public static partial class PlanQuotaHttp
     private static AccessDenied? LogQuotaFailure(ILogger logger, string projectId, BillingStorageError failure)
     {
         LogQuotaLookupFailed(logger, projectId, failure.Message);
-        return null;
+        return new AccessDenied(StatusCodes.Status503ServiceUnavailable, new ApiError(
+            "quota_unavailable", "We could not confirm the remaining allowance. Try again shortly."));
     }
 
-    [LoggerMessage(EventId = 7609, Level = LogLevel.Warning, Message = "Quota check for project {ProjectId} failed open: {Reason}")]
+    [LoggerMessage(EventId = 7609, Level = LogLevel.Warning, Message = "Quota check for project {ProjectId} failed: {Reason}")]
     private static partial void LogQuotaLookupFailed(ILogger logger, string projectId, string reason);
 
     public static IResult StorageFailure(BillingStorageError failure) =>

@@ -131,6 +131,6 @@ internal static class DataModelSnippets
         """;
 
     public const string S16 = """
-        { "code": "unique_violation", "message": "UNIQUE constraint failed: authors.email" }
+        { "code": "unique_violation", "message": "A document with this unique value already exists." }
         """;
 }

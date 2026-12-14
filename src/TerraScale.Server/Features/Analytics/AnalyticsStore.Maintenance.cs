@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -136,6 +137,53 @@ public sealed partial class AnalyticsStore
         }
     }
 
+    private static readonly string QueueSql =
+        $"""
+        INSERT INTO pending_billing (project_id, period, requests, rows_read, rows_written, frames, bytes_in, bytes_out, attempts, queue_position)
+        VALUES (@project, @period, @requests, @rows_read, @rows_written, @frames, @bytes_in, @bytes_out, 0, {NextQueuePosition})
+        ON CONFLICT(project_id, period) DO UPDATE SET
+            requests = requests + excluded.requests,
+            rows_read = rows_read + excluded.rows_read,
+            rows_written = rows_written + excluded.rows_written,
+            frames = frames + excluded.frames,
+            bytes_in = bytes_in + excluded.bytes_in,
+            bytes_out = bytes_out + excluded.bytes_out;
+        """;
+    private bool TryQueueUsage(string project, string period, OriginUsage usage)
+    {
+        _gate.Wait();
+        try
+        {
+            if (_connection?.Handle is not { } db)
+            {
+                return false;
+            }
+
+            var write = _queueWrite ??= Prepare(db, QueueSql);
+            Check(raw.sqlite3_bind_text(write, 1, project), db);
+            Check(raw.sqlite3_bind_text(write, 2, period), db);
+            Check(raw.sqlite3_bind_int64(write, 3, usage.Requests), db);
+            Check(raw.sqlite3_bind_int64(write, 4, usage.RowsRead), db);
+            Check(raw.sqlite3_bind_int64(write, 5, usage.RowsWritten), db);
+            Check(raw.sqlite3_bind_int64(write, 6, usage.Frames), db);
+            Check(raw.sqlite3_bind_int64(write, 7, usage.BytesIn), db);
+            Check(raw.sqlite3_bind_int64(write, 8, usage.BytesOut), db);
+            var rc = raw.sqlite3_step(write);
+            raw.sqlite3_reset(write);
+            return rc == raw.SQLITE_DONE;
+        }
+        catch (SqliteException)
+        {
+            _queueWrite?.Dispose();
+            _queueWrite = null;
+            return false;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private static async Task QueueBillingAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<BillableDelta> billable, CancellationToken cancellationToken)
     {
         if (billable.Count == 0)
@@ -145,18 +193,7 @@ public sealed partial class AnalyticsStore
 
         await using var command = conn.CreateCommand();
         command.Transaction = tx;
-        command.CommandText =
-            $"""
-            INSERT INTO pending_billing (project_id, period, requests, rows_read, rows_written, frames, bytes_in, bytes_out, attempts, queue_position)
-            VALUES (@project, @period, @requests, @rows_read, @rows_written, @frames, @bytes_in, @bytes_out, 0, {NextQueuePosition})
-            ON CONFLICT(project_id, period) DO UPDATE SET
-                requests = requests + excluded.requests,
-                rows_read = rows_read + excluded.rows_read,
-                rows_written = rows_written + excluded.rows_written,
-                frames = frames + excluded.frames,
-                bytes_in = bytes_in + excluded.bytes_in,
-                bytes_out = bytes_out + excluded.bytes_out;
-            """;
+        command.CommandText = QueueSql;
         var project = command.Parameters.Add(new SqliteParameter("@project", string.Empty));
         var period = command.Parameters.Add(new SqliteParameter("@period", string.Empty));
         var requests = command.Parameters.Add(new SqliteParameter("@requests", 0L));

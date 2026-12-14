@@ -229,7 +229,7 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         ErrorResult(StatusCodes.Status400BadRequest, "validation_error", v.Message);
 
     public static IResult MapEngineError(UniqueConstraintFailure u) =>
-        ErrorResult(StatusCodes.Status409Conflict, "unique_violation", u.Detail);
+        ErrorResult(StatusCodes.Status409Conflict, "unique_violation", "A document with this unique value already exists.");
 
     public static IResult MapEngineError(ForeignKeyFailure fk) =>
         ErrorResult(StatusCodes.Status409Conflict, "foreign_key_violation", fk.Detail);

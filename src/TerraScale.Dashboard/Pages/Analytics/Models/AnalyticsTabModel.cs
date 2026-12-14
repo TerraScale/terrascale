@@ -19,6 +19,8 @@ public sealed record AnalyticsTabModel(
 
     public string ExplorerUrl => DashboardTabs.PageUrl("explorer", ProjectId);
 
+    public string BillingUrl => DashboardTabs.PageUrl("billing", ProjectId);
+
     public static string QuickstartUrl => $"{DashboardUrls.Docs}/quickstart";
 
     public string RangeUrl(string range) => AnalyticsRoutes.PageUrl(ProjectId, range, Database, Sort);

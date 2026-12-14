@@ -25,6 +25,7 @@ public sealed partial class AnalyticsStore(
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SqliteConnection? _connection;
+    private sqlite3_stmt? _queueWrite;
     private int _disposed;
     private int _billingQueue;
 
@@ -34,6 +35,7 @@ public sealed partial class AnalyticsStore(
 
     public bool EnableBillingQueue(bool enabled)
     {
+        aggregator.QueueUsage = enabled ? TryQueueUsage : null;
         Volatile.Write(ref _billingQueue, enabled ? 1 : 0);
         return enabled;
     }
@@ -171,11 +173,8 @@ public sealed partial class AnalyticsStore(
         await _gate.WaitAsync();
         try
         {
-            if (_connection is { } conn)
-            {
-                _connection = null;
-                await conn.DisposeAsync();
-            }
+            aggregator.QueueUsage = null;
+            await ResetConnectionAsync();
         }
         finally
         {
@@ -351,6 +350,9 @@ public sealed partial class AnalyticsStore(
             command.CommandText = SchemaSql();
             await command.ExecuteNonQueryAsync(cancellationToken);
             await MigrateColumnsAsync(conn, cancellationToken);
+            command.CommandText = "DELETE FROM operation_transfers WHERE scope < @period";
+            command.Parameters.AddWithValue("@period", BillingPeriod(timeProvider.GetUtcNow().ToUnixTimeSeconds()));
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
         catch
         {
@@ -364,6 +366,8 @@ public sealed partial class AnalyticsStore(
 
     private async ValueTask ResetConnectionAsync()
     {
+        _queueWrite?.Dispose();
+        _queueWrite = null;
         if (_connection is { } conn)
         {
             _connection = null;
@@ -386,6 +390,10 @@ public sealed partial class AnalyticsStore(
             {RollupTableSql(AnalyticsWindow.MinuteTable, histogram.ToString())}
             {RollupTableSql(AnalyticsWindow.HourTable, histogram.ToString())}
             DROP TABLE IF EXISTS storage_snapshots;
+            CREATE TABLE IF NOT EXISTS operation_transfers (
+                scope TEXT NOT NULL, channel TEXT NOT NULL, amount INTEGER NOT NULL,
+                PRIMARY KEY(scope, channel)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS pending_billing (
                 project_id TEXT NOT NULL,
                 period TEXT NOT NULL,

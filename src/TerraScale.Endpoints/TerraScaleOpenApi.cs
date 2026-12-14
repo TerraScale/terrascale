@@ -217,7 +217,7 @@ internal static class TerraScaleOpenApi
         SdkEntry(
             "C#",
             "Install the official .NET SDK with typed collections, relations, live queries, and exhaustive union outcomes. [Read the .NET SDK docs](/docs/sdk-dotnet).",
-            "git clone https://github.com/TerraScale/terrascale\ndotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o terrascale-packages\ndotnet add package TerraScale.Sdk --version 0.1.0 --source ./terrascale-packages"),
+            "git clone https://github.com/TerraScale/terrascale\nversion=0.1.0-local.g$(git -C terrascale rev-parse --short HEAD)\ndotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:PackageVersion=$version -o terrascale-packages\ndotnet add package TerraScale.Sdk --version $version --source ./terrascale-packages"),
         SdkEntry(
             "TypeScript",
             "Install the official TypeScript, React, and Next.js SDK with live queries and signals. [Read the TypeScript SDK docs](/docs/sdk-typescript).",

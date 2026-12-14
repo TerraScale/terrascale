@@ -43,6 +43,12 @@ export interface AcceptedProjectInviteResponse {
   readonly role: AssignableProjectRole;
 }
 
+export interface ProjectInvitePreview {
+  readonly projectName: string;
+  readonly role: AssignableProjectRole;
+  readonly expiresAt: string;
+}
+
 export interface ProjectMemberRoleResponse {
   readonly projectId: string;
   readonly userId: string;
@@ -75,11 +81,19 @@ export interface MemberRevokedCredentials {
   readonly oauthClients: number;
 }
 
+export interface MemberCredentialEntry {
+  readonly kind: string;
+  readonly id: string;
+  readonly name: string;
+}
+
 export interface RemovedMemberResponse {
   readonly removed: boolean;
   readonly userId: string;
   readonly createdCredentials: MemberCreatedCredentials;
   readonly revokedCredentials: MemberRevokedCredentials;
+  readonly revoked: readonly MemberCredentialEntry[];
+  readonly kept: readonly MemberCredentialEntry[];
 }
 
 export interface RemoveMemberOptions extends RequestOptions {
@@ -111,6 +125,14 @@ export function inviteMember(
 
 export function acceptInvite(transport: Transport, token: string, options?: RequestOptions): Promise<SdkResult<AcceptedProjectInviteResponse>> {
   return transport.json<AcceptedProjectInviteResponse>({ method: 'POST', path: pathOf('projects', 'invites', 'accept'), json: { token }, options });
+}
+
+export function previewInvite(transport: Transport, token: string, options?: RequestOptions): Promise<SdkResult<ProjectInvitePreview>> {
+  return transport.json<ProjectInvitePreview>({ method: 'POST', idempotent: true, path: pathOf('projects', 'invites', 'preview'), json: { token }, options });
+}
+
+export function previewRemoveMember(transport: Transport, projectId: string, userId: string, options?: RequestOptions): Promise<SdkResult<RemovedMemberResponse>> {
+  return transport.json<RemovedMemberResponse>({ method: 'GET', path: pathOf('projects', projectId, 'members', userId, 'removal-preview'), options });
 }
 
 export function updateMemberRole(

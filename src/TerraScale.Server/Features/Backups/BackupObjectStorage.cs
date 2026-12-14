@@ -36,7 +36,7 @@ public sealed class BackupObjectStorage : IDisposable
     public string Backend { get; }
 
     public static string ObjectKey(string projectId, string databaseName, string backupId) =>
-        $"backups/{projectId}/{databaseName}/{backupId}.sqlite.zst";
+        $"backups/{projectId}/{databaseName}/{backupId}.snapshot.zst";
 
     public static string DeltaObjectKey(string projectId, string databaseName, string backupId, string? revision = null) =>
         string.IsNullOrEmpty(revision)

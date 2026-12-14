@@ -5,7 +5,9 @@ using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
+using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Files.Catalog;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -45,7 +47,10 @@ public sealed partial class BillingStore(
     SystemStore systemStore,
     ServerConfig config,
     TimeProvider timeProvider,
-    ILogger<BillingStore> logger)
+    ILogger<BillingStore> logger,
+    AnalyticsStore analytics,
+    PeerDiscovery discovery,
+    PeerHttpClient peers)
 {
     private const int ScanPageSize = 1000;
     private const string Db = SystemStore.SystemDb;
@@ -77,7 +82,7 @@ public sealed partial class BillingStore(
 
     private readonly union SubscriptionDocOutcome(StoredDocument, BillingNotFound, BillingStorageError);
 
-    private readonly BillingStorageCache _cache = new(engine, timeProvider);
+    private readonly BillingStorageCache _cache = new(engine, timeProvider, analytics, discovery, peers);
 
     public async ValueTask<PlanListOutcome> ListPlansAsync(CancellationToken cancellationToken)
     {

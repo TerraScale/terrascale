@@ -70,6 +70,7 @@
                 <span class="stat-sub ts-stat-sub tabular-nums">@($"In {DashboardFormat.Bytes(Model.BytesIn)} · Out {DashboardFormat.Bytes(Model.BytesOut)}")</span>
             </div>
         </MetricSummaryBar>
+        <p class="ts-hint" id="analytics-billing-note">Metrics count API requests. Billing counts database operations, so a bulk insert of 50 documents is 1 request here and 50 operations in Billing. <a href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">View database operations in Billing</a></p>
 
         <PanelTabs Group="metrics" Tabs="@Tabs" AriaLabel="Metrics views">
         <TabPanel Group="metrics" Key="traffic" Selected="true">
@@ -295,9 +296,10 @@
 
     private string LatencyValueClass => Model.HasLatency ? string.Empty : "muted";
 
-    private string StorageDescription => Model.Storage.TotalBytes > 0
+    private string StorageDescription => (Model.Storage.TotalBytes > 0
         ? $"{DashboardFormat.Bytes(Model.Storage.TotalBytes)} total across databases and object buckets"
-        : "Current usage across all databases and object buckets";
+        : "Current usage across all databases and object buckets")
+        + (Model.Database is null ? string.Empty : " · Whole project, not filtered by database");
 
     private string StatusSplitSubtitle => Model.Analytics is { } a
         ? $"{DashboardFormat.Compact(a.Totals.Status2xx)} successful · {DashboardFormat.Compact(Model.Errors)} errors"

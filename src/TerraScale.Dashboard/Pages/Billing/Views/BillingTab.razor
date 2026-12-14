@@ -84,7 +84,7 @@
         <ErrorBanner Error="@Model.AccountError" />
         @if (Model.Account is { } account)
         {
-            var isOver = AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes) || AtOrOver(account.ProjectsCount, account.Limits.MaxProjects);
+            var isOver = IsOver(account);
             var isNear = !isOver && HasNearLimit(account);
             @if (isOver)
             {
@@ -95,7 +95,14 @@
                         <p class="ts-callout-text">@OverMessage(account)</p>
                     </div>
                     <div class="ts-callout-actions">
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
+                        @if (CanExtendOperations(account))
+                        {
+                            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#billing-request-budget">Authorize extra operations</a>
+                        }
+                        else
+                        {
+                            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
+                        }
                     </div>
                 </div>
             }
@@ -105,14 +112,14 @@
                     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertCircle", 18)</span>
                     <div class="ts-callout-body">
                         <strong class="ts-callout-title">Approaching @Model.EffectiveName plan limits</strong>
-                        <p class="ts-callout-text">One or more account quotas passed 80%. Upgrade before new writes or projects are blocked.</p>
+                        <p class="ts-callout-text">@NearMessage(account)</p>
                     </div>
                     <div class="ts-callout-actions">
                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
                     </div>
                 </div>
             }
-            @if (account.RequestAlertPercent is { } threshold)
+            @if (account.RequestAlertPercent is { } threshold && !OperationsBlocked(account) && !isNear)
             {
                 <div class="ts-callout ts-callout-warn" role="status" id="billing-request-alert">
                     <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertCircle", 18)</span>
@@ -383,7 +390,7 @@
     }
 
     private string? UsageTone => Model.Account is not { } account ? null
-        : AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes) || AtOrOver(account.ProjectsCount, account.Limits.MaxProjects) ? DashboardTones.Danger
+        : IsOver(account) ? DashboardTones.Danger
         : HasNearLimit(account) ? DashboardTones.Warn
         : null;
 
@@ -448,22 +455,64 @@
         var parts = new List<string>(3);
         if (AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes))
         {
-            parts.Add($"Storage is at {Bytes(account.StorageBytes)} of {Bytes(account.Limits.MaxStorageBytes)} ({PercentText(account.StorageBytes, account.Limits.MaxStorageBytes)}).");
+            parts.Add($"Storage is at {Bytes(account.StorageBytes)} of {Bytes(account.Limits.MaxStorageBytes)}. Free up space to resume writes.");
         }
 
-        if (AtOrOver(account.ProjectsCount, account.Limits.MaxProjects))
+        if (account.ProjectsCount > account.Limits.MaxProjects && account.Limits.MaxProjects > 0)
         {
-            parts.Add($"Projects owned reached {Count(account.ProjectsCount)} of {Count(account.Limits.MaxProjects)}.");
+            parts.Add($"You own {Count(account.ProjectsCount)} projects and the plan allows {Count(account.Limits.MaxProjects)}.");
         }
 
-        parts.Add(Model.Suspended ? "Resolve payment to restore higher limits." : "Upgrade your plan to raise these limits.");
+        if (OperationsBlocked(account))
+        {
+            parts.Add($"Database operations reached {Count(account.MonthlyRequests)} of {Count(OperationLimit(account))} for {account.Period} UTC. The allowance resets on the first of next month.");
+        }
+
+        parts.Add(Model.Suspended ? "Resolve payment to restore higher limits."
+            : CanExtendOperations(account) ? "Authorize a one-time cap for extra operations to resume now."
+            : OperationsBlocked(account) && account.EffectivePlanSlug == "pro" ? "No more extra operations are available this month."
+            : account.EffectivePlanSlug == "hobby" && OperationsBlocked(account) ? "Upgrade to Pro to keep serving requests this month."
+            : account.EffectivePlanSlug == "enterprise" ? "Contact support to discuss a higher limit."
+            : "Upgrade your plan to raise these limits.");
         return string.Join(' ', parts);
     }
 
+    private string NearMessage(AccountUsage account)
+    {
+        var parts = new List<string>(2);
+        if (Near(account.StorageBytes, account.Limits.MaxStorageBytes))
+        {
+            parts.Add($"Storage is at {PercentText(account.StorageBytes, account.Limits.MaxStorageBytes)} of {Bytes(account.Limits.MaxStorageBytes)}. Writes that need more space stop at the limit.");
+        }
+
+        if (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)))
+        {
+            parts.Add($"Database operations are at {PercentText(account.MonthlyRequests, OperationLimit(account))} of {Count(OperationLimit(account))} for {account.Period} UTC. Metered requests return 402 at the limit.");
+        }
+
+        return string.Join(' ', parts);
+    }
+
+    private static bool CanExtendOperations(AccountUsage account) =>
+        account is { EffectivePlanSlug: "pro", RequestBudget: { CapCents: 0, Stopped: false } } && OperationsBlocked(account);
+
+    private static bool IsOver(AccountUsage account) =>
+        AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes)
+        || (account.Limits.MaxProjects > 0 && account.ProjectsCount > account.Limits.MaxProjects)
+        || OperationsBlocked(account);
+
+    private static bool OperationsMetered(AccountUsage account) =>
+        account.EffectivePlanSlug is "free" or "hobby" or "pro" && OperationLimit(account) > 0;
+
+    private static long OperationLimit(AccountUsage account) =>
+        account.RequestBudget is { CapCents: > 0, Stopped: false } budget ? budget.RequestLimit : account.Limits.MaxMonthlyRequests;
+
+    private static bool OperationsBlocked(AccountUsage account) =>
+        OperationsMetered(account) && account.MonthlyRequests >= OperationLimit(account);
+
     private static bool HasNearLimit(AccountUsage account) =>
         Near(account.StorageBytes, account.Limits.MaxStorageBytes)
-        || Near(account.ProjectsCount, account.Limits.MaxProjects)
-        || (account.EffectivePlanSlug != "scale" && Near(account.MonthlyRequests, account.Limits.MaxMonthlyRequests));
+        || (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)));
 
     private string SharedMessage(ProjectUsage usage) =>
         $"This project runs on its owner's {Model.NameOf(usage.EffectivePlanSlug ?? usage.PlanSlug)} plan limits. Changing your own plan does not affect it.";

@@ -55,11 +55,16 @@ public sealed class RequestQuotaGuard(
         {
             if (batch)
             {
+                if (available.Operations is { } operations
+                    && !await operations.RefillAsync(project.Id, TerraScale.Engine.DocumentEngine.MaxBulkDocuments, context.RequestAborted))
+                {
+                    rejection = PlanQuotaHttp.QuotaDenial(new BillingStorageError("Regional operation allowance unavailable."), project.Id, logger);
+                }
                 context.Features.Set(available.Operations);
             }
             else
             {
-                rejection = PlanQuotaHttp.QuotaDenial(OperationAllowance.ReserveSingle(context, quota), project.Id, logger);
+                rejection = PlanQuotaHttp.QuotaDenial(await OperationAllowance.ReserveSingleAsync(context, project.Id, quota), project.Id, logger);
             }
         }
 

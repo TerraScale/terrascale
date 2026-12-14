@@ -33,7 +33,7 @@ public sealed partial class BillingStore
     private async ValueTask<MeterTotalOutcome> ProTotalAsync(AccountBilling account, string period, CancellationToken ct)
     {
         var user = account.Subscription.UserId;
-        return await ReadBudgetAsync(user, period, account.Effective, account.Subscription, ct) switch
+        return await ReadBudgetAsync(user, period, account.Effective, account.Subscription, ct, settlement: true) switch
         {
             BudgetState { Cap: > 0 } budget => await SumAccountRequestsAsync(user, period, ct) switch
             {
@@ -45,7 +45,28 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<BillingStorageError?> CloseMonthAsync(AccountBilling account, DateTimeOffset month, CancellationToken ct)
+    private async ValueTask ReviewDepartingUsageAsync(AccountBilling previous, AccountBilling next, CancellationToken ct)
+    {
+        var sub = previous.Subscription;
+        if ((!config.AutomaticUsageBilling && !config.PreviewUsageBilling)
+            || sub is not { StripeSubscriptionId.Length: > 0, PlanSlug: "pro" or "enterprise", Status: ActiveStatus or PastDueStatus }
+            || previous.Effective.Slug != sub.PlanSlug
+            || (next.Subscription.StripeSubscriptionId == sub.StripeSubscriptionId && next.Effective.Slug == sub.PlanSlug))
+        {
+            return;
+        }
+
+        var now = timeProvider.GetUtcNow();
+        foreach (var month in new[] { now, now.AddMonths(-1) })
+        {
+            if (await CloseMonthAsync(previous, month, ct, review: true) is { } error)
+            {
+                LogUsageReview(logger, UsageKey(sub.StripeSubscriptionId, PeriodFor(month), sub.PlanSlug), error.Message);
+            }
+        }
+    }
+
+    private async ValueTask<BillingStorageError?> CloseMonthAsync(AccountBilling account, DateTimeOffset month, CancellationToken ct, bool review = false)
     {
         var sub = account.Subscription;
         var period = PeriodFor(month);
@@ -63,12 +84,16 @@ public sealed partial class BillingStore
         var totals = sub.PlanSlug == "pro"
             ? await ProTotalAsync(account, period, ct)
             : await EnterpriseTotalAsync(sub.StripeSubscriptionId!, month, ct);
+        if (review && totals is MeterTotal { Cents: > 0 })
+        {
+            LogUsageReview(logger, id, "Subscription changed before settlement. Reconcile usage after the regional meters settle.");
+        }
         return totals switch
         {
             MeterTotal { Cents: 0 } => null,
             MeterTotal amount => await AddMeterAsync(id, BuildObject(writer =>
             {
-                MeterFields(writer, sub.StripeSubscriptionId!, period, "pending", amount.Cents);
+                MeterFields(writer, sub.StripeSubscriptionId!, period, review ? "review" : "pending", amount.Cents);
                 writer.WriteString("user_id", sub.UserId);
                 writer.WriteString("customer_id", sub.StripeCustomerId);
                 writer.WriteString("plan_slug", sub.PlanSlug);
@@ -81,7 +106,7 @@ public sealed partial class BillingStore
 
     private static bool EligibleUsage(AccountBilling account) =>
         !account.SharedCustomer && account.LiveSubscriptions.Count == 1
-        && account.Subscription is { Status: ActiveStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0,
+        && account.Subscription is { Status: ActiveStatus or PastDueStatus, StripeCustomerId.Length: > 0, StripeSubscriptionId.Length: > 0,
             PlanSlug: "pro" or "enterprise" } sub && sub.PlanSlug == account.Effective.Slug;
 
     internal async ValueTask<UsagePassOutcome> RunUsagePassAsync(StripeAdapter stripe, bool primary, CancellationToken ct)
@@ -126,7 +151,7 @@ public sealed partial class BillingStore
             {
                 failures++;
             }
-            if (close && await CloseMonthAsync(account, previous, ct) is not null)
+            if (close && account.Subscription.Status == ActiveStatus && await CloseMonthAsync(account, previous, ct) is not null)
             {
                 failures++;
             }
@@ -149,7 +174,7 @@ public sealed partial class BillingStore
                 OptionalString(doc.Data, "user_id")!, OptionalString(doc.Data, "plan_slug")!, OptionalString(doc.Data, "period")!,
                 RequiredLong(doc.Data, "requests"), RequiredLong(doc.Data, "byte_hours"), RequiredLong(doc.Data, "quantity"), doc.CreatedAt);
             var current = await ReadAccountBillingAsync(item.User, ct);
-            if (current is not AccountBilling account || !EligibleUsage(account) ||
+            if (current is not AccountBilling account || !EligibleUsage(account) || account.Subscription.Status != ActiveStatus ||
                 account.Subscription.StripeSubscriptionId != item.Subscription || account.Subscription.StripeCustomerId != item.Customer ||
                 account.Subscription.PlanSlug != item.Plan || UsageKey(item.Subscription, item.Period, item.Plan) != item.Key)
             {

@@ -140,7 +140,8 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Metering and capacity</strong>
-        <p>Live streams share subscriber limits with raw change streams. Frames are tracked separately in <DocsLink Href="/docs/auth-and-billing#quotas">usage</DocsLink> and use none of the database operations allowance.</p>
+        <p>Opening a live connection counts as one database operation. A connection can carry up to 16 queries by default. Frames appear separately in <DocsLink Href="/docs/auth-and-billing#quotas">usage</DocsLink> and cost no additional operations.</p>
+        <p>Live and raw change streams share capacity. The default limits per node are 50 connections per caller and 500 per project. If you reach a limit, combine queries on one connection and close unused streams before retrying.</p>
     </div>
 </div>
 

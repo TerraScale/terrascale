@@ -129,13 +129,15 @@
 <ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
     <tr><td><code>projects().list_members(project_id, None)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
     <tr><td><code>projects().invite_member(project_id, req, None)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>projects().preview_invite(token, None)</code></td><td><code>POST /projects/invites/preview</code></td></tr>
     <tr><td><code>projects().accept_invite(token, None)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
     <tr><td><code>projects().update_member_role(project_id, user_id, role, None)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>projects().preview_remove_member(project_id, user_id, None)</code></td><td><code>GET /projects/{projectId}/members/{userId}/removal-preview</code></td></tr>
     <tr><td><code>projects().remove_member(project_id, user_id, opts)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
     <tr><td><code>projects().revoke_invite(project_id, invite_id, None)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
     <tr><td><code>projects().list_audit_logs(project_id, opts, None)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
 </ApiParameterTable>
-<p><code>remove_member</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default, returning <code>RemovedProjectMemberResponse { removed, user_id, created_credentials, revoked_credentials }</code>. Roles below the route requirement fail with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
+<p>Preview the invitation to show the project, role and expiry before acceptance. A removal preview lists credentials in <code>revoked</code> and <code>kept</code> without changing membership. <code>remove_member</code> revokes the member’s API keys and pending invites and deletes their webhooks and OAuth clients by default. Roles below the route requirement fail with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
 <p>Describe collections with chainable <code>CollectionSchema</code> and <code>FieldSpec</code> constructors:</p>
@@ -225,6 +227,7 @@
                      Route="/databases/{database}/transactions"
                      Scope="API key: write or session"
                      Description="Builds creates, updates (with unset) and deletes and commits them inside a single atomic transaction." />
+<p>This example assumes that <code>authors</code>, <code>posts</code> and <code>settings</code> exist, that <code>welcome</code> and <code>old-post</code> are posts, and that author <code>ada</code> is new.</p>
 <CodeSnippet Language="Rust" Title="Atomic multi-document transaction" Code="@SdkRustSnippets.Transactions" Id="sdk-rust-code-transactions" />
 <p>Encoding errors are reported locally by <code>commit</code> before sending. All operations commit atomically or roll back with the failing error such as <code>foreign_key_violation</code>. <code>db.run_transaction</code> sends a prebuilt <code>TransactionRequest</code>.</p>
 

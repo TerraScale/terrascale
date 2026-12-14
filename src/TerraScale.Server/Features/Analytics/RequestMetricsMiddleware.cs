@@ -167,53 +167,6 @@ public sealed class RequestMetricsMiddleware(
             ? authorized
             : null;
 
-    public static bool IsStreaming(HttpRequest request, MetricsRoute route)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        if (string.Equals(route.EndpointGroup, EndpointGroups.Realtime, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        var path = (request.Path.Value ?? string.Empty).AsSpan().TrimEnd('/');
-        if (path.EndsWith("/events", StringComparison.OrdinalIgnoreCase) || path.EndsWith("/stream", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        foreach (var accept in request.Headers.Accept)
-        {
-            if (accept is not null && accept.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    public static string? AuthorizedProject(HttpContext context, MetricsRoute route)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        if (!context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped) || stamped is not string projectId)
-        {
-            return null;
-        }
-
-        return route.ProjectId is null || string.Equals(projectId, route.ProjectId, StringComparison.Ordinal) ? projectId : null;
-    }
-
-    public static string? AuthorizedDatabase(HttpContext context, MetricsRoute route)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        return route.Database is { } database
-            && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
-            && stamped is string authorized
-            && string.Equals(authorized, database, StringComparison.Ordinal)
-                ? database
-                : null;
-    }
-
     private static bool MayHaveBody(string method) =>
         HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method);
 }
@@ -225,11 +178,6 @@ public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
     private CountingPipeWriter? _writer;
     private CountingStream? _stream;
     private long _fileBytes;
-
-    public CountingResponseBodyFeature(IHttpResponseBodyFeature original)
-    {
-        _original = original;
-    }
 
     internal CountingResponseBodyFeature(IHttpResponseBodyFeature original, HttpResponse response)
     {
@@ -254,8 +202,6 @@ public sealed class CountingResponseBodyFeature : IHttpResponseBodyFeature
         _response = null;
         return true;
     }
-
-    public long FileBytes => Interlocked.Read(ref _fileBytes);
 
     public long BytesWritten =>
         (_writer?.BytesWritten ?? 0) + (_stream?.BytesWritten ?? 0) + Interlocked.Read(ref _fileBytes);
@@ -350,7 +296,7 @@ internal readonly record struct ParsedMetricsRoute(
     string EndpointGroup,
     bool IsBatchWrite);
 
-public readonly record struct MetricsRoute(string? ProjectId, string? Database, string EndpointGroup)
+internal static class MetricsRoute
 {
     private const int MaxSegments = 8;
 
@@ -413,22 +359,6 @@ public readonly record struct MetricsRoute(string? ProjectId, string? Database, 
             hasInferredDatabase,
             EndpointGroups.ClassifySection(span, segments),
             IsBatchWrite(span, segments));
-        return true;
-    }
-
-    public static bool TryParse(PathString path, out MetricsRoute route)
-    {
-        if (!TryParseFast(path, out var parsed))
-        {
-            route = default;
-            return false;
-        }
-
-        var span = parsed.PathValue.AsSpan(1);
-        route = new MetricsRoute(
-            parsed.HasProjectId ? span[parsed.ProjectId].ToString() : null,
-            parsed.HasDatabase ? span[parsed.Database].ToString() : null,
-            parsed.EndpointGroup);
         return true;
     }
 
@@ -515,17 +445,8 @@ public static class EndpointGroups
     public const string Storage = "storage";
     public const string Other = "other";
 
-    public static IReadOnlyList<string> All { get; } =
-    [
-        Documents, Queries, Search, Aggregate, Transactions, Collections, Databases, Files,
-        Realtime, Backups, Webhooks, Analytics, Billing, Keys, Storage, Other,
-    ];
-
     public static bool IsBillable(string group) =>
         group is Documents or Queries or Search or Aggregate or Transactions or Collections or Databases or Realtime;
-
-    public static string Classify(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments) =>
-        segments.Length < 3 ? Other : ClassifySection(path, segments[2..]);
 
     public static string ClassifySection(ReadOnlySpan<char> path, ReadOnlySpan<Range> segments)
     {

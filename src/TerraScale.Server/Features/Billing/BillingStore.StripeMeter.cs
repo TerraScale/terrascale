@@ -54,9 +54,8 @@ public sealed partial class BillingStore
                 {
                     return failure;
                 }
-                if (account is AccountBilling { Effective.Slug: "enterprise", SharedCustomer: false,
-                    Subscription: { Status: ActiveStatus, PlanSlug: "enterprise", StripeSubscriptionId: { Length: > 0 } subscription,
-                        StripeCustomerId.Length: > 0 } })
+                if (account is AccountBilling { Effective.Slug: "enterprise", Subscription.StripeSubscriptionId: { } subscription } billing
+                    && EligibleUsage(billing))
                 {
                     return await CommitEnterpriseAsync(projectId, period, subscription, delta.Requests,
                         new TransactionOperation(bucket is null ? TransactionOpKind.Create : TransactionOpKind.Update,

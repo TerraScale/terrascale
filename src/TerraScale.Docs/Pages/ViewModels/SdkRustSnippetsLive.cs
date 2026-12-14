@@ -141,12 +141,15 @@ internal static partial class SdkRustSnippets
         })?;
 
         while let Some(event) = sub.next().await {
-            if event.event_type == "overflow" {
-                println!("overflow: {:?}, resume from {:?}", event.overflow_reason, sub.last_event_id());
-                break;
-            }
-            if let Some(post) = &event.document {
-                println!("{} {} {} {}", event.seq, event.event_type, event.document_id, post.title);
+            match event {
+                SubscriptionEvent::Change(change) => {
+                    println!("{} {} {}", change.seq, change.event_type, change.document_id);
+                }
+                SubscriptionEvent::Resync { reason } | SubscriptionEvent::Overflow { reason } => {
+                    println!("refresh the collection after {reason}");
+                    break;
+                }
+                _ => continue,
             }
         }
         if let Some(error) = sub.error() {

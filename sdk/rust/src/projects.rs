@@ -7,7 +7,7 @@ use crate::error::SdkResult;
 use crate::models::{DatabaseDetails, DatabaseInfo, DeletedResponse, Page};
 use crate::models_account::{
     AcceptedProjectInviteResponse, ApiKeyInfo, AuditLogEntry, CreatedApiKeyResponse, CreatedProjectInviteResponse,
-    ProjectInfo, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
+    ProjectInfo, ProjectInvitePreview, ProjectMemberRoleResponse, ProjectMembersResponse, RemovedProjectMemberResponse,
 };
 use crate::pagination::PageOptions;
 use crate::path::path_of;
@@ -156,6 +156,11 @@ impl Projects {
         self.transport.json(call).await
     }
 
+    pub async fn preview_invite(&self, token: &str, options: Option<&RequestOptions>) -> SdkResult<ProjectInvitePreview> {
+        let call = Call::post(path_of(&["projects", "invites", "preview"])?, options).idempotent(true).json(&json!({ "token": token }))?;
+        self.transport.json(call).await
+    }
+
     pub async fn update_member_role(&self, project_id: &str, user_id: &str, role: ProjectRole, options: Option<&RequestOptions>) -> SdkResult<ProjectMemberRoleResponse> {
         let call = Call::new(Method::PATCH, path_of(&["projects", project_id, "members", user_id])?, options).json(&json!({ "role": role }))?;
         self.transport.json(call).await
@@ -166,6 +171,10 @@ impl Projects {
         let call = Call::delete(path_of(&["projects", project_id, "members", user_id])?, options.map(|o| &o.request))
             .query("revokeCreated", revoke_created.then(|| String::from("true")));
         self.transport.json(call).await
+    }
+
+    pub async fn preview_remove_member(&self, project_id: &str, user_id: &str, options: Option<&RequestOptions>) -> SdkResult<RemovedProjectMemberResponse> {
+        self.transport.json(Call::get(path_of(&["projects", project_id, "members", user_id, "removal-preview"])?, options)).await
     }
 
     pub async fn revoke_invite(&self, project_id: &str, invite_id: &str, options: Option<&RequestOptions>) -> SdkResult<DeletedResponse> {

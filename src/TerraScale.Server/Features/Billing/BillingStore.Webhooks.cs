@@ -238,6 +238,7 @@ public sealed partial class BillingStore
             LogProjectionSkipped(logger, userId, row.EventId, reason);
         }
 
+        await ReviewDepartingUsageAsync(previous.Billing, next.Billing, cancellationToken);
         return new AccountRefresh(Transition(previous.Billing.Subscription, next.Billing.Subscription), notices);
     }
 

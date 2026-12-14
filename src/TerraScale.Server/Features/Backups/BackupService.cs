@@ -401,7 +401,7 @@ public sealed partial class BackupService : IDisposable, IServerInitializer
             return new BackupCorrupt($"Backup '{info.Id}' has no recorded checksum.");
         }
 
-        var fileName = $"{info.DatabaseName}-{info.Id}.sqlite.zst";
+        var fileName = $"{info.DatabaseName}-{info.Id}.snapshot.zst";
         if (_storage.Client.TryGetLocalPath(info.ObjectKey, out var localPath))
         {
             try

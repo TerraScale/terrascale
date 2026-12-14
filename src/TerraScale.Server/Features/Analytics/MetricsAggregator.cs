@@ -22,6 +22,8 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private long _recordedRequests;
     private BillingMonth? _period;
 
+    internal Func<string, string, OriginUsage, bool>? QueueUsage { get; set; }
+
     public int MaxInflightBuckets => config.MaxInflightBuckets;
 
     public string Region => config.Region;
@@ -52,6 +54,12 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)
     {
+        if (usage.Requests > 0 && EndpointGroups.IsBillable(key.EndpointGroup)
+            && QueueUsage?.Invoke(key.ProjectId, PeriodOf(key.MinuteEpoch), usage) == true)
+        {
+            usage = default;
+        }
+
         var timed = key.EndpointGroup != EndpointGroups.Realtime;
         var elapsed = Math.Max(0, latencyUs);
         while (Resolve(key) is { } bucket)

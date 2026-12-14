@@ -109,6 +109,12 @@ type AcceptedProjectInviteResponse struct {
 	Role      AssignableProjectRole `json:"role"`
 }
 
+type ProjectInvitePreview struct {
+	ProjectName string                `json:"projectName"`
+	Role        AssignableProjectRole `json:"role"`
+	ExpiresAt   string                `json:"expiresAt"`
+}
+
 type ProjectMemberRoleResponse struct {
 	ProjectID string                `json:"projectId"`
 	UserID    string                `json:"userId"`
@@ -127,11 +133,19 @@ type MemberRevokedCredentials struct {
 	OAuthClients int `json:"oauthClients"`
 }
 
+type MemberCredentialEntry struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type RemovedProjectMemberResponse struct {
 	Removed            bool                     `json:"removed"`
 	UserID             string                   `json:"userId"`
 	CreatedCredentials MemberCreatedCredentials `json:"createdCredentials"`
 	RevokedCredentials MemberRevokedCredentials `json:"revokedCredentials"`
+	Revoked            []MemberCredentialEntry  `json:"revoked"`
+	Kept               []MemberCredentialEntry  `json:"kept"`
 }
 
 type RemoveMemberOptions struct {

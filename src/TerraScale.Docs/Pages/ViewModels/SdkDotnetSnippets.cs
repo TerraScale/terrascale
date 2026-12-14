@@ -4,8 +4,9 @@ internal static partial class SdkDotnetSnippets
 {
     public const string S01 = """
         git clone https://github.com/TerraScale/terrascale.git
-        dotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o terrascale-packages
-        dotnet add package TerraScale.Sdk --version 0.1.0 --source terrascale-packages
+        version=0.1.0-local.g$(git -C terrascale rev-parse --short HEAD)
+        dotnet pack terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:PackageVersion=$version -o terrascale-packages
+        dotnet add package TerraScale.Sdk --version $version --source terrascale-packages
         """;
 
     public const string S02 = """
@@ -433,14 +434,14 @@ internal static partial class SdkDotnetSnippets
         {
             await using (subscription)
             {
-                await foreach (var change in subscription.ReadAllAsync())
+                await foreach (var item in subscription.ReadAllAsync())
                 {
-                    if (change.IsOverflow)
+                    Console.WriteLine(item switch
                     {
-                        Console.WriteLine($"resync needed: {change.OverflowReason}");
-                        break;
-                    }
-                    Console.WriteLine($"{change.EventType} {change.DocumentId} seq={change.Seq} hlc={change.Raw.Hlc} {change.Document?.Title}");
+                        ChangeResync reset => $"refresh the collection after {reset.Reason}",
+                        CollectionChangeEvent<Post> { IsOverflow: true } overflow => $"stream stopped after {overflow.OverflowReason}",
+                        CollectionChangeEvent<Post> change => $"{change.EventType} {change.DocumentId} seq={change.Seq} {change.Document?.Title}",
+                    });
                 }
                 Console.WriteLine(subscription.End switch
                 {
@@ -458,9 +459,13 @@ internal static partial class SdkDotnetSnippets
         {
             await using (changes)
             {
-                await foreach (var change in changes.ReadAllAsync())
+                await foreach (var item in changes.ReadAllAsync())
                 {
-                    Console.WriteLine($"{change.Database}/{change.Collection} {change.EventType} {change.DocumentId}");
+                    Console.WriteLine(item switch
+                    {
+                        ChangeResync reset => $"refresh the database after {reset.Reason}",
+                        CollectionChangeEvent change => $"{change.Database}/{change.Collection} {change.EventType} {change.DocumentId}",
+                    });
                 }
             }
         }

@@ -24,6 +24,7 @@
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-go-cg-install" AriaLabel="Install Go SDK" Tabs="@SdkGoSnippets.InstallGroup" />
+<p>Include <code>@@main</code> in the install command. The older release tags use a different module path. Commit <code>go.mod</code> and <code>go.sum</code> to keep the resolved version.</p>
 <p>The module requires Go <span class="tabular-nums">1.24</span> or newer and imports as package <code>terrascale</code>. Streaming helpers return <code>iter.Seq2</code> for native <code>for ... range</code> iteration.</p>
 <ApiParameterTable Caption="Go SDK module summary" Headers="@PropertyHeaders">
     <tr><td>Module</td><td><code>github.com/TerraScale/terrascale/sdk/go</code></td></tr>
@@ -138,13 +139,15 @@
 <ApiParameterTable Caption="Team and audit log methods" Headers="@MethodRouteHeaders">
     <tr><td><code>Projects().ListMembers(ctx, projectID)</code></td><td><code>GET /projects/{projectId}/members</code></td></tr>
     <tr><td><code>Projects().InviteMember(ctx, projectID, req)</code></td><td><code>POST /projects/{projectId}/members/invite</code></td></tr>
+    <tr><td><code>Projects().PreviewInvite(ctx, token)</code></td><td><code>POST /projects/invites/preview</code></td></tr>
     <tr><td><code>Projects().AcceptInvite(ctx, token)</code></td><td><code>POST /projects/invites/accept</code></td></tr>
     <tr><td><code>Projects().UpdateMemberRole(ctx, projectID, userID, role)</code></td><td><code>PATCH /projects/{projectId}/members/{userId}</code></td></tr>
+    <tr><td><code>Projects().PreviewRemoveMember(ctx, projectID, userID)</code></td><td><code>GET /projects/{projectId}/members/{userId}/removal-preview</code></td></tr>
     <tr><td><code>Projects().RemoveMember(ctx, projectID, userID, opts)</code></td><td><code>DELETE /projects/{projectId}/members/{userId}</code></td></tr>
     <tr><td><code>Projects().RevokeInvite(ctx, projectID, inviteID)</code></td><td><code>DELETE /projects/{projectId}/invites/{inviteId}</code></td></tr>
     <tr><td><code>Projects().ListAuditLogs(ctx, projectID, opts)</code></td><td><code>GET /projects/{projectId}/audit</code></td></tr>
 </ApiParameterTable>
-<p><code>RemoveMember</code> revokes the member's API keys and pending invites and deletes their webhooks and OAuth clients by default, returning <code>*RemovedProjectMemberResponse{Removed, UserID, CreatedCredentials, RevokedCredentials}</code>. A role below the route's requirement fails with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
+<p>Preview the invitation to show the project, role and expiry before acceptance. A removal preview lists credentials in <code>Revoked</code> and <code>Kept</code> without changing membership. <code>RemoveMember</code> revokes the member’s API keys and pending invites and deletes their webhooks and OAuth clients by default. A role below the route's requirement fails with <code>insufficient_role</code>. See <DocsLink Href="/docs/auth-and-billing#team-members">Team members</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="schema-full-collections" Text="Schema-full collections" />
 <p>Describe collections once with <code>DefineCollection</code> and chainable <code>FieldSpec</code> builders:</p>

@@ -259,6 +259,14 @@ pub struct AcceptedProjectInviteResponse {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct ProjectInvitePreview {
+    pub project_name: String,
+    pub role: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ProjectMemberRoleResponse {
     pub project_id: String,
     pub user_id: String,
@@ -283,11 +291,21 @@ pub struct MemberRevokedCredentials {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct MemberCredentialEntry {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RemovedProjectMemberResponse {
     pub removed: bool,
     pub user_id: String,
     pub created_credentials: MemberCreatedCredentials,
     pub revoked_credentials: MemberRevokedCredentials,
+    pub revoked: Vec<MemberCredentialEntry>,
+    pub kept: Vec<MemberCredentialEntry>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

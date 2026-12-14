@@ -33,6 +33,19 @@ func (p *ProjectsClient) AcceptInvite(ctx context.Context, token string) (*Accep
 	return fetchJSON[AcceptedProjectInviteResponse](ctx, p.t, &call{method: http.MethodPost, path: "/projects/invites/accept", json: body})
 }
 
+func (p *ProjectsClient) PreviewInvite(ctx context.Context, token string) (*ProjectInvitePreview, error) {
+	body := acctFieldsBody("token", token)
+	return fetchJSON[ProjectInvitePreview](ctx, p.t, &call{method: http.MethodPost, path: "/projects/invites/preview", json: body, idem: true})
+}
+
+func (p *ProjectsClient) PreviewRemoveMember(ctx context.Context, projectID, userID string) (*RemovedProjectMemberResponse, error) {
+	path, err := pathOf("projects", projectID, "members", userID, "removal-preview")
+	if err != nil {
+		return nil, err
+	}
+	return fetchJSON[RemovedProjectMemberResponse](ctx, p.t, &call{method: http.MethodGet, path: path})
+}
+
 func (p *ProjectsClient) UpdateMemberRole(ctx context.Context, projectID, userID string, role AssignableProjectRole) (*ProjectMemberRoleResponse, error) {
 	path, err := pathOf("projects", projectID, "members", userID)
 	if err != nil {

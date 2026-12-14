@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.RegularExpressions;
 using Microsoft.Data.Sqlite;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -13,6 +14,9 @@ public sealed partial class DocumentEngine
 {
     private static ReadOnlySpan<byte> SqliteHeaderMagicBytes => "SQLite format 3\0"u8;
 
+    [GeneratedRegex(@"^(?:[0-9A-Z]{26}\.[0-9A-Z]{26}\.restore\.sqlite|.+\.[0-9A-Z]{26}\.hydrate\.tmp)(?:\.[0-9A-Z]{26}\.tmp)?(?:-journal|-wal|-shm)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex StagingFileName();
+
     public void SweepTieringTempFiles()
     {
         try
@@ -25,6 +29,18 @@ public sealed partial class DocumentEngine
                     if (name.EndsWith(".evict", StringComparison.Ordinal)
                         || name.EndsWith(".tmp", StringComparison.Ordinal)
                         || name.EndsWith("-journal", StringComparison.Ordinal))
+                    {
+                        DeleteQuietly(file);
+                    }
+                }
+            }
+
+            if (Directory.Exists(_dbsDirectory))
+            {
+                var options = new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 2, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (var file in Directory.EnumerateFiles(_dbsDirectory, "*.*.*", options))
+                {
+                    if (StagingFileName().IsMatch(Path.GetFileName(file)))
                     {
                         DeleteQuietly(file);
                     }

@@ -5,7 +5,9 @@ using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
 using TerraScale.Hosting;
+using TerraScale.Server.Features.Analytics;
 using TerraScale.Server.Features.Backups;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Files.Catalog;
 using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
@@ -74,9 +76,23 @@ public sealed partial class BillingStore
         private long _requestQuotaEpoch;
         private long _storageQuotaEpoch;
 
-        public BillingStorageCache(DocumentEngine engine, TimeProvider timeProvider)
+        private readonly KeyedGatePool _borrow = new();
+        private readonly AnalyticsStore _analytics;
+        private readonly PeerDiscovery _discovery;
+        private readonly PeerHttpClient _peers;
+        private readonly string _node;
+        private readonly Dictionary<string, long> _members = new(StringComparer.Ordinal);
+        private DateTimeOffset _membershipEnd;
+        private IReadOnlyList<PeerDescriptor>? _knownPeers;
+        private int _rank;
+
+        public BillingStorageCache(DocumentEngine engine, TimeProvider timeProvider, AnalyticsStore analytics, PeerDiscovery discovery, PeerHttpClient peers)
         {
             _timeProvider = timeProvider;
+            _node = engine.NodeId;
+            _analytics = analytics;
+            _discovery = discovery;
+            _peers = peers;
             _localCommitSub = engine.AddLocalCommitListener(OnCommit);
             _remoteApplySub = engine.AddRemoteApplyListener(OnCommit);
             _restoredSub = engine.AddDatabaseRestoredListener(OnDatabaseRestored);
@@ -185,9 +201,40 @@ public sealed partial class BillingStore
             return false;
         }
 
+        private bool UpdateMembership(DateTimeOffset end)
+        {
+            var peers = _discovery.GetPeers();
+            if (_membershipEnd == end && ReferenceEquals(peers, _knownPeers))
+            {
+                return true;
+            }
+
+            var scope = PeriodFor(end);
+            if (_membershipEnd != end)
+            {
+                _members.Clear();
+                if (!_analytics.TryTransfers(scope, _members)) { return false; }
+                _membershipEnd = end;
+                _knownPeers = null;
+            }
+
+            foreach (var member in peers.Select(static peer => peer.Node).Append(_node))
+            {
+                if (!_members.ContainsKey(member) && !_analytics.TryTransfers(scope, _members, member, 0))
+                {
+                    return false;
+                }
+            }
+
+            _rank = _members.Keys.Count(name => string.CompareOrdinal(name, _node) < 0);
+            _knownPeers = peers;
+            return true;
+        }
+
         public QuotaCheckOutcome? SetRequestQuota(
             (string OwnerId, string ProjectId) key,
             QuotaAvailable quota,
+            long localPersisted,
             DateTimeOffset periodEnd,
             long epoch)
         {
@@ -202,9 +249,14 @@ public sealed partial class BillingStore
                 _requestQuota.TryGetValue(key, out var previous);
                 if (quota.Limit < long.MaxValue)
                 {
+                    if (!UpdateMembership(periodEnd))
+                    {
+                        return new BillingStorageError("The regional operation allowance could not be loaded.");
+                    }
+
                     var allowance = previous?.PeriodEnd == periodEnd ? previous.Quota.Operations : null;
-                    allowance ??= new OperationAllowance();
-                    allowance.Refresh(quota.Limit, quota.Used);
+                    allowance ??= new OperationAllowance(key.OwnerId, key.ProjectId, periodEnd, _analytics, _discovery, _peers, _borrow);
+                    allowance.Refresh(quota.Limit, quota.Used, localPersisted, _members.Count, _rank);
                     quota = quota with { Operations = allowance };
                 }
 
@@ -265,6 +317,7 @@ public sealed partial class BillingStore
 
         public void Dispose()
         {
+            _borrow.Dispose();
             _localCommitSub.Dispose();
             _remoteApplySub.Dispose();
             _restoredSub.Dispose();
@@ -557,24 +610,25 @@ public sealed partial class BillingStore
         };
     }
 
-    private async ValueTask<GroupedTotalsOutcome> SumByProjectAsync(
+    private async ValueTask<GroupedTotalsOutcome> SumAcrossProjectsAsync(
         string collection,
         string[] projectIds,
         Func<FilterNode, FilterNode> filterFor,
         AggregateMetric metric,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string groupBy = "project_id")
     {
         var totals = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var chunk in projectIds.Chunk(QueryLimits.MaxInValues))
         {
             var request = new AggregateRequest(
                 Where: filterFor(new FilterNode(FilterOperator.In, "project_id", StringArray(chunk))),
-                GroupBy: ["project_id"],
+                GroupBy: [groupBy],
                 Metrics: [metric]);
             var res = await engine.AggregateAsync(Db, collection, request, cancellationToken);
             var failure = res switch
             {
-                AggregateResponse r => Collect(totals, r, metric.As),
+                AggregateResponse r => Collect(totals, r, groupBy, metric.As),
                 CollectionNotFound => null,
                 EngineValidationFailure v => Failed(v),
                 StorageFailure s => Failed(s),
@@ -588,14 +642,14 @@ public sealed partial class BillingStore
         return totals;
     }
 
-    private static BillingStorageError? Collect(Dictionary<string, long> totals, AggregateResponse response, string metric)
+    private static BillingStorageError? Collect(Dictionary<string, long> totals, AggregateResponse response, string groupBy, string metric)
     {
         foreach (var row in response.Rows)
         {
-            if (row.TryGetValue("project_id", out var project) && project.ValueKind == JsonValueKind.String && project.GetString() is { } projectId
+            if (row.TryGetValue(groupBy, out var key) && key.ValueKind == JsonValueKind.String && key.GetString() is { } id
                 && OptionalLong(row, metric) is { } total)
             {
-                totals[projectId] = total;
+                totals[id] = totals.GetValueOrDefault(id) + total;
             }
         }
 

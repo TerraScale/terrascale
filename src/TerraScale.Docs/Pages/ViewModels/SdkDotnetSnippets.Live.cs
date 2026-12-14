@@ -92,6 +92,7 @@ internal static partial class SdkDotnetSnippets
         {
             MutationSettled settled => $"settled {settled.Id}",
             MutationRejected rejected => $"rejected {rejected.Id}: {rejected.Failure.Code}",
+            MutationOutcomeUnknown unknown => $"check the saved document before retrying {unknown.Id}",
             MutationTimedOut timedOut => $"timed out {timedOut.Id}",
         };
         """;

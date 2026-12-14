@@ -15,6 +15,7 @@ public static class DashboardErrorMapper
         ValidationFailed v => new("Check the details", Describe(v.Code, "Check the values you entered and try again."), StatusCodes.Status400BadRequest, DashboardTones.Warn, v.Code),
         Unauthorized u => new("Sign in required", Describe(u.Code, "Sign in again to continue."), StatusCodes.Status401Unauthorized, DashboardTones.Danger, u.Code),
         PlanLimitExceeded p => new("Plan limit reached", p.Message, StatusCodes.Status402PaymentRequired, DashboardTones.Warn, p.Code),
+        Forbidden { Code: SignInMethodDisabled } f => new("Sign-in method turned off", "This sign-in method is turned off. Sign in with your email and password, or reset your password if you don’t have one.", StatusCodes.Status403Forbidden, DashboardTones.Warn, f.Code),
         Forbidden f => new("Access denied", Describe(f.Code, "You don’t have permission to do this."), StatusCodes.Status403Forbidden, DashboardTones.Danger, f.Code),
         NotFound n => new("Not found", "The requested item is unavailable. Refresh the page and try again.", StatusCodes.Status404NotFound, DashboardTones.Warn, n.Code),
         Conflict c => new(c.Code is ApiErrorCodes.UniqueViolation or ApiErrorCodes.CollectionExists ? "Already exists" : "Couldn’t save changes", Describe(c.Code, "Check for an existing item or refresh to see the latest changes."), StatusCodes.Status409Conflict, DashboardTones.Warn, c.Code),
@@ -26,6 +27,8 @@ public static class DashboardErrorMapper
         TransportFailure t => new("Connection interrupted", t.OutcomeUnknown ? CheckOutcome : "Check your connection and try again.", StatusCodes.Status503ServiceUnavailable, DashboardTones.Danger, "transport_failure"),
         RequestTimedOut t => new("Request timed out", t.OutcomeUnknown ? CheckOutcome : "Please try again shortly.", StatusCodes.Status504GatewayTimeout, DashboardTones.Danger, "timeout"),
     };
+
+    private const string SignInMethodDisabled = "sign_in_method_disabled";
 
     private const string CheckOutcome = "We couldn’t confirm the result. Refresh and check your changes before trying again.";
 
