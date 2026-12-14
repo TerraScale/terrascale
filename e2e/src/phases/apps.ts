@@ -13,7 +13,9 @@ import { cliDll } from "../server.ts";
 
 const run = promisify(execFile);
 
-async function buildStarter(name: string): Promise<Buffer> {
+const name = "brew";
+
+async function buildStarter(): Promise<Buffer> {
   const root = await mkdtemp(path.join(tmpdir(), "terrascale-e2e-app-"));
   try {
     const cwd = path.join(root, name);
@@ -25,14 +27,22 @@ async function buildStarter(name: string): Promise<Buffer> {
   }
 }
 
-export async function appsPhase(ctx: Context, step: Step): Promise<void> {
+export async function prepareStarter(): Promise<PromiseSettledResult<Buffer>> {
+  const [result] = await Promise.allSettled([buildStarter()]);
+  return result;
+}
+
+export async function appsPhase(ctx: Context, step: Step, starter = prepareStarter()): Promise<void> {
   await step("deploy the starter, vote and retain the active app and state after a rejected release", async () => {
     const { http } = ctx;
     const { token } = await ctx.ensureSession();
     const { a } = await ctx.ensureProjects();
-    const name = "brew";
     const app = `/projects/${a.id}/apps/${name}`;
-    const component = await buildStarter(name);
+    const result = await starter;
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+    const component = result.value;
     const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
     const deployed = expectJson(await deploy(component), 200, "deploy starter");
     try {

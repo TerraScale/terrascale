@@ -2,7 +2,7 @@ import { parseArgs } from "node:util";
 import { Context } from "./src/context.ts";
 import { HttpClient } from "./src/http.ts";
 import { apiSurfacePhase } from "./src/phases/api-surface.ts";
-import { appsPhase } from "./src/phases/apps.ts";
+import { appsPhase, prepareStarter } from "./src/phases/apps.ts";
 import { authSecurityPhase } from "./src/phases/auth-security.ts";
 import { authPhase } from "./src/phases/auth.ts";
 import { enginePhase } from "./src/phases/engine.ts";
@@ -23,13 +23,13 @@ const phases = {
   platform_dogfood: platformDogfoodPhase,
   engine: enginePhase,
   api_surface: apiSurfacePhase,
-  apps: appsPhase,
   read_cdn: readCdnPhase,
   live: livePhase,
   files_billing: filesBillingPhase,
   team_audit: teamAuditPhase,
   tiering_backups: tieringBackupsPhase,
   tenant_isolation: tenantIsolationPhase,
+  apps: appsPhase,
   replication: replicationPhase,
 } as const satisfies Record<string, (ctx: Context, step: Step) => Promise<void>>;
 
@@ -56,12 +56,13 @@ async function main(): Promise<number> {
   const selected = selectPhases();
   const binary = resolveServerBinary();
   const server = await ServerProcess.create(binary);
+  const starter = selected.includes("apps") ? prepareStarter() : undefined;
   let replicationCheck: Promise<void> | undefined;
   const shutdown = (signal: NodeJS.Signals): void => {
     console.log(`\nreceived ${signal}, stopping server`);
     void server.stop().finally(async () => {
       try {
-        await replicationCheck;
+        await Promise.all([replicationCheck, starter]);
       } finally {
         process.exit(130);
       }
@@ -73,26 +74,23 @@ async function main(): Promise<number> {
   const started = Date.now();
   try {
     server.start();
-    try {
-      await server.waitUntilReady(20_000);
-    } catch (error) {
-      console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
-      return 1;
-    }
     const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture, server.s3Dir);
     const runner = new Runner(server);
     if (selected.includes("replication")) {
       replicationCheck = runner.phase("replication", (step) => phases.replication(ctx, step));
     }
     try {
-      for (const name of selected) {
-        if (name !== "replication") {
-          await runner.phase(name, (step) => phases[name](ctx, step));
-        }
-      }
-    } finally {
-      await replicationCheck;
+      await server.waitUntilReady(20_000);
+    } catch (error) {
+      console.error(`server failed to start: ${error instanceof Error ? error.message : String(error)}\n--- server log ---\n${server.logs.dump()}`);
+      return 1;
     }
+    for (const name of selected) {
+      if (name !== "replication") {
+        await runner.phase(name, (step) => phases[name](ctx, step, starter));
+      }
+    }
+    await replicationCheck;
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (runner.failures.length > 0) {
       console.log(`\n${runner.passed} steps passed, ${runner.failures.length} failed in ${seconds}s`);
@@ -104,7 +102,7 @@ async function main(): Promise<number> {
     console.log(`\nall ${runner.passed} steps passed across ${selected.length} phases in ${seconds}s`);
     return 0;
   } finally {
-    await server.stop();
+    await Promise.all([server.stop(), replicationCheck, starter]);
     console.log(`server stopped, removed ${server.dataDir}, ${server.s3Dir} and ${server.mailDir}`);
   }
 }

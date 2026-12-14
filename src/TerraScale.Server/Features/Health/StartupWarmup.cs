@@ -38,12 +38,12 @@ public sealed partial class StartupWarmup(
         }
 
         var origin = new Uri($"http://127.0.0.1:{config.Port.ToString(CultureInfo.InvariantCulture)}");
-        var client = httpClientFactory.CreateClient();
+        using var client = httpClientFactory.CreateClient();
         var startedAt = timeProvider.GetTimestamp();
-        foreach (var route in Routes)
-        {
-            await WarmAsync(client, new Uri(origin, route), route, stoppingToken);
-        }
+        await Parallel.ForEachAsync(
+            Routes,
+            new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = stoppingToken },
+            async (route, token) => await WarmAsync(client, new Uri(origin, route), route, token));
 
         var elapsedMs = (long)timeProvider.GetElapsedTime(startedAt).TotalMilliseconds;
         _complete = true;

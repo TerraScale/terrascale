@@ -105,7 +105,15 @@ export class ClusterNode {
     if (this.#exit === undefined) {
       return undefined;
     }
-    return Promise.race([this.#exit, delay(timeoutMs).then(() => undefined)]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), timeoutMs);
+    });
+    try {
+      return await Promise.race([this.#exit, deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async kill(): Promise<ExitResult> {

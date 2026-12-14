@@ -64,19 +64,19 @@ runs:
         fi
         upst=$(jq -er '.token' "$work/upst.json")
         echo "::add-mask::$upst"
-        for region in $REGIONS; do
-          host="$region.ocir.io"
+        login_region() {
+          local host="$1.ocir.io" date signature ocir_status token payload_b64 sub
           date=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')
           signature=$(printf 'date: %s\n(request-target): get /20180419/docker/token\nhost: %s' "$date" "$host" | openssl dgst -sha256 -sign "$work/key.pem" | base64 -w0)
-          printf 'header = "date: %s"\n' "$date" > "$work/ocir.cfg"
-          printf 'header = "Authorization: Signature version=\\"1\\",headers=\\"date (request-target) host\\",keyId=\\"ST$%s\\",algorithm=\\"rsa-sha256\\",signature=\\"%s\\""\n' "$upst" "$signature" >> "$work/ocir.cfg"
-          chmod 600 "$work/ocir.cfg"
-          ocir_status=$(curl -sS --max-time 30 -o "$work/ocir.json" -w '%{http_code}' -K "$work/ocir.cfg" "https://$host/20180419/docker/token")
+          printf 'header = "date: %s"\n' "$date" > "$work/$host.cfg"
+          printf 'header = "Authorization: Signature version=\\"1\\",headers=\\"date (request-target) host\\",keyId=\\"ST$%s\\",algorithm=\\"rsa-sha256\\",signature=\\"%s\\""\n' "$upst" "$signature" >> "$work/$host.cfg"
+          chmod 600 "$work/$host.cfg"
+          ocir_status=$(curl -sS --max-time 30 -o "$work/$host.json" -w '%{http_code}' -K "$work/$host.cfg" "https://$host/20180419/docker/token")
           if [[ ! "$ocir_status" =~ ^2[0-9]{2}$ ]]; then
-            echo "::error::OCIR docker token request for $host failed (HTTP $ocir_status): $(jq -c 'del(.token)' "$work/ocir.json" 2>/dev/null || cat "$work/ocir.json")" >&2
+            echo "::error::OCIR docker token request for $host failed (HTTP $ocir_status): $(jq -c 'del(.token)' "$work/$host.json" 2>/dev/null || cat "$work/$host.json")" >&2
             exit 1
           fi
-          token=$(jq -er '.token' "$work/ocir.json")
+          token=$(jq -er '.token' "$work/$host.json")
           echo "::add-mask::$token"
           payload_b64=$(printf '%s' "$token" | cut -d. -f2 | tr '_-' '/+')
           case "$(( ${#payload_b64} % 4 ))" in
@@ -88,5 +88,17 @@ runs:
             echo "OCIR token exchange returned an anonymous token for $host" >&2
             exit 1
           fi
-          printf '%s' "$token" | docker login "$host" -u BEARER_TOKEN --password-stdin
+          printf '%s' "$token" | flock "$work/login.lock" docker login "$host" -u BEARER_TOKEN --password-stdin
+        }
+
+        pids=()
+        for region in $REGIONS; do
+          [[ $region =~ ^[a-z0-9-]+$ ]] || exit 2
+          login_region "$region" &
+          pids+=("$!")
         done
+        failed=0
+        for pid in "${pids[@]}"; do
+          wait "$pid" || failed=1
+        done
+        (( ${#pids[@]} > 0 && failed == 0 ))
