@@ -1,4 +1,4 @@
-<nav class="@CssClass" id="@Id" aria-label="@AriaLabel" @attributes="Attributes">
+<nav class="@CssClass" id="@Id" aria-label="@AriaLabel">
     @ChildContent
 </nav>
 
@@ -14,9 +14,6 @@
 
     [Parameter]
     public string? Class { get; set; }
-
-    [Parameter(CaptureUnmatchedValues = true)]
-    public IReadOnlyDictionary<string, object>? Attributes { get; set; }
 
     private string CssClass => Class is { Length: > 0 } ? $"ts-subtabs {Class}" : "ts-subtabs";
 }

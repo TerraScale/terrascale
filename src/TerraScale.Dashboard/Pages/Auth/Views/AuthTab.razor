@@ -1,4 +1,4 @@
-<div class="ts-page-readable stack-lg auth-tab" data-tab="@Model.TabKey" data-project="@(Model.FormProjectId ?? string.Empty)" data-section="@Model.Section.Key">
+<div class="@(Model.Console ? "ts-page-readable stack-lg auth-tab" : "auth-tab auth-section-layout")" data-tab="@Model.TabKey" data-project="@(Model.FormProjectId ?? string.Empty)" data-section="@Model.Section.Key">
     @if (Model.Console)
     {
         <SectionHeader Id="auth-header" Eyebrow="Account" Title="Console sign-in" Description="The TerraScale sign-in page at /login. It is the same hosted page your app users get, run on TerraScale’s own platform project.">
@@ -43,61 +43,80 @@
     }
     else
     {
-        <SubTabBar Id="auth-sections" AriaLabel="Auth sections" data-init="@RevealCurrent">
-            @foreach (var section in AuthSections.All)
-            {
-                var current = section.Key == Model.Section.Key;
-                <a class="@(current ? "ts-subtab is-active" : "ts-subtab")" href="@Model.Link(section.Key)" aria-current="@(current ? "page" : null)" data-on:click="@DashboardNav.Page">@section.Label</a>
-            }
-        </SubTabBar>
-        @if (Model.Section.Key == AuthSections.Features && Model.Gates is { } gates)
-        {
-            <FeatureGatesTab Model="@gates" />
-        }
-        else
-        {
-            <SectionHeader Id="auth-header" Eyebrow="Auth" Title="@Model.Section.Label" Description="@Model.Section.Description">
-                <Actions>
-                    @if (Model.Section.Key is AuthSections.Overview or AuthSections.LoginPage)
+        <nav class="auth-nav" aria-label="Auth sections">
+            <select class="ts-select select auth-nav-select" aria-label="Auth section" data-on:change="@DashboardNav.SelectedPage">
+                @foreach (var item in DashboardAuthSections.All)
+                {
+                    <option value="@item.Key" data-url="@Model.Link(item.Key)" selected="@(item.Key == Model.Section.Key)">@item.Label</option>
+                }
+            </select>
+            <ul class="auth-nav-list" role="list">
+                @foreach (var item in DashboardAuthSections.All)
+                {
+                    var current = item.Key == Model.Section.Key;
+                    @if (GroupStarts.Contains(item.Key))
                     {
-                        <StatusPill Label="@(Model.Page is { Customized: true } ? "Custom login page" : "Default login page")"
-                                    Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
-                                    ShowDot="false" />
+                        <li class="auth-nav-group" role="presentation">@item.Group</li>
                     }
-                </Actions>
-            </SectionHeader>
-            @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.Audit))
+                    <li>
+                        <a class="@(current ? "auth-nav-item is-active" : "auth-nav-item")" href="@Model.Link(item.Key)" aria-current="@(current ? "page" : null)" data-on:click="@DashboardNav.Page">
+                            <span class="auth-nav-icon" aria-hidden="true">@UiIcons.Svg(item.Icon, 16)</span>
+                            <span class="auth-nav-label">@item.Label</span>
+                        </a>
+                    </li>
+                }
+            </ul>
+        </nav>
+        <div class="auth-body stack-lg">
+            @if (Model.Section.Key == AuthSections.Features && Model.Gates is { } gates)
             {
-                <ErrorBanner Error="@pageError" RetryUrl="@Model.Link(Model.Section.Key)" />
+                <FeatureGatesTab Model="@gates" />
             }
-            @switch (Model.Section.Key)
+            else
             {
-                case AuthSections.Overview:
-                    <AuthOverview Model="@Model" />
-                    break;
-                case AuthSections.Methods:
-                    <AuthMethodsSection Model="@Model" Social="false" />
-                    break;
-                case AuthSections.Social:
-                    <AuthMethodsSection Model="@Model" Social="true" />
-                    break;
-                case AuthSections.LoginPage:
-                    <AuthLoginPageSection Model="@Model" />
-                    break;
-                case AuthSections.OAuth:
-                    @if (Model.OAuth is { } oauth)
-                    {
-                        <OAuthAppsPanel Model="@oauth" />
-                    }
-                    break;
-                case AuthSections.Sessions:
-                    <AuthSessionsSection Model="@Model" />
-                    break;
-                case AuthSections.Audit:
-                    <AuthAuditSection Model="@Model" Entries="@Model.Audit" />
-                    break;
+                <SectionHeader Id="auth-header" Eyebrow="Auth" Title="@Model.Section.Label" Description="@Model.Section.Description">
+                    <Actions>
+                        @if (Model.Section.Key is AuthSections.Overview or AuthSections.LoginPage)
+                        {
+                            <StatusPill Label="@(Model.Page is { Customized: true } ? "Custom login page" : "Default login page")"
+                                        Tone="@(Model.Page is { Customized: true } ? DashboardTones.Ok : DashboardTones.Muted)"
+                                        ShowDot="false" />
+                        }
+                    </Actions>
+                </SectionHeader>
+                @if (Model.PageError is { } pageError && Model.Section.Key is not (AuthSections.OAuth or AuthSections.Audit))
+                {
+                    <ErrorBanner Error="@pageError" RetryUrl="@Model.Link(Model.Section.Key)" />
+                }
+                @switch (Model.Section.Key)
+                {
+                    case AuthSections.Overview:
+                        <AuthOverview Model="@Model" />
+                        break;
+                    case AuthSections.Methods:
+                        <AuthMethodsSection Model="@Model" Social="false" />
+                        break;
+                    case AuthSections.Social:
+                        <AuthMethodsSection Model="@Model" Social="true" />
+                        break;
+                    case AuthSections.LoginPage:
+                        <AuthLoginPageSection Model="@Model" />
+                        break;
+                    case AuthSections.OAuth:
+                        @if (Model.OAuth is { } oauth)
+                        {
+                            <OAuthAppsPanel Model="@oauth" />
+                        }
+                        break;
+                    case AuthSections.Sessions:
+                        <AuthSessionsSection Model="@Model" />
+                        break;
+                    case AuthSections.Audit:
+                        <AuthAuditSection Model="@Model" Entries="@Model.Audit" />
+                        break;
+                }
             }
-        }
+        </div>
     }
 </div>
 
@@ -107,6 +126,6 @@
     [Parameter, EditorRequired]
     public AuthTabModel Model { get; set; } = default!;
 
-    private const string RevealCurrent =
-        "const current = el.querySelector('[aria-current=page]'); if (current && el.scrollWidth > el.clientWidth) el.scrollLeft += current.getBoundingClientRect().left - el.getBoundingClientRect().left - 16";
+    private static readonly HashSet<string> GroupStarts =
+        [.. DashboardAuthSections.All.Where(static (item, index) => index > 0 && item.Group != DashboardAuthSections.All[index - 1].Group).Select(static item => item.Key)];
 }
