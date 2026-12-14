@@ -68,6 +68,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryInsertGatedRaw(databaseKey, collectionName, payload, explicitId, lease, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)
@@ -124,6 +125,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (partial && !cancellationToken.IsCancellationRequested && TryUpdateGatedRaw(databaseKey, collectionName, id, payload, lease, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)
@@ -213,6 +215,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
         CancellationToken cancellationToken)
     {
         await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryExecuteTransactionGatedRaw(databaseKey, request, lease, cancellationToken, out var rawOutcome)) { return rawOutcome; }
         if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
         {
             using (hot)

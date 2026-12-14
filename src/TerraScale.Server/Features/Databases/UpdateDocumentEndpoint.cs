@@ -2,11 +2,12 @@ using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<JsonElement, IResult>
+public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -16,13 +17,14 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Tags("Documents");
         Summary("Update document");
         Description("Partially updates a document by id with the fields in the body. Optionally supply one version via If-Match or expectedUpdatedAt. Requires the write scope for API keys.");
+        Accepts<JsonElement>("application/json");
         Produces<StoredDocument>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status409Conflict);
         Produces<ApiError>(StatusCodes.Status412PreconditionFailed);
     }
 
-    public override async ValueTask<IResult> HandleAsync(JsonElement request, CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
         var id = DatabaseAccess.RouteValue(HttpContext, "id");
@@ -33,12 +35,54 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             AuthorizedDatabase db => Preconditions.ReadExpectedVersion(HttpContext) switch
             {
                 DocumentQueryInvalid invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
-                DocumentPrecondition condition => await UpdateAsync(db, collection, id, request, condition, cancellationToken),
+                DocumentPrecondition condition => await ReadAndUpdateAsync(db, collection, id, condition, cancellationToken),
             },
         };
     }
 
-    private async ValueTask<IResult> UpdateAsync(AuthorizedDatabase db, string collection, string id, JsonElement payload, DocumentPrecondition condition, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReadAndUpdateAsync(AuthorizedDatabase db, string collection, string id, DocumentPrecondition condition, CancellationToken cancellationToken)
+    {
+        var bodyOutcome = await DirectJson.ReadJsonBodyUtf8Async(HttpContext, cancellationToken);
+        return bodyOutcome switch
+        {
+            IResult error => error,
+            PooledUtf8Body body => await UpdateBodyAsync(db, collection, id, body, condition, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> UpdateBodyAsync(AuthorizedDatabase db, string collection, string id, PooledUtf8Body body, DocumentPrecondition condition, CancellationToken cancellationToken)
+    {
+        using (body)
+        {
+            if (condition.ExpectedUpdatedAt is null && !PlatformIdentity.IsSystemDatabase(db.Project.Id, db.Database.Name))
+            {
+                var fast = await engine.UpdateDocumentUtf8WithBookmarkAsync(db.EngineKey, collection, id, body.Memory, partial: true, cancellationToken);
+                if (fast.HasBookmark && fast.Outcome is StoredDocument && ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+                {
+                    HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = fast.Bookmark.Format();
+                }
+
+                return MapWriteOutcome(db, collection, fast.Outcome);
+            }
+
+            JsonDocument parsed;
+            try
+            {
+                parsed = JsonDocument.Parse(body.Memory);
+            }
+            catch (JsonException)
+            {
+                return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "The JSON request body is invalid.");
+            }
+
+            using (parsed)
+            {
+                return await UpdateParsedAsync(db, collection, id, parsed.RootElement, condition, cancellationToken);
+            }
+        }
+    }
+
+    private async ValueTask<IResult> UpdateParsedAsync(AuthorizedDatabase db, string collection, string id, JsonElement payload, DocumentPrecondition condition, CancellationToken cancellationToken)
     {
         if (PlatformGuards.CheckDocumentUpdate(db, collection, id, payload, partial: true) is { } blocked)
         {
@@ -63,17 +107,19 @@ public sealed class UpdateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         }
 
         var res = await engine.UpdateDocumentAsync(dbKey, collection, id, payload, partial: true, cancellationToken);
-        return res switch
-        {
-            StoredDocument doc => Updated(db, collection, doc),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
-            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
-            StorageFailure s => RequestAuth.MapEngineError(s),
-        };
+        return MapWriteOutcome(db, collection, res);
     }
+
+    private IResult MapWriteOutcome(AuthorizedDatabase db, string collection, WriteDocumentOutcome res) => res switch
+    {
+        StoredDocument doc => Updated(db, collection, doc),
+        CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+        DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+        EngineValidationFailure v => RequestAuth.MapEngineError(v),
+        UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+        ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+        StorageFailure s => RequestAuth.MapEngineError(s),
+    };
 
     private IResult Updated(AuthorizedDatabase db, string collection, StoredDocument doc)
     {

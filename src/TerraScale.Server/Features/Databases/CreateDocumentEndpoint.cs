@@ -2,11 +2,12 @@ using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
 
-public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : Endpoint<JsonElement, IResult>
+public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngine engine, CloudflarePurgeQueue purgeQueue) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -16,10 +17,11 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
         Tags("Documents");
         Summary("Create document");
         Description("Inserts one document; the body is the document and may include an id. Requires the write scope for API keys.");
+        Accepts<JsonElement>("application/json");
         Produces<StoredDocument>(StatusCodes.Status201Created);
     }
 
-    public override async ValueTask<IResult> HandleAsync(JsonElement request, CancellationToken cancellationToken)
+    public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var collection = DatabaseAccess.RouteValue(HttpContext, "collection");
         var access = await dbAccess.AuthorizeAsync(HttpContext, cancellationToken);
@@ -28,23 +30,41 @@ public sealed class CreateDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
             AuthorizedDatabase db => PlatformGuards.CheckLedgerWrite(db, collection) is { } blocked
                 ? blocked
-                : await InsertAsync(db, collection, request, cancellationToken),
+                : await ReadAndInsertAsync(db, collection, cancellationToken),
         };
     }
 
-    private async ValueTask<IResult> InsertAsync(AuthorizedDatabase db, string collection, JsonElement payload, CancellationToken cancellationToken)
+    private async ValueTask<IResult> ReadAndInsertAsync(AuthorizedDatabase db, string collection, CancellationToken cancellationToken)
     {
-        var res = await engine.InsertDocumentAsync(db.EngineKey, collection, payload, cancellationToken: cancellationToken);
-        return res switch
+        var bodyOutcome = await DirectJson.ReadJsonBodyUtf8Async(HttpContext, cancellationToken);
+        return bodyOutcome switch
         {
-            StoredDocument doc => Created(db, collection, doc),
-            CollectionNotFound nf => RequestAuth.MapEngineError(nf),
-            DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
-            EngineValidationFailure v => RequestAuth.MapEngineError(v),
-            UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
-            ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
-            StorageFailure s => RequestAuth.MapEngineError(s),
+            IResult error => error,
+            PooledUtf8Body body => await InsertUtf8Async(db, collection, body, cancellationToken),
         };
+    }
+
+    private async ValueTask<IResult> InsertUtf8Async(AuthorizedDatabase db, string collection, PooledUtf8Body body, CancellationToken cancellationToken)
+    {
+        using (body)
+        {
+            var res = await engine.InsertDocumentUtf8WithBookmarkAsync(db.EngineKey, collection, body.Memory, cancellationToken: cancellationToken);
+            if (res.HasBookmark && res.Outcome is StoredDocument && ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey))
+            {
+                HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = res.Bookmark.Format();
+            }
+
+            return res.Outcome switch
+            {
+                StoredDocument doc => Created(db, collection, doc),
+                CollectionNotFound nf => RequestAuth.MapEngineError(nf),
+                DocumentNotFound dnf => RequestAuth.MapEngineError(dnf),
+                EngineValidationFailure v => RequestAuth.MapEngineError(v),
+                UniqueConstraintFailure u => RequestAuth.MapEngineError(u),
+                ForeignKeyFailure fk => RequestAuth.MapEngineError(fk),
+                StorageFailure s => RequestAuth.MapEngineError(s),
+            };
+        }
     }
 
     private IResult Created(AuthorizedDatabase db, string collection, StoredDocument doc)

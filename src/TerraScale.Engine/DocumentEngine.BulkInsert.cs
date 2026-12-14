@@ -25,6 +25,25 @@ public sealed partial class DocumentEngine
     private async ValueTask<TransactionOutcome> InsertBatchUtf8FallbackAsync(
         string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8, CancellationToken cancellationToken)
     {
+        var deferredCommits = default(DeferredCommitBuffer);
+        TransactionOutcome? rawOutcome = null;
+        await using (await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false))
+        {
+            if (!cancellationToken.IsCancellationRequested && _hot.TryEnterReader(databaseKey) is { } slot)
+            {
+                try
+                {
+                    if (TryExecuteBatchUtf8WithSlot(slot, databaseKey, collectionName, payloadsUtf8, ref deferredCommits, cancellationToken, out var outcome))
+                    {
+                        rawOutcome = outcome;
+                    }
+                }
+                finally { slot.ExitReader(); }
+            }
+        }
+        FlushDeferredLocalCommits(databaseKey, ref deferredCommits);
+        if (rawOutcome is { } done) { return done; }
+
         var count = payloadsUtf8.Count;
         var docs = new JsonDocument[count];
         var ops = new TransactionOperation[count];
@@ -52,56 +71,63 @@ public sealed partial class DocumentEngine
         if (!(pinnedGate is not null ? _gates.TryEnterPinned(pinnedGate) : _gates.TryAcquireFast(databaseKey, out fallbackGate)))
         { slot.ExitReader(); outcome = default; return false; }
 
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
         try
         {
-            if (slot.Catalog is { } fastCatalog)
+            try { succeeded = TryExecuteBatchUtf8WithSlot(slot, databaseKey, collectionName, payloadsUtf8, ref deferredCommits, cancellationToken, out outcome); }
+            finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
+        }
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
+    }
+
+    private bool TryExecuteBatchUtf8WithSlot(
+        DbLeaseSlot slot, string databaseKey, string collectionName, IReadOnlyList<ReadOnlyMemory<byte>> payloadsUtf8,
+        ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out TransactionOutcome outcome)
+    {
+        if (slot.Catalog is { } fastCatalog)
+        {
+            if (!fastCatalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
+            var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
+            var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
+            if (compiled.Schema.Mode != CollectionMode.Schemaless && (hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
             {
-                if (!fastCatalog.TryGetCollection(collectionName, out var compiled)) { outcome = new CollectionNotFound(collectionName); return true; }
-                var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
-                var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, collectionName, out var cachedEpoch);
-                if (compiled.Schema.Mode != CollectionMode.Schemaless && (hasEpoch || !opLogEnabled) && TryRentDedicatedRawWriter(slot, out var writer))
+                using (writer)
                 {
-                    using (writer)
+                    var count = payloadsUtf8.Count;
+                    var db = writer.Handle; var state = writer.State;
+                    var utcNow = NextWriteTimestamp(databaseKey, db);
+                    var nowMs = utcNow.ToUnixTimeMilliseconds();
+                    var preparedBatch = new PreparedDocument[count];
+                    for (var k = 0; k < count; k++)
                     {
-                        var count = payloadsUtf8.Count;
-                        var db = writer.Handle; var state = writer.State;
-                        var utcNow = NextWriteTimestamp(databaseKey, db);
-                        var nowMs = utcNow.ToUnixTimeMilliseconds();
-                        var preparedBatch = new PreparedDocument[count];
-                        for (var k = 0; k < count; k++)
-                        {
-                            if (!DocumentCodec.TryPrepareTypedInsertUtf8(compiled, null, payloadsUtf8[k], timeProvider, out var prepOut, unixTimeMs: nowMs)) { outcome = default; return false; }
-                            if (prepOut is DocumentValidationError invalid) { outcome = new EngineValidationFailure(invalid.Message); return true; }
-                            preparedBatch[k] = prepOut is PreparedDocument ready ? ready : default;
-                        }
-
-                        if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
-
-                        var results = new List<TransactionResultItem>(count);
-                        var pendingOps = new List<PendingOp>(count);
-                        Span<byte> nowBuf = stackalloc byte[28];
-                        var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
-                        var committed = false;
-                        try
-                        {
-                            if (ExecutePreparedBulkCreateRaw(db, state, compiled, preparedBatch, count, results, pendingOps, utcNow, nowUtf8, cancellationToken) is { } failedBatch)
-                            { outcome = failedBatch; return true; }
-
-                            var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
-                            var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, epoch, null, nowMs, nowUtf8, compiled.NameUtf8, cancellationToken);
-                            if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
-                            outcome = MapBulkCreateFailure(commitOutcome); return true;
-                        }
-                        finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
+                        if (!DocumentCodec.TryPrepareTypedInsertUtf8(compiled, null, payloadsUtf8[k], timeProvider, out var prepOut, unixTimeMs: nowMs)) { outcome = default; return false; }
+                        if (prepOut is DocumentValidationError invalid) { outcome = new EngineValidationFailure(invalid.Message); return true; }
+                        preparedBatch[k] = prepOut is PreparedDocument ready ? ready : default;
                     }
+
+                    if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
+
+                    var results = new List<TransactionResultItem>(count);
+                    var pendingOps = new List<PendingOp>(count);
+                    Span<byte> nowBuf = stackalloc byte[28];
+                    var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+                    var committed = false;
+                    try
+                    {
+                        if (ExecutePreparedBulkCreateRaw(db, state, compiled, preparedBatch, count, results, pendingOps, utcNow, nowUtf8, cancellationToken) is { } failedBatch)
+                        { outcome = failedBatch; return true; }
+
+                        var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
+                        var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, epoch, null, nowMs, nowUtf8, compiled.NameUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                        if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
+                        outcome = MapBulkCreateFailure(commitOutcome); return true;
+                    }
+                    finally { if (!committed) { SqliteRaw.RollbackQuietlyRaw(db, state); } }
                 }
             }
-        }
-        finally
-        {
-            if (pinnedGate is not null) { KeyedGatePool.ExitPinned(pinnedGate); }
-            else { fallbackGate.Dispose(); }
-            slot.ExitReader();
         }
         outcome = default; return false;
     }
@@ -116,28 +142,57 @@ public sealed partial class DocumentEngine
         if (!(pinnedGate is not null ? _gates.TryEnterPinned(pinnedGate) : _gates.TryAcquireFast(databaseKey, out fallbackGate)))
         { slot.ExitReader(); outcome = default; return false; }
 
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
         try
         {
-            if (slot.Catalog is { } fastCatalog && TryRentDedicatedRawWriter(slot, out var writer))
+            try
             {
-                using (writer)
+                if (slot.Catalog is { } fastCatalog && TryRentDedicatedRawWriter(slot, out var writer))
                 {
-                    if (TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, cancellationToken, out outcome)) { return true; }
+                    using (writer)
+                    {
+                        succeeded = TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, ref deferredCommits, cancellationToken, out outcome);
+                    }
                 }
             }
+            finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
         }
-        finally
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
+    }
+
+    private bool TryExecuteTransactionGatedRaw(
+        string databaseKey, TransactionRequest request, GateLease lease, CancellationToken cancellationToken, out TransactionOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
+        try
         {
-            if (pinnedGate is not null) { KeyedGatePool.ExitPinned(pinnedGate); }
-            else { fallbackGate.Dispose(); }
-            slot.ExitReader();
+            try
+            {
+                if (slot.Catalog is { } fastCatalog && TryRentDedicatedRawWriter(slot, out var writer))
+                {
+                    using (writer)
+                    {
+                        succeeded = TryExecuteTransactionFastRaw(writer.Handle, writer.State, slot, databaseKey, request, fastCatalog, ref deferredCommits, cancellationToken, out outcome);
+                    }
+                }
+            }
+            finally { slot.ExitReader(); if (succeeded) { lease.Dispose(); } }
         }
-        outcome = default; return false;
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
     }
 
     private bool TryExecuteTransactionFastRaw(
         sqlite3 db, RawHandleState? state, DbLeaseSlot slot, string databaseKey,
-        TransactionRequest request, CompiledSchemaCatalog catalog, CancellationToken cancellationToken, out TransactionOutcome outcome)
+        TransactionRequest request, CompiledSchemaCatalog catalog, ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out TransactionOutcome outcome)
     {
         var operations = request.Operations;
         var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
@@ -242,7 +297,7 @@ public sealed partial class DocumentEngine
             }
 
             var singleCollectionUtf8 = singleCollection && firstCompiled is not null ? firstCompiled.NameUtf8 : ReadOnlySpan<byte>.Empty;
-            var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, singleEpoch, epochs, nowMs, nowBuf[..nowLen], singleCollectionUtf8, cancellationToken);
+            var commitOutcome = CommitBatchWriteRaw(db, state, slot, databaseKey, pendingOps, singleEpoch, epochs, nowMs, nowBuf[..nowLen], singleCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken);
             if (commitOutcome is int) { committed = true; outcome = new TransactionResponse(results); return true; }
             outcome = MapBulkCreateFailure(commitOutcome); return true;
         }
@@ -341,6 +396,7 @@ public sealed partial class DocumentEngine
 
         var collectionName = compiled.Schema.Name;
         var ts = new DateTimeOffset(utcNow.UtcDateTime, TimeSpan.Zero);
+        var firstHlc = count > 0 ? Clock.NextBatch(count, utcNow.ToUnixTimeMilliseconds()) : 0L;
         for (var k = 0; k < count; k++)
         {
             ref readonly var p = ref preparedBatch[k];
@@ -354,7 +410,7 @@ public sealed partial class DocumentEngine
             var doc = new StoredDocument(p.Id, ts, ts, rawData);
             var pending = DocumentWriteOpFromSnapshot(OpLogKinds.DocumentInsert, collectionName, p.Id, snapshotUtf8);
             results.Add(new TransactionResultItem(TransactionOpKind.Create, collectionName, p.Id, doc));
-            pendingOps.Add(pending with { Hlc = Clock.Next() });
+            pendingOps.Add(pending with { Hlc = firstHlc + k });
         }
         return null;
     }

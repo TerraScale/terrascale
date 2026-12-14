@@ -308,13 +308,24 @@ public sealed partial class DocumentEngine
         var epochRead = await ReadMetaLongAsync(conn, null, RestoreEpochMetaKey, cancellationToken).ConfigureAwait(false);
         return epochRead switch
         {
-            long epoch => await AdmitWithEpochAsync(conn, admission, epoch).ConfigureAwait(false),
+            long epoch => await AdmitWithEpochAsync(conn, admission, epoch, cancellationToken).ConfigureAwait(false),
             StorageFailure failure => await DisposeAndFailAsync(conn, new SqliteStorageFailure($"Reading the restore epoch of '{admission.DatabaseKey}' failed: {failure.Detail}")).ConfigureAwait(false),
         };
     }
 
-    private async ValueTask<SqliteOpenOutcome> AdmitWithEpochAsync(SqliteConnection conn, PendingAdmission admission, long epoch)
+    private async ValueTask<SqliteOpenOutcome> AdmitWithEpochAsync(SqliteConnection conn, PendingAdmission admission, long epoch, CancellationToken cancellationToken)
     {
+        var displacedState = 1;
+        if (!admission.Fresh)
+        {
+            var displacedProbe = await OpLogApplier.HasDisplacedUniquesAsync(conn, tx: null, slot: null, cancellationToken).ConfigureAwait(false);
+            displacedState = displacedProbe switch
+            {
+                bool present => present ? 2 : 1,
+                StorageFailure => 0,
+            };
+        }
+
         DbLeaseSlot? admitted = null;
         var tracked = false;
         try
@@ -322,9 +333,9 @@ public sealed partial class DocumentEngine
             _hot.AttachGates(_gates);
             var evicted = new List<DbLeaseSlot>();
             admitted = _hot.Admit(admission.DatabaseKey, admission.Path, ApproximateDiskBytes(admission.Path), epoch, evicted);
-            if (admission.Fresh)
+            if (displacedState != 0)
             {
-                admitted.SetDisplacedUniquesState(1);
+                admitted.SetDisplacedUniquesState(displacedState);
             }
 
             admitted.SetCleanHydrated(CaptureCleanHydratedBaseline(admission));

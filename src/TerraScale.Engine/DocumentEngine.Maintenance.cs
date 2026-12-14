@@ -50,6 +50,11 @@ public sealed partial class DocumentEngine
         var report = new WalCheckpointReport(0, 0, 0, 0, 0);
         for (var i = 0; i < hot.Count && !cancellationToken.IsCancellationRequested; i++)
         {
+            if (!truncate && _hot.Peek(hot[i].DatabaseKey) is { } peeked && FileLength($"{peeked.Path}-wal") <= 0)
+            {
+                continue;
+            }
+
             if (_hot.TryEnterMaintenanceReader(hot[i].DatabaseKey) is not { } slot)
             {
                 continue;
@@ -57,6 +62,12 @@ public sealed partial class DocumentEngine
 
             var walPath = $"{slot.Path}-wal";
             var before = FileLength(walPath);
+            if (!truncate && before <= 0)
+            {
+                slot.ExitReader();
+                continue;
+            }
+
             var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
             var outcome = opened switch
             {

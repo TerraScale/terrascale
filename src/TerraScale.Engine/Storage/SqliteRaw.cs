@@ -558,7 +558,7 @@ internal static class SqliteRaw
             if (err is not null) { return err; }
             if (ptr != 0)
             {
-                var rc = state.HasProgressHandler ? NativeSqlite.Step(ptr) : NativeSqlite.StepFast(ptr);
+                var rc = NativeSqlite.Step(ptr);
                 if (rc == raw.SQLITE_DONE)
                 {
                     if (NativeSqlite.Reset(ptr) != raw.SQLITE_OK) { state.EvictOpLogExclusive(slot); }

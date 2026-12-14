@@ -87,7 +87,7 @@ internal static partial class SqliteAdapter
 
     public const long DefaultMmapSizeBytes = 67108864;
 
-    public const int DefaultWalAutoCheckpoint = 4000;
+    public const int DefaultWalAutoCheckpoint = 0;
 
     public static readonly TimeSpan ReadCommandTimeout = TimeSpan.FromSeconds(CommandTimeoutSeconds);
 

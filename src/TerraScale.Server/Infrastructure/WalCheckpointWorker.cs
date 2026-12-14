@@ -11,7 +11,7 @@ public sealed partial class WalCheckpointWorker(
 {
     public const string IntervalVariable = "TS_WAL_CHECKPOINT_INTERVAL_SECONDS";
 
-    public const int DefaultIntervalSeconds = 300;
+    public const int DefaultIntervalSeconds = 5;
 
     private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(10);
 

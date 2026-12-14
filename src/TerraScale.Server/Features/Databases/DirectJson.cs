@@ -1,6 +1,9 @@
 using System.Buffers;
+using System.Buffers.Text;
 using System.IO.Pipelines;
+using System.Text;
 using System.Text.Json;
+using Microsoft.Net.Http.Headers;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Server.Infrastructure;
@@ -33,6 +36,7 @@ internal static class DirectJson
         static (buffer, resp) => AggregateResponseJsonConverter.TryWriteDirect(buffer, resp);
     private static readonly Func<ArrayBufferWriter<byte>, TransactionResponse, bool> TransactionDirectWriter =
         static (buffer, resp) => TransactionResponseJsonConverter.TryWriteDirect(buffer, resp, ignoreNull: true);
+    private static readonly Func<ArrayBufferWriter<byte>, TransactionResponse, bool> BulkInsertDirectWriter = TryWriteBulkInsertDirect;
     private static readonly Action<Utf8JsonWriter, AggregateResponse> AggregateResponseWriter = WriteAggregateResponse;
     private static readonly Action<Utf8JsonWriter, TransactionResponse> BulkInsertWriter = WriteBulkInsertResponse;
     private static readonly Action<Utf8JsonWriter, BulkWriteResponse> BulkWriteWriter = WriteBulkWriteResponse;
@@ -53,7 +57,7 @@ internal static class DirectJson
         new DirectJsonResult<AggregateResponse>(response, AggregateResponseWriter, StatusCodes.Status200OK, AggregateResponseDirectWriter);
 
     public static IResult BulkInsert(TransactionResponse response) =>
-        new DirectJsonResult<TransactionResponse>(response, BulkInsertWriter, StatusCodes.Status201Created);
+        new DirectJsonResult<TransactionResponse>(response, BulkInsertWriter, StatusCodes.Status201Created, BulkInsertDirectWriter);
 
     public static IResult BulkWrite(BulkWriteResponse response) =>
         new DirectJsonResult<BulkWriteResponse>(response, BulkWriteWriter, StatusCodes.Status200OK);
@@ -83,6 +87,150 @@ internal static class DirectJson
     {
         ArgumentNullException.ThrowIfNull(buffer);
         return new CacheableRawUtf8Result(buffer, config, tags);
+    }
+
+    public static ValueTask<ReadJsonBodyOutcome> ReadJsonBodyUtf8Async(HttpContext context, CancellationToken cancellationToken)
+    {
+        var contentType = context.Request.ContentType;
+        var fastUtf8 = IsUtf8JsonContentType(contentType);
+        if (!fastUtf8 && !context.Request.HasJsonContentType())
+        { return ValueTask.FromResult<ReadJsonBodyOutcome>(RequestAuth.ErrorResult(StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type", "Expected a JSON request body.")); }
+
+        if (!fastUtf8)
+        {
+            var encoding = ResolveEncoding(contentType);
+            if (encoding is null) { return ValueTask.FromResult<ReadJsonBodyOutcome>(RequestAuth.ErrorResult(StatusCodes.Status415UnsupportedMediaType, "unsupported_media_type", "The request charset is not supported.")); }
+            if (encoding.CodePage != Encoding.UTF8.CodePage) { return ReadTranscodedBodyAsync(context.Request.Body, encoding, cancellationToken); }
+        }
+
+        var reader = context.Request.BodyReader;
+        var readTask = reader.ReadAsync(cancellationToken);
+        if (readTask.IsCompletedSuccessfully)
+        {
+            var result = readTask.Result;
+            return result.IsCompleted ? ValueTask.FromResult(CopyCompletedPipe(reader, result)) : ReadRemainingPipeAsync(reader, result, context.Request.ContentLength, cancellationToken);
+        }
+        return ReadPipeAsync(reader, context.Request.ContentLength, readTask, cancellationToken);
+    }
+
+    private static bool IsUtf8JsonContentType(string? contentType) =>
+        contentType is not null
+        && (contentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
+            || contentType.Equals(ContentType, StringComparison.OrdinalIgnoreCase)
+            || contentType.Equals("application/json;charset=utf-8", StringComparison.OrdinalIgnoreCase));
+
+    private static Encoding? ResolveEncoding(string? contentType)
+    {
+        if (!MediaTypeHeaderValue.TryParse(contentType, out var mediaType) || !mediaType.Charset.HasValue) { return Encoding.UTF8; }
+        try { return mediaType.Encoding; }
+        catch (ArgumentException) { return null; }
+    }
+
+    private static ReadJsonBodyOutcome CopyCompletedPipe(PipeReader reader, ReadResult result)
+    {
+        var buffer = result.Buffer;
+        if (buffer.Length == 0) { reader.AdvanceTo(buffer.End); return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "The JSON request body is invalid."); }
+        if (buffer.Length > Array.MaxLength) { reader.AdvanceTo(buffer.End); return RequestAuth.ErrorResult(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "Request body is too large."); }
+        var totalLen = (int)buffer.Length;
+        var rented = ArrayPool<byte>.Shared.Rent(totalLen);
+        try { buffer.CopyTo(rented); reader.AdvanceTo(buffer.End); return NormalizeUtf8Body(rented, totalLen); }
+        catch { ArrayPool<byte>.Shared.Return(rented); throw; }
+    }
+
+    private static async ValueTask<ReadJsonBodyOutcome> ReadPipeAsync(PipeReader reader, long? contentLength, ValueTask<ReadResult> pendingRead, CancellationToken cancellationToken)
+    {
+        var first = await pendingRead.ConfigureAwait(false);
+        return first.IsCompleted ? CopyCompletedPipe(reader, first) : await ReadRemainingPipeAsync(reader, first, contentLength, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<ReadJsonBodyOutcome> ReadRemainingPipeAsync(PipeReader reader, ReadResult result, long? contentLength, CancellationToken cancellationToken)
+    {
+        var hint = contentLength is > 0 and <= int.MaxValue ? (int)contentLength.Value : 4096;
+        var initialCap = Math.Max(hint, result.Buffer.Length > 0 && result.Buffer.Length <= int.MaxValue ? (int)result.Buffer.Length : 4096);
+        var rented = ArrayPool<byte>.Shared.Rent(initialCap);
+        var written = 0;
+        try
+        {
+            while (true)
+            {
+                var buffer = result.Buffer;
+                if (!buffer.IsEmpty)
+                {
+                    if (buffer.Length > Array.MaxLength - written) { reader.AdvanceTo(buffer.End); ArrayPool<byte>.Shared.Return(rented); return RequestAuth.ErrorResult(StatusCodes.Status413PayloadTooLarge, "payload_too_large", "Request body is too large."); }
+                    var chunkLen = (int)buffer.Length;
+                    if (written + chunkLen > rented.Length) { rented = GrowRented(rented, written, written + chunkLen); }
+                    buffer.CopyTo(rented.AsSpan(written));
+                    written += chunkLen;
+                }
+                reader.AdvanceTo(buffer.End);
+                if (result.IsCompleted) { return NormalizeUtf8Body(rented, written); }
+                if (result.IsCanceled) { ArrayPool<byte>.Shared.Return(rented); throw new OperationCanceledException(cancellationToken); }
+                result = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch { ArrayPool<byte>.Shared.Return(rented); throw; }
+    }
+
+    private static async ValueTask<ReadJsonBodyOutcome> ReadTranscodedBodyAsync(Stream body, Encoding encoding, CancellationToken cancellationToken)
+    {
+        var rented = ArrayPool<byte>.Shared.Rent(InitialBufferCapacity);
+        var written = 0;
+        try
+        {
+            await using var transcoded = Encoding.CreateTranscodingStream(body, encoding, Encoding.UTF8, leaveOpen: true);
+            while (true)
+            {
+                if (written == rented.Length) { rented = GrowRented(rented, written, checked(written * 2)); }
+                var read = await transcoded.ReadAsync(rented.AsMemory(written, rented.Length - written), cancellationToken).ConfigureAwait(false);
+                if (read == 0) { return NormalizeUtf8Body(rented, written); }
+                written += read;
+            }
+        }
+        catch (Exception ex) when (ex is DecoderFallbackException or ArgumentException)
+        { ArrayPool<byte>.Shared.Return(rented); return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "The request body is not valid for its declared charset."); }
+        catch { ArrayPool<byte>.Shared.Return(rented); throw; }
+    }
+
+    private static byte[] GrowRented(byte[] current, int written, int minRequired)
+    {
+        var nextCap = current.Length <= int.MaxValue / 2 ? Math.Max(minRequired, current.Length * 2) : minRequired;
+        var next = ArrayPool<byte>.Shared.Rent(nextCap);
+        if (written > 0) { current.AsSpan(0, written).CopyTo(next); }
+        ArrayPool<byte>.Shared.Return(current);
+        return next;
+    }
+
+    private static ReadJsonBodyOutcome NormalizeUtf8Body(byte[] rented, int written)
+    {
+        var offset = 0;
+        if (written >= 3 && rented[0] == 0xEF && rented[1] == 0xBB && rented[2] == 0xBF) { offset = 3; written -= 3; }
+        if (written == 0) { ArrayPool<byte>.Shared.Return(rented); return RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", "The JSON request body is invalid."); }
+        return new PooledUtf8Body(rented, offset, written);
+    }
+
+    private static bool TryWriteBulkInsertDirect(ArrayBufferWriter<byte> buffer, TransactionResponse resp)
+    {
+        if (resp?.Results is not { } results) { return false; }
+        var prefix = "{\"items\":["u8;
+        prefix.CopyTo(buffer.GetSpan(prefix.Length));
+        buffer.Advance(prefix.Length);
+        var count = 0;
+        for (var i = 0; i < results.Count; i++)
+        {
+            if (results[i]?.Document is not { } doc) { continue; }
+            if (count > 0) { buffer.GetSpan(1)[0] = (byte)','; buffer.Advance(1); }
+            if (!StoredDocumentJsonConverter.TryWriteDirect(buffer, doc)) { buffer.ResetWrittenCount(); return false; }
+            count++;
+        }
+        var tail = "],\"count\":"u8;
+        var span = buffer.GetSpan(tail.Length + 12);
+        tail.CopyTo(span);
+        var pos = tail.Length;
+        if (!Utf8Formatter.TryFormat(count, span[pos..], out var countBytes)) { buffer.ResetWrittenCount(); return false; }
+        pos += countBytes;
+        span[pos++] = (byte)'}';
+        buffer.Advance(pos);
+        return true;
     }
 
     public static void WriteStoredDocument(Utf8JsonWriter writer, StoredDocument doc)
@@ -467,6 +615,23 @@ internal static class DirectJson
         }
     }
 }
+
+internal readonly struct PooledUtf8Body(byte[]? rented, int offset, int length) : IDisposable
+{
+    public ReadOnlyMemory<byte> Memory => rented is null ? ReadOnlyMemory<byte>.Empty : rented.AsMemory(offset, length);
+
+    public ReadOnlySpan<byte> Span => rented is null ? ReadOnlySpan<byte>.Empty : rented.AsSpan(offset, length);
+
+    public void Dispose()
+    {
+        if (rented is not null)
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
+}
+
+internal readonly union ReadJsonBodyOutcome(PooledUtf8Body, IResult);
 
 internal sealed class PooledUtf8Buffer(int initialCapacity = 4096) : IBufferWriter<byte>, IDisposable
 {

@@ -419,15 +419,15 @@ internal static class OpLogWriter
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        return entries is null && state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable
-            ? AppendLocalBatchExclusiveTwoLoop(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, out maxSeq, out maxHlc, cancellationToken)
+        return state is { IsExclusiveHot: true } && NativeSqlite.IsAvailable
+            ? AppendLocalBatchExclusiveTwoLoop(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken)
             : AppendLocalBatchGeneral(db, state, nodeId, clock, ops, singleEpoch, epochs, nowMs, nowUtf8, singleCollectionUtf8, nowText, entries, out maxSeq, out maxHlc, cancellationToken);
     }
 
     private static unsafe SqliteWriteOutcome AppendLocalBatchExclusiveTwoLoop(
         sqlite3 db, RawHandleState state, string nodeId, HybridLogicalClock clock, IReadOnlyList<PendingOp> ops,
         CollectionEpoch singleEpoch, IReadOnlyList<CollectionEpoch>? epochs, long nowMs, ReadOnlySpan<byte> nowUtf8,
-        ReadOnlySpan<byte> singleCollectionUtf8, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
+        ReadOnlySpan<byte> singleCollectionUtf8, string? nowText, List<OpLogEntry>? entries, out long maxSeq, out long maxHlc, CancellationToken cancellationToken)
     {
         maxSeq = 0;
         maxHlc = 0;
@@ -436,6 +436,7 @@ internal static class OpLogWriter
         var nodeIdUtf8 = GetNodeIdUtf8(nodeId);
         var hasSingleCollection = !singleCollectionUtf8.IsEmpty;
         var useFastStep = !state.HasProgressHandler;
+        var opIds = entries is not null ? new string[count] : null;
 
         Span<byte> docIdBuf = stackalloc byte[128];
         Span<byte> opIdBuf = stackalloc byte[26];
@@ -489,6 +490,7 @@ internal static class OpLogWriter
                 var hlc = op.Hlc > 0 ? op.Hlc : firstHlc + i;
                 FastUlid.WriteAscii(nowMs, opIdBuf);
                 _ = NativeSqlite.BindUtf8Static(pOpLog, 1, opIdBuf);
+                if (opIds is not null) { opIds[i] = Encoding.ASCII.GetString(opIdBuf); }
                 _ = NativeSqlite.BindInt64(pOpLog, 3, hlc);
                 if (!ReferenceEquals(lastKind, op.Kind) && !string.Equals(lastKind, op.Kind, StringComparison.Ordinal)) { BindKindNative(pOpLog, 4, op.Kind); lastKind = op.Kind; }
                 if (!hasSingleCollection && !ReferenceEquals(lastCollection, op.Collection) && !string.Equals(lastCollection, op.Collection, StringComparison.Ordinal)) { _ = NativeSqlite.BindText(pOpLog, 5, op.Collection); lastCollection = op.Collection; }
@@ -522,6 +524,20 @@ internal static class OpLogWriter
                 }
             }
         }
+
+        if (entries is not null)
+        {
+            var resolvedNow = nowText ?? Encoding.UTF8.GetString(nowUtf8);
+            var firstSeq = maxSeq - count + 1;
+            for (var i = 0; i < count; i++)
+            {
+                var op = ops[i];
+                var hlc = op.Hlc > 0 ? op.Hlc : firstHlc + i;
+                var epoch = epochs is not null ? epochs[i] : singleEpoch;
+                entries.Add(new OpLogEntry(firstSeq + i, opIds![i], nodeId, hlc, op.Kind, op.Collection, op.DocId, ResolvePayloadText(in op), resolvedNow) { Epoch = epoch });
+            }
+        }
+
         return count;
     }
 
