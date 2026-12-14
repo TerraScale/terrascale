@@ -111,7 +111,7 @@
                 <DataTable TItem="DatabaseCard" Items="@Model.Cards" Id="databases-table" Flush="true" Caption="Databases">
                     <Header>
                         <th scope="col">Database</th>
-                        <th scope="col">Operations · 24h</th>
+                        <th scope="col">Requests · 24h</th>
                         <th scope="col" class="ts-num">Errors</th>
                         <th scope="col" class="ts-num">Storage</th>
                         <th scope="col">Regions</th>
@@ -137,7 +137,7 @@
                             <td>
                                 <span class="ts-db-ops">
                                     <strong class="mono tabular-nums">@DashboardFormat.Compact(card.Requests)</strong>
-                                    <DatabaseSparkline Values="@card.Series" Label="@($"Operations in the last 24 hours for {database.Name}")" />
+                                    <DatabaseSparkline Values="@card.Series" Label="@($"Requests in the last 24 hours for {database.Name}")" />
                                 </span>
                             </td>
                             <td class="@(card.ErrorRate > 0.05 ? "ts-num mono text-danger" : "ts-num mono")">@(card.Requests > 0 ? card.ErrorRate.ToString("0.#%", CultureInfo.InvariantCulture) : "—")</td>
