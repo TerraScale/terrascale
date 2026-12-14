@@ -56,9 +56,16 @@ async function main(): Promise<number> {
   const selected = selectPhases();
   const binary = resolveServerBinary();
   const server = await ServerProcess.create(binary);
+  let replicationCheck: Promise<void> | undefined;
   const shutdown = (signal: NodeJS.Signals): void => {
     console.log(`\nreceived ${signal}, stopping server`);
-    void server.stop().finally(() => process.exit(130));
+    void server.stop().finally(async () => {
+      try {
+        await replicationCheck;
+      } finally {
+        process.exit(130);
+      }
+    });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
@@ -74,8 +81,17 @@ async function main(): Promise<number> {
     }
     const ctx = new Context(new HttpClient(server.baseUrl), server.dataDir, server.mailDir, server.purgeCapture);
     const runner = new Runner(server);
-    for (const name of selected) {
-      await runner.phase(name, (step) => phases[name](ctx, step));
+    if (selected.includes("replication")) {
+      replicationCheck = runner.phase("replication", (step) => phases.replication(ctx, step));
+    }
+    try {
+      for (const name of selected) {
+        if (name !== "replication") {
+          await runner.phase(name, (step) => phases[name](ctx, step));
+        }
+      }
+    } finally {
+      await replicationCheck;
     }
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (runner.failures.length > 0) {

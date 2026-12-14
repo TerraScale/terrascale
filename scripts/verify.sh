@@ -57,58 +57,42 @@ fi
 
 step "zero-comment check"
 code_comment_awk="$(cat <<'AWK'
-{
+FNR == 1 {
+  inside = 0
+  delim = FILENAME ~ /\.cs$/ ? "\"\"\"" : "`"
+}
+FILENAME ~ /\.(cs|ts|tsx|js|mjs|go)$/ {
   line = $0
   gsub(/\\`/, "", line)
   count = gsub(delim, "", line)
+  hit = !inside && $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/
+  if (count % 2 == 1) inside = !inside
 }
-!inside && $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/ { print FNR ":" $0 }
-count % 2 == 1 { inside = !inside }
+FILENAME ~ /\.rs$/ { hit = $0 ~ /^[[:space:]]*(\/\/|\/\*|\*[[:space:]]|\*\/|\*$)/ }
+FILENAME ~ /\.(yml|yaml)$|(^|\/)(Makefile|Dockerfile|\.dockerignore)$/ { hit = $0 ~ /^[[:space:]]*#/ }
+FILENAME ~ /\.css$/ { hit = index($0, "/*") != 0 }
+FILENAME ~ /\.razor$/ { hit = index($0, "@*") != 0 }
+FILENAME ~ /\.sh$|(^|\/)ts$/ { hit = FNR > 1 && $0 ~ /^[[:space:]]*#/ }
+hit { print FILENAME ":" FNR ":" $0; hit = 0 }
 AWK
 )"
-comment_hits=()
+comment_files=()
 for file in "${files[@]}"; do
-  name="${file##*/}"
   case "$file" in
     src/*/wwwroot/vendor/*) continue ;;
   esac
-  case "$name" in
-    *.lock|package-lock.json|*.md|*.svg) continue ;;
+  case "${file##*/}" in
+    *.cs|*.ts|*.tsx|*.js|*.mjs|*.go|*.rs|*.yml|*.yaml|Makefile|Dockerfile|.dockerignore|*.css|*.razor|ts|*.sh)
+      comment_files+=("$file") ;;
   esac
-  hits=""
-  case "$name" in
-    *.cs)
-      hits="$(awk -v delim='"""' "$code_comment_awk" "$file")"
-      ;;
-    *.ts|*.tsx|*.js|*.mjs|*.go)
-      hits="$(awk -v delim='`' "$code_comment_awk" "$file")"
-      ;;
-    *.rs)
-      hits="$(grep -nE '^[[:space:]]*(//|/\*|\*[[:space:]]|\*/|\*$)' "$file" || true)"
-      ;;
-    *.yml|*.yaml|Makefile|Dockerfile|.dockerignore)
-      hits="$(grep -nE '^[[:space:]]*#' "$file" || true)"
-      ;;
-    *.css)
-      hits="$(grep -nF '/*' "$file" || true)"
-      ;;
-    *.razor)
-      hits="$(grep -nF '@*' "$file" || true)"
-      ;;
-    ts|*.sh)
-      hits="$(awk 'FNR > 1 && /^[[:space:]]*#/ { print FNR ":" $0 }' "$file")"
-      ;;
-  esac
-  if [[ -n "$hits" ]]; then
-    while IFS= read -r line; do
-      comment_hits+=("$file:$line")
-    done <<< "$hits"
-  fi
 done
-if ((${#comment_hits[@]} > 0)); then
-  printf '%s\n' "${comment_hits[@]}" >&2
-  echo "verify: ${#comment_hits[@]} comment line(s) found" >&2
-  exit 1
+if ((${#comment_files[@]} > 0)); then
+  comment_hits="$(printf '%s\0' "${comment_files[@]}" | xargs -0 awk "$code_comment_awk")"
+  if [[ -n "$comment_hits" ]]; then
+    printf '%s\n' "$comment_hits" >&2
+    echo "verify: $(wc -l <<< "$comment_hits") comment line(s) found" >&2
+    exit 1
+  fi
 fi
 echo "ok"
 
@@ -145,23 +129,22 @@ if [[ -d e2e ]]; then
 fi
 
 step "file size check (<= $max_lines lines)"
-oversized=()
 if ((${#size_roots[@]} > 0)); then
-  while IFS= read -r -d '' file; do
-    lines="$(wc -l < "$file")"
-    if ((lines > max_lines)); then
-      oversized+=("$file: $lines lines")
-    fi
-  done < <(
+  oversized="$(
     find "${size_roots[@]}" \
       \( -name node_modules -o -name bin -o -name obj -o -name dist -o -name target -o -name .cache \) -prune \
-      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.ts' -o -name '*.mjs' -o -name '*.go' -o -name '*.rs' \) -print0
-  )
-fi
-if ((${#oversized[@]} > 0)); then
-  printf '%s\n' "${oversized[@]}" >&2
-  echo "verify: ${#oversized[@]} file(s) exceed $max_lines lines" >&2
-  exit 1
+      -o -type f \( -name '*.cs' -o -name '*.razor' -o -name '*.ts' -o -name '*.mjs' -o -name '*.go' -o -name '*.rs' \) \
+      -exec awk -v max="$max_lines" '
+        FNR == 1 && lines > max { print file ": " lines " lines" }
+        { file = FILENAME; lines = FNR }
+        END { if (lines > max) print file ": " lines " lines" }
+      ' {} +
+  )"
+  if [[ -n "$oversized" ]]; then
+    printf '%s\n' "$oversized" >&2
+    echo "verify: $(wc -l <<< "$oversized") file(s) exceed $max_lines lines" >&2
+    exit 1
+  fi
 fi
 echo "ok"
 
@@ -208,26 +191,30 @@ bun_install() {
   fi
 }
 
-if ((run_dotnet)); then
+build_dotnet() {
   step "solution release build"
   dotnet build TerraScale.slnx -c Release -warnaserror
-fi
+  if [[ -d sdk/dotnet ]]; then
+    local solution_projects project
+    local -a sdk_projects
+    solution_projects="$(dotnet sln TerraScale.slnx list)"
+    mapfile -t sdk_projects < <(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print | sort)
+    for project in "${sdk_projects[@]}"; do
+      if ! grep -Fxq -- "$project" <<< "$solution_projects"; then
+        step "sdk build $project"
+        dotnet build "$project" -c Release -warnaserror
+      fi
+    done
+  fi
+}
 
-if ((run_dotnet)) && [[ -d sdk/dotnet ]]; then
-  mapfile -t sdk_projects < <(find sdk/dotnet \( -name bin -o -name obj \) -prune -o -type f -name '*.csproj' -print | sort)
-  for project in "${sdk_projects[@]}"; do
-    step "sdk build $project"
-    dotnet build "$project" -c Release -warnaserror
-  done
-fi
-
-if ((run_dotnet)) && [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
+check_dotnet_sdk_package() (
   step "sdk/dotnet pack check"
+  local pack_dir
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-pack-check.XXXXXX")"
-  trap 'rm -rf "$pack_dir"' EXIT
+  trap 'rm -rf -- "$pack_dir"' EXIT
   dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -o "$pack_dir" --no-build
-  nupkg_path=""
-  snupkg_path=""
+  local nupkg_path="" snupkg_path="" candidate nupkg_listing
   for candidate in "$pack_dir"/TerraScale.Sdk.*.nupkg; do
     if [[ -f "$candidate" ]]; then
       nupkg_path="$candidate"
@@ -249,32 +236,31 @@ if ((run_dotnet)) && [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; t
     echo "verify: TerraScale.Sdk .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
     exit 1
   fi
-  rm -rf "$pack_dir"
-  trap - EXIT
   echo "ok"
-fi
+)
 
-if ((run_dotnet)) && [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
+check_dotnet_cli_package() (
   step "app CLI pack check"
+  local pack_dir
   pack_dir="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-app-check.XXXXXX")"
-  trap 'rm -rf "$pack_dir"' EXIT
+  trap 'rm -rf -- "$pack_dir"' EXIT
+  local version
   version="0.1.0-verify.$(date +%s).$$"
   dotnet pack tools/TerraScale.Cli/TerraScale.Cli.csproj -c Release -o "$pack_dir" --no-build -p:PackageVersion="$version"
   dotnet tool install --tool-path "$pack_dir/bin" TerraScale.Cli --version "$version" --add-source "$pack_dir"
   "$pack_dir/bin/ts" new "$pack_dir/demo"
   test -s "$pack_dir/demo/TerraScale/application.wit"
   test -s "$pack_dir/demo/TerraScale/Storage.cs"
-  rm -rf "$pack_dir"
-  trap - EXIT
   echo "ok"
-fi
+)
 
-if ((run_sdks)) && [[ -f sdk/ts/package.json ]]; then
+check_typescript_sdk() {
   step "sdk/ts build & test"
   bun_install sdk/ts
   (cd sdk/ts && bun test && bun run build && bun run typecheck)
 
   step "sdk/ts pack check"
+  local pack_listing
   pack_listing="$(cd sdk/ts && npm pack --dry-run --json --ignore-scripts)"
   if ! grep -q '"path": "dist/index.js"' <<< "$pack_listing" || ! grep -q '"path": "dist/index.d.ts"' <<< "$pack_listing" || ! grep -q '"path": "dist/react.js"' <<< "$pack_listing"; then
     printf '%s\n' "$pack_listing" >&2
@@ -286,15 +272,15 @@ if ((run_sdks)) && [[ -f sdk/ts/package.json ]]; then
     exit 1
   fi
   echo "ok"
-fi
+}
 
-if ((run_sdks)) && [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
+check_go_sdk() {
   step "sdk/go vet & build"
   (cd sdk/go && CGO_ENABLED=0 go vet ./... && CGO_ENABLED=0 go build ./...)
   echo "ok"
-fi
+}
 
-if ((run_sdks)) && [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
+check_rust_sdk() {
   step "sdk/rust test & clippy"
   (cd sdk/rust && cargo test --jobs "$(nproc)" && cargo clippy --all-targets -- -D warnings)
   echo "ok"
@@ -304,6 +290,7 @@ if ((run_sdks)) && [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2
   echo "ok"
 
   if command -v rustup >/dev/null 2>&1; then
+    local rust_msrv
     rust_msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' sdk/rust/Cargo.toml)"
     step "sdk/rust check on rust $rust_msrv"
     if ! grep -q "^$rust_msrv-" <<< "$(rustup toolchain list)"; then
@@ -312,22 +299,91 @@ if ((run_sdks)) && [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2
     (cd sdk/rust && cargo "+$rust_msrv" check --lib --locked)
     echo "ok"
   fi
-fi
+}
 
-if ((run_dotnet)) && [[ -f e2e/package.json ]]; then
-  if ((!run_sdks)) && [[ -f sdk/ts/package.json ]]; then
-    step "sdk/ts build for e2e"
-    bun_install sdk/ts
-    (cd sdk/ts && bun run build)
-  fi
+prepare_e2e() {
   step "e2e typecheck"
   bun_install e2e
   (cd e2e && bun run typecheck)
-fi
+}
 
-if ((run_e2e)); then
+build_typescript_for_e2e() {
+  step "sdk/ts build for e2e"
+  bun_install sdk/ts
+  (cd sdk/ts && bun run build)
+}
+
+check_e2e() {
   step "e2e"
   (cd e2e && bun run e2e)
+}
+
+verification_logs="$(mktemp -d "${TMPDIR:-/tmp}/terrascale-verify.XXXXXX")"
+trap 'rm -rf -- "$verification_logs"' EXIT
+declare -A verification_jobs=()
+
+start_check() {
+  local check="$1"
+  printf 'Running %s\n' "${check//_/ }"
+  "$check" > "$verification_logs/$check" 2>&1 &
+  verification_jobs["$check"]=$!
+}
+
+finish_check() {
+  local check="$1" status=0
+  if [[ -v verification_jobs["$check"] ]]; then
+    wait "${verification_jobs["$check"]}" || status=$?
+    cat "$verification_logs/$check" || return
+    unset 'verification_jobs[$check]'
+  fi
+  return "$status"
+}
+
+if ((run_dotnet)); then
+  start_check build_dotnet
+fi
+if ((run_sdks)); then
+  if [[ -f sdk/ts/package.json ]]; then
+    start_check check_typescript_sdk
+  fi
+  if [[ -f sdk/go/go.mod ]] && command -v go >/dev/null 2>&1; then
+    start_check check_go_sdk
+  fi
+  if [[ -f sdk/rust/Cargo.toml ]] && command -v cargo >/dev/null 2>&1; then
+    start_check check_rust_sdk
+  fi
+elif ((run_dotnet)) && [[ -f e2e/package.json && -f sdk/ts/package.json ]]; then
+  start_check build_typescript_for_e2e
+fi
+
+failed=0
+finish_check check_typescript_sdk || failed=1
+finish_check build_typescript_for_e2e || failed=1
+if ((run_dotnet)) && [[ -f e2e/package.json ]] && ((failed == 0)); then
+  start_check prepare_e2e
+fi
+if finish_check build_dotnet; then
+  if ((run_dotnet)); then
+    if [[ -f sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj ]]; then
+      start_check check_dotnet_sdk_package
+    fi
+    if [[ -f tools/TerraScale.Cli/TerraScale.Cli.csproj ]]; then
+      start_check check_dotnet_cli_package
+    fi
+  fi
+else
+  failed=1
+fi
+finish_check prepare_e2e || failed=1
+if ((run_e2e && failed == 0)); then
+  start_check check_e2e
+fi
+
+for check in check_dotnet_sdk_package check_dotnet_cli_package check_go_sdk check_rust_sdk check_e2e; do
+  finish_check "$check" || failed=1
+done
+if ((failed)); then
+  exit 1
 fi
 
 step "verify passed"

@@ -1,3 +1,4 @@
+ARG PUBLISH_STAGE=build
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112 AS build
 ARG TARGETARCH
 WORKDIR /src
@@ -21,26 +22,28 @@ RUN case "${TARGETARCH:-amd64}" in \
     esac \
     && echo "$rid" > /tmp/rid \
     && dotnet restore src/TerraScale.Server/TerraScale.Server.csproj -r "$rid"
+COPY scripts/prepare-image.sh /prepare-image.sh
 COPY src/ src/
 COPY sdk/dotnet/ sdk/dotnet/
 RUN rid="$(cat /tmp/rid)" \
     && dotnet publish src/TerraScale.Server/TerraScale.Server.csproj -c Release -r "$rid" --self-contained false --no-restore -p:PublishSingleFile=false -p:RunAnalyzers=false -p:EnforceCodeStyleInBuild=false -o /out \
-    && dotnet build-server shutdown \
-    && chmod -R u=rwX,go=rX /out \
-    && test -x /out/terrascale \
-    && test -f /out/terrascale.dll \
-    && test -f /out/libe_sqlite3.so \
-    && test -f /out/libsodium.so \
-    && test -f /out/libwasmtime.so \
-    && test -f /out/wwwroot/apps.css \
-    && test -d /out/wwwroot \
-    && mkdir -p /data
+    && bash /prepare-image.sh /
+
+FROM scratch AS native
+COPY out/ /out/
+COPY data/ /data/
+COPY deps/ /deps/
+
+FROM ${PUBLISH_STAGE} AS published
 
 FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled@sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8
 WORKDIR /app
-COPY --from=build /out/ /app/
-COPY --from=build --chown=1654:1654 /data /data
-ENV ASPNETCORE_HTTP_PORTS= \
+COPY --from=published /deps/ /app/
+COPY --from=published /out/ /app/
+COPY --from=published --chown=1654:1654 /data /data
+ARG TS_SENTRY_RELEASE
+ENV TS_SENTRY_RELEASE=${TS_SENTRY_RELEASE} \
+    ASPNETCORE_HTTP_PORTS= \
     TS_PORT=8080 \
     TS_DATA_DIR=/data
 EXPOSE 8080
