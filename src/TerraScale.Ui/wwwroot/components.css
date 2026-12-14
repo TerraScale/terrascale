@@ -374,6 +374,43 @@
     background: var(--ts-surface-raised);
   }
 
+  .ts-callout-icon {
+    display: flex;
+    flex: none;
+    padding-top: 2px;
+    color: var(--ts-muted);
+  }
+
+  .ts-callout-info .ts-callout-icon { color: var(--ts-info); }
+  .ts-callout-ok .ts-callout-icon { color: var(--ts-ok); }
+  .ts-callout-warn .ts-callout-icon { color: var(--ts-warn); }
+  .ts-callout-danger .ts-callout-icon { color: var(--ts-danger); }
+
+  .ts-callout-body {
+    display: grid;
+    flex: 1;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .ts-callout-title {
+    color: var(--ts-ink);
+    font-weight: var(--ts-w-medium);
+  }
+
+  .ts-callout-text {
+    margin: 0;
+    color: var(--ts-ink-body);
+  }
+
+  .ts-callout-actions {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ts-s-2);
+  }
+
   .error-banner {
     align-items: center;
     justify-content: space-between;
