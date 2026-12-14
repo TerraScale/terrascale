@@ -20,36 +20,8 @@
         <span class="muted ts-nowrap" id="account-rendered">Updated @DashboardFormat.Time(Tab.RenderedAt)</span>
     </section>
 
-    <SubTabBar AriaLabel="Account sections">
-        <a class="ts-subtab is-active" href="#account-profile" aria-current="location">Profile &amp; email</a>
-        <a class="ts-subtab" href="#account-security">Security</a>
-        <a class="ts-subtab" href="#account-sessions">Sessions <span class="ts-tab-count">@SessionCount</span></a>
-        <a class="ts-subtab" href="#account-export">Export or delete account</a>
-    </SubTabBar>
-
-    <MetricSummaryBar AriaLabel="Account security summary">
-        <div class="ts-metric-item" id="account-mfa-stat">
-            <a class="ts-label" href="#account-mfa-section">Two-factor</a>
-            <strong>@MfaValue</strong>
-            <span class="ts-hint">@MfaSubtitle</span>
-        </div>
-        <div class="ts-metric-item" id="account-passkeys-count">
-            <a class="ts-label" href="#account-passkeys-section">Passkeys</a>
-            <strong>@PasskeysValue</strong>
-            <span class="ts-hint">@PasskeysSubtitle</span>
-        </div>
-        <div class="ts-metric-item" id="account-social-count">
-            <a class="ts-label" href="#account-social-section">Connected accounts</a>
-            <strong>@ConnectedValue</strong>
-            <span class="ts-hint">@ConnectedSubtitle</span>
-        </div>
-        <div class="ts-metric-item" id="account-sessions-count">
-            <a class="ts-label" href="#account-sessions">Active sessions</a>
-            <strong>@SessionCount</strong>
-            <span class="ts-hint">@(Model.SessionsError is null ? $"{Tab.OtherSessions} besides this browser" : "Unavailable")</span>
-        </div>
-    </MetricSummaryBar>
-
+    <PanelTabs Group="account" Tabs="@Tabs" AriaLabel="Account sections">
+    <TabPanel Group="account" Key="profile" Selected="true">
     <div class="ts-profile-settings">
         <SettingsSectionRow Id="account-profile" Title="Profile details" Description="Your display name appears in the console header, team member lists, and OAuth consent screens.">
             <div class="ts-settings-panel stack">
@@ -110,6 +82,35 @@
             </div>
         </SettingsSectionRow>
 
+    </div>
+    </TabPanel>
+
+    <TabPanel Group="account" Key="security" Class="stack-lg">
+    <div id="account-security-overview">
+    <MetricSummaryBar AriaLabel="Account security summary">
+            <div class="ts-metric-item" id="account-mfa-stat">
+                <a class="ts-label" href="#account-mfa-section">Two-factor</a>
+                <strong>@MfaValue</strong>
+                <span class="ts-hint">@MfaSubtitle</span>
+            </div>
+            <div class="ts-metric-item" id="account-passkeys-count">
+                <a class="ts-label" href="#account-passkeys-section">Passkeys</a>
+                <strong>@PasskeysValue</strong>
+                <span class="ts-hint">@PasskeysSubtitle</span>
+            </div>
+            <div class="ts-metric-item" id="account-social-count">
+                <a class="ts-label" href="#account-social-section">Connected accounts</a>
+                <strong>@ConnectedValue</strong>
+                <span class="ts-hint">@ConnectedSubtitle</span>
+            </div>
+            <div class="ts-metric-item" id="account-sessions-count">
+                <a class="ts-label" href="#account-sessions">Active sessions</a>
+                <strong>@SessionCount</strong>
+                <span class="ts-hint">@(Model.SessionsError is null ? $"{Tab.OtherSessions} besides this browser" : "Unavailable")</span>
+            </div>
+        </MetricSummaryBar>
+    </div>
+    <div class="ts-profile-settings">
         <SettingsSectionRow Id="account-security" Title="Password" Description="@PasswordDescription">
             <SecurityMethodCard Id="account-password"
                                 Title="Account password"
@@ -153,6 +154,8 @@
             </SecurityMethodCard>
         </SettingsSectionRow>
 
+    </div>
+    <div class="ts-profile-settings ts-security-methods">
         <SettingsSectionRow Id="account-mfa-section" Title="Two-factor authentication" Description="Protect your account with an authenticator app (TOTP) and single-use recovery codes.">
             <MfaPanel Model="@Tab.Mfa" PasswordRequired="@Tab.EmailChangeStepUp.Requirements?.PasswordRequired" />
         </SettingsSectionRow>
@@ -161,10 +164,17 @@
             <PasskeysPanel Model="@Tab.Passkeys" />
         </SettingsSectionRow>
 
+    </div>
+    <div class="ts-profile-settings">
         <SettingsSectionRow Id="account-social-section" Title="Connected accounts" Description="Link Google or GitHub to sign in when the verified email matches your account.">
             <ConnectedAccountsPanel Model="@Tab.Social" />
         </SettingsSectionRow>
 
+    </div>
+    </TabPanel>
+
+    <TabPanel Group="account" Key="sessions">
+    <div class="ts-profile-settings">
         <SettingsSectionRow Id="account-sessions" Title="Active sessions" Description="Every browser or SDK client signed in to your account, newest first. Signing out sessions does not revoke project API keys.">
             <div class="ts-settings-panel stack-sm">
                 <div class="ts-toolbar">
@@ -223,6 +233,11 @@
             </div>
         </SettingsSectionRow>
 
+    </div>
+    </TabPanel>
+
+    <TabPanel Group="account" Key="data">
+    <div class="ts-profile-settings">
         <SettingsSectionRow Id="account-export" Title="Export your data" Description="Download a portable JSON archive of your account, sessions, owned projects, keys, databases, buckets, webhooks, and usage. Secrets and password hashes are excluded.">
             <div class="ts-settings-panel stack">
                 @if (Tab.ExportStepUp.AskPassword || Tab.ExportStepUp.AskCode || Tab.ExportStepUp.SignInRequired)
@@ -277,6 +292,8 @@
             </div>
         </SettingsSectionRow>
     </div>
+    </TabPanel>
+    </PanelTabs>
 </div>
 
 @code {
@@ -284,6 +301,14 @@
     public AccountPageModel Model { get; set; } = default!;
 
     private AccountTabModel Tab => Model.Tab;
+
+    private IReadOnlyList<PanelTab> Tabs =>
+    [
+        new("profile", "Profile & email", Icon: "UserRound"),
+        new("security", "Security", Icon: "ShieldCheck", Tone: Tab.Mfa.Status is { Enabled: false } ? DashboardTones.Warn : null, ToneLabel: "Two-factor is off"),
+        new("sessions", "Sessions", SessionCount, Icon: "Monitor"),
+        new("data", "Data & deletion", Icon: "Download"),
+    ];
 
     private string SessionCount => Model.SessionsError is null ? DashboardFormat.Count(Tab.Sessions.Count) : "—";
 

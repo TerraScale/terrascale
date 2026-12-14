@@ -5,7 +5,7 @@ namespace TerraScale.Dashboard.Pages.Analytics.Models;
 
 public static class AnalyticsRoutes
 {
-    public const string Key = "analytics";
+    public const string Key = DashboardTabs.MetricsKey;
     public const string RangeQuery = "range";
     public const string DatabaseQuery = "db";
     public const string AllDatabases = "*";

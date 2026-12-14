@@ -1,5 +1,5 @@
-<div class="ts-page-standard stack-lg" data-tab="analytics" data-range="@Model.Range">
-    <SectionHeader Title="Analytics" Description="@Subtitle" Level="2">
+<div class="ts-page-standard stack-lg" data-tab="metrics" data-range="@Model.Range">
+    <SectionHeader Title="Metrics" Description="@Subtitle" Level="2">
         <Actions>
             @if (Model.Databases.Count > 0 || Model.Database is not null)
             {
@@ -71,6 +71,8 @@
             </div>
         </MetricSummaryBar>
 
+        <PanelTabs Group="metrics" Tabs="@Tabs" AriaLabel="Metrics views">
+        <TabPanel Group="metrics" Key="traffic" Selected="true">
         @if (Model.Analytics is { Series.Count: > 0 } analytics && Model.HasTraffic)
         {
             var charts = new AnalyticsCharts(analytics.Series, Model.Range);
@@ -149,6 +151,9 @@
             </EmptyState>
         }
 
+        </TabPanel>
+
+        <TabPanel Group="metrics" Key="endpoints">
         @if (Model.Analytics is not null && (Model.HasTraffic || Model.Endpoints.Count > 0))
         {
             <section class="ts-section-flat stack">
@@ -216,6 +221,13 @@
             </section>
         }
 
+        else
+        {
+            <EmptyState Id="analytics-endpoints-empty" Title="No endpoint traffic yet" Message="@($"Endpoint groups appear once requests arrive in the last {Model.Range}.")" Icon="Table" Compact="true" />
+        }
+        </TabPanel>
+
+        <TabPanel Group="metrics" Key="breakdown">
         @if (Model.Analytics is not null)
         {
             <div class="grid-2">
@@ -242,12 +254,21 @@
                                   EmptyMessage="Storage breakdown appears once data is written to a database or bucket." />
             </section>
         }
+        </TabPanel>
+        </PanelTabs>
     }
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public AnalyticsTabModel Model { get; set; } = default!;
+
+    private IReadOnlyList<PanelTab> Tabs =>
+    [
+        new("traffic", "Traffic", Icon: "LineChart"),
+        new("endpoints", "Endpoints", Model.Endpoints.Count > 0 ? DashboardFormat.Count(Model.Endpoints.Count) : null, Icon: "Table"),
+        new("breakdown", "Status & storage", Icon: "HardDrive", Tone: Model.Errors > 0 && Model.ErrorRate >= 0.05 ? DashboardTones.Danger : null, ToneLabel: "High error rate"),
+    ];
 
     private string Subtitle => string.Join(
         " · ",

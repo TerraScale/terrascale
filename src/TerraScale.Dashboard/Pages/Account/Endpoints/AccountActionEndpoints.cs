@@ -67,9 +67,9 @@ public abstract class AccountActionEndpoint(DashboardTabScopes scopes, AccountVi
             async (writer, error, ct) =>
             {
                 await AccountRenderer.RenderAsync(viewModel, writer, scope with { User = user }, error, null, ct);
-                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.Initials), ".user-chip-link .avatar", DatastarPatchMode.Inner, ct);
-                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.DisplayName), ".user-chip-link .user-meta strong", DatastarPatchMode.Inner, ct);
-                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.Email), ".user-chip-link .user-meta span", DatastarPatchMode.Inner, ct);
+                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.Initials), ".ts-user-menu .ts-avatar", DatastarPatchMode.Inner, ct);
+                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.DisplayName), ".ts-user-menu .ts-user-name", DatastarPatchMode.Inner, ct);
+                await writer.PatchElementsAsync(HtmlEncoder.Default.Encode(user.Email), ".ts-user-menu .ts-user-email", DatastarPatchMode.Inner, ct);
             },
             updated.ResetFormId);
     }

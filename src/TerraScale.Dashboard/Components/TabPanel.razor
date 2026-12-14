@@ -1,0 +1,23 @@
+<div id="@PanelTabs.PanelId(Group, Key)" class="@CssClass" role="tabpanel" aria-labelledby="@PanelTabs.ButtonId(Group, Key)" tabindex="-1"
+     data-tab-group="@Group" data-tab-panel="@Key" data-show="@PanelTabs.Show(Group, Key)" style="@(Selected ? null : "display: none")">
+    @ChildContent
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Group { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public string Key { get; set; } = string.Empty;
+
+    [Parameter]
+    public bool Selected { get; set; }
+
+    [Parameter]
+    public string? Class { get; set; }
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string CssClass => Class is { Length: > 0 } ? $"ts-tab-panel {Class}" : "ts-tab-panel";
+}

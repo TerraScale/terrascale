@@ -12,6 +12,7 @@
                 <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
                 <span class="ts-topbar-sep" aria-hidden="true">/</span>
                 <span class="workspace-title truncate">@Tab.Label</span>
+                <span class="ts-route-spinner" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></span>
             </div>
         </div>
         <div class="ts-topbar-right workspace-actions">
@@ -41,9 +42,10 @@
             </details>
             <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
             <ThemeToggle Variant="icon" Compact="true" />
-            <a class="ts-btn ts-btn-ghost ts-btn-icon ts-topbar-account" href="@DashboardTabs.PageUrl("account", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("account")" data-tab="account" data-on:click="@DashboardNav.Page" aria-label="Account settings" title="Account settings">
-                @UiIcons.Svg("User", 16)
-            </a>
+            @if (User is { } user)
+            {
+                <UserMenu User="@user" Summary="@Summary" ActiveProjectId="@ActiveProjectId" Placement="@UserMenu.TopbarPlacement" />
+            }
         </div>
     </header>
     <div class="workspace-body" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
@@ -147,7 +149,7 @@
         get
         {
             List<CommandPaletteItem> items = [];
-            foreach (var item in DashboardTabs.All)
+            foreach (var item in DashboardTabs.All.Where(tab => tab.Key != "health"))
             {
                 items.Add(new CommandPaletteItem(
                     Id: $"tab-{item.Key}",
@@ -240,6 +242,14 @@
                 Icon: "Braces",
                 Keywords: "openapi json schema spec"));
             items.Add(new CommandPaletteItem(
+                Id: "dev-status",
+                Label: "System status",
+                Href: DashboardUrls.Status,
+                Group: "Developers",
+                Description: "Live availability and incidents",
+                Icon: "Activity",
+                Keywords: "status uptime incidents health service availability"));
+            items.Add(new CommandPaletteItem(
                 Id: "dev-support",
                 Label: "Contact support",
                 Href: DashboardUrls.Support,
@@ -261,7 +271,7 @@
         _ => Tab.Key switch
         {
             "explorer" or "databases" or "files" => "ts-page-fluid",
-            "account" or "billing" or "auth" or "webhooks" or "team" => "ts-page-readable",
+            "account" or "auth" or "webhooks" or "team" => "ts-page-readable",
             _ => "ts-page-standard",
         },
     };

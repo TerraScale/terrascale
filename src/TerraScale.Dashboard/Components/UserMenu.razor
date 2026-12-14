@@ -1,0 +1,95 @@
+<details class="ts-popover ts-user-menu" data-placement="@Placement">
+    <summary class="@($"ts-user-trigger ts-user-trigger-{Placement}")" aria-label="@($"Account menu for {User.DisplayName}")" title="@User.DisplayName">
+        <span class="ts-avatar" data-tone="@RegionCatalog.ToneFor(User.Id)" aria-hidden="true">@User.Initials</span>
+        @if (Placement == SidebarPlacement)
+        {
+            <span class="ts-user-trigger-meta">
+                <strong class="truncate ts-user-name">@User.DisplayName</strong>
+                <span class="truncate ts-user-email">@User.Email</span>
+            </span>
+            <span class="ts-user-trigger-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
+        }
+    </summary>
+    <div class="ts-popover-menu ts-user-panel">
+        <div class="ts-user-card">
+            <span class="ts-avatar ts-avatar-lg" data-tone="@RegionCatalog.ToneFor(User.Id)" aria-hidden="true">@User.Initials</span>
+            <div class="ts-user-card-text">
+                <strong class="truncate ts-user-name">@User.DisplayName</strong>
+                <span class="truncate ts-user-email">@User.Email</span>
+                @if (Summary is { } summary)
+                {
+                    <span class="ts-user-card-plan">@summary.PlanName plan · @Projects(summary)</span>
+                }
+            </div>
+        </div>
+        <div class="ts-user-email-line truncate ts-user-email">@User.Email</div>
+        <nav class="ts-user-links" aria-label="Account">
+            <a class="ts-menu-item" href="@AccountUrl("profile")" data-attr:href="@AccountHref("profile")" data-on:click="@AccountClick("profile")">
+                @UiIcons.Svg("UserRound", 15) <span>Profile</span>
+            </a>
+            <a class="ts-menu-item" href="@AccountUrl("security")" data-attr:href="@AccountHref("security")" data-on:click="@AccountClick("security")">
+                @UiIcons.Svg("ShieldCheck", 15) <span>Security</span>
+                @if (Summary is { } security)
+                {
+                    <span class="@($"ts-menu-meta is-{(security.MfaEnabled ? DashboardTones.Ok : DashboardTones.Muted)}")">@(security.MfaEnabled ? "2FA on" : "2FA off")</span>
+                }
+            </a>
+            <a class="ts-menu-item" href="@AccountUrl("sessions")" data-attr:href="@AccountHref("sessions")" data-on:click="@AccountClick("sessions")">
+                @UiIcons.Svg("Monitor", 15) <span>Sessions</span>
+            </a>
+            <a class="ts-menu-item" href="@DashboardTabs.PageUrl("billing", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("billing")" data-on:click="@DashboardNav.Page">
+                @UiIcons.Svg("CreditCard", 15) <span>Plan &amp; billing</span>
+            </a>
+            <a class="ts-menu-item" href="@AccountUrl("data")" data-attr:href="@AccountHref("data")" data-on:click="@AccountClick("data")">
+                @UiIcons.Svg("Download", 15) <span>Export or delete account</span>
+            </a>
+        </nav>
+        <div class="ts-user-theme">
+            <span class="ts-label">Theme</span>
+            <ThemeToggle Id="@($"ts-user-theme-{Placement}")" Compact="true" AriaLabel="Color theme" />
+        </div>
+        <hr class="ts-menu-sep" />
+        <form method="post" action="@DashboardUrls.Logout" class="ts-user-logout">
+            <button type="submit" class="ts-menu-item ts-menu-button">
+                @UiIcons.Svg("LogOut", 15) <span>Sign out</span>
+            </button>
+        </form>
+    </div>
+</details>
+
+@code {
+    public const string TopbarPlacement = "topbar";
+    public const string SidebarPlacement = "sidebar";
+
+    [Parameter, EditorRequired]
+    public DashboardUser User { get; set; } = default!;
+
+    [Parameter]
+    public AccountSummary? Summary { get; set; }
+
+    [Parameter]
+    public string? ActiveProjectId { get; set; }
+
+    [Parameter]
+    public string Placement { get; set; } = TopbarPlacement;
+
+    private static readonly IReadOnlyDictionary<string, string> Anchors = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["profile"] = "#account-profile",
+        ["security"] = "#account-security-overview",
+        ["sessions"] = "#account-sessions",
+        ["data"] = "#account-export",
+    };
+
+    private string AccountUrl(string section) => DashboardTabs.PageUrl("account", ActiveProjectId) + Anchors[section];
+
+    private static string AccountHref(string section) => $"{DashboardNav.NavHref("account")} + {DashboardJson.JsString(Anchors[section])}";
+
+    private static string AccountClick(string section) => $"{PanelTabs.Open("account", section)}; {DashboardNav.Page}";
+
+    private static string Projects(AccountSummary summary)
+    {
+        var owned = summary.OwnedProjects == 1 ? "1 project" : $"{DashboardFormat.Count(summary.OwnedProjects)} projects";
+        return summary.SharedProjects > 0 ? $"{owned}, {DashboardFormat.Count(summary.SharedProjects)} shared" : owned;
+    }
+}

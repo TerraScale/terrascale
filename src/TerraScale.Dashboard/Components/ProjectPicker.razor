@@ -1,31 +1,75 @@
-<form id="@Id" class="ts-project-picker sidebar-project" method="get" action="@($"/app/{Tab.Key}")" data-attr:action="@($"'/app/' + ${DashboardTabs.TabSignal}")">
-    @if (ActiveProject is { } activeProj)
-    {
-        <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(activeProj.Id)" aria-hidden="true">@RegionCatalog.InitialOf(activeProj.Name)</span>
-    }
-    else
-    {
-        <span class="ts-context-tile" data-tone="blue" aria-hidden="true">T</span>
-    }
-    <label class="sr-only" for="ts-project">Active project</label>
+<div id="@Id" class="ts-project-picker">
     @if (Projects.Count == 0)
     {
-        <a class="ts-project-empty" href="@($"{DashboardTabs.PageUrl("projects", null)}#projects-create")" data-on:click="@DashboardNav.Page">Create project</a>
+        <a class="ts-project-empty" href="@($"{DashboardTabs.PageUrl("projects", null)}#projects-create")" data-on:click="@DashboardNav.Page">
+            @UiIcons.Svg("Plus", 14) <span>Create project</span>
+        </a>
     }
     else
     {
-        <div class="ts-project-select-wrap">
-            <select id="ts-project" name="projectId" class="ts-project-select select" aria-label="Switch project" data-effect="@($"el.value = ${DashboardTabs.ProjectSignal}")" data-on:change="@DashboardNav.ProjectChange">
-                @foreach (var project in Projects)
+        var active = ActiveProject;
+        <details class="ts-popover ts-picker">
+            <summary class="ts-picker-trigger" aria-label="@(active is null ? "Choose a project" : $"Switch project, current project {active.Name}")" title="Switch project">
+                @if (active is not null)
                 {
-                    <option value="@project.Id" selected="@string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)">@project.Name</option>
+                    <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(active.Id)" aria-hidden="true">@RegionCatalog.InitialOf(active.Name)</span>
                 }
-            </select>
-            <span class="ts-project-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
-        </div>
-        <noscript><button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">Switch</button></noscript>
+                else
+                {
+                    <span class="ts-context-tile ts-context-tile-empty" aria-hidden="true">@UiIcons.Svg("FolderKanban", 13)</span>
+                }
+                <span class="ts-picker-text">
+                    <span class="ts-picker-eyebrow">Project</span>
+                    <span class="ts-picker-name truncate">@(active?.Name ?? "Choose a project")</span>
+                </span>
+                <span class="ts-picker-chevron" aria-hidden="true">@UiIcons.Svg("ChevronsUpDown", 14)</span>
+            </summary>
+            <div class="ts-popover-menu ts-picker-menu">
+                <div class="ts-picker-search">
+                    @UiIcons.Svg("Search", 14)
+                    <input type="search" class="ts-picker-input" placeholder="Find a project" aria-label="Find a project" autocomplete="off" spellcheck="false" data-picker-filter />
+                </div>
+                <div class="ts-picker-list">
+                    @foreach (var (label, items) in Groups)
+                    {
+                        <div class="ts-picker-group" data-picker-group>
+                            <div class="ts-picker-group-label">@label</div>
+                            @foreach (var project in items)
+                            {
+                                var current = string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal);
+                                <a class="ts-picker-item"
+                                   href="@DashboardTabs.PageUrl(Tab.Key, project.Id)"
+                                   data-attr:href="@($"'/app/' + ${DashboardTabs.TabSignal} + '?{DashboardTabs.ProjectQuery}=' + encodeURIComponent({DashboardJson.JsString(project.Id)})")"
+                                   data-on:click="@DashboardNav.Page"
+                                   data-picker-item
+                                   data-search="@DashboardFilter.Text(project.Name, project.Id, RoleLabel(project))"
+                                   aria-current="@(current ? "true" : null)">
+                                    <span class="ts-context-tile" data-tone="@RegionCatalog.ToneFor(project.Id)" aria-hidden="true">@RegionCatalog.InitialOf(project.Name)</span>
+                                    <span class="ts-picker-item-text">
+                                        <span class="ts-picker-item-name truncate">@project.Name</span>
+                                        <span class="ts-picker-item-meta truncate">@RoleLabel(project)@(project.IsPersonal ? " · personal" : string.Empty)</span>
+                                        <span class="ts-picker-item-id mono truncate">@project.Id</span>
+                                    </span>
+                                    <span class="ts-picker-role">@RoleLabel(project)</span>
+                                    <span class="ts-picker-check" aria-hidden="true">@(current ? UiIcons.Svg("Check", 15) : default)</span>
+                                </a>
+                            }
+                        </div>
+                    }
+                    <p class="ts-picker-empty" data-picker-empty hidden>No project matches that search.</p>
+                </div>
+                <div class="ts-picker-footer">
+                    <a class="ts-menu-item" href="@DashboardTabs.PageUrl("projects", ActiveProjectId)" data-attr:href="@DashboardNav.NavHref("projects")" data-on:click="@DashboardNav.Page">
+                        @UiIcons.Svg("FolderKanban", 15) <span>All projects</span>
+                    </a>
+                    <a class="ts-menu-item" href="@($"{DashboardTabs.PageUrl("projects", ActiveProjectId)}#projects-create")" data-attr:href="@($"{DashboardNav.NavHref("projects")} + '#projects-create'")" data-on:click="@DashboardNav.Page">
+                        @UiIcons.Svg("Plus", 15) <span>New project</span>
+                    </a>
+                </div>
+            </div>
+        </details>
     }
-</form>
+</div>
 
 @code {
     public const string Id = "ts-project-picker";
@@ -40,4 +84,33 @@
     public string? ActiveProjectId { get; set; }
 
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
+
+    private IEnumerable<(string Label, IReadOnlyList<ProjectInfo> Items)> Groups
+    {
+        get
+        {
+            var owned = Projects.Where(IsOwned).ToList();
+            var shared = Projects.Where(project => !IsOwned(project)).ToList();
+            if (owned.Count > 0)
+            {
+                yield return ("Owned by you", owned);
+            }
+
+            if (shared.Count > 0)
+            {
+                yield return ("Shared with you", shared);
+            }
+        }
+    }
+
+    private static bool IsOwned(ProjectInfo project) => project.Role is null or ProjectRoles.Owner;
+
+    private static string RoleLabel(ProjectInfo project) => project.Role switch
+    {
+        null or ProjectRoles.Owner => "Owner",
+        ProjectRoles.Admin => "Admin",
+        ProjectRoles.Member => "Member",
+        ProjectRoles.Viewer => "Viewer",
+        { } other => other,
+    };
 }

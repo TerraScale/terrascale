@@ -37,6 +37,11 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             return Results.Redirect(DashboardUrls.AppHome);
         }
 
+        if (tabKey.Length > 0 && !string.Equals(tabKey, tab.Key, StringComparison.Ordinal))
+        {
+            return Results.Redirect($"/app/{Uri.EscapeDataString(tab.Key)}{HttpContext.Request.QueryString.Value}");
+        }
+
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await RenderAsync(user, tab, cancellationToken),

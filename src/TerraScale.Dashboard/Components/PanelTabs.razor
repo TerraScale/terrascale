@@ -1,0 +1,85 @@
+<div class="ts-panel-tabs" id="@($"{Group}-tabs")" data-panel-tabs="@Group" @attributes="SignalAttributes" data-init="@FromHash" data-on:hashchange__window="@FromHash">
+    <div class="ts-subtabs ts-panel-tabbar" role="tablist" aria-label="@AriaLabel">
+        @foreach (var tab in Tabs)
+        {
+            var selected = tab.Key == Selected;
+            var active = $"{Signal(Group)} === {DashboardJson.JsString(tab.Key)}";
+            <button type="button" role="tab" id="@ButtonId(Group, tab.Key)" aria-controls="@PanelId(Group, tab.Key)"
+                    aria-selected="@(selected ? "true" : "false")"
+                    class="@(selected ? "ts-subtab is-active" : "ts-subtab")"
+                    tabindex="@(selected ? "0" : "-1")"
+                    data-class:is-active="@active"
+                    data-attr:aria-selected="@($"{active} ? 'true' : 'false'")"
+                    data-attr:tabindex="@($"{active} ? '0' : '-1'")"
+                    data-on:click="@Select(tab.Key)"
+                    data-on:keydown="@KeyNav">
+                @if (tab.Icon is { Length: > 0 } icon)
+                {
+                    <span class="ts-panel-tab-icon" aria-hidden="true">@UiIcons.Svg(icon, 15)</span>
+                }
+                <span>@tab.Label</span>
+                @if (tab.Count is { Length: > 0 } count)
+                {
+                    <span class="ts-tab-count">@count</span>
+                }
+                @if (tab.Tone is { Length: > 0 } tone)
+                {
+                    <span class="@($"ts-status-dot is-{tone}")" aria-hidden="true"></span>
+                    <span class="sr-only">@tab.ToneLabel</span>
+                }
+            </button>
+        }
+    </div>
+    <div class="ts-panel-tabs-body">
+        @ChildContent
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Group { get; set; } = string.Empty;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<PanelTab> Tabs { get; set; } = [];
+
+    [Parameter]
+    public string AriaLabel { get; set; } = "Page sections";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private string Selected => Tabs.Count > 0 ? Tabs[0].Key : string.Empty;
+
+    private Dictionary<string, object> SignalAttributes => new(StringComparer.Ordinal)
+    {
+        [$"data-signals:_{Group}-tab__ifmissing"] = DashboardJson.JsString(Selected),
+    };
+
+    private string FromHash =>
+        $"const keys = {Keys(Tabs)}; if (!keys.includes({Signal(Group)})) {{ {Signal(Group)} = {DashboardJson.JsString(Selected)} }} "
+        + "const hash = location.hash.slice(1); const target = hash && document.getElementById(hash); "
+        + "const panel = target && target.closest('[data-tab-panel]'); "
+        + $"if (panel && panel.dataset.tabGroup === {DashboardJson.JsString(Group)}) {{ {Signal(Group)} = panel.dataset.tabPanel; "
+        + "if (target !== panel) requestAnimationFrame(() => target.scrollIntoView({ block: 'start' })) }";
+
+    private string Select(string key) =>
+        $"{Signal(Group)} = {DashboardJson.JsString(key)}; history.replaceState(history.state, '', {DashboardJson.JsString($"#{PanelId(Group, key)}")})";
+
+    private const string KeyNav =
+        "const bar = el.closest('[role=tablist]'); if (!bar) return; "
+        + "const tabs = [...bar.querySelectorAll('[role=tab]')], i = tabs.indexOf(evt.target); "
+        + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, ArrowUp: (i + tabs.length - 1) % tabs.length, ArrowDown: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
+        + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
+
+    private static string Keys(IReadOnlyList<PanelTab> tabs) => "[" + string.Join(", ", tabs.Select(tab => DashboardJson.JsString(tab.Key))) + "]";
+
+    public static string Signal(string group) => $"$_{group}Tab";
+
+    public static string Show(string group, string key) => $"{Signal(group)} === {DashboardJson.JsString(key)}";
+
+    public static string PanelId(string group, string key) => $"{group}-tab-{key}";
+
+    public static string ButtonId(string group, string key) => $"tab-{group}-{key}";
+
+    public static string Open(string group, string key) => $"{Signal(group)} = {DashboardJson.JsString(key)}";
+}

@@ -24,6 +24,8 @@
     }
     <ErrorBanner Error="@Model.SubscriptionError" />
 
+    <PanelTabs Group="billing" Tabs="@Tabs" AriaLabel="Billing sections">
+    <TabPanel Group="billing" Key="overview" Selected="true">
     <section class="ts-section-flat ts-billing-summary" id="billing-subscription">
         <header class="ts-card-header">
             <div class="ts-stack-xs">
@@ -78,6 +80,9 @@
         </div>
     </section>
 
+    </TabPanel>
+
+    <TabPanel Group="billing" Key="usage">
     <section class="ts-stack stack" id="billing-account-usage">
         <SectionHeader Level="2" Eyebrow="@Period" Title="@($"{Model.EffectiveName} plan usage")" Description="@(Model.EffectiveSlug == "scale" ? "Storage and project counts are account-wide. Monthly request limits apply per project." : "Storage, project counts, and monthly origin requests are shared across all projects you own.")" />
         <ErrorBanner Error="@Model.AccountError" />
@@ -94,7 +99,7 @@
                         <p class="ts-callout-text">@OverMessage(account)</p>
                     </div>
                     <div class="ts-callout-actions">
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans">View plans</a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
                     </div>
                 </div>
             }
@@ -107,7 +112,7 @@
                         <p class="ts-callout-text">One or more account quotas passed 80%. Upgrade before new writes or projects are blocked.</p>
                     </div>
                     <div class="ts-callout-actions">
-                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans">View plans</a>
+                        <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
                     </div>
                 </div>
             }
@@ -208,8 +213,11 @@
         }
     </section>
 
+    </TabPanel>
+
     @if (Model.ProjectId is { Length: > 0 })
     {
+        <TabPanel Group="billing" Key="project">
         <section class="ts-stack stack" id="billing-project-usage">
             <SectionHeader Level="2" Eyebrow="@Period" Title="Project usage" Description="@(Model.Project is { Owned: false } ? "Shared with you. Its limits follow the project owner's plan." : "This project's contribution to your account totals.")" />
             <ErrorBanner Error="@Model.ProjectError" />
@@ -253,8 +261,10 @@
                 </MetricSummaryBar>
             }
         </section>
+        </TabPanel>
     }
 
+    <TabPanel Group="billing" Key="plans">
     <section class="ts-stack stack" id="billing-plans">
         <SectionHeader Level="2" Eyebrow="Pricing" Title="Available plans" Description="@(Model.HasLiveSubscription ? "Manage plan changes or cancellations in the Stripe billing portal." : "Upgrade through Stripe Checkout. Change or cancel anytime in the Stripe billing portal.")">
             <Actions>
@@ -368,11 +378,34 @@
             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
         </article>
     </section>
+    </TabPanel>
+    </PanelTabs>
 </div>
 
 @code {
     [Parameter, EditorRequired]
     public BillingTabModel Model { get; set; } = default!;
+
+    private IReadOnlyList<PanelTab> Tabs
+    {
+        get
+        {
+            List<PanelTab> tabs = [new("overview", "Overview")];
+            tabs.Add(new("usage", "Account usage", Tone: UsageTone, ToneLabel: UsageTone == DashboardTones.Danger ? "Limit reached" : "Near a limit"));
+            if (Model.ProjectId is { Length: > 0 })
+            {
+                tabs.Add(new("project", "This project"));
+            }
+
+            tabs.Add(new("plans", "Plans"));
+            return tabs;
+        }
+    }
+
+    private string? UsageTone => Model.Account is not { } account ? null
+        : AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes) || AtOrOver(account.ProjectsCount, account.Limits.MaxProjects) ? DashboardTones.Danger
+        : HasNearLimit(account) ? DashboardTones.Warn
+        : null;
 
     private static readonly string BudgetBusy = DashboardBusy.Signal(BillingRoutes.Key, "budget");
 

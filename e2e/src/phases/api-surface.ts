@@ -320,7 +320,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     const [download, overviewTab, analyticsTab, serviceTab, databasesTab] = await Promise.all([
       http.get(`/app/_/explorer/export?${query}&field=status&op=eq&value=open&format=ndjson`, { headers: { cookie } }),
       http.get(`/app/_/tabs/overview?projectId=${projectId}`, { headers: { cookie } }),
-      http.get(`/app/_/tabs/analytics?projectId=${projectId}&db=${db}&range=7d&sort=errors`, { headers: { cookie } }),
+      http.get(`/app/_/tabs/metrics?projectId=${projectId}&db=${db}&range=7d&sort=errors`, { headers: { cookie } }),
       http.get("/app/_/tabs/health", { headers: { cookie } }),
       http.get(`/app/_/tabs/databases?projectId=${projectId}&db=${db}`, { headers: { cookie } }),
     ]);
@@ -330,7 +330,7 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     for (const tab of [serviceTab, databasesTab, analyticsTab, overviewTab]) {
       ok(![serverIdentity.node, "data-node=", "restore epoch", "S3 object key", "health-peers"].some(value => tab.text.includes(value)), "console fragments omit operator details");
     }
-    expectStatus(analyticsTab, 200, "GET /app/_/tabs/analytics");
+    expectStatus(analyticsTab, 200, "GET /app/_/tabs/metrics");
     ok(analyticsTab.text.includes('data-range="7d"') && analyticsTab.text.includes('id="analytics-traffic-chart"'), "weekly database traffic renders");
     ok(analyticsTab.text.includes('id="analytics-endpoints"') && analyticsTab.text.includes('aria-sort="descending">Errors'), "endpoint groups ranked by errors");
     expectStatus(download, 200, "GET /app/_/explorer/export");

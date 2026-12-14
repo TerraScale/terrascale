@@ -36,7 +36,7 @@ public sealed class AnalyticsTabEndpoint(DashboardTabScopes scopes, AnalyticsVie
 {
     public override void Configure()
     {
-        Get("/app/_/tabs/analytics");
+        Get("/app/_/tabs/metrics");
         AllowAnonymous();
         Tags("Dashboard");
         Metadata(new ExcludeFromDescriptionAttribute());
@@ -55,7 +55,7 @@ public sealed class AnalyticsStreamEndpoint(DashboardTabScopes scopes, Dashboard
 {
     public override void Configure()
     {
-        Get("/app/_/stream/analytics");
+        Get("/app/_/stream/metrics");
         AllowAnonymous();
         Tags("Dashboard");
         Metadata(new ExcludeFromDescriptionAttribute());

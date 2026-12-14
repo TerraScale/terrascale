@@ -2,7 +2,7 @@ using System.Collections.Frozen;
 
 namespace TerraScale.Ui.Runtime;
 
-public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped, bool Live = true);
+public sealed record DashboardTab(string Key, string Label, string Section, string Icon, string Description, bool ProjectScoped, bool Live = true, bool InNav = true);
 
 public static class DashboardTabs
 {
@@ -35,11 +35,17 @@ public static class DashboardTabs
     public const string WorkspaceSection = "Workspace";
     public const string PlatformSection = "Platform";
     public const string AccountSection = "Account";
+    public const string MetricsKey = "metrics";
+
+    private static readonly FrozenDictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["analytics"] = MetricsKey,
+    }.ToFrozenDictionary(StringComparer.Ordinal);
 
     public static IReadOnlyList<DashboardTab> All { get; } =
     [
         new(DefaultKey, "Overview", WorkspaceSection, "LayoutDashboard", "Traffic, resources, recent activity and connection details for the selected project.", false, Live: false),
-        new(ProjectsKey, "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false),
+        new(ProjectsKey, "Projects", WorkspaceSection, "FolderKanban", "Create projects, switch context and review ownership.", false, InNav: false),
         new("databases", "Databases", WorkspaceSection, "Database", "Schema, Schemaless and Hybrid collections with relationships and indexes.", true),
         new("explorer", "Document Explorer", WorkspaceSection, "Search", "Query, insert, edit and delete documents through the SDK.", true),
         new("apps", "Apps", WorkspaceSection, "Rocket", "Manage hosted apps and releases.", true, Live: false),
@@ -48,13 +54,15 @@ public static class DashboardTabs
         new("auth", "Auth", WorkspaceSection, "ShieldCheck", "API keys, OAuth, members, invites, audit and feature gates.", true, Live: false),
         new(Team, "Team & Audit", WorkspaceSection, "Users", "Project members, roles, invites and the audit log.", true),
         new("billing", "Billing & Usage", PlatformSection, "CreditCard", "Plans, subscription status and account usage against your plan limits.", false),
-        new("analytics", "Analytics", PlatformSection, "LineChart", "Request volume, latency and error rates per project.", true),
+        new(MetricsKey, "Metrics", PlatformSection, "LineChart", "Request volume, latency and error rates per project.", true),
         new("webhooks", "Webhooks", PlatformSection, "RadioTower", "Signed event deliveries to your endpoints.", true),
-        new("health", "Service status", PlatformSection, "Activity", "Current service availability and last check.", false),
-        new("account", "Account settings", AccountSection, "UserRound", "Profile, password, active sessions and account deletion.", false, Live: false),
+        new("health", "Service status", PlatformSection, "Activity", "Current service availability and last check.", false, InNav: false),
+        new("account", "Account", AccountSection, "UserRound", "Profile, security, sessions and account deletion.", false, Live: false, InNav: false),
     ];
 
     public static DashboardTab Default => All[0];
+
+    public static IEnumerable<DashboardTab> Nav(string section) => All.Where(tab => tab.InNav && tab.Section == section);
 
     public static DashboardTab? Find(string? key)
     {
@@ -63,9 +71,10 @@ public static class DashboardTabs
             return null;
         }
 
+        var canonical = Aliases.TryGetValue(key, out var alias) ? alias : key;
         foreach (var tab in All)
         {
-            if (string.Equals(tab.Key, key, StringComparison.Ordinal))
+            if (string.Equals(tab.Key, canonical, StringComparison.Ordinal))
             {
                 return tab;
             }
