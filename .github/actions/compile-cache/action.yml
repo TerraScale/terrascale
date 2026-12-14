@@ -4,6 +4,7 @@ runs:
   using: composite
   steps:
     - shell: bash
+      if: github.job == 'image'
       id: sdk
       run: |
         set -euo pipefail
