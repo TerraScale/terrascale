@@ -1,0 +1,86 @@
+<template data-folder-template>
+    <tr data-folder>
+        <td>
+            <div class="files-branch">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-expand aria-expanded="false">@UiIcons.Svg("ChevronRight", 15)</button>
+                <a class="files-entry" data-on:click="@DashboardNav.Page">
+                    <span class="files-kind">@UiIcons.Svg("Folder", 19)</span>
+                    <span class="files-name"><span data-name></span><span class="files-meta files-compact" data-count></span></span>
+                </a>
+            </div>
+        </td>
+        <td class="files-id" data-count></td>
+        <td class="files-size"></td>
+        <td class="files-date"></td>
+        <td class="files-controls">
+            <div class="files-actions">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-value="" title="Copy prefix">
+                    @UiIcons.Svg("Copy", 16)<span class="sr-only" data-copy-label>Copy prefix</span>
+                </button>
+                <a class="ts-btn ts-btn-ghost ts-btn-icon" data-on:click="@DashboardNav.Page">@UiIcons.Svg("ArrowRight", 16)</a>
+            </div>
+        </td>
+    </tr>
+</template>
+<div id="file-actions" popover="auto" class="files-menu files-options" role="group" aria-label="File actions">
+    <button type="button" class="ts-btn ts-menu-item" data-inspect>@UiIcons.Svg("Info", 16) Inspect file</button>
+    <button type="button" class="ts-btn ts-menu-item" data-field="id">@UiIcons.Svg("Fingerprint", 16) <span data-copy-label>Copy object ID</span></button>
+    <button type="button" class="ts-btn ts-menu-item" data-field="url">@UiIcons.Svg("Link", 16) <span data-copy-label>Copy URL</span></button>
+    <button type="button" class="ts-btn ts-menu-item" data-field="sha256">@UiIcons.Svg("Hash", 16) <span data-copy-label>Copy SHA-256</span></button>
+    <button type="button" class="ts-btn ts-menu-item" data-field="etag">@UiIcons.Svg("Code", 16) <span data-copy-label>Copy ETag</span></button>
+    <a class="ts-btn ts-menu-item" download>@UiIcons.Svg("Download", 16) Download</a>
+    @if (UploadDrawer is not null)
+    {
+        <button type="button" class="ts-btn ts-menu-item" data-slideover-open="@UploadDrawer" data-file-replace>@UiIcons.Svg("Upload", 16) Replace file</button>
+        <button type="button" class="ts-btn ts-menu-item files-delete" data-file-delete>@UiIcons.Svg("Trash2", 16) Delete file</button>
+    }
+</div>
+<aside id="file-inspector" aria-label="File inspector" hidden>
+    <div class="files-inspector-title">
+        <strong tabindex="-1" class="mono ts-object-key" data-key></strong>
+        @CopyButton("key", "Copy object key")
+        <div class="files-actions">
+            <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm" data-field="url" title="Copy authenticated URL">
+                @UiIcons.Svg("Link", 15)<span data-copy-label>Copy URL</span>
+            </button>
+            <a class="ts-btn ts-btn-ghost ts-btn-icon" download aria-label="Download" title="Download">@UiIcons.Svg("Download", 16)</a>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-close-file aria-label="Close inspector" title="Close inspector">@UiIcons.Svg("X", 16)</button>
+        </div>
+    </div>
+    <div class="files-details">
+        <div class="files-preview" data-ignore-morph>
+            <img hidden alt="" />
+            <pre hidden></pre>
+            <span class="files-meta" role="status"></span>
+        </div>
+        <div>
+            <div class="files-tabs" role="group" aria-label="File details">
+                <button type="button" data-info="details" aria-pressed="true">@UiIcons.Svg("Info", 15) Details</button>
+                <button type="button" data-info="json" aria-pressed="false">@UiIcons.Svg("Braces", 15) JSON</button>
+                <button type="button" data-info="curl" aria-pressed="false">@UiIcons.Svg("Terminal", 15) cURL</button>
+            </div>
+            <dl>
+                <div><dt>Object ID</dt><dd><code data-id></code>@CopyButton("id", "Copy object ID")</dd></div>
+                <div><dt>Type</dt><dd><code data-mime></code><span class="files-meta" data-bytes></span></dd></div>
+                <div><dt>Updated</dt><dd><code data-time></code></dd></div>
+                <div><dt>SHA-256</dt><dd><code data-sha></code>@CopyButton("sha256", "Copy SHA-256")</dd></div>
+            </dl>
+            <div class="files-code" hidden>
+                <pre id="file-snippet"></pre>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-target="file-snippet" aria-label="Copy snippet" title="Copy snippet">
+                    @UiIcons.Svg("Copy", 16)<span data-copy-label class="sr-only">Copy snippet</span>
+                </button>
+                <span class="files-meta">Set <code>TS_KEY</code> to your project API key.</span>
+            </div>
+        </div>
+    </div>
+</aside>
+
+@code {
+    [Parameter]
+    public string? UploadDrawer { get; set; }
+
+    private static RenderFragment CopyButton(string field, string label) => @<button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-field="@field" title="@label" aria-label="@label">
+        @UiIcons.Svg("Copy", 14)<span class="sr-only" data-copy-label>@label</span>
+    </button>;
+}

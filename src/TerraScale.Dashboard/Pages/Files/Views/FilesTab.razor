@@ -27,12 +27,6 @@
             <aside class="files-buckets" aria-label="Buckets">
                 <div class="files-bucket-heading" id="files-create">
                     <h2>Buckets <span title="Buckets in this project">@BucketCount</span></h2>
-                    <select class="ts-select" aria-label="Switch bucket" data-on:change="@DashboardNav.SelectedPage">
-                        @foreach (var bucket in Model.Buckets)
-                        {
-                            <option value="@bucket.Name" data-url="@Model.SelectUrl(bucket.Name)" selected="@Model.IsSelected(bucket)">@bucket.Name</option>
-                        }
-                    </select>
                     @CreateBucket
                 </div>
                 <nav id="buckets-list" aria-label="Project buckets">
@@ -77,7 +71,7 @@
                            Title="Create bucket"
                            TriggerLabel="@(Model.Buckets.Count == 0 ? "Create bucket" : "New bucket")"
                            TriggerIcon="Plus"
-                           TriggerClass="@(Model.Buckets.Count == 0 ? "ts-btn ts-btn-primary" : "ts-btn ts-btn-secondary ts-btn-sm")"
+                           TriggerClass="@(Model.Buckets.Count == 0 ? "ts-btn ts-btn-primary" : "ts-btn ts-btn-secondary ts-btn-sm files-create-trigger")"
                            Action="@Model.ActionUrl("buckets/create")"
                            SubmitLabel="Create bucket"
                            SubmitExpression="@ConsoleActions.Submit(Model.ActionUrl("buckets/create"))">
@@ -99,11 +93,6 @@
                             Limit="@(usage.Limits.MaxStorageBytes > 0 ? DashboardFormat.Bytes(usage.Limits.MaxStorageBytes) : null)"
                             Ratio="@Model.StorageQuotaRatio"
                             ExactTitle="@($"{usage.StorageBytes:N0} bytes")" />
-                <dl>
-                    <div><dt>Files</dt><dd>@DashboardFormat.Bytes(usage.ObjectBytes)</dd></div>
-                    <div><dt>Databases</dt><dd>@DashboardFormat.Bytes(usage.DatabaseBytes)</dd></div>
-                    <div><dt>Backups</dt><dd>@DashboardFormat.Bytes(usage.BackupBytes)</dd></div>
-                </dl>
             </div>
         }
     </text>;

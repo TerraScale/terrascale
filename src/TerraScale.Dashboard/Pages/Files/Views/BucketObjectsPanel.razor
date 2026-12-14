@@ -1,10 +1,31 @@
-<section id="bucket-objects" class="files-panel" data-bucket="@Detail.Name" data-upload-drawer="@(Model.CanWrite ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null)">
+<ts-file-browser id="bucket-objects" data-revision="@Model.RenderedAt.UtcTicks" data-prefix="@Detail.Prefix" data-cursor="@Detail.Cursor"
+                 data-root="@Model.SelectUrl(Detail.Name)" data-partial="@(!Detail.IsComplete ? "true" : null)"
+                 class="files-panel" data-bucket="@Detail.Name" data-upload-drawer="@(Model.CanWrite ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null)">
     <header class="files-header">
         <div class="files-location">
             <nav class="files-path" aria-label="Object path">
-                @UiIcons.Svg("FolderOpen", 21)
-                <a href="@Model.SelectUrl(Detail.Name)" aria-current="@(Detail.Prefix.Length == 0 ? "page" : null)"
-                   data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@Detail.Name</a>
+                <label class="files-switch-bucket">
+                    @UiIcons.Svg("HardDrive", 20)
+                    <span class="truncate">@Detail.Name</span>
+                    @UiIcons.Svg("ChevronDown", 15)
+                    <select aria-label="Switch bucket" data-on:change="@DashboardNav.SelectedPage">
+                        @foreach (var bucket in Model.Buckets)
+                        {
+                            <option value="@bucket.Name" data-url="@Model.SelectUrl(bucket.Name)" selected="@Model.IsSelected(bucket)">@bucket.Name</option>
+                        }
+                    </select>
+                </label>
+                @if (Detail.Prefix.Length > 0)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-icon" href="@Model.SelectUrl(Detail.Name)" title="Bucket root" aria-label="Bucket root"
+                       data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@UiIcons.Svg("ArrowUp", 16)</a>
+                }
+                else
+                {
+                    <button type="button" class="files-copy-id mono" data-copy-value="@BucketId" title="@($"Copy bucket ID · {BucketId}")" aria-label="Copy bucket ID">
+                        ID @ShortId(BucketId) @UiIcons.Svg("Copy", 14)<span class="sr-only" data-copy-label>Copy bucket ID</span>
+                    </button>
+                }
                 @foreach (var crumb in FilesRoutes.Breadcrumbs(Detail.Prefix))
                 {
                     @UiIcons.Svg("ChevronRight", 15)
@@ -13,10 +34,6 @@
                        data-on:click="@DashboardNav.InTab(Model.PrefixFragmentUrl(Detail.Name, crumb.Prefix))">@crumb.Label</a>
                 }
             </nav>
-            @if (Detail.Error is null)
-            {
-                <span class="files-meta" title="@($"{Detail.PageBytes:N0} bytes")">@Detail.PageSummary</span>
-            }
         </div>
         <div class="files-actions">
             @if (Model.CanWrite)
@@ -29,9 +46,18 @@
                     <button type="button" class="ts-btn ts-menu-item" data-copy-value="@Detail.Name">
                         @UiIcons.Svg("Copy", 16) <span data-copy-label>Copy bucket name</span>
                     </button>
+                    <button type="button" class="ts-btn ts-menu-item" data-copy-value="@BucketId">
+                        @UiIcons.Svg("Copy", 16) <span data-copy-label>Copy bucket ID</span>
+                    </button>
+                    <button type="button" class="ts-btn ts-menu-item" data-copy-value="@Model.ProjectId">
+                        @UiIcons.Svg("Copy", 16) <span data-copy-label>Copy project ID</span>
+                    </button>
                     @if (Model.CanWrite)
                     {
                         <hr class="ts-menu-sep" />
+                        <button type="button" class="ts-btn ts-menu-item files-new" data-slideover-open="@FilesRoutes.CreateBucketSlideOverId">
+                            @UiIcons.Svg("Plus", 16) New bucket
+                        </button>
                         <form action="@Model.ActionUrl("buckets/delete")" method="post"
                               data-indicator="@Model.Busy("delete", Detail.Name)"
                               data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("buckets/delete"), $"Bucket '{Detail.Name}' and every file inside it will be permanently deleted. This cannot be undone.", "Delete this bucket?", "Delete bucket")">
@@ -49,24 +75,50 @@
         <div class="files-tools">
             @if (Detail.Objects.Count > 0)
             {
-                <TableFilter Id="@FilterSignal" Signal="@FilterSignal" TableId="objects-table"
-                             Placeholder="@(Detail.IsComplete ? "Search files" : "Search this page")" Label="Search loaded files" />
+                <div class="files-modes" role="group" aria-label="Browse files">
+                    <button type="button" data-mode="folders" aria-pressed="true">@UiIcons.Svg("Folder", 16) Folders</button>
+                    <button type="button" data-mode="keys" aria-pressed="false">@UiIcons.Svg("Layers", 16) Object keys</button>
+                </div>
+                <label class="files-search">
+                    @UiIcons.Svg("Search", 16)
+                    <input type="search" placeholder="@(Detail.IsComplete ? "Search by key, ID or hash" : "Search this page by key, ID or hash")"
+                           aria-label="Search loaded files by key, object ID or SHA-256" aria-controls="objects-table" autocomplete="off" spellcheck="false" />
+                    <kbd>/</kbd>
+                </label>
             }
             <details class="files-prefix-toggle">
-                <summary class="ts-btn ts-btn-secondary" aria-label="Path prefix" title="Path prefix">@UiIcons.Svg("Filter", 15) <span>Path prefix</span></summary>
+                <summary class="ts-btn ts-btn-secondary ts-btn-icon" aria-label="Filter, sort and path prefix" title="Filter, sort and path prefix">@UiIcons.Svg("SlidersHorizontal", 16)</summary>
+                @if (Detail.Objects.Count > 0)
+                {
+                    <div class="files-filters">
+                        <label>Type
+                            <select class="ts-select" data-file-type>
+                                <option value="">All files</option>
+                                <option>Images</option>
+                                <option>Data</option>
+                                <option>Other</option>
+                            </select>
+                        </label>
+                        <label>Sort
+                            <select class="ts-select" data-file-sort>
+                                <option value="key">Name A–Z</option>
+                                <option value="-key">Name Z–A</option>
+                                <option value="-sizeBytes">Largest first</option>
+                                <option value="sizeBytes">Smallest first</option>
+                                <option value="-updatedAt">Newest first</option>
+                                <option value="updatedAt">Oldest first</option>
+                            </select>
+                        </label>
+                    </div>
+                }
                 <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
                     <input type="hidden" name="projectId" value="@Model.ProjectId" />
                     <input type="hidden" name="bucket" value="@Detail.Name" />
                     <input class="ts-input mono" aria-label="Path prefix" name="prefix" value="@Detail.Prefix"
-                           maxlength="@FilesRoutes.MaxPrefixLength" placeholder="reports/2026/" autocomplete="off" spellcheck="false" />
+                           maxlength="@FilesRoutes.MaxPrefixLength" placeholder="Path prefix, e.g. reports/2026/" autocomplete="off" spellcheck="false" />
                     <button type="submit" class="ts-btn ts-btn-secondary">Apply</button>
                 </form>
             </details>
-            @if (Detail.Prefix.Length > 0)
-            {
-                <a class="ts-btn ts-btn-ghost" href="@Model.SelectUrl(Detail.Name)"
-                   data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">@UiIcons.Svg("X", 14) Clear prefix</a>
-            }
         </div>
     }
 
@@ -76,85 +128,46 @@
     }
     else
     {
-        <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files"
-                   EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
-            <EmptyActions>
-                @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
+        <div class="files-workspace">
+            <div class="files-list">
+                <DataTable TItem="ObjectInfo" Items="@Detail.Objects" Id="objects-table" Caption="Files"
+                           EmptyTitle="@EmptyTitle" EmptyMessage="@EmptyMessage" EmptyIcon="FolderOpen">
+                    <EmptyActions>
+                        @if (Detail.Prefix.Length > 0 || !Detail.IsFirstPage)
+                        {
+                            <a class="ts-btn ts-btn-secondary" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Show all files</a>
+                        }
+                    </EmptyActions>
+                    <Header>
+                        <th>@SortButton("key", "Name")</th>
+                        <th class="files-id">Object ID</th>
+                        <th class="files-size">@SortButton("sizeBytes", "Size")</th>
+                        <th class="files-date">@SortButton("updatedAt", "Updated")</th>
+                        <th class="files-controls"><span class="sr-only">Actions</span></th>
+                    </Header>
+                    <Row Context="obj">
+                        <FileRow Model="@Model" Detail="@Detail" Obj="@obj" />
+                    </Row>
+                </DataTable>
+                @if (Detail.Objects.Count > 0)
                 {
-                    <a class="ts-btn ts-btn-secondary" href="@Model.SelectUrl(Detail.Name)" data-on:click="@DashboardNav.InTab(Model.FragmentUrl(Detail.Name))">Show all files</a>
+                    <div class="files-no-results" hidden>
+                        No matching files. <button type="button" class="ts-btn ts-btn-ghost" data-clear-files>Clear filters</button>
+                    </div>
+                    <div class="files-summary">
+                        <span role="status" title="@($"{Detail.PageBytes:N0} bytes")">@Detail.PageSummary</span>
+                        @if (Model.CanWrite)
+                        {
+                            <button type="button" class="ts-btn ts-btn-ghost" data-slideover-open="@FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name)">@UiIcons.Svg("UploadCloud", 16) Drop to upload</button>
+                        }
+                    </div>
                 }
-            </EmptyActions>
-            <Header>
-                <th>Name</th>
-                <th class="files-type">Content type</th>
-                <th class="files-size">Size</th>
-                <th class="files-date">Updated</th>
-                <th class="files-controls"><span class="sr-only">Actions</span></th>
-            </Header>
-            <Row Context="obj">
-                @{
-                    var kind = FileKind(obj.ContentType, obj.Key);
-                    var start = obj.Key.LastIndexOf('/') + 1;
-                    var folder = obj.Key[..start];
-                    var fileName = obj.Key[start..];
-                    var download = Model.DownloadUrl(Detail.Name, obj.Key);
-                    var updated = obj.UpdatedAt.ToString("MMM d, yyyy", CultureInfo.InvariantCulture);
-                }
-                <tr id="@Model.Busy("object", Detail.Name, obj.Key)" data-object-key="@obj.Key"
-                    data-filter-text="@DashboardFilter.Text(obj.Key, obj.ContentType)" data-show="@FilterShow">
-                    <td>
-                        <div class="files-entry">
-                            <span class="ts-icon-tile" data-kind="@kind.Kind" aria-hidden="true" title="@obj.ContentType">@UiIcons.Svg(kind.Icon, 17)</span>
-                            <div>
-                                @if (fileName.Length > 64)
-                                {
-                                    <details class="files-long-name">
-                                        <summary title="@obj.Key"><span class="ts-object-key">@fileName</span>@UiIcons.Svg("ChevronDown", 15)</summary>
-                                        <a class="files-name ts-object-key" href="@download" download title="@($"Download {obj.Key}")">@fileName</a>
-                                    </details>
-                                }
-                                else
-                                {
-                                    <a class="files-name ts-object-key" href="@download" download title="@($"Download {obj.Key}")">@fileName</a>
-                                }
-                                @if (folder.Length > 0 && folder != Detail.Prefix)
-                                {
-                                    <a class="files-folder ts-object-key" href="@Model.PrefixUrl(Detail.Name, folder)"
-                                       aria-label="@($"Browse {folder}")" data-on:click="@DashboardNav.InTab(Model.PrefixFragmentUrl(Detail.Name, folder))">@folder</a>
-                                }
-                                <span class="files-meta files-compact">@DashboardFormat.Bytes(obj.SizeBytes) · @updated</span>
-                            </div>
-                        </div>
-                    </td>
-                    <td class="files-type" title="@obj.ContentType">@obj.ContentType</td>
-                    <td class="files-size mono" title="@($"{obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(obj.SizeBytes)</td>
-                    <td class="files-date" title="@DashboardFormat.Date(obj.UpdatedAt)">@updated</td>
-                    <td class="files-controls">
-                        <div class="files-actions">
-                            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-value="@Model.PublicDownloadUrl(Detail.Name, obj.Key)"
-                                    title="Copy URL" aria-label="@($"Copy URL for {obj.Key}")">
-                                @UiIcons.Svg("Link", 16)<span data-copy-label class="sr-only">Copy URL</span>
-                            </button>
-                            <a class="ts-btn ts-btn-ghost ts-btn-icon" href="@download" download title="@($"Download {obj.Key}\nSHA-256: {obj.Sha256}")" aria-label="@($"Download {obj.Key}")">@UiIcons.Svg("Download", 16)</a>
-                            @if (Model.CanWrite)
-                            {
-                                <form action="@Model.ActionUrl("objects/delete")" method="post"
-                                      data-indicator="@Model.Busy("delete-object", Detail.Name, obj.Key)"
-                                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"File '{obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this file?", "Delete file")">
-                                    <input type="hidden" name="bucket" value="@Detail.Name" />
-                                    <input type="hidden" name="prefix" value="@Detail.Prefix" />
-                                    <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
-                                    <input type="hidden" name="key" value="@obj.Key" />
-                                    <SubmitButton Busy="@Model.Busy("delete-object", Detail.Name, obj.Key)" Icon="Trash2"
-                                                  Class="ts-btn ts-btn-icon ts-btn-ghost files-delete" Title="Delete file" AriaLabel="@($"Delete {obj.Key}")" />
-                                </form>
-                            }
-                        </div>
-                    </td>
-                </tr>
-            </Row>
-        </DataTable>
-
+            </div>
+            @if (Detail.Objects.Count > 0)
+            {
+                <FileInspector UploadDrawer="@(Model.CanWrite ? FilesRoutes.UploadSlideOverId(Model.ProjectId, Detail.Name) : null)" />
+            }
+        </div>
         @if (!Detail.IsComplete)
         {
             <PaginationBar Id="files-pager" AriaLabel="File pagination"
@@ -166,7 +179,7 @@
                            NextOnClick="@(Detail.HasMore ? DashboardNav.InTab(Model.PageFragmentUrl(Detail, Detail.NextCursor)) : null)" />
         }
     }
-</section>
+</ts-file-browser>
 
 @code {
     [Parameter, EditorRequired]
@@ -175,11 +188,13 @@
     [Parameter, EditorRequired]
     public BucketDetailModel Detail { get; set; } = default!;
 
-    private string FilterSignal { get; set; } = string.Empty;
+    private string BucketId => Model.Buckets.First(Model.IsSelected).Id;
 
-    protected override void OnParametersSet() => FilterSignal = Model.Busy("filter", Detail.Name, Detail.Prefix, Detail.Cursor);
+    internal static string ShortId(string value) => value.Length > 10 ? $"{value[..5]}…{value[^4..]}" : value;
 
-    private string FilterShow => DashboardFilter.Show(FilterSignal);
+    private static RenderFragment SortButton(string key, string label) => @<button type="button" data-sort="@key">
+        <span>@label</span>@UiIcons.Svg("ArrowUp", 14)
+    </button>;
 
     private static readonly string PrefixSubmit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(FilesRoutes.Key, null));
 
@@ -188,59 +203,4 @@
     private string EmptyMessage => !Detail.IsFirstPage ? "Return to the beginning of this bucket."
         : Detail.Prefix.Length > 0 ? $"No file paths start with “{Detail.Prefix}”. Try another prefix."
         : Model.CanWrite ? "Drop a file here or choose Upload file to get started." : "There are no files to download in this bucket.";
-
-    private static (string Kind, string Icon) FileKind(string contentType, string key)
-    {
-        var lowerType = contentType.ToLowerInvariant();
-        var lowerKey = key.ToLowerInvariant();
-        if (lowerType.Contains("svg", StringComparison.Ordinal) || lowerKey.EndsWith(".svg", StringComparison.Ordinal)) return ("code", "FileCode");
-        if (lowerType.StartsWith("image/", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".png", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".jpg", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".jpeg", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".gif", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".webp", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".avif", StringComparison.Ordinal))
-        {
-            return ("image", "Image");
-        }
-
-        if (lowerType.StartsWith("video/", StringComparison.Ordinal) || lowerType.StartsWith("audio/", StringComparison.Ordinal)) return ("media", "Play");
-        if (lowerType.Contains("json", StringComparison.Ordinal) || lowerKey.EndsWith(".json", StringComparison.Ordinal)) return ("code", "FileJson");
-        if (lowerType.Contains("javascript", StringComparison.Ordinal)
-            || lowerType.Contains("xml", StringComparison.Ordinal)
-            || lowerType.Contains("yaml", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".js", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".ts", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".cs", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".py", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".go", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".rs", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".xml", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".yaml", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".yml", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".md", StringComparison.Ordinal))
-        {
-            return ("code", "FileCode");
-        }
-
-        if (lowerType.Contains("csv", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".csv", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".tsv", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".sqlite", StringComparison.Ordinal))
-        {
-            return ("data", "Table");
-        }
-
-        if (lowerType.Contains("zip", StringComparison.Ordinal)
-            || lowerType.Contains("gzip", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".tar", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".tgz", StringComparison.Ordinal)
-            || lowerKey.EndsWith(".zst", StringComparison.Ordinal))
-        {
-            return ("archive", "Archive");
-        }
-
-        return ("file", "FileText");
-    }
 }

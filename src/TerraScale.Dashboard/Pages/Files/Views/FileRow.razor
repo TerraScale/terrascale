@@ -1,0 +1,110 @@
+@{
+    var kind = FileKind(Obj.ContentType, Obj.Key);
+    var start = Obj.Key.LastIndexOf('/') + 1;
+    var shortId = BucketObjectsPanel.ShortId(Obj.Id);
+}
+<tr id="@Model.Busy("object", Detail.Name, Obj.Key)" data-object-key="@Obj.Key" data-object="@System.Text.Json.JsonSerializer.Serialize(Obj, WorkspaceJson.Pretty)"
+    data-download="@Model.DownloadUrl(Detail.Name, Obj.Key)" data-url="@Model.PublicDownloadUrl(Detail.Name, Obj.Key)">
+    <td>
+        <button type="button" class="files-entry" data-inspect aria-pressed="false" aria-controls="file-inspector" title="@Obj.Key">
+            <span class="files-kind" data-kind="@kind.Kind" aria-hidden="true">@UiIcons.Svg(kind.Icon, 18)</span>
+            <span class="files-name">
+                <span class="files-key-prefix">@Obj.Key[..start]</span>@Obj.Key[start..]
+                <span class="files-meta files-compact">@DashboardFormat.Bytes(Obj.SizeBytes) · @shortId</span>
+            </span>
+        </button>
+    </td>
+    <td class="files-id">
+        <button type="button" class="files-copy-id mono" data-copy-value="@Obj.Id" title="@($"Copy object ID · {Obj.Id}")" aria-label="@($"Copy object ID for {Obj.Key}")">
+            @shortId @UiIcons.Svg("Copy", 14)<span data-copy-label class="sr-only">Copy object ID</span>
+        </button>
+    </td>
+    <td class="files-size" title="@($"{Obj.SizeBytes:N0} bytes")">@DashboardFormat.Bytes(Obj.SizeBytes)</td>
+    <td class="files-date" title="@DashboardFormat.Date(Obj.UpdatedAt)">@Obj.UpdatedAt.UtcDateTime.ToString("MMM d", CultureInfo.InvariantCulture)</td>
+    <td class="files-controls">
+        <div class="files-actions">
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-copy-value="@Obj.Key" title="Copy object key" aria-label="@($"Copy key for {Obj.Key}")">
+                @UiIcons.Svg("Copy", 16)<span data-copy-label class="sr-only">Copy object key</span>
+            </button>
+            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon" data-file-menu aria-haspopup="true" aria-controls="file-actions"
+                    title="File actions" aria-label="@($"Actions for {Obj.Key}")">@UiIcons.Svg("MoreHorizontal", 18)</button>
+            @if (Model.CanWrite)
+            {
+                <form action="@Model.ActionUrl("objects/delete")" method="post" hidden
+                      data-indicator="@Model.Busy("delete-object", Detail.Name, Obj.Key)"
+                      data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(Model.ActionUrl("objects/delete"), $"File '{Obj.Key}' will be permanently deleted from '{Detail.Name}'.", "Delete this file?", "Delete file")">
+                    <input type="hidden" name="bucket" value="@Detail.Name" />
+                    <input type="hidden" name="prefix" value="@Detail.Prefix" />
+                    <input type="hidden" name="@FilesRoutes.CursorField" value="@Detail.Cursor" />
+                    <input type="hidden" name="key" value="@Obj.Key" />
+                </form>
+            }
+        </div>
+    </td>
+</tr>
+
+@code {
+    [Parameter, EditorRequired]
+    public FilesTabModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public BucketDetailModel Detail { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public ObjectInfo Obj { get; set; } = default!;
+
+    private static (string Kind, string Icon) FileKind(string contentType, string key)
+    {
+        var lowerType = contentType.ToLowerInvariant();
+        var lowerKey = key.ToLowerInvariant();
+        if (lowerType.Contains("svg", StringComparison.Ordinal) || lowerKey.EndsWith(".svg", StringComparison.Ordinal)) return ("code", "FileCode");
+        if (lowerType.StartsWith("image/", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".png", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".jpg", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".jpeg", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".gif", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".webp", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".avif", StringComparison.Ordinal))
+        {
+            return ("image", "Image");
+        }
+
+        if (lowerType.StartsWith("video/", StringComparison.Ordinal) || lowerType.StartsWith("audio/", StringComparison.Ordinal)) return ("media", "Play");
+        if (lowerType.Contains("json", StringComparison.Ordinal) || lowerKey.EndsWith(".json", StringComparison.Ordinal)) return ("code", "FileJson");
+        if (lowerType.Contains("javascript", StringComparison.Ordinal)
+            || lowerType.Contains("xml", StringComparison.Ordinal)
+            || lowerType.Contains("yaml", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".js", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".ts", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".cs", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".py", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".go", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".rs", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".xml", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".yaml", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".yml", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".md", StringComparison.Ordinal))
+        {
+            return ("code", "FileCode");
+        }
+
+        if (lowerType.Contains("csv", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".csv", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".tsv", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".sqlite", StringComparison.Ordinal))
+        {
+            return ("data", "Table");
+        }
+
+        if (lowerType.Contains("zip", StringComparison.Ordinal)
+            || lowerType.Contains("gzip", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".tar", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".tgz", StringComparison.Ordinal)
+            || lowerKey.EndsWith(".zst", StringComparison.Ordinal))
+        {
+            return ("archive", "Archive");
+        }
+
+        return ("file", "FileText");
+    }
+}
