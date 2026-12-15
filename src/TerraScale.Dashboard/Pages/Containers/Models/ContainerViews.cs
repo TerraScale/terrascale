@@ -39,6 +39,8 @@ public sealed record ContainerServiceView(
 {
     public IReadOnlyList<string>? Digests { get; init; }
 
+    public ContainerRegistryView? Registry { get; init; }
+
     public bool CanDeploy => CanRequest && (Digests is null || Digests.Any(digest => digest != ContainersTabModel.Digest(Active?.Image ?? string.Empty)));
 
     public string? ManagedInRegion { get; init; }
@@ -64,6 +66,17 @@ public sealed record ContainerServiceView(
             && release.Detail is null
             && !string.Equals(release.Image, active.Image, StringComparison.Ordinal);
     }
+}
+
+public sealed record ContainerRegistryTagView(string Tag, string Digest, long SizeBytes);
+
+public sealed record ContainerRegistryView(
+    string Repository,
+    long StoredBytes,
+    long? LimitBytes,
+    IReadOnlyList<ContainerRegistryTagView> Tags)
+{
+    public double? Ratio => LimitBytes is > 0 ? (double)StoredBytes / LimitBytes.Value : null;
 }
 
 public sealed record ContainerReleaseAcceptedView(ContainerServiceView Service, long Version, bool Replayed);

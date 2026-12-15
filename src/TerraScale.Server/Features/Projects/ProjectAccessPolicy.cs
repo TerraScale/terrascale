@@ -87,6 +87,7 @@ public static class ProjectAccessPolicy
         new(Delete, "/app-domains/{id}", Owner, SessionOnly),
         new(Get, "/containers", Owner, SessionOnly),
         new(Get, Container, Owner, SessionOnly),
+        new(Get, Container + "/registry", Owner, SessionOnly),
         new(Post, Container + "/deploy", Owner, SessionOnly),
         new(Post, Container + "/rollback", Owner, SessionOnly),
         new(Get, "/dashboard/database-capacity", Viewer, SessionOnly),

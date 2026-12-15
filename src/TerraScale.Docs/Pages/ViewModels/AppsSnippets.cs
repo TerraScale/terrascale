@@ -8,6 +8,11 @@ internal static class AppsSnippets
         ./ts domain verify "$ROUTE_ID"
         """;
 
+    public const string Registry = """
+        WORKER_IMAGE=$(./ts registry push worker ./worker-oci --tag candidate)
+        ./ts registry list worker
+        """;
+
     public const string ManageService = """
         ./ts container list
         ./ts container deploy worker --image "$WORKER_IMAGE" --expected-version "$VERSION"

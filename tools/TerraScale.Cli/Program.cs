@@ -27,6 +27,7 @@ internal static class Program
         ts branch COMMAND             Create a schema-only branch database and compare schemas
         ts domain COMMAND             Register, verify and manage app domains and paths
         ts container COMMAND          Inspect usage and request a container release
+        ts registry COMMAND           Push an OCI image to the project registry and list tags
         ts sdk update [folder]        Update TerraScale/ to the app SDK bundled with this ts
         ts info [folder]              Show the ts version, app SDK, preview and remote settings
         ts --version                  Print the ts version
@@ -48,6 +49,10 @@ internal static class Program
         if (args is ["help", "domain" or "container"])
         {
             return ManagementCommand.Help(args[1]);
+        }
+        if (args is ["help", "registry"])
+        {
+            return RegistryCommand.Help();
         }
         if (args.Length == 2 && args[0] == "help" && args[1] == "migrate")
         {
@@ -98,6 +103,10 @@ internal static class Program
         if (command is "domain" or "container")
         {
             return await ManagementCommand.RunAsync(args, ct);
+        }
+        if (command == "registry")
+        {
+            return await RegistryCommand.RunAsync(args, ct);
         }
         if (command == "migrate")
         {

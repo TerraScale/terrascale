@@ -176,3 +176,31 @@ public sealed class RollbackContainerEndpoint(RequestAuth auth, SystemStore syst
             return await ContainerEndpointSupport.ReleaseAsync(HttpContext, audit, projectId, name, AuditActions.ContainerRollbackRequested, outcome);
         }, cancellationToken);
 }
+
+public sealed class GetRegistryEndpoint(RequestAuth auth, SystemStore systemStore, ContainerReleases? containers = null)
+    : EndpointWithoutRequest<IResult>
+{
+    public override void Configure()
+    {
+        Get("/projects/{projectId}/containers/{service}/registry");
+        AuthenticateInHandler();
+        Tags(ContainerEndpointSupport.Tag);
+        Summary("List container image tags and storage");
+        Description("Returns the repository, tags, image sizes and unique bytes stored for an approved service. Requires the project owner's session.");
+        Produces<RegistrySummary>(StatusCodes.Status200OK);
+        Produces<ApiError>(StatusCodes.Status401Unauthorized);
+        Produces<ApiError>(StatusCodes.Status403Forbidden);
+        Produces<ApiError>(StatusCodes.Status404NotFound);
+        Produces<ApiError>(StatusCodes.Status409Conflict);
+        Produces<ApiError>(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
+        ContainerEndpointSupport.AuthorizedAsync(HttpContext, auth, systemStore, containers, async (service, projectId) =>
+            await service.GetAsync(projectId, DatabaseAccess.RouteValue(HttpContext, "service"), cancellationToken) switch
+            {
+                ContainerServiceDetail { Registry: { } summary } => Results.Json(summary, ServerJson.Options),
+                ContainerServiceDetail => RequestAuth.ErrorResult(404, "registry_disabled", "This service has no TerraScale registry."),
+                ContainerError error => ContainerEndpointSupport.Error(error),
+            }, cancellationToken);
+}

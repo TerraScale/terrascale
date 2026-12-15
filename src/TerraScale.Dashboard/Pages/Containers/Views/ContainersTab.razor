@@ -196,6 +196,48 @@
                                 </div>
                             }
 
+                            @if (service.Registry is { } registry && service.ManagedInRegion is null && service.DetailError is null)
+                            {
+                                <section class="ts-stack" aria-label="@($"Uploaded images for {service.Service}")" style="padding-top: 16px; border-top: 1px solid var(--ts-line)">
+                                    <div class="ts-stack-xs">
+                                        <strong class="card-title">Uploaded images</strong>
+                                        <span class="muted">Uploading leaves the running release unchanged. Copy an image digest to request a release.</span>
+                                    </div>
+                                    <UsageMeter Label="Registry storage"
+                                                Value="@DashboardFormat.Bytes(registry.StoredBytes)"
+                                                Limit="@(registry.LimitBytes is > 0 ? DashboardFormat.Bytes(registry.LimitBytes.Value) : null)"
+                                                Ratio="@registry.Ratio"
+                                                Meta="Layers shared between tags are stored and counted once."
+                                                ExactTitle="@($"{registry.StoredBytes:N0} bytes")" />
+                                    @if (registry.Tags.Count == 0)
+                                    {
+                                        <span class="muted">No images uploaded yet.</span>
+                                    }
+                                    else
+                                    {
+                                        <ul class="ts-stack-xs" role="list" style="list-style: none; margin: 0; padding: 0">
+                                            @foreach (var tag in registry.Tags.Take(ContainersTabModel.RegistryPreviewTags))
+                                            {
+                                                @TagRow((service, registry, tag))
+                                            }
+                                        </ul>
+                                        @if (registry.Tags.Count > ContainersTabModel.RegistryPreviewTags)
+                                        {
+                                            <details class="ts-stack-xs">
+                                                <summary class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">@($"Show {DashboardFormat.Count(registry.Tags.Count - ContainersTabModel.RegistryPreviewTags)} more of {DashboardFormat.Count(registry.Tags.Count)} tags")</summary>
+                                                <ul class="ts-stack-xs" role="list" style="list-style: none; margin: 0; padding: 0">
+                                                    @foreach (var tag in registry.Tags.Skip(ContainersTabModel.RegistryPreviewTags))
+                                                    {
+                                                        @TagRow((service, registry, tag))
+                                                    }
+                                                </ul>
+                                            </details>
+                                        }
+                                    }
+                                    <span class="muted" style="overflow-wrap: anywhere">Push with <code class="mono">@ContainersTabModel.PushHint(service.Service)</code></span>
+                                </section>
+                            }
+
                             @if (service.CanDeploy)
                             {
                                 <div id="@panelId"
@@ -451,6 +493,18 @@
 @code {
     [Parameter, EditorRequired]
     public ContainersTabModel Model { get; set; } = default!;
+
+    private static RenderFragment TagRow((ContainerServiceView Service, ContainerRegistryView Registry, ContainerRegistryTagView Tag) row)
+    {
+        var (label, tone) = ContainersTabModel.TagStatus(row.Service, row.Tag);
+        var image = $"{row.Registry.Repository}@{row.Tag.Digest}";
+        return @<li class="ts-row" style="flex-wrap: wrap; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--ts-line)">
+            <span class="mono" style="min-width: 0; overflow-wrap: anywhere">@row.Tag.Tag</span>
+            <CopyPill Value="@image" Display="@ContainersTabModel.ShortDigest(image)" Label="@($"image {row.Tag.Tag}")" />
+            <span class="muted mono ts-nowrap" style="font-variant-numeric: tabular-nums">@DashboardFormat.Bytes(row.Tag.SizeBytes)</span>
+            <StatusPill Label="@label" Tone="@tone" ShowDot="@(tone != DashboardTones.Muted)" />
+        </li>;
+    }
 
     private static readonly CountNoun ServiceNoun = new("approved service", "approved services");
 

@@ -63,6 +63,11 @@ public static class RequestBodyLimits
 
     internal static long NonUploadLimit(string path)
     {
+        if (StartsWith(path, "/v2/ts/") && path.Contains("/blobs/uploads/", StringComparison.Ordinal))
+        {
+            return 512L * 1024 * 1024;
+        }
+
         if (path.Equals("/app/_/apps/deploy", StringComparison.OrdinalIgnoreCase))
         {
             return HostingLimits.MaxComponentBytes + 64L * 1024;

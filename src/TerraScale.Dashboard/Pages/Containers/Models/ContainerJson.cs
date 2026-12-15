@@ -67,7 +67,7 @@ internal static class ContainerJson
             releases.Add(Release(item));
         }
 
-        return Service(root, releases) with { HistoryLoaded = true };
+        return Service(root, releases) with { HistoryLoaded = true, Registry = Registry(root) };
     }
 
     private static ContainerServiceView Service(JsonElement item, IReadOnlyList<ContainerReleaseView> releases) =>
@@ -85,6 +85,33 @@ internal static class ContainerJson
                 ? digests.EnumerateArray().Select(static digest => digest.GetString() ?? throw new FormatException("digests")).ToArray()
                 : null,
         };
+
+    private static ContainerRegistryView? Registry(JsonElement root)
+    {
+        if (!root.TryGetProperty("registry", out var registry) || registry.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        try
+        {
+            var tags = new List<ContainerRegistryTagView>();
+            foreach (var tag in registry.GetProperty("tags").EnumerateArray())
+            {
+                tags.Add(new ContainerRegistryTagView(Text(tag, "tag"), Text(tag, "digest"), tag.GetProperty("sizeBytes").GetInt64()));
+            }
+
+            return new ContainerRegistryView(
+                Text(registry, "repository"),
+                registry.GetProperty("storedBytes").GetInt64(),
+                registry.TryGetProperty("limitBytes", out var limit) && limit.ValueKind == JsonValueKind.Number ? limit.GetInt64() : null,
+                tags);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
 
     private static ContainerReleaseView? OptionalRelease(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? Release(value) : null;

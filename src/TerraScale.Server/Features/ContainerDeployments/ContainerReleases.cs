@@ -46,13 +46,15 @@ public sealed partial class ContainerReleases
     private readonly ContainerLedger ledger;
     private readonly ServerConfig config;
     private readonly TimeProvider time;
+    internal ContainerRegistry? Registry { get; }
 
-    internal ContainerReleases(ContainerAllowlist allowlist, ContainerLedger ledger, ServerConfig config, TimeProvider time)
+    internal ContainerReleases(ContainerAllowlist allowlist, ContainerLedger ledger, ServerConfig config, TimeProvider time, ContainerRegistry? registry)
     {
         this.allowlist = allowlist;
         this.ledger = ledger;
         this.config = config;
         this.time = time;
+        Registry = registry;
     }
 
     internal async ValueTask<ContainerListOutcome> ListAsync(string projectId, CancellationToken cancellationToken) =>
@@ -93,7 +95,7 @@ public sealed partial class ContainerReleases
         {
             AllowedContainer entry => await ledger.ReadAsync(projectId, entry.Service, cancellationToken) switch
             {
-                LedgerSnapshot snapshot => Detail(entry, snapshot),
+                LedgerSnapshot snapshot => Detail(entry, snapshot) with { Registry = Registry?.Open(entry)?.Summary(time.GetUtcNow()) },
                 ContainerError error => error,
             },
             ContainerError error => error,
@@ -111,6 +113,8 @@ public sealed partial class ContainerReleases
                 $"Use an image of {entry.Repository} pinned by digest, such as {entry.Repository}@sha256:<64 hex characters>."),
             AllowedContainer entry when !entry.Permits(request.Image![(entry.Repository.Length + 1)..]) => ContainerError.Invalid(
                 $"Use one of the digests approved for this service: {string.Join(", ", entry.Digests!)}."),
+            AllowedContainer entry when Registry?.Open(entry) is { } repo && !repo.HasManifest(request.Image![(entry.Repository.Length + 1)..]) =>
+                ContainerError.Invalid("Push the image to this service’s registry before requesting deployment."),
             AllowedContainer entry => await SubmitAsync(entry, idempotencyKey, request.ExpectedVersion,
                 $"deploy\n{request.Image}", new DeployIntent(request.Image ?? string.Empty), cancellationToken),
             ContainerError error => error,
@@ -126,7 +130,7 @@ public sealed partial class ContainerReleases
         {
             AllowedContainer when request.ToVersion is <= 0 => ContainerError.Invalid("toVersion must be a positive release version."),
             AllowedContainer entry => await SubmitAsync(entry, idempotencyKey, request.ExpectedVersion,
-                $"rollback\n{request.ToVersion}", new RollbackIntent(request.ToVersion, entry), cancellationToken),
+                $"rollback\n{request.ToVersion}", new RollbackIntent(request.ToVersion, entry, Registry?.Open(entry)), cancellationToken),
             ContainerError error => error,
         };
 
@@ -166,7 +170,7 @@ public sealed partial class ContainerReleases
         };
     }
 
-    private AllowlistLookup Resolve(string projectId, string service) => allowlist.Current() switch
+    internal AllowlistLookup Resolve(string projectId, string service) => allowlist.Current() switch
     {
         AllowedContainers allowed => allowed.Find(projectId, service) switch
         {

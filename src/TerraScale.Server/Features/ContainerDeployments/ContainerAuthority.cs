@@ -50,6 +50,11 @@ public sealed partial class ContainerAuthorityMiddleware(
     public static string? ContainerProjectId(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context.Items[RegistryAuthentication.Route] is string[] parts)
+        {
+            return parts[3].ToUpperInvariant();
+        }
+
         if (context.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: { } raw })
         {
             var pattern = raw.AsSpan().TrimStart('/');

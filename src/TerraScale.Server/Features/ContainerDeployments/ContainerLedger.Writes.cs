@@ -4,7 +4,7 @@ namespace TerraScale.Server.Features.ContainerDeployments;
 
 internal sealed record DeployIntent(string Image);
 
-internal sealed record RollbackIntent(long? ToVersion, AllowedContainer Entry);
+internal sealed record RollbackIntent(long? ToVersion, AllowedContainer Entry, ImageRepository? Registry);
 
 internal readonly union LedgerIntent(DeployIntent, RollbackIntent);
 
@@ -146,7 +146,9 @@ internal sealed partial class ContainerLedger
             || !rollback.Entry.Permits(release.Image[(rollback.Entry.Repository.Length + 1)..])
             ? ContainerError.Conflict("digest_not_allowed",
                 $"The image of version {release.Version} is not among the digests approved for this service.")
-            : new PlannedRelease(release.Image, ContainerReleaseKinds.Rollback, release.Version);
+            : rollback.Registry is { } repo && !repo.HasManifest(release.Image[(rollback.Entry.Repository.Length + 1)..])
+                ? ContainerError.Conflict("image_missing", "The previous image is missing from the registry.")
+                : new PlannedRelease(release.Image, ContainerReleaseKinds.Rollback, release.Version);
     }
 
     private static async ValueTask<LedgerWriteOutcome> InsertAsync(

@@ -19,6 +19,10 @@ export const containerAllowlistFile = (dataDir: string): string => path.join(dat
 
 export const containerLedgerFile = (dataDir: string): string => path.join(dataDir, "containers", "releases.db");
 
+export const containerRegistryDir = (dataDir: string): string => path.join(dataDir, "registry");
+
+export const containerRegistryHost = "registry.example.com";
+
 export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
 export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
@@ -247,7 +251,7 @@ export class ServerProcess {
 
   start(): void {
     const env: NodeJS.ProcessEnv = { ...process.env };
-    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_"];
+    const scrubbedPrefixes = ["TS_S3_", "TS_TIERED_", "TS_WEBHOOKS_", "TS_METRICS_", "TS_SMTP_", "TS_MAIL_", "TS_CF_", "TS_EDGE_", "TS_READ_CDN_", "TS_CONTAINER_REGISTRY_"];
     for (const key of Object.keys(env)) {
       if (scrubbedPrefixes.some((prefix) => key.startsWith(prefix))) {
         delete env[key];
@@ -265,6 +269,8 @@ export class ServerProcess {
       TS_APP_ROUTES_FILE: path.join(this.dataDir, "app-routes.json"),
       TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(this.dataDir),
       TS_CONTAINERS_LEDGER: containerLedgerFile(this.dataDir),
+      TS_CONTAINER_REGISTRY_DIR: containerRegistryDir(this.dataDir),
+      TS_CONTAINER_REGISTRY_HOST: containerRegistryHost,
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),

@@ -32,6 +32,7 @@ internal static class ContainerRegistration
         services.AddSingleton(ContainerAuthorityConfig.FromEnvironment());
         var allowlist = Environment.GetEnvironmentVariable(AllowlistVariable)?.Trim();
         var ledger = Environment.GetEnvironmentVariable(LedgerVariable)?.Trim();
+        ContainerRegistry.Register(services, !string.IsNullOrEmpty(allowlist));
         if (string.IsNullOrEmpty(allowlist) && string.IsNullOrEmpty(ledger))
         {
             return services;
@@ -51,7 +52,8 @@ internal static class ContainerRegistration
             provider.GetRequiredService<ContainerAllowlist>(),
             provider.GetRequiredService<ContainerLedger>(),
             provider.GetRequiredService<ServerConfig>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetService<ContainerRegistry>()));
         return services;
     }
 }

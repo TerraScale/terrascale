@@ -558,8 +558,19 @@ public static class ServicesExtension
             app.UseMiddleware<LocalRateLimiterMiddleware>();
             app.UseMiddleware<CookieCsrfMiddleware>();
             app.UseMiddleware<DatabaseRegionProxyMiddleware>();
+            var registry = app.Services.GetService<ContainerRegistry>() is not null
+                || (app.Services.GetRequiredService<ContainerAuthorityConfig>().Node is { } authority
+                    && app.Services.GetRequiredService<ReplicationConfig>().NodeId != authority);
+            if (registry)
+            {
+                app.UseMiddleware<RegistryAuthentication>();
+            }
             app.UseMiddleware<ContainerAuthorityMiddleware>();
             app.UseMiddleware<RequestQuotaGuard>();
+            if (registry)
+            {
+                app.UseMiddleware<RegistryMiddleware>();
+            }
             app.UseMiddleware<ReplicationBookmarkMiddleware>();
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();

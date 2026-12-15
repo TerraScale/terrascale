@@ -47,7 +47,10 @@ public sealed record ContainerServiceDetail(
     ContainerRelease? Active,
     string Rollout,
     IReadOnlyList<ContainerRelease> Releases,
-    IReadOnlyList<string>? Digests);
+    IReadOnlyList<string>? Digests)
+{
+    public RegistrySummary? Registry { get; init; }
+}
 
 public sealed record ContainerServiceList(IReadOnlyList<ContainerService> Services);
 

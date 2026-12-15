@@ -1,10 +1,11 @@
+import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
-import { arr, equal, field, obj, ok } from "../assert.ts";
+import { arr, equal, field, num, obj, ok, str } from "../assert.ts";
 import type { Context } from "../context.ts";
 import { expectJson, expectStatus } from "../http.ts";
 import type { Step } from "../runner.ts";
-import { containerAllowlistFile, containerLedgerFile, serverIdentity } from "../server.ts";
+import { containerAllowlistFile, containerLedgerFile, containerRegistryHost, serverIdentity } from "../server.ts";
 
 const repository = "registry.example.com/e2e/api";
 const imageA = `${repository}@sha256:${"a".repeat(64)}`;
@@ -103,5 +104,112 @@ export async function containersPhase(ctx: Context, step: Step): Promise<void> {
     const blocked = expectJson(await http.post(`${base}/api/rollback`, { expectedVersion: 3 }, { token, headers: { "idempotency-key": "e2e-digest-0002" } }), 409, "roll back to an unapproved digest");
     equal(blocked["code"], "digest_not_allowed", "rollback never leaves the approved digests");
     equal(field(expectJson(await deploy({ image: `${repository}@${digestC}`, expectedVersion: 3 }, "e2e-digest-0003"), 202, "deploy an approved digest"), "version", "approved"), 4, "approved digest is requested");
+  });
+
+  await step("owners push and pull OCI images through the project-scoped registry with deduplicated storage, digest checks and owner-only access", async () => {
+    const { http } = ctx;
+    const { token } = await ctx.ensureSession();
+    const { a } = await ctx.ensureProjects();
+    const key = await ctx.ensureApiKey();
+    const lowerProjectId = a.id.toLowerCase();
+    const registryRepository = `${containerRegistryHost}/ts/${lowerProjectId}/api`;
+    const v2 = `/v2/ts/${lowerProjectId}/api`;
+    await writeFile(containerAllowlistFile(ctx.dataDir), JSON.stringify({ services: [{ projectId: a.id, service: "api", repository: registryRepository, region: serverIdentity.region }] }));
+
+    const sha = (bytes: Uint8Array): string => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    const append = (location: string, query: string): string => `${location}${location.includes("?") ? "&" : "?"}${query}`;
+    const relativeLocation = (headers: Headers, label: string): string => {
+      const location = str(headers.get("location") ?? undefined, `${label} Location`);
+      ok(location.startsWith(`${v2}/blobs/uploads/`), `${label}: Location is relative to the repository (${location})`);
+      return location;
+    };
+    const startUpload = async (label: string): Promise<string> => {
+      const started = await http.send("POST", `${v2}/blobs/uploads/`, { token });
+      expectStatus(started, 202, `${label}: start upload`);
+      return relativeLocation(started.headers, `${label}: start upload`);
+    };
+    const pushBlob = async (bytes: Uint8Array, label: string): Promise<string> => {
+      const digest = sha(bytes);
+      const patched = await http.send("PATCH", await startUpload(label), { token, body: bytes });
+      expectStatus(patched, 202, `${label}: PATCH data`);
+      const completed = await http.send("PUT", append(relativeLocation(patched.headers, `${label}: PATCH data`), `digest=${digest}`), { token });
+      expectStatus(completed, 201, `${label}: PUT digest`);
+      equal(completed.headers.get("docker-content-digest"), digest, `${label}: committed digest`);
+      const head = await http.send("HEAD", `${v2}/blobs/${digest}`, { token });
+      expectStatus(head, 200, `${label}: HEAD blob`);
+      equal(head.headers.get("content-length"), String(bytes.byteLength), `${label}: HEAD length`);
+      return digest;
+    };
+
+    const config = Buffer.from(JSON.stringify({ architecture: "amd64", os: "linux", rootfs: { type: "layers", diff_ids: [] } }));
+    const layer = Buffer.from("terrascale e2e registry layer");
+    const configDigest = await pushBlob(config, "config blob");
+    const layerDigest = await pushBlob(layer, "layer blob");
+    const manifest = JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: configDigest, size: config.byteLength },
+      layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", digest: layerDigest, size: layer.byteLength }],
+    });
+    const manifestBytes = Buffer.from(manifest);
+    const manifestDigest = sha(manifestBytes);
+    const manifestType = "application/vnd.oci.image.manifest.v1+json";
+    const putManifest = (tag: string, as: string) => http.send("PUT", `${v2}/manifests/${tag}`, { token: as, body: manifest, contentType: manifestType });
+
+    const pushed = await putManifest("e2e-reg-1", token);
+    expectStatus(pushed, 201, "push manifest by tag");
+    equal(pushed.headers.get("docker-content-digest"), manifestDigest, "manifest digest");
+    const pulled = await http.send("GET", `${v2}/manifests/${manifestDigest}`, { token, headers: { accept: manifestType } });
+    expectStatus(pulled, 200, "pull manifest by digest");
+    equal(sha(Buffer.from(pulled.text)), manifestDigest, "pulled manifest matches its digest");
+    const pulledLayer = await http.binary(`${v2}/blobs/${layerDigest}`, token);
+    equal(pulledLayer.status, 200, "pull layer by digest");
+    equal(sha(pulledLayer.bytes), layerDigest, "pulled layer matches its digest");
+
+    const registry = async (label: string) => {
+      const body = expectJson(await http.get(`/projects/${a.id}/containers/api/registry`, { token }), 200, label);
+      equal(body["repository"], registryRepository, `${label} repository`);
+      ok(num(body["limitBytes"], `${label} limitBytes`) > 0, `${label} has a storage limit`);
+      return body;
+    };
+    const before = await registry("registry after first push");
+    const storedBytes = num(before["storedBytes"], "storedBytes");
+    equal(storedBytes, config.byteLength + layer.byteLength + manifestBytes.byteLength, "stored bytes count each unique blob and manifest");
+
+    expectStatus(await putManifest("e2e-reg-2", token), 201, "re-tag identical manifest");
+    const after = await registry("registry after re-tag");
+    equal(after["storedBytes"], storedBytes, "re-tagging identical bytes stores nothing new");
+    const tags = arr(after["tags"], "tags").map((entry) => obj(entry, "tag"));
+    equal(JSON.stringify(tags.map((entry) => entry["tag"]).sort()), JSON.stringify(["e2e-reg-1", "e2e-reg-2"]), "both tags are listed");
+    for (const entry of tags) {
+      equal(entry["digest"], manifestDigest, `${String(entry["tag"])} digest`);
+      equal(entry["sizeBytes"], config.byteLength + layer.byteLength + manifestBytes.byteLength, `${String(entry["tag"])} size`);
+    }
+
+    const mismatch = Buffer.from("bytes that do not match the declared digest");
+    const mismatchPatch = await http.send("PATCH", await startUpload("mismatch"), { token, body: mismatch });
+    expectStatus(mismatchPatch, 202, "mismatch: PATCH data");
+    expectStatus(await http.send("PUT", append(relativeLocation(mismatchPatch.headers, "mismatch"), `digest=sha256:${"0".repeat(64)}`), { token }), 400, "digest mismatch is rejected");
+
+    expectStatus(await http.send("GET", `${v2}/manifests/${manifestDigest}`, { headers: { accept: manifestType } }), 401, "anonymous pull");
+    expectStatus(await http.send("POST", `${v2}/blobs/uploads/`), 401, "anonymous push");
+    expectStatus(await http.send("GET", `${v2}/manifests/${manifestDigest}`, { token: key.secret, headers: { accept: manifestType } }), 403, "API key pull");
+    expectStatus(await putManifest("e2e-reg-3", key.secret), 403, "API key push");
+    const outsider = expectJson(await http.post("/auth/register", { email: `registry-${randomUUID().slice(0, 8)}@example.com`, password: "correct-horse-battery-staple", name: "Registry Outsider" }), 201, "register another owner");
+    const outsiderToken = str(outsider["token"], "outsider token");
+    const foreignPull = await http.send("GET", `${v2}/manifests/${manifestDigest}`, { token: outsiderToken, headers: { accept: manifestType } });
+    ok(foreignPull.status === 403 || foreignPull.status === 404, `another owner cannot pull: got ${foreignPull.status}`);
+    ok(!foreignPull.text.includes(layerDigest), "another owner never sees the manifest");
+    const foreignPush = await http.send("POST", `${v2}/blobs/uploads/`, { token: outsiderToken });
+    ok(foreignPush.status === 403 || foreignPush.status === 404, `another owner cannot push: got ${foreignPush.status}`);
+    const foreignSummary = await http.get(`/projects/${a.id}/containers/api/registry`, { token: outsiderToken });
+    ok(foreignSummary.status === 403 || foreignSummary.status === 404, `another owner cannot read the registry: got ${foreignSummary.status}`);
+
+    const detail = expectJson(await http.get(`/projects/${a.id}/containers/api`, { token }), 200, "GET service with registry");
+    equal(field(detail, "registry.repository", "service detail"), registryRepository, "service detail includes the registry");
+    equal(field(detail, "registry.storedBytes", "service detail"), storedBytes, "service detail reports stored bytes");
+    const page = await http.get(`/app/containers?projectId=${a.id}`, { headers: { cookie: `ts_session=${token}` } });
+    expectStatus(page, 200, "open the Containers dashboard with registry tags");
+    ok(page.text.includes(registryRepository) && page.text.includes("e2e-reg-1"), "the dashboard lists the registry repository and tag");
   });
 }

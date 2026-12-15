@@ -70,6 +70,24 @@ public sealed record ContainersTabModel(
             : digest;
     }
 
+    public const int RegistryPreviewTags = 5;
+
+    public static string PushHint(string service) => $"ts registry push {service} <oci-layout-directory> --tag TAG";
+
+    public static (string Label, string Tone) TagStatus(ContainerServiceView service, ContainerRegistryTagView tag)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        ArgumentNullException.ThrowIfNull(tag);
+        if (service.Active is { } active && Digest(active.Image) == tag.Digest)
+        {
+            return ("Active", DashboardTones.Ok);
+        }
+
+        return service.Digests is { } approved && approved.Contains(tag.Digest, StringComparer.Ordinal)
+            ? ("Approved", DashboardTones.Info)
+            : ("Uploaded", DashboardTones.Muted);
+    }
+
     public static string VersionLabel(long version) => string.Create(CultureInfo.InvariantCulture, $"v{version}");
 
     public static (string Label, string Tone) RolloutStatus(string rollout) => rollout switch
