@@ -54,7 +54,7 @@ public sealed partial class LiveStreamSession
             {
                 LiveQuerySnapshot when rows + state.Rows > _config.MaxMaterializedRowsPerStream
                     || bytes + state.EstimatedBytes > _config.MaxRetainedBytesPerStream => Fail(slot, previous, BudgetExceeded(), updates),
-                LiveQuerySnapshot snapshot => Advance(slot, previousState, previous, state, snapshot, initial, updates),
+                LiveQuerySnapshot snapshot => Advance(slot, previousState, previous, state, snapshot, initial, _request.Plan.Snapshots, updates),
                 LiveQueryError error => Fail(slot, previous, error, updates),
             };
             if (accepted)
@@ -116,11 +116,14 @@ public sealed partial class LiveStreamSession
         LiveQueryState state,
         LiveQuerySnapshot snapshot,
         bool initial,
+        bool snapshots,
         List<LiveQueryUpdate> updates)
     {
-        var delta = initial
-            ? LiveOrderDiffer.ComputeDelta(null, snapshot, slot.Resume)
-            : slot.Shared.DeltaFrom(previousState, previous, state, snapshot);
+        var delta = snapshots
+            ? FullResult(initial ? null : previous, snapshot)
+            : initial
+                ? LiveOrderDiffer.ComputeDelta(null, snapshot, slot.Resume)
+                : slot.Shared.DeltaFrom(previousState, previous, state, snapshot);
         var cleared = slot.Error is not null;
         slot.Cleared = slot.Error;
         slot.Snapshot = snapshot;
@@ -134,6 +137,11 @@ public sealed partial class LiveStreamSession
 
         return true;
     }
+
+    private static LiveQueryDelta? FullResult(LiveQuerySnapshot? previous, LiveQuerySnapshot snapshot) =>
+        previous is not null && string.Equals(previous.Digest, snapshot.Digest, StringComparison.Ordinal)
+            ? null
+            : new LiveQueryDelta(snapshot.Digest, true, [], snapshot.Rows, [], [], snapshot.Total, snapshot.AggregateRows);
 
     private static bool Fail(Slot slot, LiveQuerySnapshot? previous, LiveQueryError error, List<LiveQueryUpdate> updates)
     {

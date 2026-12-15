@@ -78,7 +78,9 @@ export {
   type IncludeInput,
   type IncludeOptions,
   type QueryExecutor,
+  type QuerySnapshotListener,
   type QueryState,
+  type QuerySubscribeOptions,
   type SortInput,
   type WhereValueArgs,
 } from './query.js';

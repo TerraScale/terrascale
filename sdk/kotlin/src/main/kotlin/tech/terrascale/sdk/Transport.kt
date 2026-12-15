@@ -13,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
@@ -53,10 +54,111 @@ interface TerraScaleHttpClient {
     fun close() {}
 }
 
+interface StreamingHttpResponse : Closeable {
+    val statusCode: Int
+    val reasonPhrase: String?
+    val headers: Map<String, String>
+
+    fun readLine(): String?
+
+    fun readBody(): ByteArray
+
+    fun cancel()
+}
+
+interface TerraScaleStreamingHttpClient : TerraScaleHttpClient {
+    suspend fun openStream(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray?,
+        connectTimeoutMs: Long?,
+        idleTimeoutMs: Long?,
+    ): StreamingHttpResponse
+}
+
+private class OkHttpStreamingResponse(
+    private val call: Call,
+    private val response: Response,
+) : StreamingHttpResponse {
+    override val statusCode: Int = response.code
+    override val reasonPhrase: String? = response.message
+    override val headers: Map<String, String> = lowercaseHeaders(response)
+
+    override fun readLine(): String? = response.body?.source()?.readUtf8Line()
+
+    override fun readBody(): ByteArray = response.body?.bytes() ?: ByteArray(0)
+
+    override fun cancel() {
+        call.cancel()
+    }
+
+    override fun close() {
+        response.close()
+    }
+}
+
+private fun lowercaseHeaders(response: Response): Map<String, String> {
+    val result = LinkedHashMap<String, String>()
+    for (i in 0 until response.headers.size) {
+        result[response.headers.name(i).lowercase(Locale.ROOT)] = response.headers.value(i)
+    }
+    return result
+}
+
 class OkHttpTerraScaleClient(
     private val client: OkHttpClient = OkHttpClient(),
     private val ownsClient: Boolean = false,
-) : TerraScaleHttpClient {
+) : TerraScaleStreamingHttpClient {
+    override suspend fun openStream(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray?,
+        connectTimeoutMs: Long?,
+        idleTimeoutMs: Long?,
+    ): StreamingHttpResponse {
+        val requestBuilder = Request.Builder().url(url)
+        for ((name, value) in headers) {
+            requestBuilder.header(name, value)
+        }
+        val body = when {
+            bodyBytes != null -> bodyBytes.toRequestBody(JSON_MEDIA_TYPE)
+            method == "POST" || method == "PUT" || method == "PATCH" -> EMPTY_BODY
+            else -> null
+        }
+        requestBuilder.method(method, body)
+        val builder = client.newBuilder()
+            .callTimeout(0L, TimeUnit.MILLISECONDS)
+            .readTimeout(idleTimeoutMs?.coerceAtLeast(0L) ?: 0L, TimeUnit.MILLISECONDS)
+        if (connectTimeoutMs != null && connectTimeoutMs > 0L) {
+            builder.connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        }
+        val call = builder.build().newCall(requestBuilder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation {
+                call.cancel()
+            }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (continuation.isActive) {
+                            continuation.resume(OkHttpStreamingResponse(call, response))
+                        } else {
+                            response.close()
+                        }
+                    }
+                },
+            )
+        }
+    }
+
     override suspend fun execute(
         method: String,
         url: String,
@@ -95,10 +197,7 @@ class OkHttpTerraScaleClient(
                     override fun onResponse(call: Call, response: Response) {
                         try {
                             response.use { res ->
-                                val responseHeaders = LinkedHashMap<String, String>()
-                                for (i in 0 until res.headers.size) {
-                                    responseHeaders[res.headers.name(i).lowercase(Locale.ROOT)] = res.headers.value(i)
-                                }
+                                val responseHeaders = lowercaseHeaders(res)
                                 val bytes = res.body?.bytes() ?: ByteArray(0)
                                 val result = HttpResponseData(
                                     statusCode = res.code,
@@ -376,6 +475,111 @@ internal class TerraScaleTransport(
         }
     }
 
+    suspend fun openStream(
+        method: String,
+        path: String,
+        bodyText: String?,
+        options: RequestOptions?,
+        idleTimeoutMs: Long?,
+    ): StreamingHttpResponse {
+        val streamingClient = httpClient as? TerraScaleStreamingHttpClient
+            ?: throw TerraScaleError(
+                kind = TerraScaleErrorKind.INVALID,
+                code = "streaming_unsupported",
+                message = "The configured HTTP client does not support streaming responses.",
+            )
+        val requestHeaders = mergeHeaders(defaultHeaders, options?.headers)
+        val hasAuthOverride = hasHeader(requestHeaders, "authorization")
+        val hasBookmarkHeader = hasHeader(requestHeaders, BOOKMARK_HEADER)
+        val url = buildRequestUrl(baseUrl, path, emptyList())
+        val bodyBytes = bodyText?.toByteArray(StandardCharsets.UTF_8)
+        val connectTimeoutMs = options?.timeoutMs ?: timeoutMs
+        var refreshed = false
+        var renewedToken: String? = null
+        while (true) {
+            val resolvedAuth = resolveToken(renewedToken)
+            val bearer = resolvedAuth.token
+            if (bearer != null && !isValidHeaderValue(bearer)) {
+                throw TerraScaleError(
+                    kind = if (resolvedAuth.fromProvider) TerraScaleErrorKind.NETWORK else TerraScaleErrorKind.INVALID,
+                    code = if (resolvedAuth.fromProvider) "token_unavailable" else "invalid_request",
+                    message = if (resolvedAuth.fromProvider) {
+                        "The token provider returned a token that is not a valid HTTP header value."
+                    } else {
+                        "The supplied token is not a valid HTTP header value; the request was not sent."
+                    },
+                )
+            }
+            val outgoingHeaders = LinkedHashMap<String, String>(requestHeaders)
+            outgoingHeaders.keys.removeAll { it.lowercase(Locale.ROOT) == "accept" }
+            outgoingHeaders["Accept"] = "text/event-stream"
+            if (bodyBytes != null && !hasHeader(outgoingHeaders, "content-type")) {
+                outgoingHeaders["Content-Type"] = "application/json"
+            }
+            if (!hasAuthOverride && bearer != null) {
+                outgoingHeaders["Authorization"] = "Bearer $bearer"
+            }
+            val currentBookmark = session.bookmark
+            if (forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
+                outgoingHeaders["X-TerraScale-Bookmark"] = currentBookmark
+            }
+            val response = try {
+                streamingClient.openStream(
+                    method = method,
+                    url = url,
+                    headers = outgoingHeaders,
+                    bodyBytes = bodyBytes,
+                    connectTimeoutMs = connectTimeoutMs,
+                    idleTimeoutMs = idleTimeoutMs,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: TerraScaleError) {
+                throw error
+            } catch (cause: Throwable) {
+                throw streamFailure(cause, connectTimeoutMs)
+            }
+            session.observeBookmark(response.headers[BOOKMARK_HEADER])
+            if (response.statusCode in 200..299) {
+                return response
+            }
+            val text = try {
+                String(response.readBody(), StandardCharsets.UTF_8)
+            } catch (_: IOException) {
+                ""
+            } finally {
+                response.close()
+            }
+            val error = parseHttpError(
+                status = response.statusCode,
+                reasonPhrase = response.reasonPhrase,
+                headers = response.headers,
+                bodyText = text,
+            )
+            if (error.status == 401 && resolvedAuth.fromProvider && !hasAuthOverride && !refreshed) {
+                refreshed = true
+                val source = tokenSource
+                if (source != null) {
+                    val latest = source.last
+                    val next = if (latest != null && latest != bearer) {
+                        latest
+                    } else {
+                        try {
+                            source.refresh()
+                        } catch (_: TerraScaleError) {
+                            null
+                        }
+                    }
+                    if (!next.isNullOrEmpty() && next != bearer) {
+                        renewedToken = next
+                        continue
+                    }
+                }
+            }
+            throw error
+        }
+    }
+
     private suspend fun resolveToken(renewedToken: String?): ResolvedToken {
         if (renewedToken != null) {
             return ResolvedToken(token = renewedToken, fromProvider = true)
@@ -502,6 +706,26 @@ internal class TerraScaleTransport(
                 cause = cause,
             )
         }
+    }
+}
+
+internal fun streamFailure(cause: Throwable, timeoutMs: Long?): TerraScaleError {
+    return when (cause) {
+        is TerraScaleError -> cause
+        is SocketTimeoutException, is InterruptedIOException -> TerraScaleError(
+            kind = TerraScaleErrorKind.TIMEOUT,
+            code = "timeout",
+            message = "Stream timed out after ${timeoutMs ?: 0L}ms.",
+            retryable = true,
+            cause = cause,
+        )
+        else -> TerraScaleError(
+            kind = TerraScaleErrorKind.NETWORK,
+            code = "network_error",
+            message = "Network request failed: ${cause.message ?: cause}",
+            retryable = true,
+            cause = cause,
+        )
     }
 }
 

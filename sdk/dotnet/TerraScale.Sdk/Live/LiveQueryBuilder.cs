@@ -99,10 +99,7 @@ public sealed class LiveQueryBuilder
     {
         var spec = LiveSpecs.Base(collection);
         LiveSpecs.AddWhere(spec, _where);
-        if (_sort.Count > 0)
-        {
-            spec["sort"] = new JsonArray([.. _sort.Select(static sort => (JsonNode?)(sort.Direction == SortDirection.Desc ? $"-{sort.Field}" : sort.Field))]);
-        }
+        LiveSpecs.AddSort(spec, _sort);
         LiveSpecs.AddIncludes(spec, _include);
         LiveSpecs.AddNames(spec, "select", _select);
         if (_limit is { } limit)
@@ -120,6 +117,29 @@ internal static class LiveSpecs
     {
         var builder = new LiveQueryBuilder();
         return (configure is { } apply ? apply(builder) : builder).ToSpec(collection);
+    }
+
+    public static JsonObject Rows(string collection, QueryRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.Offset > 0)
+        {
+            throw new NotSupportedException(
+                $"Live queries do not support Offset({request.Offset}). Remove Offset(...) before watching, or read pages with RunAsync or StreamPagesAsync.");
+        }
+        if (request.Cursor is { Length: > 0 })
+        {
+            throw new NotSupportedException(
+                "Live queries do not support After(cursor). Remove After(...) before watching, or read pages with RunAsync or StreamPagesAsync.");
+        }
+        var spec = Base(collection);
+        AddWhere(spec, request.Where);
+        AddSort(spec, request.Sort ?? []);
+        AddIncludes(spec, request.Include ?? []);
+        AddNames(spec, "select", request.Select ?? []);
+        spec["limit"] = request.Limit;
+        spec["total"] = request.IncludeTotal ?? false;
+        return spec;
     }
 
     public static JsonObject Document(string collection, string id, IEnumerable<string>? include, IEnumerable<string>? select)
@@ -162,6 +182,20 @@ internal static class LiveSpecs
         {
             spec["where"] = JsonSerializer.SerializeToNode(where, SdkWireJsonContext.Default.FilterNode);
         }
+    }
+
+    public static void AddSort(JsonObject spec, IReadOnlyList<SortSpec> sort)
+    {
+        if (sort.Count == 0)
+        {
+            return;
+        }
+        var array = new JsonArray();
+        foreach (var item in sort)
+        {
+            array.Add((JsonNode?)JsonValue.Create(item.Direction == SortDirection.Desc ? $"-{item.Field}" : item.Field));
+        }
+        spec["sort"] = array;
     }
 
     public static void AddIncludes(JsonObject spec, IReadOnlyList<IncludeSpec> includes)

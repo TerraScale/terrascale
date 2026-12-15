@@ -55,8 +55,13 @@ final class TerraScaleTransport {
   final bool _ownsHttpClient;
   final math.Random _random;
   int _sessionRevision = 1;
+  final StreamController<void> _sessionChanges = StreamController<void>.broadcast(sync: true);
 
   String? get token => _token;
+
+  int get sessionRevision => _sessionRevision;
+
+  Stream<void> get sessionChanges => _sessionChanges.stream;
 
   String? get bookmark => _bookmark;
 
@@ -66,10 +71,14 @@ final class TerraScaleTransport {
   }
 
   void setToken(String? value) {
-    if (value != _token) {
+    final changed = value != _token;
+    if (changed) {
       _sessionRevision++;
     }
     _token = value;
+    if (changed) {
+      _sessionChanges.add(null);
+    }
   }
 
   TerraScaleTransport withToken(String? value) {
@@ -110,9 +119,141 @@ final class TerraScaleTransport {
   }
 
   void close() {
+    unawaited(_sessionChanges.close());
     if (_ownsHttpClient) {
       _httpClient.close();
     }
+  }
+
+  Future<http.StreamedResponse> openEventStream({
+    required String path,
+    required Object jsonBody,
+    RequestOptions? options,
+  }) async {
+    final requestHeaders = _mergeHeaders(_defaultHeaders, options?.headers);
+    final hasAuthOverride = _hasHeader(requestHeaders, 'authorization');
+    final hasBookmarkHeader = _hasHeader(requestHeaders, bookmarkHeader);
+    final encodedBody = _encodeJsonBody(jsonBody);
+    final uri = Uri.parse(buildRequestUrl(baseUrl, path, null));
+    final timeout = options?.timeout ?? _timeout;
+    final startRevision = _sessionRevision;
+    var refreshed = false;
+    String? renewedToken;
+
+    for (;;) {
+      if (_sessionRevision != startRevision) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.aborted,
+          code: 'aborted',
+          message: 'Request was aborted because the session token changed.',
+        );
+      }
+      final resolvedAuth = await _resolveToken(renewedToken: renewedToken);
+      if (resolvedAuth.token != null && !isValidHeaderValue(resolvedAuth.token!)) {
+        throw TerraScaleError(
+          kind: resolvedAuth.fromProvider ? TerraScaleErrorKind.network : TerraScaleErrorKind.invalid,
+          code: resolvedAuth.fromProvider ? 'token_unavailable' : 'invalid_request',
+          message: resolvedAuth.fromProvider
+              ? 'The token provider returned a token that is not a valid HTTP header value.'
+              : 'The supplied token is not a valid HTTP header value; the request was not sent.',
+        );
+      }
+      final headers = <String, String>{...requestHeaders};
+      headers.removeWhere((key, _) => key.toLowerCase() == 'accept');
+      headers['accept'] = 'text/event-stream';
+      if (!_hasHeader(headers, 'content-type')) {
+        headers['content-type'] = 'application/json';
+      }
+      if (!hasAuthOverride && resolvedAuth.token != null) {
+        headers['authorization'] = 'Bearer ${resolvedAuth.token}';
+      }
+      final currentBookmark = _bookmark;
+      if (_forwardBookmarks && !hasBookmarkHeader && currentBookmark != null) {
+        headers[bookmarkHeader] = currentBookmark;
+      }
+      final request = http.Request('POST', uri);
+      request.headers.addAll(headers);
+      request.bodyBytes = utf8.encode(encodedBody);
+
+      final http.StreamedResponse response;
+      try {
+        final pending = _httpClient.send(request);
+        response = timeout == null || timeout <= Duration.zero ? await pending : await pending.timeout(timeout);
+      } on TimeoutException catch (cause) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.timeout,
+          code: 'timeout',
+          message: 'Request timed out after ${timeout?.inMilliseconds ?? 0}ms.',
+          cause: cause,
+        );
+      } on http.ClientException catch (cause) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.network,
+          code: 'network_error',
+          message: 'Network request failed: ${cause.message}',
+          cause: cause,
+        );
+      } on TerraScaleError {
+        rethrow;
+      } catch (cause) {
+        throw TerraScaleError(
+          kind: TerraScaleErrorKind.network,
+          code: 'network_error',
+          message: 'Network request failed: $cause',
+          cause: cause,
+        );
+      }
+      final observedBookmark = response.headers[bookmarkHeader]?.trim();
+      if (observedBookmark != null && observedBookmark.isNotEmpty) {
+        _bookmark = observedBookmark;
+      }
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return response;
+      }
+      String text;
+      try {
+        final bytes = timeout == null || timeout <= Duration.zero
+            ? await response.stream.toBytes()
+            : await response.stream.toBytes().timeout(timeout);
+        text = utf8.decode(bytes, allowMalformed: true);
+      } catch (_) {
+        text = '';
+      }
+      final error = parseHttpError(
+        status: response.statusCode,
+        reasonPhrase: response.reasonPhrase,
+        headers: response.headers,
+        bodyText: text,
+      );
+      if (error.status == 401 && resolvedAuth.fromProvider && !hasAuthOverride && !refreshed) {
+        refreshed = true;
+        final next = await _renewToken(resolvedAuth.token);
+        if (next != null) {
+          renewedToken = next;
+          continue;
+        }
+      }
+      throw error;
+    }
+  }
+
+  Future<String?> _renewToken(String? current) async {
+    final source = _tokenSource;
+    if (source == null) {
+      return null;
+    }
+    final latest = source.last;
+    String? next;
+    if (latest != null && latest != current) {
+      next = latest;
+    } else {
+      try {
+        next = await source.refresh();
+      } on TerraScaleError {
+        next = null;
+      }
+    }
+    return next != null && next.isNotEmpty && next != current ? next : null;
   }
 
   Future<JsonMap> requestJsonObject({

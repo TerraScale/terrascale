@@ -30,6 +30,7 @@ from .collection_helpers import (
     validate_get_many_ids,
 )
 from .filter import COLLECTION_MODE_TO_WIRE, resolve_filter
+from .live import LiveTarget
 from .models import (
     AggregateResponse,
     BulkInsertResponse,
@@ -332,7 +333,10 @@ class CollectionHandle:
         return BulkWriteResponse.from_dict(raw)
 
     def query(self) -> QueryBuilder:
-        return QueryBuilder(lambda req, opts: self.run_query_with_cache(req, options=opts))
+        return QueryBuilder(
+            lambda req, opts: self.run_query_with_cache(req, options=opts),
+            live=(self._transport, LiveTarget(self._paths.live_path, self.name)),
+        )
 
     def run_query_with_cache(
         self,

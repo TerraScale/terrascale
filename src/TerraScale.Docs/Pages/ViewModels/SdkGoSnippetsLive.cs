@@ -35,6 +35,38 @@ internal static partial class SdkGoSnippets
         return nil
         """;
 
+    public const string WatchQuery = """
+        review := posts.Query().
+            WhereEq("status", "review").
+            WhereGte("views", 100).
+            Sort("updatedAt", terrascale.Desc).
+            Include("writer", nil).
+            IncludeTotal(true).
+            Limit(25)
+        live, err := review.Watch(ctx, nil)
+        if err != nil {
+            return err
+        }
+        defer live.Close()
+
+        changes, stop := live.Changes()
+        defer stop()
+        for range changes {
+            snap := live.Get()
+            if snap.Status == terrascale.LiveStatusError && snap.Err != nil {
+                return snap.Err
+            }
+            rows, err := terrascale.LiveItems[Post](live)
+            if err != nil {
+                return err
+            }
+            if snap.Total != nil {
+                fmt.Println(len(rows), "of", *snap.Total, "in review")
+            }
+        }
+        return ctx.Err()
+        """;
+
     public const string LiveSession = """
         session := db.Live(&terrascale.LiveSessionOptions{Context: ctx})
         defer session.Close()

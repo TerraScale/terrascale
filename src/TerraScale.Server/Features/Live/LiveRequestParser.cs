@@ -12,7 +12,7 @@ namespace TerraScale.Server.Features.Live;
 
 public sealed record LivePlannedQuery(string Alias, LiveQuerySpec Spec, LiveResumeState? Resume);
 
-public sealed record LivePlan(IReadOnlyList<LivePlannedQuery> Queries, long? MaxEventBytes = null);
+public sealed record LivePlan(IReadOnlyList<LivePlannedQuery> Queries, long? MaxEventBytes = null, bool Snapshots = false);
 
 public readonly union LivePlanOutcome(LivePlan, ApiBadRequest);
 
@@ -134,7 +134,14 @@ public static class LiveRequestParser
             }
         }
 
-        return AttachResume(planned, body.Resume, body.MaxEventBytes, config);
+        if (body.Snapshots && body.Resume is { Count: > 0 })
+        {
+            return Invalid("resume is not supported with snapshots; reconnect without resume to receive full results.");
+        }
+
+        return body.Snapshots
+            ? new LivePlan(planned, body.MaxEventBytes, Snapshots: true)
+            : AttachResume(planned, body.Resume, body.MaxEventBytes, config);
     }
 
     private readonly union SpecOutcome(LiveQuerySpec, ApiBadRequest);

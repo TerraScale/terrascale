@@ -282,6 +282,11 @@
 <p>A Live query maintains a local immutable snapshot over one SSE stream, verifies digests, reconnects with backoff and resyncs after gaps. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
 <CodeSnippet Language="Go" Title="Open a single live query" Code="@SdkGoSnippets.LiveBasic" Id="sdk-go-code-live-basic" />
 <p><code>collection.Live(ctx, query, opts)</code> opens a private session owned by the handle. Live queries reject <code>Offset</code> and <code>Cursor</code>; shape the window with <code>Limit</code> and <code>Sort</code>.</p>
+<CodeSnippet Language="Go" Title="Watch a query builder" Code="@SdkGoSnippets.WatchQuery" Id="sdk-go-code-watch-query" />
+<p><code>query.Watch(ctx, opts)</code> turns a <code>collection.Query()</code> builder into a <code>*LiveQuery</code> that updates whenever matching documents change, without polling. It keeps the builder's filters, sorts, includes, selected fields, <code>Limit</code> and <code>IncludeTotal</code>, and the project, database and credentials of the collection it came from. Later builder calls return new builders and never change a running watch. Cancelling <code>ctx</code> or calling <code>Close()</code> ends the stream and closes <code>Changes()</code>. A builder from <code>NewQueryBuilder</code>, an <code>Offset</code>, a <code>Cursor</code> or an already cancelled <code>ctx</code> returns a <code>*SdkError</code> without opening a stream.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Source checkout until the next release:</strong> <code>Watch</code> is on <code>main</code> but not in <code>v0.1.0</code>. Use the <strong>Checkout</strong> install tab until the next tagged release.</div>
+</div>
 
 <DocsHeadingAnchor Level="3" Id="handles-and-snapshots" Text="Handles and snapshots" />
 <p>Share one connection across multiple queries via <code>db.Live(opts)</code>:</p>

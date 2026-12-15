@@ -6,8 +6,9 @@ import json
 import random
 import re
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlparse
 
@@ -44,6 +45,7 @@ DEFAULT_TIMEOUT_SECONDS = 30.0
 DEFAULT_MAX_ATTEMPTS = 3
 _BASE_DELAY_SECONDS = 0.1
 _MAX_DELAY_SECONDS = 2.0
+STREAM_READ_TIMEOUT_SECONDS = 60.0
 
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 _BAD_HEADER_VALUE_RE = re.compile(r"[^\t\x20-\x7e\x80-\xff]")
@@ -126,7 +128,7 @@ def _retry_delay_seconds(error: TerraScaleError, attempt: int) -> float | None:
         if error.retry_after_seconds > MAX_RETRY_AFTER_SECONDS:
             return None
         return error.retry_after_seconds
-    cap = min(_MAX_DELAY_SECONDS, _BASE_DELAY_SECONDS * (2 ** min(attempt - 1, 16)))
+    cap: float = min(_MAX_DELAY_SECONDS, _BASE_DELAY_SECONDS * (2 ** min(attempt - 1, 16)))
     return random.random() * cap
 
 
@@ -379,6 +381,27 @@ class TransportState:
             self.last_read_cache_info = info
         return parsed, info
 
+    def prepare_stream(self, path: str, json_body: Any, options: RequestOptions | None) -> PreparedCall:
+        stream_options = replace(options or RequestOptions(), bypass_cache=True)
+        call = self.prepare("POST", path, json_body=json_body, idempotent=True, options=stream_options)
+        call.headers["accept"] = "text/event-stream"
+        call.headers["cache-control"] = "no-cache"
+        return call
+
+    def stream_target(self, call: PreparedCall) -> tuple[str, dict[str, str], str | None, httpx.Timeout]:
+        pinned = None if call.db_key is None else self.region_hints.get(call.db_key)
+        url, headers, _, _ = self.resolve_attempt_target(call, edge_token_failed=False, pin_fallback=False)
+        return url, headers, pinned, httpx.Timeout(call.timeout, read=STREAM_READ_TIMEOUT_SECONDS)
+
+    def observe_stream(self, call: PreparedCall, response: httpx.Response) -> None:
+        if call.revision == self.session_revision and call.db_key is not None and response.status_code < 500:
+            self.region_hints.observe(call.db_key, response.headers.get(REGIONS_HEADER))
+
+    def stream_failed(self, call: PreparedCall, pinned: str | None, error: TerraScaleError) -> TerraScaleError:
+        if pinned is not None and call.db_key is not None and _is_pin_fallback_error(error):
+            self.region_hints.evict(call.db_key, pinned)
+        return error
+
     def classify_transport_exception(self, exc: httpx.HTTPError, timeout: float | None) -> tuple[TerraScaleError, bool]:
         if isinstance(exc, httpx.ConnectTimeout):
             err = TerraScaleError("timeout", "timeout", f"Connection timed out after {timeout or 0}s.")
@@ -402,6 +425,24 @@ class SyncTransport:
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
+
+    @contextmanager
+    def stream(self, path: str, *, json_body: Any, options: RequestOptions | None = None) -> Iterator[httpx.Response]:
+        call = self.state.prepare_stream(path, json_body, options)
+        url, headers, pinned, timeout = self.state.stream_target(call)
+        request = self._client.build_request(call.method, url, headers=headers, content=call.body_bytes, timeout=timeout)
+        try:
+            response = self._client.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            raise self.state.stream_failed(call, pinned, self.state.classify_transport_exception(exc, call.timeout)[0]) from exc
+        try:
+            self.state.observe_stream(call, response)
+            if not (200 <= response.status_code < 300):
+                response.read()
+                raise self.state.stream_failed(call, pinned, http_error_from_response(response))
+            yield response
+        finally:
+            response.close()
 
     def json(
         self,
@@ -506,6 +547,24 @@ class AsyncTransport:
         if self._owns_client:
             await self._client.aclose()
 
+    @asynccontextmanager
+    async def stream(self, path: str, *, json_body: Any, options: RequestOptions | None = None) -> AsyncIterator[httpx.Response]:
+        call = self.state.prepare_stream(path, json_body, options)
+        url, headers, pinned, timeout = self.state.stream_target(call)
+        request = self._client.build_request(call.method, url, headers=headers, content=call.body_bytes, timeout=timeout)
+        try:
+            response = await self._client.send(request, stream=True)
+        except httpx.HTTPError as exc:
+            raise self.state.stream_failed(call, pinned, self.state.classify_transport_exception(exc, call.timeout)[0]) from exc
+        try:
+            self.state.observe_stream(call, response)
+            if not (200 <= response.status_code < 300):
+                await response.aread()
+                raise self.state.stream_failed(call, pinned, http_error_from_response(response))
+            yield response
+        finally:
+            await response.aclose()
+
     async def json(
         self,
         method: str,
@@ -552,12 +611,13 @@ class AsyncTransport:
             and not call.auth_override
         ):
             join_url = f"{self.state.root}{call.path_with_query}"
-            return await self.state.in_flight.join(
+            joined: tuple[Any, ReadCacheInfo] = await self.state.in_flight.join(
                 call.revision,
                 join_url,
                 lambda: self._send_prepared(call),
                 lambda pair: (copy.deepcopy(pair[0]), pair[1]),
             )
+            return joined
         if call.method in _UNSAFE_METHODS:
             self.state.etag_cache.clear()
             self.state.in_flight.clear()

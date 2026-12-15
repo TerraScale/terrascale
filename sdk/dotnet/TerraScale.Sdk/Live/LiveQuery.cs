@@ -17,6 +17,7 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
     private readonly LiveRowsCore _core;
     private readonly LiveFeed<LiveChange<T>> _feed;
     private readonly LiveRowsProjection<TypedDocument<T>, LiveOp<T>> _projection;
+    private readonly LiveSnapshotSignal _snapshots = new();
     private LiveResult<T> _current = new([], new Dictionary<string, TypedDocument<T>>(), null, LiveStatus.Connecting, null, null);
     private bool _hasData;
 
@@ -48,6 +49,15 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
     internal LiveQueryCore Core => _core;
 
     public IAsyncEnumerable<LiveChange<T>> ChangesAsync(CancellationToken cancellationToken = default) => StreamAsync(cancellationToken);
+
+    public IAsyncEnumerable<LiveResult<T>> SnapshotsAsync(CancellationToken cancellationToken = default) =>
+        _snapshots.ReadAsync(() => Current, Unchanged, cancellationToken);
+
+    private static bool Unchanged(LiveResult<T> previous, LiveResult<T> current) => LiveSnapshotComparer.Unchanged(
+        previous.Items,
+        current.Items,
+        (previous.Total, previous.Status, previous.Watermark, previous.Error),
+        (current.Total, current.Status, current.Watermark, current.Error));
 
     public Task<LiveMutationOutcome> InsertAsync(T document, CancellationToken cancellationToken = default)
     {
@@ -114,9 +124,17 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
         }
     }
 
-    void ILiveView.NotifyChanged() => LiveEvents.Raise(Changed);
+    void ILiveView.NotifyChanged()
+    {
+        _snapshots.Notify();
+        LiveEvents.Raise(Changed);
+    }
 
-    void ILiveView.Complete() => _feed.Complete();
+    void ILiveView.Complete()
+    {
+        _feed.Complete();
+        _snapshots.Complete();
+    }
 
     void ILiveView.Fault(LiveError error)
     {
@@ -125,6 +143,7 @@ public sealed class LiveQuery<T> : ILiveRowsView, IDisposable
             _current = _current with { Status = LiveStatus.Error, Error = error };
             _feed.Write(new LiveFailed(error));
         }
+        _snapshots.Notify();
     }
 
     private LiveChange<T> Resync() =>
@@ -159,6 +178,7 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
     private readonly LiveRowsCore _core;
     private readonly LiveFeed<LiveChange> _feed;
     private readonly LiveRowsProjection<StoredDocument, LiveOp> _projection = new(Factory, static document => new(document, null));
+    private readonly LiveSnapshotSignal _snapshots = new();
     private LiveResult _current = new([], new Dictionary<string, StoredDocument>(), null, LiveStatus.Connecting, null, null);
     private bool _hasData;
 
@@ -188,6 +208,15 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
     internal LiveQueryCore Core => _core;
 
     public IAsyncEnumerable<LiveChange> ChangesAsync(CancellationToken cancellationToken = default) => StreamAsync(cancellationToken);
+
+    public IAsyncEnumerable<LiveResult> SnapshotsAsync(CancellationToken cancellationToken = default) =>
+        _snapshots.ReadAsync(() => Current, Unchanged, cancellationToken);
+
+    private static bool Unchanged(LiveResult previous, LiveResult current) => LiveSnapshotComparer.Unchanged(
+        previous.Items,
+        current.Items,
+        (previous.Total, previous.Status, previous.Watermark, previous.Error),
+        (current.Total, current.Status, current.Watermark, current.Error));
 
     public Task<LiveMutationOutcome> InsertAsync(JsonObject document, CancellationToken cancellationToken = default)
     {
@@ -238,9 +267,17 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
         }
     }
 
-    void ILiveView.NotifyChanged() => LiveEvents.Raise(Changed);
+    void ILiveView.NotifyChanged()
+    {
+        _snapshots.Notify();
+        LiveEvents.Raise(Changed);
+    }
 
-    void ILiveView.Complete() => _feed.Complete();
+    void ILiveView.Complete()
+    {
+        _feed.Complete();
+        _snapshots.Complete();
+    }
 
     void ILiveView.Fault(LiveError error)
     {
@@ -249,6 +286,7 @@ public sealed class LiveQuery : ILiveRowsView, IDisposable
             _current = _current with { Status = LiveStatus.Error, Error = error };
             _feed.Write(new LiveFailed(error));
         }
+        _snapshots.Notify();
     }
 
     private LiveChange Resync() =>

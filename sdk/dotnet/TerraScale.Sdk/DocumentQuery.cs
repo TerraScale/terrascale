@@ -164,6 +164,8 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
 
     internal DocumentQuery(CollectionClient collection) => _collection = collection;
 
+    internal CollectionClient Collection => _collection;
+
     internal static QueryRequest? NextPage(QueryRequest current, string? nextCursor) =>
         nextCursor is { Length: > 0 } cursor ? current with { Cursor = cursor, Offset = 0 } : null;
 
@@ -205,6 +207,36 @@ public sealed class DocumentQuery : DocumentQueryBuilder<DocumentQuery>
         }
     }
 
+    public IAsyncEnumerable<LiveResult> WatchAsync(CancellationToken cancellationToken = default) =>
+        WatchAsync(null, cancellationToken);
+
+    public IAsyncEnumerable<LiveResult> WatchAsync(LiveSessionOptions? options, CancellationToken cancellationToken = default)
+    {
+        var request = ToRequest();
+        LiveSpecs.Rows(_collection.Name, request);
+        return WatchCoreAsync(request, options, cancellationToken);
+    }
+
+    private async IAsyncEnumerable<LiveResult> WatchCoreAsync(
+        QueryRequest request,
+        LiveSessionOptions? options,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var session = _collection.Database.Live(options);
+        try
+        {
+            using var query = session.Watch(_collection, request, null);
+            await foreach (var snapshot in query.SnapshotsAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return snapshot;
+            }
+        }
+        finally
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     private static QueryRequest? NextRequest(QueryRequest current, QueryDocumentsOutcome outcome) => outcome switch
     {
         QueryResponse page => NextPage(current, page.NextCursor),
@@ -217,6 +249,8 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
     private readonly CollectionClient<T> _collection;
 
     internal DocumentQuery(CollectionClient<T> collection) => _collection = collection;
+
+    internal CollectionClient<T> Collection => _collection;
 
     public Task<QueryTypedDocumentsOutcome<T>> RunAsync(CancellationToken cancellationToken = default) =>
         _collection.QueryAsync(ToRequest(), cancellationToken);
@@ -251,6 +285,36 @@ public sealed class DocumentQuery<T> : DocumentQueryBuilder<DocumentQuery<T>>
                 yield return repeated;
                 yield break;
             }
+        }
+    }
+
+    public IAsyncEnumerable<LiveResult<T>> WatchAsync(CancellationToken cancellationToken = default) =>
+        WatchAsync(null, cancellationToken);
+
+    public IAsyncEnumerable<LiveResult<T>> WatchAsync(LiveSessionOptions? options, CancellationToken cancellationToken = default)
+    {
+        var request = ToRequest();
+        LiveSpecs.Rows(_collection.Name, request);
+        return WatchCoreAsync(request, options, cancellationToken);
+    }
+
+    private async IAsyncEnumerable<LiveResult<T>> WatchCoreAsync(
+        QueryRequest request,
+        LiveSessionOptions? options,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var session = _collection.Untyped.Database.Live(options);
+        try
+        {
+            using var query = session.Watch(_collection, request, null);
+            await foreach (var snapshot in query.SnapshotsAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return snapshot;
+            }
+        }
+        finally
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
         }
     }
 

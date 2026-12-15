@@ -1,6 +1,8 @@
 import 'dart:convert';
 
+import 'errors.dart';
 import 'filter.dart';
+import 'live.dart';
 import 'models.dart';
 import 'path.dart';
 
@@ -125,9 +127,12 @@ final class ListDocumentsOptions {
 
 typedef QueryExecutor<T> = Future<QueryResponse<T>> Function(QueryRequest request, RequestOptions? options);
 
+typedef QueryWatcher<T> = Stream<LiveSnapshot<T>> Function(QueryRequest request, RequestOptions? options);
+
 final class QueryBuilder<T> {
   QueryBuilder(
     this._execute, {
+    QueryWatcher<T>? watcher,
     FilterNode? where,
     List<SortSpec> sort = const <SortSpec>[],
     List<IncludeSpec> include = const <IncludeSpec>[],
@@ -136,7 +141,8 @@ final class QueryBuilder<T> {
     int? offset,
     String? cursor,
     bool? includeTotal,
-  })  : _where = where,
+  })  : _watcher = watcher,
+        _where = where,
         _sort = List<SortSpec>.unmodifiable(sort),
         _include = List<IncludeSpec>.unmodifiable(include),
         _select = select == null ? null : List<String>.unmodifiable(select),
@@ -146,6 +152,7 @@ final class QueryBuilder<T> {
         _includeTotal = includeTotal;
 
   final QueryExecutor<T> _execute;
+  final QueryWatcher<T>? _watcher;
   final FilterNode? _where;
   final List<SortSpec> _sort;
   final List<IncludeSpec> _include;
@@ -251,6 +258,20 @@ final class QueryBuilder<T> {
     return response.items.isEmpty ? null : response.items.first;
   }
 
+  Stream<LiveSnapshot<T>> watch({RequestOptions? options}) {
+    final watcher = _watcher;
+    if (watcher == null) {
+      return Stream<LiveSnapshot<T>>.error(
+        TerraScaleError(
+          kind: TerraScaleErrorKind.invalid,
+          code: 'live_unavailable',
+          message: 'This query cannot be watched because it has no live connection.',
+        ),
+      );
+    }
+    return watcher(toRequest(), options);
+  }
+
   QueryBuilder<T> _copyWith({
     FilterNode? where,
     List<SortSpec>? sort,
@@ -264,6 +285,7 @@ final class QueryBuilder<T> {
   }) {
     return QueryBuilder<T>(
       _execute,
+      watcher: _watcher,
       where: where ?? _where,
       sort: sort ?? _sort,
       include: include ?? _include,

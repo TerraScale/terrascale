@@ -1,5 +1,6 @@
 import 'errors.dart';
 import 'filter.dart';
+import 'live.dart';
 import 'models.dart';
 import 'path.dart';
 import 'query.dart';
@@ -144,7 +145,22 @@ final class CollectionHandle<T> {
     return runQuery(request, options: options?.request);
   }
 
-  QueryBuilder<T> query() => QueryBuilder<T>((request, options) => runQuery(request, options: options));
+  QueryBuilder<T> query() => QueryBuilder<T>(
+        (request, options) => runQuery(request, options: options),
+        watcher: (request, options) => watchQuery(request, options: options),
+      );
+
+  Stream<LiveSnapshot<T>> watchQuery(QueryRequest request, {RequestOptions? options}) {
+    return watchLiveQuery<T>(
+      transport: _transport,
+      projectId: projectId,
+      database: database,
+      collection: name,
+      request: request,
+      decode: _fromJson,
+      options: options,
+    );
+  }
 
   Future<QueryResponse<T>> runQuery(QueryRequest request, {RequestOptions? options}) async {
     final getParams = tryBuildQueryGetParams(request);

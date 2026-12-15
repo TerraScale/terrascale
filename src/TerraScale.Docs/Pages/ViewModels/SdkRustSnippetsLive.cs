@@ -30,6 +30,27 @@ internal static partial class SdkRustSnippets
         }
         """;
 
+    public const string WatchQuery = """
+        let review = posts
+            .query()
+            .where_eq("status", "review")
+            .where_gte("views", 100)
+            .sort("updatedAt", SortDirection::Desc)
+            .include_relation("writer")
+            .include_total(true)
+            .limit(25);
+        let mut live = review.watch(LiveSessionOptions::default())?;
+
+        while let Some(snapshot) = live.changed().await {
+            if let Some(error) = &snapshot.error {
+                return Err(error.clone().into());
+            }
+            if let Some(total) = snapshot.total {
+                println!("{} of {total} in review", snapshot.len());
+            }
+        }
+        """;
+
     public const string LiveSession = """
         let session = db.live(LiveSessionOptions { debounce: Duration::from_millis(50), ..LiveSessionOptions::default() });
 

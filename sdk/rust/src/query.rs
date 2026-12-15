@@ -8,6 +8,7 @@ use crate::collection::Collection;
 use crate::enums::{FilterOp, SortDirection};
 use crate::error::{SdkError, SdkResult};
 use crate::filter::{combine, FieldName, Filter, FilterNode};
+use crate::live::{LiveQuery, LiveSessionOptions};
 use crate::models::{IncludeSpec, QueryRequest, QueryResponse, SortSpec, StoredDocument};
 use crate::pagination::stream_cursor_pages;
 use crate::transport::RequestOptions;
@@ -193,6 +194,30 @@ impl<T> QueryBuilder<T> {
         let mut next = self.clone().clear_offset();
         next.request.cursor = cursor;
         next
+    }
+}
+
+impl<T> QueryBuilder<T>
+where
+    T: DeserializeOwned + Send + Sync + 'static,
+{
+    pub fn watch(&self, options: LiveSessionOptions) -> SdkResult<LiveQuery<T>> {
+        let collection = self
+            .collection
+            .as_ref()
+            .ok_or_else(|| SdkError::validation_error("Detached query builders describe a query and cannot be watched directly."))?;
+        let database = collection.live_database();
+        database.path(&["live"])?;
+        let session = database.live(options);
+        let query = session.own(session.query_from::<T, T>(collection.name(), self, None));
+        let error = query.get().error.clone();
+        match error {
+            Some(error) => {
+                query.close();
+                Err(error)
+            }
+            None => Ok(query),
+        }
     }
 }
 

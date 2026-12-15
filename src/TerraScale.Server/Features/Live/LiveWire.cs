@@ -13,7 +13,8 @@ namespace TerraScale.Server.Features.Live;
 public sealed record LiveRequestBody(
     IReadOnlyDictionary<string, LiveQueryBody?>? Queries = null,
     IReadOnlyDictionary<string, LiveResumeBody?>? Resume = null,
-    long? MaxEventBytes = null);
+    long? MaxEventBytes = null,
+    bool Snapshots = false);
 
 public sealed record LiveQueryBody(
     string? Collection = null,

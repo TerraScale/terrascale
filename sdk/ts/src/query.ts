@@ -7,6 +7,11 @@ import {
 } from './enums.js';
 import { combine, comparison, resolveFilter, type FilterInput, type FilterValue } from './filter.js';
 import type { RequestOptions } from './http.js';
+import type { CachedLiveSubscription, LiveCacheDatabase, LiveQueryCache } from './live/cache.js';
+import { watchSourceOf, type LiveCacheIdentity } from './live/identity.js';
+import type { LiveSessionOptions } from './live/options.js';
+import type { LiveSession } from './live/session.js';
+import type { LiveQueryHandle, LiveSnapshot } from './live/store.js';
 import { streamCursorPages } from './pagination.js';
 import { ok, type SdkResult } from './result.js';
 import type { CollectionShape } from './schema.js';
@@ -168,15 +173,47 @@ function toNode(args: readonly unknown[]): FilterNode {
   return comparison(args[0] as string, args[1] as ComparisonOperator, args[2] as FilterValue | readonly FilterValue[] | undefined);
 }
 
+export interface QueryWatchSource<TShape extends CollectionShape = CollectionShape> {
+  readonly collection: string;
+  readonly database: LiveCacheDatabase;
+  readonly identity: LiveCacheIdentity;
+  key(builder: QueryBuilder<TShape, object>): string;
+  sharedCache(): LiveQueryCache;
+  open<TIncluded extends object>(session: LiveSession, builder: QueryBuilder<TShape, TIncluded>): LiveQueryHandle<TShape['data'] & TIncluded>;
+  watch<TIncluded extends object>(
+    builder: QueryBuilder<TShape, TIncluded>,
+    options: LiveSessionOptions | undefined,
+  ): LiveQueryHandle<TShape['data'] & TIncluded>;
+}
+
+export interface QuerySubscribeOptions {
+  readonly cache?: LiveQueryCache | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export type QuerySnapshotListener<T> = (snapshot: LiveSnapshot<T, string>) => void;
+
+function missingWatchSource(method: string): Error {
+  return new Error(`QueryBuilder.${method} needs a builder created by collection.query(); live query builder callbacks cannot watch.`);
+}
+
+function noopCleanup(): void {}
+
 type MutableRequest = { -readonly [K in keyof QueryRequest]: QueryRequest[K] };
 
 export class QueryBuilder<TShape extends CollectionShape, TIncluded extends object = {}> {
   readonly #execute: QueryExecutor;
   readonly #state: QueryState;
+  readonly #source: QueryWatchSource<TShape> | undefined;
 
-  constructor(execute: QueryExecutor, state: QueryState = EMPTY_STATE) {
+  constructor(execute: QueryExecutor, state: QueryState = EMPTY_STATE, source?: QueryWatchSource<TShape>) {
     this.#execute = execute;
     this.#state = state;
+    this.#source = source;
+  }
+
+  get [watchSourceOf](): QueryWatchSource<TShape> | undefined {
+    return this.#source;
   }
 
   where(filter: FilterInput<TShape['field'], TShape['relation']>): QueryBuilder<TShape, TIncluded>;
@@ -279,7 +316,7 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
     options?: IncludeOptions<A>,
   ): QueryBuilder<TShape, TIncluded & IncludedRelation<A>> {
     const state: QueryState = { ...this.#state, include: [...this.#state.include, buildInclude(relation, options ?? {})] };
-    return new QueryBuilder<TShape, TIncluded & IncludedRelation<A>>(this.#execute, state);
+    return new QueryBuilder<TShape, TIncluded & IncludedRelation<A>>(this.#execute, state, this.#source);
   }
 
   sort(field: TShape['field'], direction: SortDirection = 'asc'): QueryBuilder<TShape, TIncluded> {
@@ -366,11 +403,61 @@ export class QueryBuilder<TShape extends CollectionShape, TIncluded extends obje
     }
   }
 
+  watch(options?: LiveSessionOptions): LiveQueryHandle<TShape['data'] & TIncluded> {
+    const source = this.#source;
+    if (source === undefined) {
+      throw missingWatchSource('watch()');
+    }
+    return source.watch(this, options);
+  }
+
+  subscribe(listener: QuerySnapshotListener<TShape['data'] & TIncluded>, options?: QuerySubscribeOptions): () => void {
+    const source = this.#source;
+    if (source === undefined) {
+      throw missingWatchSource('subscribe()');
+    }
+    const signal = options?.signal;
+    if (signal?.aborted === true) {
+      return noopCleanup;
+    }
+    const cache = options?.cache ?? source.sharedCache();
+    const subscription: CachedLiveSubscription<TShape['data'] & TIncluded, string> = cache.acquireWatch(this);
+    const release = subscription.retain();
+    const handle = subscription.handle;
+    let last = handle.get();
+    let active = true;
+    const unsubscribe = handle.subscribe(() => {
+      const next = handle.get();
+      if (active && next !== last) {
+        last = next;
+        listener(next);
+      }
+    });
+    const onAbort = (): void => cleanup();
+    const cleanup = (): void => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      signal?.removeEventListener('abort', onAbort);
+      unsubscribe();
+      release();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      listener(last);
+    } catch (cause) {
+      cleanup();
+      throw cause;
+    }
+    return cleanup;
+  }
+
   #and(node: FilterNode): QueryBuilder<TShape, TIncluded> {
     return this.#with({ where: combine('And', this.#state.where, node) });
   }
 
   #with(changes: Partial<Draft>): QueryBuilder<TShape, TIncluded> {
-    return new QueryBuilder<TShape, TIncluded>(this.#execute, { ...this.#state, ...changes });
+    return new QueryBuilder<TShape, TIncluded>(this.#execute, { ...this.#state, ...changes }, this.#source);
   }
 }

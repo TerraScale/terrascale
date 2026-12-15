@@ -27,6 +27,7 @@ from .collection import (
 from .database import AsyncDatabaseClient, DatabaseClient
 from .errors import NON_RETRYABLE_CODES, REQUEST_ID_HEADER, TerraScaleError
 from .filter import Filter, is_canonical_filter, resolve_filter
+from .live import MAX_RECONNECT_ATTEMPTS, AsyncQueryWatch, QuerySnapshot, QueryWatch
 from .models import (
     AggregateResponse,
     BulkInsertResponse,
@@ -65,6 +66,7 @@ __all__ = [
     "MAX_BULK_DOCUMENTS",
     "MAX_GET_MANY_IDS",
     "MAX_GET_QUERY_LENGTH",
+    "MAX_RECONNECT_ATTEMPTS",
     "NON_RETRYABLE_CODES",
     "READ_TOKEN_HEADER",
     "REGIONS_HEADER",
@@ -73,6 +75,7 @@ __all__ = [
     "AsyncCollectionHandle",
     "AsyncDatabaseClient",
     "AsyncQueryBuilder",
+    "AsyncQueryWatch",
     "AsyncTerraScaleClient",
     "AsyncTransactionBuilder",
     "BulkInsertResponse",
@@ -92,6 +95,8 @@ __all__ = [
     "ParsedBookmark",
     "QueryBuilder",
     "QueryResponse",
+    "QuerySnapshot",
+    "QueryWatch",
     "ReadCacheInfo",
     "RelationDefinition",
     "RequestOptions",

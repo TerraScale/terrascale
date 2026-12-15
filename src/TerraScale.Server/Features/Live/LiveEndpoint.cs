@@ -11,7 +11,7 @@ public sealed class LivePostEndpoint(LiveGateway gateway) : EndpointWithoutReque
         Post("/projects/{projectId}/databases/{database}/live");
         Alias("/databases/{database}/live");
         Summary("Stream live query diffs");
-        Description("Opens a multiplexed SSE stream for up to 16 reactive queries, documents, searches or aggregates with lossless field diffs, resume digests and optional Datastar scalar signal output (?format=datastar). Requires the read scope on API keys; short /databases/{database}/live infers the project from the API key.");
+        Description("Opens a multiplexed SSE stream for up to 16 reactive queries, documents, searches or aggregates with lossless field diffs, resume digests and optional Datastar scalar signal output (?format=datastar). Set snapshots to true to receive every changed result as a reset frame carrying its full ordered rows, total and digest instead of diffs; unchanged results are not resent, and snapshots cannot be combined with resume or format=datastar. Requires the read scope on API keys; short /databases/{database}/live infers the project from the API key.");
         AuthenticateInHandler();
         Tags("Realtime");
         QueryParameter("format", "Output format: json (default) or datastar for scalar _-prefixed Datastar signal patches.");

@@ -165,6 +165,54 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     }
   });
 
+  await step("snapshots: every changed result arrives as a full ordered reset, unchanged results stay silent, empty results keep total and digest", async () => {
+    const tasks = `/databases/${db}/collections/tasks`;
+    expectJson(await http.post(`/databases/${db}/collections`, { name: "tasks", mode: "Schemaless" }, { token }), 201, "POST tasks");
+    expectJson(await http.post(`${tasks}/bulk/insert`, { documents: [{ id: "t1", status: "open", rank: 2 }, { id: "t2", status: "open", rank: 1 }, { id: "t3", status: "done", rank: 3 }] }, { token }), 201, "seed tasks");
+    const watch = { collection: "tasks", where: { status: "open" }, sort: [{ field: "rank", direction: "Asc" }], includeTotal: true };
+    const body = { snapshots: true, queries: { watch, other: { collection: "customers", id: "c1" } } };
+    const rejected = async (path: string, json: unknown, label: string): Promise<void> => {
+      equal(expectJson(await http.post(path, json, { token }), 400, label)["code"], "validation_error", label);
+    };
+    await rejected(`/databases/${db}/live`, { ...body, resume: { watch: { d: "x" } } }, "snapshots with resume");
+    await rejected(`/databases/${db}/live?format=datastar`, body, "snapshots with datastar");
+    const full = (d: WireDelta, ids: string[], label: string): void => {
+      ok(d.reset && d.chg.length === 0 && d.rm.length === 0 && d.d.length > 0, `${label}: must be a reset with digest and no diff ops`);
+      equal(d.put.map((row) => row.id), ids, `${label}: full ordered rows`);
+      equal(d.total, ids.length, `${label}: total`);
+    };
+    const stream = await SseStream.open(http.baseUrl, `/databases/${db}/live`, { token, json: body });
+    const watched = createClient({ url: http.baseUrl, apiKey: token }).db(db).collection("tasks")
+      .query().whereEq("status", "open").sort("rank").includeTotal().watch({ debounceMs: 0 });
+    const matches = (...ids: string[]): boolean => {
+      const snapshot = watched.get();
+      return snapshot.status === "live" && snapshot.total === ids.length && snapshot.items.length === ids.length
+        && snapshot.items.every((row, i) => row.id === ids[i]);
+    };
+    try {
+      const initial = await nextFrame(stream, "snapshot initial");
+      await until("builder initial result", () => matches("t2", "t1"));
+      full(delta(initial, "watch", "initial"), ["t2", "t1"], "initial");
+      ok(delta(initial, "other", "initial").reset, "every query starts with a full result");
+      await patch("tasks", "t1", { rank: 0 });
+      const reordered = await nextFrame(stream, "snapshot reorder");
+      full(delta(reordered, "watch", "reorder"), ["t1", "t2"], "reorder");
+      await until("builder reorder", () => matches("t1", "t2"));
+      ok(reordered.q["other"] === undefined, "unchanged results are not resent");
+      await patch("tasks", "t3", { status: "open" });
+      full(delta(await nextFrame(stream, "snapshot filter enter"), "watch", "filter enter"), ["t1", "t2", "t3"], "filter enter");
+      expectJson(await http.post(`${tasks}/bulk/update`, { where: { status: "open" }, set: { status: "done" } }, { token }), 200, "close all tasks");
+      const emptied = await nextFrame(stream, "snapshot empty");
+      full(delta(emptied, "watch", "empty"), [], "empty");
+      await until("builder empty result", () => matches());
+      ok(delta(emptied, "watch", "empty").d !== delta(initial, "watch", "initial").d, "empty result carries its own digest");
+    } finally {
+      watched.close();
+      stream.close();
+    }
+    ok(watched.closed, "builder releases its live query");
+  });
+
   await step("read-scoped API key streams live and revocation emits event: revoked", async () => {
     ok(tenant !== undefined, "tenant from previous step");
     const readOnly = await createKey(http, tenant, "live-read", ["read"]);

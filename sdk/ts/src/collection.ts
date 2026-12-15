@@ -19,7 +19,10 @@ import {
 import { areBatchSimpleTokens, requestOptionsWithSignal } from './read-batch.js';
 import type { ReadCacheEntryMeta } from './read-cache.js';
 import { LiveSession, type LiveQueryArg, type LiveSessionOptions } from './live/session.js';
+import type { LiveCacheDatabase } from './live/cache.js';
+import { liveCacheIdentity } from './live/identity.js';
 import type { LiveQueryHandle } from './live/store.js';
+import { createWatchSource } from './live/watch.js';
 import {
   QueryBuilder,
   toAggregateRequest,
@@ -28,6 +31,7 @@ import {
   toSortSpecs,
   type AggregateInput,
   type IncludeInput,
+  type QueryWatchSource,
   type SortInput,
 } from './query.js';
 import { subscribeTo, type CollectionSubscription, type SubscribeOptions } from './realtime.js';
@@ -169,6 +173,7 @@ export interface CollectionContext {
   readonly transport: Transport;
   readonly projectId: string;
   readonly database: string;
+  readonly owner?: LiveCacheDatabase;
 }
 
 export const sessionRevision = Symbol();
@@ -192,6 +197,7 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   readonly #fieldsPath: RequestPath;
   readonly #relationsPath: RequestPath;
   readonly #indexesPath: RequestPath;
+  #watchSource: QueryWatchSource<TShape> | undefined;
 
   constructor(ctx: CollectionContext, name: string, definition?: AnyCollectionDef) {
     this.#ctx = ctx;
@@ -600,7 +606,16 @@ export class CollectionHandle<TShape extends CollectionShape = CollectionShape> 
   }
 
   query(): QueryBuilder<TShape> {
-    return new QueryBuilder<TShape>((request, options) => this.runQuery(request, options));
+    return new QueryBuilder<TShape>((request, options) => this.runQuery(request, options), undefined, this.#watch());
+  }
+
+  #watch(): QueryWatchSource<TShape> {
+    const ctx = this.#ctx;
+    return (this.#watchSource ??= createWatchSource(
+      this,
+      ctx.owner ?? { live: (options) => new LiveSession(ctx.transport, (...rest) => scopedPath(ctx.projectId, 'databases', ctx.database, ...rest), options) },
+      liveCacheIdentity(ctx.transport, ctx.projectId, ctx.database),
+    ));
   }
 
   runQuery(request: QueryRequest, options?: RequestOptions): Promise<SdkResult<QueryResponse<TShape['data']>>> {

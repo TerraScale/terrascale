@@ -1,10 +1,10 @@
 <h1>Realtime</h1>
 <nav class="docs-task-links" aria-label="Guide tasks">
-    <a href="#terrascale-live">Watch a query</a>
+    <a href="#watch-a-query">Watch a query</a>
     <a href="#datastar">Update a page</a>
     <a href="#raw-change-streams">Follow every write</a>
 </nav>
-<p>TerraScale streams data over Server-Sent Events in two ways. Use Live whenever a screen shows query results; use raw change streams when you need every individual write.</p>
+<p>TerraScale streams data over Server-Sent Events in two ways. Use Live whenever a screen shows query results; use raw change streams when you need every individual write. The quickest start is to call <code>watch</code> on a query builder you already use.</p>
 
 <div class="ts-metric-bar" aria-label="Realtime limits summary">
     <div class="ts-metric-item">
@@ -27,11 +27,53 @@
 
 <ApiParameterTable Caption="Comparison of TerraScale Live and raw change streams" Headers="@CompareHeaders">
     <tr><td>You subscribe to</td><td>The <em>result</em> of up to 16 queries, documents, searches and aggregates</td><td>Every insert, update and delete</td></tr>
-    <tr><td>You receive</td><td>The full result once, then minimal diffs whenever it changes</td><td>One event per committed write</td></tr>
+    <tr><td>You receive</td><td>The full result, then diffs by default or full replacements in snapshot mode</td><td>One event per committed write</td></tr>
     <tr><td>Typical use</td><td>Reactive UIs, dashboards, server-rendered live lists, counters</td><td>Audit logs, ETL, cache invalidation, sync jobs</td></tr>
     <tr><td>Resume</td><td>Result digest plus row hashes: only what changed is resent</td><td><code>Last-Event-ID</code> or <code>afterSeq</code> replay from the op log</td></tr>
     <tr><td>Routes</td><td><code>.../live</code></td><td><code>.../events</code></td></tr>
 </ApiParameterTable>
+
+<DocsHeadingAnchor Level="2" Id="watch-a-query" Text="Watch a query" />
+<p>Build a collection query with filters, a sort order and a limit. Start a watch to get the current rows and see the result update as documents change. SDKs that expose connection status can also notify you while the query is still loading.</p>
+<DocsCodeGroup Id="realtime-cg-watch" AriaLabel="Start and stop a watched query" Tabs="@RealtimeSnippets.Watch" />
+<p>Each example assumes <code>tickets</code> is the collection handle you already query. Run the cleanup calls when you leave the screen or finish the job. In Python, the <code>async with</code> form needs a handle from the async client. For Svelte, Vue and Solid, see <DocsLink Href="/docs/sdk-typescript#watched-queries">framework subscriptions</DocsLink>.</p>
+<ApiParameterTable Caption="Starting and stopping a watched query in each SDK" Headers="@WatchHeaders">
+    <tr><td>React</td><td><code>useWatch(builder)</code> returns <code>items</code>, <code>status</code> and <code>error</code></td><td>Unmounting the component</td></tr>
+    <tr><td>TypeScript</td><td><code>builder.watch()</code>, then <code>subscribe</code> and <code>get()</code></td><td><code>close()</code></td></tr>
+    <tr><td>.NET</td><td><code>await foreach</code> over <code>WatchAsync(cancellationToken)</code></td><td>Cancel the token or leave the loop</td></tr>
+    <tr><td>Go</td><td><code>Watch(ctx, nil)</code> returns a <code>*LiveQuery</code></td><td><code>Close()</code> or cancel <code>ctx</code></td></tr>
+    <tr><td>Rust</td><td><code>watch(LiveSessionOptions::default())?</code>, then <code>changed().await</code></td><td><code>close()</code> or drop the handle</td></tr>
+    <tr><td>Python</td><td><code>watch()</code> in <code>with</code> / <code>for</code>, or <code>async with</code> / <code>async for</code></td><td>Leaving the <code>with</code> block</td></tr>
+    <tr><td>Swift</td><td><code>for try await</code> over <code>watch()</code></td><td>Cancel the task</td></tr>
+    <tr><td>Kotlin</td><td><code>watch()</code> returns a <code>Flow</code></td><td>Cancel the collecting coroutine</td></tr>
+    <tr><td>Dart and Flutter</td><td><code>watch()</code> returns a <code>Stream</code>; use <code>StreamBuilder</code> in Flutter</td><td><code>cancel()</code> the subscription, or dispose the widget</td></tr>
+</ApiParameterTable>
+<div class="ts-callout ts-callout-info">
+    <div class="ts-stack-xs">
+        <strong>Source checkout required</strong>
+        <p>SDK 0.1.0 does not include watched query builders. Build the SDK from a checkout of the <a href="https://github.com/TerraScale/terrascale" target="_blank" rel="noopener">TerraScale repository</a> to use <code>watch</code> today. The Python, Swift, Kotlin and Dart SDKs are available from source only. With 0.1.0, use the Live sessions listed under <a href="#sdks">SDKs</a>.</p>
+    </div>
+</div>
+
+<DocsHeadingAnchor Level="3" Id="watch-limits-and-billing" Text="Limits, reconnects and billing" />
+<ul>
+    <li>A watched query accepts <code>where</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code> (up to 500) and <code>total</code>. Omit <code>offset</code> and <code>cursor</code>. The <a href="#consistency-and-change-tracking">memory cap</a> of 5,000 rows and 4 MiB per stream applies.</li>
+    <li>The SDK retries temporary network failures and server restarts with backoff. Keep the last result visible while reconnecting. Clear the rows when you receive an empty result.</li>
+    <li>Check the watch status or catch stream errors. In Python, Swift, Kotlin and Dart, a query error can end the stream. Fix the cause before starting a new watch. Revoked credentials, database deletion and exhausted monthly allowances end the connection. See <a href="#lifecycle-events">Lifecycle events</a>.</li>
+    <li>A watch uses the client's credentials and needs the <code>read</code> scope. In a browser, sign the user in and use their session. Never ship a project API key to a browser.</li>
+    <li>Each connection or reconnect counts as one database operation. Result updates cost no additional operations. A Live session carries up to 16 queries on one connection. React and TypeScript subscriptions can share a session through a cache. Close unused watches to stay within the limits of 50 connections per caller and 500 per project per node.</li>
+</ul>
+
+<DocsHeadingAnchor Level="3" Id="snapshot-frames" Text="Snapshot frames" />
+<p>For a complete, ordered replacement whenever a result changes, add <code>"snapshots": true</code> to the <code>POST .../live</code> request body.</p>
+<CodeSnippet Title="Open a Live stream with full snapshot frames" Language="Shell" Code="@RealtimeSnippets.S16" Id="realtime-code-16" />
+<CodeSnippet Title="Snapshot frames: a full result, an emptied result and a watermark-only frame" Language="Text" Code="@RealtimeSnippets.S17" Id="realtime-code-17" />
+<ol>
+    <li>Each alias in <code>q</code> carries <code>reset: true</code> and its digest <code>d</code>. Replace everything you hold for that alias with <code>put</code>, in order. <code>put</code> is omitted when the result is empty.</li>
+    <li>Replace <code>total</code> when present. It appears only when the query asked for <code>total</code>. Aggregate queries carry <code>agg</code> instead of <code>put</code>.</li>
+    <li>Keep the previous result for each alias absent from <code>q</code>. A frame with an empty <code>q</code> only advances the watermark <code>w</code>.</li>
+</ol>
+<p>Each successful query starts with its full result. Initial results can span several frames when <code>maxEventBytes</code> is set. Snapshot frames omit <code>rm</code>, <code>chg</code> and <code>mv</code>. Combining snapshots with a nonempty <code>resume</code> or with <code>format=datastar</code> returns <code>400 validation_error</code>. Reconnect without <code>resume</code> to receive fresh results.</p>
 
 <DocsHeadingAnchor Level="2" Id="terrascale-live" Text="TerraScale Live" />
 <p>Live keeps query results current. The server evaluates every query of a stream in one database snapshot, sends the rows, and from then on sends only the difference to the previous result: rows that left, rows that entered, the fields that changed, and the smallest set of moves that fixes the order.</p>
@@ -295,6 +337,7 @@
 </ul>
 
 @code {
+    private static readonly string[] WatchHeaders = ["SDK", "Start", "Stop"];
     private static readonly string[] CompareHeaders = ["Capability", "TerraScale Live (ts-live/1)", "Raw change streams"];
     private static readonly string[] EndpointHeaders = ["Method", "Route", "Input"];
     private static readonly string[] PropertyNotesHeaders = ["Property", "Notes"];

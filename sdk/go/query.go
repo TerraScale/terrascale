@@ -200,13 +200,20 @@ type queryState struct {
 	flags  uint8
 }
 
+type QueryWatcher[T any] func(ctx context.Context, query *QueryBuilder[T], opts *LiveSessionOptions) (*LiveQuery, error)
+
 type QueryBuilder[T any] struct {
-	exec QueryExecutor[T]
-	st   queryState
+	exec  QueryExecutor[T]
+	watch QueryWatcher[T]
+	st    queryState
 }
 
 func NewQueryBuilder[T any](exec QueryExecutor[T]) *QueryBuilder[T] {
 	return &QueryBuilder[T]{exec: exec}
+}
+
+func NewBoundQueryBuilder[T any](exec QueryExecutor[T], watch QueryWatcher[T]) *QueryBuilder[T] {
+	return &QueryBuilder[T]{exec: exec, watch: watch}
 }
 
 func (b *QueryBuilder[T]) clone() *QueryBuilder[T] {
@@ -426,6 +433,25 @@ func (b *QueryBuilder[T]) Run(ctx context.Context) (*QueryResponse[T], error) {
 		return nil, invalidRequestError("Query builder has no executor.", nil)
 	}
 	return b.exec(ctx, b.ToRequest())
+}
+
+func (b *QueryBuilder[T]) Watch(ctx context.Context, opts *LiveSessionOptions) (*LiveQuery, error) {
+	if b.watch == nil {
+		return nil, invalidRequestError("Query builder is not bound to a collection.", nil)
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, contextError(ctx, err)
+		}
+	}
+	live, err := b.watch(ctx, b, opts)
+	if err != nil {
+		if live != nil {
+			live.Close()
+		}
+		return nil, err
+	}
+	return live, nil
 }
 
 func (b *QueryBuilder[T]) First(ctx context.Context) (*StoredDocument[T], error) {

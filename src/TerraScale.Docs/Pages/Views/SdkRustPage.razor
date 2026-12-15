@@ -272,6 +272,11 @@
 <p>A Live query maintains a local snapshot over one SSE stream, verifies digests, reconnects with backoff and resyncs after gaps. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
 <CodeSnippet Language="Rust" Title="Open a single live query" Code="@SdkRustSnippets.LiveBasic" Id="sdk-rust-code-live-basic" />
 <p><code>feed.changed().await</code> waits for the next snapshot and returns <code>None</code> once closed. Live queries reject <code>offset</code> and <code>cursor</code>; shape windows with <code>limit</code> and <code>sort</code>.</p>
+<CodeSnippet Language="Rust" Title="Watch a query builder" Code="@SdkRustSnippets.WatchQuery" Id="sdk-rust-code-watch-query" />
+<p><code>query.watch(options)</code> turns a <code>collection.query()</code> builder into a <code>LiveQuery&lt;T&gt;</code> that updates whenever matching documents change, without polling. It returns <code>SdkResult&lt;LiveQuery&lt;T&gt;&gt;</code>, keeps the builder's filters, sorts, includes, selected fields, <code>limit</code> and <code>include_total</code>, and uses the project, database and credentials of the collection it came from. The builder is cloned, so later changes never affect a running watch. Dropping the last handle or calling <code>close()</code> ends the stream. A detached builder, an <code>offset</code> or <code>cursor</code>, an invalid path or a call outside a Tokio runtime returns an <code>SdkError</code> without opening a stream.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Source checkout until the next release:</strong> <code>watch</code> is on <code>main</code> but not in <code>sdks-v0.1.0</code>. Use the <strong>Checkout</strong> install tab until the next tagged release.</div>
+</div>
 
 <DocsHeadingAnchor Level="3" Id="handles-and-snapshots" Text="Handles and snapshots" />
 <CodeSnippet Language="Rust" Title="Share one LiveSession across handles" Code="@SdkRustSnippets.LiveSession" Id="sdk-rust-code-live-session" />

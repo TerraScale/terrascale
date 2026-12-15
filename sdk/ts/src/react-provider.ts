@@ -4,6 +4,8 @@ import type { TerraScaleClient } from './client.js';
 import { sessionRevision } from './collection.js';
 import type { DatabaseClient } from './database.js';
 import { createLiveCache, DEFAULT_LIVE_CACHE_GRACE_MS, type LiveCacheOptions, type LiveQueryCache } from './live/index.js';
+import { liveIdentity, sameLiveCacheIdentity, type LiveCacheIdentity } from './live/identity.js';
+import { sharedLiveCache } from './live/watch.js';
 
 export interface TerraScaleProviderProps {
   readonly client?: TerraScaleClient | undefined;
@@ -37,21 +39,21 @@ const TerraScaleContext = createContext<TerraScaleContextValue>(EMPTY_CONTEXT);
 
 TerraScaleContext.displayName = 'TerraScaleContext';
 
-const sharedCaches = new WeakMap<DatabaseClient, OwnedCache>();
-
 function sharedCache(database: DatabaseClient): LiveQueryCache {
-  const existing = sharedCaches.get(database);
-  if (existing !== undefined && existing.revision === database[sessionRevision] && !existing.cache.isClosed) {
-    return existing.cache;
-  }
-  const created = createLiveCache(database);
-  sharedCaches.set(database, { database, revision: database[sessionRevision], cache: created, timer: undefined });
-  return created;
+  return sharedLiveCache(database, database[liveIdentity]);
+}
+
+export function isContextDatabase(context: TerraScaleContextValue, identity: LiveCacheIdentity): boolean {
+  return context.database !== null && sameLiveCacheIdentity(context.database[liveIdentity], identity);
 }
 
 function closeDelay(options: LiveCacheOptions | undefined): number {
   const grace = options?.graceMs;
   return grace !== undefined && Number.isFinite(grace) && grace >= 0 ? grace : DEFAULT_LIVE_CACHE_GRACE_MS;
+}
+
+function sameDatabase(left: DatabaseClient, right: DatabaseClient): boolean {
+  return left === right || sameLiveCacheIdentity(left[liveIdentity], right[liveIdentity]);
 }
 
 function nextOwned(
@@ -63,7 +65,7 @@ function nextOwned(
   if (!enabled || database === null) {
     return null;
   }
-  if (current !== null && current.database === database && current.revision === database[sessionRevision] && !current.cache.isClosed) {
+  if (current !== null && sameDatabase(current.database, database) && current.revision === database[sessionRevision] && !current.cache.isClosed) {
     return current;
   }
   return { database, revision: database[sessionRevision], cache: createLiveCache(database, options), timer: undefined };
@@ -147,7 +149,7 @@ export function resolveLiveCache(
   if (cache !== undefined) {
     return cache;
   }
-  if (database !== undefined && database !== context.database) {
+  if (database !== undefined && database !== context.database && !isContextDatabase(context, database[liveIdentity])) {
     return sharedCache(database);
   }
   if (context.cache !== null && !context.cache.isClosed) {

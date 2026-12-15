@@ -70,14 +70,14 @@ final class SessionBox: @unchecked Sendable {
 
 final class TerraScaleTransport: Sendable {
     let baseURL: String
-    private let sessionBox: SessionBox
-    private let tokenSource: TokenSource?
+    let sessionBox: SessionBox
+    let tokenSource: TokenSource?
     private let exclusiveToken: Bool
-    private let defaultHeaders: [String: String]
+    let defaultHeaders: [String: String]
     private let timeout: TimeInterval?
     private let maxAttempts: Int
-    private let forwardBookmarks: Bool
-    private let session: URLSession
+    let forwardBookmarks: Bool
+    let session: URLSession
 
     init(
         baseURL: String,
@@ -311,7 +311,7 @@ final class TerraScaleTransport: Sendable {
         }
     }
 
-    private func resolveToken(renewedToken: String?) async throws -> (token: String?, fromProvider: Bool) {
+    func resolveToken(renewedToken: String?) async throws -> (token: String?, fromProvider: Bool) {
         if let renewedToken {
             return (renewedToken, true)
         }
@@ -440,7 +440,7 @@ final class TerraScaleTransport: Sendable {
     }
 }
 
-private func extractHeaders(_ response: HTTPURLResponse) -> [String: String] {
+func extractHeaders(_ response: HTTPURLResponse) -> [String: String] {
     var result: [String: String] = [:]
     for (rawKey, rawValue) in response.allHeaderFields {
         if let key = rawKey as? String, let value = rawValue as? String {
@@ -470,7 +470,7 @@ private func validateAndCopyHeaders(_ headers: [String: String]) throws -> [Stri
     return copy
 }
 
-private func mergeHeaders(base: [String: String], extra: [String: String]?) throws -> [String: String] {
+func mergeHeaders(base: [String: String], extra: [String: String]?) throws -> [String: String] {
     guard let extra, !extra.isEmpty else {
         return base
     }
@@ -486,7 +486,7 @@ private func mergeHeaders(base: [String: String], extra: [String: String]?) thro
     return merged
 }
 
-private func hasHeader(_ headers: [String: String], lowerName: String) -> Bool {
+func hasHeader(_ headers: [String: String], lowerName: String) -> Bool {
     headers.keys.contains { $0.lowercased() == lowerName }
 }
 

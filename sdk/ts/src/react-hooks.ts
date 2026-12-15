@@ -108,19 +108,19 @@ export interface UseLiveAggregateResult extends UseLiveState {
   readonly resync: () => void;
 }
 
-type AnySnapshot = LiveSnapshot<unknown, string>;
+export type AnySnapshot = LiveSnapshot<unknown, string>;
 
-interface AcquiredHandle extends LiveReadable<AnySnapshot> {
+export interface AcquiredHandle extends LiveReadable<AnySnapshot> {
   readonly closed: boolean;
   readonly session: { reconnect(): void };
 }
 
-interface Acquired {
+export interface Acquired {
   readonly handle: AcquiredHandle;
   retain(): () => void;
 }
 
-type Acquire = (cache: LiveQueryCache, key: string) => Acquired;
+export type Acquire = (cache: LiveQueryCache, key: string) => Acquired;
 
 type Placeholder = 'previous' | 'initial' | null;
 
@@ -130,7 +130,7 @@ interface SelectMemo<S, R> {
   readonly value: R;
 }
 
-interface ImplQueryOptions extends UseLiveBaseOptions {
+export interface ImplQueryOptions extends UseLiveBaseOptions {
   readonly initialData?: readonly LiveRow<unknown>[] | undefined;
   readonly select?: ((snapshot: never) => unknown) | undefined;
   readonly equals?: ((left: never, right: never) => boolean) | undefined;
@@ -293,7 +293,7 @@ function overlay(raw: AnySnapshot, base: AnySnapshot): AnySnapshot {
   };
 }
 
-function snapshotOf(items: readonly LiveRow<unknown>[], aggregateRows: readonly LiveAggregateRow[] | null): AnySnapshot {
+export function snapshotOf(items: readonly LiveRow<unknown>[], aggregateRows: readonly LiveAggregateRow[] | null): AnySnapshot {
   let index: ReadonlyMap<string, LiveRow<unknown>> | undefined;
   return {
     items,
@@ -320,13 +320,14 @@ function isWaiting(snapshot: AnySnapshot): boolean {
   return snapshot.at === null && (snapshot.status === 'connecting' || snapshot.status === 'reconnecting');
 }
 
-function useLiveSource(
+export function useLiveSource(
   hook: string,
   key: string | null,
   acquire: Acquire,
   options: UseLiveBaseOptions | undefined,
   initial: AnySnapshot | null,
   keepPreviousDefault: boolean,
+  revision?: number,
 ): Display {
   const context = useTerraScaleContext();
   const cache = resolveLiveCache(context, options?.cache, options?.database);
@@ -344,7 +345,7 @@ function useLiveSource(
     store === null ? idleSnapshot : store.getSnapshot,
     store === null ? idleSnapshot : store.getServerSnapshot,
   );
-  const previousRef = useMemo(() => ({ current: null as AnySnapshot | null }), [cache]);
+  const previousRef = useMemo(() => ({ current: null as AnySnapshot | null }), [cache, revision]);
   useEffect(() => {
     if (raw.at !== null) {
       previousRef.current = raw;
@@ -361,7 +362,7 @@ function useLiveSource(
   return { raw, display, active, pending, placeholder, cache, resync };
 }
 
-function liveState(source: Display): UseLiveState {
+export function liveState(source: Display): UseLiveState {
   const { display, active, pending, placeholder } = source;
   const status = active ? display.status : 'closed';
   return {
@@ -374,13 +375,14 @@ function liveState(source: Display): UseLiveState {
   };
 }
 
-function useSelected<S, R>(
+export function useSelected<S, R>(
   cache: LiveQueryCache | null,
   source: S,
   select: ((source: S) => R) | undefined,
   equals: Equality<R> | undefined,
+  revision?: number,
 ): R | undefined {
-  const memo = useMemo(() => ({ current: null as SelectMemo<S, R> | null }), [cache]);
+  const memo = useMemo(() => ({ current: null as SelectMemo<S, R> | null }), [cache, revision]);
   if (select === undefined) {
     return undefined;
   }
@@ -515,7 +517,7 @@ export function useLiveQuery(
   }, [source.display, source.active, source.pending, source.placeholder, source.resync, select !== undefined, selected]);
 }
 
-function queryResult<TKind extends string>(
+export function queryResult<TKind extends string>(
   state: UseLiveState,
   display: AnySnapshot,
   placeholder: Placeholder,

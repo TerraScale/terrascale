@@ -40,3 +40,4 @@ export {
   type UseQueryOptions,
   type UseQueryResult,
 } from './react-query.js';
+export { useWatch, type UseWatchOptions, type UseWatchSelectOptions, type WatchRow } from './react-watch.js';

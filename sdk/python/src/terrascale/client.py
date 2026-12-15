@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 if TYPE_CHECKING:
-    from typing import Self
+    from typing_extensions import Self
 
 from .database import AsyncDatabaseClient, DatabaseClient
 from .errors import TerraScaleError

@@ -28,7 +28,7 @@
 <ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
     <tr><td><code>@@terrascale/sdk</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
     <tr><td><code>@@terrascale/sdk/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
-    <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
+    <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Next.js Server and Client boundaries:</strong> <code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
@@ -323,6 +323,28 @@
 <p>For a single query, <code>col.live(query?, options?)</code> opens a dedicated session owned by the handle:</p>
 <CodeSnippet Language="TypeScript" Title="Single-query col.live() handle" Code="@SdkTypeScriptSnippets.S29" Id="sdk-typescript-code-29" />
 
+<DocsHeadingAnchor Level="3" Id="watched-queries" Text="Watched queries" />
+<p>Any query builder from <code>col.query()</code> can be watched instead of run. <code>run()</code>, <code>first()</code>, <code>streamPages()</code> and <code>streamItems()</code> keep reading once; <code>watch()</code> and <code>subscribe()</code> keep the same typed result up to date as documents change.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div class="ts-stack-xs">
+        <strong>Source checkout required</strong>
+        <p>SDK 0.1.0 does not include <code>watch()</code>, <code>subscribe()</code> on query builders or <code>useWatch</code>. Build <code>@@terrascale/sdk</code> from <code>sdk/ts</code> in a checkout of the <a href="https://github.com/TerraScale/terrascale" target="_blank" rel="noopener">TerraScale repository</a> to use them today. With 0.1.0, use <code>col.live()</code>, <code>db.live()</code> and <code>useLiveQuery</code>.</p>
+    </div>
+</div>
+<p><code>watch(options?)</code> works like <code>col.live(builder, options?)</code>: it opens a session owned by the returned <code>LiveQueryHandle</code>, and <code>close()</code> ends it. It takes the <a href="#handles-and-snapshots">session options</a> below.</p>
+<CodeSnippet Language="TypeScript" Title="Watch a query builder" Code="@SdkTypeScriptSnippets.WatchHandle" Id="sdk-typescript-code-watch-handle" />
+<p><code>subscribe(listener, options?)</code> calls <code>listener</code> right away with the current <code>LiveSnapshot</code>, again after every change, and returns a cleanup function that is safe to call more than once. Identical queries on the same database share one stream through a shared <a href="#live-query-cache">live query cache</a>, and a stream closes <span class="tabular-nums">300</span>ms after its last subscriber leaves. Pass <code>cache</code> to use your own cache, or <code>signal</code> to clean up on abort. The cache must come from the same client, project and database as the query, or <code>subscribe</code> throws before reading it. After the client's token changes, a cache drops the earlier session's results and loads them again.</p>
+<CodeSnippet Language="TypeScript" Title="Subscribe with an initial snapshot and cleanup" Code="@SdkTypeScriptSnippets.WatchSubscribe" Id="sdk-typescript-code-watch-subscribe" />
+<ApiParameterTable Caption="Watched query builder members" Headers="@MemberPurposeHeaders">
+    <tr><td><code>watch(options?)</code></td><td>Returns an owned <code>LiveQueryHandle</code> typed with the builder's fields and included relations</td></tr>
+    <tr><td><code>subscribe(listener, { cache, signal }?)</code></td><td>Calls <code>listener(snapshot)</code> now and on every change; returns an idempotent cleanup</td></tr>
+    <tr><td>Query shape</td><td><code>where*</code>, <code>sort</code>, <code>include</code>, <code>select</code>, <code>limit</code> (up to <span class="tabular-nums">500</span>) and <code>includeTotal</code>; <code>offset</code> and <code>cursor</code> move the watch to <code>error</code> with <code>validation_error</code></td></tr>
+</ApiParameterTable>
+<p>Use a builder directly as a Svelte store, pass snapshots to a Vue composable or update a Solid signal. Each example releases the subscription when its owner goes away.</p>
+<CodeSnippet Language="Svelte" Title="Svelte store" Code="@SdkTypeScriptSnippets.WatchSvelte" Id="sdk-typescript-code-watch-svelte" />
+<CodeSnippet Language="TypeScript" Title="Vue composable" Code="@SdkTypeScriptSnippets.WatchVue" Id="sdk-typescript-code-watch-vue" />
+<CodeSnippet Language="TSX" Title="Solid signals" Code="@SdkTypeScriptSnippets.WatchSolid" Id="sdk-typescript-code-watch-solid" />
+
 <DocsHeadingAnchor Level="3" Id="handles-and-snapshots" Text="Handles and snapshots" />
 <ApiParameterTable Caption="LiveQueryHandle members" Headers="@MemberPurposeHeaders">
     <tr><td><code>subscribe(listener)</code></td><td>Runs after every snapshot change and returns unsubscribe</td></tr>
@@ -413,6 +435,17 @@
     <tr><td>Result</td><td><code>items</code>, <code>byId</code>, <code>total</code>, <code>status</code>, <code>error</code>, <code>isLoading</code>, <code>isLive</code>, <code>isPending</code>, <code>isStale</code>, <code>isPlaceholderData</code>, <code>snapshot</code>, <code>resync()</code></td></tr>
 </ApiParameterTable>
 <CodeSnippet Language="TSX" Title="Derive computed state with select" Code="@SdkTypeScriptSnippets.ReactLiveQuerySelect" Id="sdk-typescript-code-react-live-query-select" />
+
+<DocsHeadingAnchor Level="3" Id="use-watch" Text="useWatch" />
+<p><code>useWatch(builder, options?)</code> watches a <a href="#watched-queries">query builder</a> and returns the same typed result as <code>useLiveQuery</code>. It needs the source checkout until the next SDK release.</p>
+<CodeSnippet Language="TSX" Title="Watch a query builder in React" Code="@SdkTypeScriptSnippets.ReactUseWatch" Id="sdk-typescript-code-react-use-watch" />
+<ApiParameterTable Caption="useWatch behaviour" Headers="@MemberPurposeHeaders">
+    <tr><td>Database</td><td>Uses the database the builder came from; reuses the provider's cache when it is the same database. A <code>cache</code> option from another client, project or database throws</td></tr>
+    <tr><td>Changing inputs</td><td>Builders are compared by value, so a new builder with the same query keeps its stream and a changed value switches streams</td></tr>
+    <tr><td>Pausing</td><td>Pass <code>null</code> or <code>undefined</code>, or <code>enabled: false</code>, to stop watching</td></tr>
+    <tr><td>Options</td><td><code>initialData</code>, <code>keepPreviousData</code>, <code>enabled</code>, <code>select</code>, <code>equals</code> and <code>cache</code></td></tr>
+    <tr><td>Rendering</td><td>Renders <code>initialData</code> on the server and the first client render, survives StrictMode double mounts and cleans up on unmount</td></tr>
+</ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="live-documents-aggregates-and-search" Text="Live documents, aggregates and search" />
 <p><code>useLiveDoc(collection, id, options?)</code> follows a single document with bound optimistic <code>update</code> and <code>remove</code> helpers (pauses when <code>id</code> is nullish or empty):</p>

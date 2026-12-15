@@ -13,6 +13,7 @@ export 'src/errors.dart'
         regionHeader,
         requestIdHeader;
 export 'src/filter.dart' show Filter, FilterNode, FilterOperator;
+export 'src/live.dart' show LiveSnapshot, defaultLiveIdleTimeout, defaultLiveReconnectDelay, maxLiveEventBytes, maxLiveReconnectDelay;
 export 'src/models.dart'
     show
         DeletedResponse,
@@ -27,6 +28,6 @@ export 'src/models.dart'
         StoredDocument,
         UpdateDocumentOptions,
         WriteConditionOptions;
-export 'src/query.dart' show IncludeSpec, ListDocumentsOptions, QueryBuilder, QueryRequest, maxGetQueryLength;
+export 'src/query.dart' show IncludeSpec, ListDocumentsOptions, QueryBuilder, QueryRequest, QueryWatcher, maxGetQueryLength;
 export 'src/token.dart' show TokenProvider, TokenRequest;
 export 'src/transport.dart' show bookmarkHeader, defaultMaxAttempts, defaultRequestTimeout, maxRetryAfterSeconds;

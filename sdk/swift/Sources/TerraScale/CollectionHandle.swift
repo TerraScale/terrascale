@@ -156,9 +156,26 @@ public struct CollectionHandle<T: Codable & Sendable>: Sendable {
 
     public func query() -> QueryBuilder<T> {
         let handle = self
-        return QueryBuilder<T>(execute: { request, options in
-            try await handle.runQuery(request, options: options)
-        })
+        return QueryBuilder<T>(
+            execute: { request, options in
+                try await handle.runQuery(request, options: options)
+            },
+            watch: { request, options in
+                handle.watchQuery(request, options: options)
+            }
+        )
+    }
+
+    public func watchQuery(_ request: QueryRequest, options: WatchOptions? = nil) -> AsyncThrowingStream<QuerySnapshot<T>, Error> {
+        watchQueryStream(
+            transport: transport,
+            projectId: projectId,
+            database: database,
+            collection: name,
+            request: request,
+            options: options,
+            as: T.self
+        )
     }
 
     public func runQuery(_ request: QueryRequest, options: RequestOptions? = nil) async throws -> QueryResponse<T> {

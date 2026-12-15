@@ -86,6 +86,8 @@ public sealed class LiveGateway(
         ApiBadRequest invalid => invalid,
         LivePlan { MaxEventBytes: not null } when LiveDatastarFormatter.Requested(context.Request.Query) =>
             new ApiBadRequest("maxEventBytes applies only to the JSON live format, not format=datastar.", LiveRequestParser.ValidationCode),
+        LivePlan { Snapshots: true } when LiveDatastarFormatter.Requested(context.Request.Query) =>
+            new ApiBadRequest("snapshots applies only to the JSON live format, not format=datastar.", LiveRequestParser.ValidationCode),
         LivePlan plan when LiveDatastarFormatter.Requested(context.Request.Query) =>
             LiveDatastarFormatter.Create(plan, context.Request.Query["signal"].ToString()) switch
             {

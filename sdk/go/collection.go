@@ -409,7 +409,7 @@ func (c *Collection[T]) BulkDelete(ctx context.Context, where FilterNode) (*Bulk
 }
 
 func (c *Collection[T]) Query() *QueryBuilder[T] {
-	return NewQueryBuilder[T](c.RunQuery)
+	return NewBoundQueryBuilder[T](c.RunQuery, c.LiveFromQuery)
 }
 
 func (c *Collection[T]) RunQuery(ctx context.Context, req QueryRequest) (*QueryResponse[T], error) {

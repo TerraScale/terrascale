@@ -1,5 +1,6 @@
 package tech.terrascale.sdk
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -94,6 +95,7 @@ data class ListDocumentsOptions(
 
 class QueryBuilder<T> internal constructor(
     private val execute: suspend (QueryRequest, RequestOptions?) -> QueryResponse<T>,
+    private val live: (QueryRequest, WatchOptions?) -> Flow<LiveSnapshot<T>>,
     private val whereNode: FilterNode? = null,
     private val sorts: List<SortSpec> = emptyList(),
     private val includes: List<IncludeSpec> = emptyList(),
@@ -229,6 +231,8 @@ class QueryBuilder<T> internal constructor(
 
     suspend fun run(options: RequestOptions? = null): QueryResponse<T> = execute(toRequest(), options)
 
+    fun watch(options: WatchOptions? = null): Flow<LiveSnapshot<T>> = live(toRequest(), options)
+
     suspend fun first(options: RequestOptions? = null): StoredDocument<T>? {
         val response = copyState(limitValue = 1, includeTotalValue = false).run(options)
         return response.items.firstOrNull()
@@ -246,6 +250,7 @@ class QueryBuilder<T> internal constructor(
         includeTotalValue: Boolean? = this.includeTotalValue,
     ): QueryBuilder<T> = QueryBuilder(
         execute = execute,
+        live = live,
         whereNode = whereNode,
         sorts = sorts,
         includes = includes,

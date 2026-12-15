@@ -115,8 +115,10 @@ public struct ListDocumentsOptions: Sendable, Equatable {
 
 public struct QueryBuilder<T: Codable & Sendable>: Sendable {
     public typealias Executor = @Sendable (QueryRequest, RequestOptions?) async throws -> QueryResponse<T>
+    public typealias Watcher = @Sendable (QueryRequest, WatchOptions?) -> AsyncThrowingStream<QuerySnapshot<T>, Error>
 
     private let execute: Executor
+    private let watcher: Watcher?
     private let filter: FilterNode?
     private let sorts: [SortSpec]
     private let includes: [IncludeSpec]
@@ -128,6 +130,7 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
 
     init(
         execute: @escaping Executor,
+        watch watcher: Watcher? = nil,
         filter: FilterNode? = nil,
         sorts: [SortSpec] = [],
         includes: [IncludeSpec] = [],
@@ -138,6 +141,7 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         includeTotalValue: Bool? = nil
     ) {
         self.execute = execute
+        self.watcher = watcher
         self.filter = filter
         self.sorts = sorts
         self.includes = includes
@@ -297,6 +301,21 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
         try await execute(toRequest(), options)
     }
 
+    public func watch(options: WatchOptions? = nil) -> AsyncThrowingStream<QuerySnapshot<T>, Error> {
+        guard let watcher else {
+            return AsyncThrowingStream { continuation in
+                continuation.finish(
+                    throwing: TerraScaleError(
+                        kind: .invalid,
+                        code: "invalid_request",
+                        message: "This query cannot be watched because it is not bound to a collection."
+                    )
+                )
+            }
+        }
+        return watcher(toRequest(), options)
+    }
+
     public func first(options: RequestOptions? = nil) async throws -> StoredDocument<T>? {
         let response = try await copy(limitValue: 1, includeTotalValue: false).run(options: options)
         return response.items.first
@@ -315,6 +334,7 @@ public struct QueryBuilder<T: Codable & Sendable>: Sendable {
     ) -> QueryBuilder<T> {
         QueryBuilder<T>(
             execute: execute,
+            watch: watcher,
             filter: filter ?? self.filter,
             sorts: sorts ?? self.sorts,
             includes: includes ?? self.includes,

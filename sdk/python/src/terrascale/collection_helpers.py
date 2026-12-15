@@ -192,6 +192,7 @@ class CollectionPaths:
         self.name = name
         db_path = scoped_path(project_id, "databases", database)
         self.collections_path = append_static(db_path, "/collections")
+        self.live_path = append_static(db_path, "/live")
         self.base_path = append_segment(self.collections_path, name)
         self.documents_path = append_static(self.base_path, "/documents")
         self.query_path = append_static(self.base_path, "/query")

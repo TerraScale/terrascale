@@ -1,5 +1,6 @@
 package tech.terrascale.sdk
 
+import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
@@ -151,7 +152,22 @@ class CollectionHandle<T> internal constructor(
         return runQuery(request, options?.request)
     }
 
-    fun query(): QueryBuilder<T> = QueryBuilder(execute = { request, options -> runQuery(request, options) })
+    fun query(): QueryBuilder<T> = QueryBuilder(
+        execute = { request, options -> runQuery(request, options) },
+        live = { request, options -> watchQuery(request, options) },
+    )
+
+    fun watch(options: WatchOptions? = null): Flow<LiveSnapshot<T>> = query().watch(options)
+
+    fun watchQuery(request: QueryRequest, options: WatchOptions? = null): Flow<LiveSnapshot<T>> =
+        liveQueryFlow(
+            transport = transport,
+            path = buildScopedPath(projectId, "databases", database, "live"),
+            collection = name,
+            request = request,
+            options = options,
+            itemSerializer = storedDocumentSerializer,
+        )
 
     suspend fun runQuery(request: QueryRequest, options: RequestOptions? = null): QueryResponse<T> {
         val getParams = tryBuildQueryGetParams(request)

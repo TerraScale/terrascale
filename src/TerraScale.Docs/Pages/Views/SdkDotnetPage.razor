@@ -381,6 +381,17 @@
 </ApiParameterTable>
 <p>A query exceeding <code>MaxEventBytes</code> receives a per-query <code>event_too_large</code> error while keeping its last rows and leaving the session and all other queries live; it recovers with a full reset once its result fits again. Other live shapes on the same session: <code>live.Document&lt;T&gt;</code>, <code>live.Search&lt;T&gt;</code> and <code>live.Aggregate</code>. Dispose both <code>LiveQuery&lt;T&gt;</code> (<code>using</code>) and <code>LiveClient</code> (<code>await using</code>).</p>
 
+<DocsHeadingAnchor Level="3" Id="watch-queries" Text="Watch a query" />
+<p>Available from a source checkout of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a> until the next SDK release; package <span class="tabular-nums">0.1.0</span> does not include it. Pack the checkout with <code>dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:Version=0.1.1-source -o ./packages</code>, add <code>./packages</code> as a package source and reference <code>TerraScale.Sdk</code> version <code>0.1.1-source</code>.</p>
+<p>End any <code>Query()</code> chain with <code>WatchAsync()</code> to receive its results as an <code>IAsyncEnumerable</code> of ordered snapshots. Typed queries yield <code>LiveResult&lt;T&gt;</code> and untyped queries yield <code>LiveResult</code>. Each snapshot carries <code>Items</code> in query order, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code> and <code>Error</code>. Updates are pushed over <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>, never polled. To share one stream between several queries, pass each query to <code>live.Watch(query)</code> on a <code>LiveClient</code> and read <code>SnapshotsAsync()</code>:</p>
+<CodeSnippet Language="C#" Title="Watch queries as snapshot streams" Code="@SdkDotnetSnippets.WatchQueries" Id="sdk-dotnet-code-watch-queries" />
+<ul>
+    <li>The first snapshot reports <code>Connecting</code> with no rows. Later snapshots follow every applied change and every status change, such as <code>Reconnecting</code> or <code>Error</code>. When changes arrive faster than you read, you receive the latest snapshot.</li>
+    <li>Filters, sort order, <code>Include</code>, <code>Select</code> and <code>Limit</code> carry over unchanged. <code>Total</code> is filled only after <code>IncludeTotal()</code>. Typed results use the collection's codec, including a <code>JsonTypeInfo&lt;T&gt;</code> passed to <code>db.Collection</code>.</li>
+    <li>Live queries cannot page. <code>WatchAsync</code> and <code>live.Watch</code> throw <code>NotSupportedException</code> when the query sets <code>Offset</code> or <code>After</code>; read pages with <code>RunAsync</code> or <code>StreamPagesAsync</code> instead.</li>
+    <li><code>WatchAsync</code> opens its own live session and closes it when the loop ends, breaks or throws. Cancelling the token throws <code>OperationCanceledException</code>. After the session closes, the stream ends with a final <code>Closed</code> snapshot.</li>
+</ul>
+
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
 <p><code>SubscribeAsync</code> opens a Server-Sent Events stream returning <code>CollectionSubscription&lt;T&gt;</code>. <code>ReadAllAsync</code> yields typed change events and resumes automatically with <code>Last-Event-ID</code>:</p>
 <CodeSnippet Language="C#" Title="Subscribe to collection change events" Code="@SdkDotnetSnippets.S39" Id="sdk-dotnet-code-39" />

@@ -1,9 +1,11 @@
 import type { CollectionHandle } from '../collection.js';
 import { resolveFilter, type FilterInput } from '../filter.js';
 import type { RequestOptions } from '../http.js';
+import type { QueryBuilder } from '../query.js';
 import { reportCallbackError } from '../report.js';
 import type { AnyCollectionDef, CollectionShape } from '../schema.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
+import { identityOf, ownsWatch, sameLiveCacheIdentity, watchCacheError, watchSourceOf, type LiveCacheIdentity } from './identity.js';
 import type { LiveCollectionRef, LiveInsertOptions, LiveMutation, LiveMutations, LiveUpdateOptions } from './mutation.js';
 import { OptimisticLayer } from './optimistic.js';
 import {
@@ -283,12 +285,16 @@ export class LiveQueryCache {
   readonly #pools: Pool[] = [];
   readonly #listeners = new Map<string, Set<() => void>>();
   readonly #mutations: CacheMutations;
+  readonly #identity: LiveCacheIdentity | undefined;
+  #revision: number | undefined;
   #closed = false;
   #detach: (() => void) | undefined;
 
   constructor(database: LiveCacheDatabase, options: LiveCacheOptions = {}) {
     const { graceMs, maxQueriesPerSession, ...sessionOptions } = options;
     this.#database = database;
+    this.#identity = identityOf(database);
+    this.#revision = this.#identity?.revision();
     this.#sessionOptions = sessionOptions;
     this.#graceMs = nonNegative(graceMs, DEFAULT_LIVE_CACHE_GRACE_MS);
     this.#capacity =
@@ -371,6 +377,24 @@ export class LiveQueryCache {
     const key = keyOverride ?? canonicalKey('search', collection, keyPayload(config, { query: queryText }));
     const subscription = this.#acquire(key, collection, (session) => session.search(collection, queryText, config));
     return subscription as unknown as CachedLiveSubscription<TShape['data'], string>;
+  }
+
+  acquireWatch<TShape extends CollectionShape, TIncluded extends object = {}>(
+    builder: QueryBuilder<TShape, TIncluded>,
+    keyOverride?: string,
+  ): CachedLiveSubscription<TShape['data'] & TIncluded, string> {
+    const source = builder[watchSourceOf];
+    if (source === undefined || !this[ownsWatch](source)) {
+      throw watchCacheError(source?.collection);
+    }
+    const key = keyOverride ?? source.key(builder);
+    const subscription = this.#acquire(key, source.collection, (session) => source.open(session, builder));
+    return subscription as unknown as CachedLiveSubscription<TShape['data'] & TIncluded, string>;
+  }
+
+  [ownsWatch](source: { readonly database: LiveCacheDatabase; readonly identity: LiveCacheIdentity }): boolean {
+    const own = this.#identity;
+    return this.#database === source.database || (own !== undefined && sameLiveCacheIdentity(own, source.identity));
   }
 
   invalidateCollection(collection: string): void {
@@ -460,6 +484,13 @@ export class LiveQueryCache {
     const detach = this.#detach;
     this.#detach = undefined;
     detach?.();
+    for (const pool of this.#detachPools()) {
+      pool.session.close();
+    }
+    this.#listeners.clear();
+  }
+
+  #detachPools(): Pool[] {
     for (const entry of this.#entries.values()) {
       entry.disposed = true;
       entry.refs = 0;
@@ -469,14 +500,28 @@ export class LiveQueryCache {
       }
     }
     this.#entries.clear();
-    const pools = this.#pools.splice(0, this.#pools.length);
-    for (const pool of pools) {
-      pool.session.close();
+    return this.#pools.splice(0);
+  }
+
+  #renew(): void {
+    const revision = this.#identity?.revision();
+    if (revision === this.#revision) {
+      return;
     }
-    this.#listeners.clear();
+    this.#revision = revision;
+    if (this.#closed) {
+      return;
+    }
+    const stale = this.#detachPools();
+    queueMicrotask(() => {
+      for (const pool of stale) {
+        pool.session.close();
+      }
+    });
   }
 
   #acquire(key: string, collection: string, open: (session: LiveSession) => AnyHandle): AnySubscription {
+    this.#renew();
     const existing = this.#entries.get(key);
     if (existing !== undefined) {
       if (!existing.handle.closed && !existing.pool.session.closed) {
@@ -611,6 +656,7 @@ export class LiveQueryCache {
   }
 
   #route(collection: string, into: readonly object[] | undefined): Pool {
+    this.#renew();
     if (this.#closed) {
       const session = this.#database.live({ ...this.#sessionOptions, autoResync: false });
       session.close();

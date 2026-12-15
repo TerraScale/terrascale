@@ -91,6 +91,7 @@
 <DocsHeadingAnchor Level="3" Id="queryresponse" Text="QueryResponse" />
 <CodeSnippet Title="QueryResponse shape" Language="JSON" Code="@QueryingSnippets.S07" Id="querying-code-07" />
 <p><code>total</code> counts every match, ignoring <code>limit</code> and <code>offset</code>. <code>nextCursor</code> is added when the page is full.</p>
+<p>To keep a result current instead of running it again, call <code>watch</code> on the same SDK query builder. See <DocsLink Href="/docs/realtime#watch-a-query">Watch a query</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="field-projection" Text="Field projection" />
 <p><code>select</code> lists the top-level <code>data</code> keys to return, such as <code>["title", "views"]</code> or <code>?select=title,views</code>. It works on <code>GET .../documents</code>, <code>GET .../documents/{id}</code>, <code>POST .../query</code> and both search routes.</p>

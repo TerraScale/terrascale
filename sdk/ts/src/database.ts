@@ -1,4 +1,5 @@
 import { CollectionHandle, sessionRevision, type CollectionContext, type CreateIndexOptions } from './collection.js';
+import { liveCacheIdentity, liveIdentity, type LiveCacheIdentity } from './live/identity.js';
 import { toDownloadedObject, type DownloadedObject } from './files.js';
 import {
   appendSegment,
@@ -91,6 +92,10 @@ export class DatabaseClient {
     return this.#transport.sessionRevision;
   }
 
+  get [liveIdentity](): LiveCacheIdentity {
+    return liveCacheIdentity(this.#transport, this.projectId, this.name);
+  }
+
   get projectInferred(): boolean {
     return this.projectId === '';
   }
@@ -102,7 +107,7 @@ export class DatabaseClient {
   collection<TDef extends AnyCollectionDef>(definition: TDef): CollectionHandle<ShapeOf<TDef>>;
   collection<TData extends object = Record<string, unknown>>(name: string): CollectionHandle<UntypedShape<TData>>;
   collection(target: string | AnyCollectionDef): CollectionHandle<ShapeOf<AnyCollectionDef>> | CollectionHandle<UntypedShape> {
-    const ctx: CollectionContext = { transport: this.#transport, projectId: this.projectId, database: this.name };
+    const ctx: CollectionContext = { transport: this.#transport, projectId: this.projectId, database: this.name, owner: this };
     return typeof target === 'string' ? new CollectionHandle(ctx, target) : new CollectionHandle(ctx, target.name, target);
   }
 

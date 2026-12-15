@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use crate::canonical_query::{canonical_count_params, canonical_query_params, canonical_search_params};
+use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
 use crate::filter::FilterNode;
 use crate::models::{
@@ -162,6 +163,10 @@ impl<T> Collection<T> {
 
     pub(crate) fn transport(&self) -> &Transport {
         &self.ctx.transport
+    }
+
+    pub(crate) fn live_database(&self) -> Database {
+        Database::new(self.ctx.transport.clone(), self.ctx.project_id.clone(), self.ctx.database.clone())
     }
 
     pub fn typed<U>(&self) -> Collection<U> {

@@ -96,4 +96,36 @@ internal static partial class SdkDotnetSnippets
             MutationTimedOut timedOut => $"timed out {timedOut.Id}",
         };
         """;
+
+    public const string WatchQueries = """
+        await foreach (var snapshot in posts.Query()
+            .WhereEq("published", true)
+            .SortByDesc("views")
+            .Limit(20)
+            .WatchAsync(cancellationToken))
+        {
+            Console.WriteLine(DescribeSnapshot(snapshot));
+        }
+
+        await foreach (var snapshot in db.Collection("events").Query()
+            .WhereEq("level", "error")
+            .IncludeTotal()
+            .WatchAsync(new LiveSessionOptions { Debounce = TimeSpan.Zero }, cancellationToken))
+        {
+            Console.WriteLine($"{snapshot.Status}: {snapshot.Items.Count} of {snapshot.Total} events");
+        }
+
+        await using var live = db.Live();
+        using var top = live.Watch(posts.Query().WhereEq("published", true).SortByDesc("views").Limit(10));
+        using var drafts = live.Watch(posts.Query().WhereEq("published", false).Limit(10), name: "drafts");
+
+        await foreach (var snapshot in top.SnapshotsAsync(cancellationToken))
+        {
+            Console.WriteLine($"{DescribeSnapshot(snapshot)} | drafts: {drafts.Current.Items.Count}");
+        }
+
+        static string DescribeSnapshot(LiveResult<Post> snapshot) => snapshot.Error is { } error
+            ? $"{snapshot.Status}: {error.Code} {error.Message}"
+            : $"{snapshot.Status}: {string.Join(", ", snapshot.Items.Select(item => item.Data.Title))}";
+        """;
 }

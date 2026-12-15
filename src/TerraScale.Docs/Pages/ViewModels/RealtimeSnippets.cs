@@ -1,3 +1,5 @@
+using TerraScale.Ui.Runtime;
+
 namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class RealtimeSnippets
@@ -214,5 +216,135 @@ internal static class RealtimeSnippets
         event: shutdown
         retry: 5000
         data: {"reason":"server_shutting_down","lastEventId":"43:1733220000000123"}
+        """;
+
+    public static IReadOnlyList<DocsCodeTab> Watch { get; } =
+    [
+        new("React", "TSX", """
+            import { useWatch } from '@terrascale/sdk/react';
+
+            export function OpenTickets() {
+              const { items, status, error } = useWatch(
+                tickets.query().whereEq('status', 'open').sort('dueAt').limit(50),
+              );
+
+              if (error) return <p role="alert">{error.message}</p>;
+              if (status === 'connecting') return <p>Loading…</p>;
+              return <ul>{items.map((row) => <li key={row.id}>{row.data.title}</li>)}</ul>;
+            }
+            """),
+        new("TypeScript", "TypeScript", """
+            function watchOpenTickets() {
+              const open = tickets.query().whereEq('status', 'open').sort('dueAt').limit(50).watch();
+              const update = () => {
+                const { items, status, error } = open.get();
+                render(items, status, error);
+              };
+              const unsubscribe = open.subscribe(update);
+              update();
+              return () => {
+                unsubscribe();
+                open.close();
+              };
+            }
+            """),
+        new(".NET", "C#", """
+            await foreach (var result in tickets.Query()
+                .WhereEq("status", "open")
+                .SortBy("dueAt")
+                .Limit(50)
+                .WatchAsync(cancellationToken))
+            {
+                Render(result.Items, result.Status, result.Error);
+            }
+            """),
+        new("Go", "Go", """
+            open, err := tickets.Query().
+                WhereEq("status", "open").
+                Sort("dueAt", terrascale.Asc).
+                Limit(50).
+                Watch(ctx, nil)
+            if err != nil {
+                return err
+            }
+            defer open.Close()
+
+            changes, stop := open.Changes()
+            defer stop()
+            render(open.Get())
+            for range changes {
+                render(open.Get())
+            }
+            return ctx.Err()
+            """),
+        new("Rust", "Rust", """
+            let mut open = tickets
+                .query()
+                .where_eq("status", "open")
+                .sort("dueAt", SortDirection::Asc)
+                .limit(50)
+                .watch(LiveSessionOptions::default())?;
+
+            while let Some(snapshot) = open.changed().await {
+                render(snapshot.items(), snapshot.status, snapshot.error.as_ref());
+            }
+            open.close();
+            """),
+        new("Python", "Python", """
+            with tickets.query().where_eq("status", "open").sort("dueAt").limit(50).watch() as watch:
+                for result in watch:
+                    render(result.items)
+
+            async with tickets.query().where_eq("status", "open").sort("dueAt").limit(50).watch() as watch:
+                async for result in watch:
+                    render(result.items)
+            """),
+        new("Swift", "Swift", """
+            let watcher = Task {
+                for try await result in tickets.query().whereEq("status", "open").sort("dueAt").limit(50).watch() {
+                    render(result.items)
+                }
+            }
+
+            watcher.cancel()
+            """),
+        new("Kotlin", "Kotlin", """
+            val job = scope.launch {
+                tickets.query().whereEq("status", "open").sort("dueAt").limit(50).watch().collect { result ->
+                    render(result.items)
+                }
+            }
+
+            job.cancel()
+            """),
+        new("Dart", "Dart", """
+            final subscription = tickets.query().whereEq('status', 'open').sort('dueAt').limit(50).watch().listen(
+              (result) => render(result.items),
+              onError: (Object error) => showError(error),
+            );
+
+            await subscription.cancel();
+            """),
+    ];
+
+    public const string S16 = """
+        curl -N "$TS_URL/databases/main/live" \
+          -H "Authorization: Bearer $TS_KEY" \
+          -H 'Content-Type: application/json' \
+          -d '{"snapshots":true,"queries":{"open":{"collection":"tickets","where":{"status":"open"},"sort":["dueAt"],"limit":50,"total":true}}}'
+        """;
+
+    public const string S17 = """
+        event: live
+        id: <event-id>
+        data: {"q":{"open":{"d":"Vb1x9QeT2mA","reset":true,"total":2,"put":[{"id":"t_42","h":"b8Hq2LmR0sY","createdAt":"2026-12-03T10:00:00+00:00","updatedAt":"2026-12-03T10:04:01+00:00","data":{"title":"Printer jam","dueAt":"2026-12-04"}},{"id":"t_51","h":"c2VmY2xvdWQ","createdAt":"2026-12-03T10:04:00+00:00","updatedAt":"2026-12-03T10:04:00+00:00","data":{"title":"VPN down","dueAt":"2026-12-05"}}]}},"w":{"e":0,"n":"<node>","s":42,"vv":{"<node>":42}}}
+
+        event: live
+        id: <event-id>
+        data: {"q":{"open":{"d":"9kq0Lw3sUeY","reset":true,"total":0}},"w":{"e":0,"n":"<node>","s":43,"vv":{"<node>":43}}}
+
+        event: live
+        id: <event-id>
+        data: {"q":{},"w":{"e":0,"n":"<node>","s":44,"vv":{"<node>":44}}}
         """;
 }
