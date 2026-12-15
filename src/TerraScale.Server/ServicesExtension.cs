@@ -20,6 +20,7 @@ using TerraScale.Server.Features.Auth.OAuth;
 using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.ContainerDeployments;
+using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.DashboardPreferences;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Databases.SchemaVersions;
@@ -505,6 +506,8 @@ public static class ServicesExtension
             ArgumentNullException.ThrowIfNull(config);
             ArgumentNullException.ThrowIfNull(security);
             var hostingEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(TerraScale.Hosting.AppOrigins));
+            var containersEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(ContainerReleases));
+            var containerUsageEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(ContainerUsageStore));
             var options = DashboardOptions.ForLoopback(
                 config.Port,
                 config.PublicUrl,
@@ -515,6 +518,8 @@ public static class ServicesExtension
                 security.MaxObjectBytes) with
             {
                 HostingEnabled = hostingEnabled,
+                ContainersEnabled = containersEnabled,
+                ContainerUsageEnabled = containerUsageEnabled,
             };
             services.AddSingleton<DashboardBookmarkTarget>(ReplicationBookmarkMiddleware.ResolveTargetDatabase);
             services.AddTerraScaleUi(options);

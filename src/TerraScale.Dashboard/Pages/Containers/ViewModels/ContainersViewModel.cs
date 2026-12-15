@@ -28,6 +28,8 @@ internal static class ContainersViewModel
         TerraScaleClient client,
         string projectId,
         ProjectInfo? initialProject,
+        bool containersEnabled,
+        bool containerUsageEnabled,
         CancellationToken cancellationToken)
     {
         var project = initialProject;
@@ -51,10 +53,14 @@ internal static class ContainersViewModel
             return new ContainersTabModel(project.Id, ContainersAccess.OwnerOnly, []);
         }
 
+        if (!containersEnabled)
+        {
+            return new ContainersTabModel(project.Id, ContainersAccess.Disabled, []);
+        }
+
         var listTask = client.Apps.ListContainersAsync(project.Id, cancellationToken);
-        var usageTask = client.Apps.GetContainerUsageAsync(project.Id, cancellationToken);
+        var usageTask = containerUsageEnabled ? client.Apps.GetContainerUsageAsync(project.Id, cancellationToken) : null;
         var listed = await listTask;
-        var usage = await usageTask;
 
         var model = listed switch
         {
@@ -72,6 +78,12 @@ internal static class ContainersViewModel
             return model;
         }
 
+        if (usageTask is null)
+        {
+            return model with { UsageCollected = false };
+        }
+
+        var usage = await usageTask;
         return usage switch
         {
             ApiFailure { Code: UsageOffCode } => model with { UsageCollected = false },

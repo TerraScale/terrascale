@@ -205,7 +205,7 @@ public sealed class WorkspaceTabRenderer(
 
             case ContainersTabModel.Tab:
                 {
-                    var model = await ContainersViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, cancellationToken);
+                    var model = await ContainersViewModel.LoadAsync(scope.Client, scope.RequireProjectId, scope.InitialProject, options.ContainersEnabled, options.ContainerUsageEnabled, cancellationToken);
                     var html = await razor.RenderAsync<ContainersTab>(
                         DashboardResponses.Parameters((nameof(ContainersTab.Model), model)),
                         cancellationToken);
