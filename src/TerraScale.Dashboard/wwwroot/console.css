@@ -1021,19 +1021,35 @@
   .analytics-guide { flex-wrap: wrap; gap: 6px 16px; font-size: var(--ts-t-label); }
   #analytics-endpoints th[aria-sort="descending"]::after { content: " ↓"; color: var(--ts-accent); }
   [data-tab="metrics"] .stat-sub { white-space: normal; }
-  .ts-overview-steps, .ts-overview-feed { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-  .ts-overview-step {
-    display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 12px; align-items: center;
-    padding: 12px 0; border-top: 1px solid var(--ts-line);
+  .ts-overview-feed { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .ts-overview-feed-row:first-child { border-top: 0; }
+  .ts-overview-traffic { display: flex; flex-direction: column; gap: 16px; }
+  .ts-overview-traffic-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px; }
+  .ts-overview-traffic-title { min-width: 0; }
+  .ts-overview-status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .ts-overview-window { display: flex; flex-wrap: wrap; gap: 2px 8px; font-variant-numeric: tabular-nums; }
+  .ts-overview-traffic-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .ts-overview-traffic .stat-sub { white-space: normal; }
+  ts-chart-group.ts-overview-charts { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+  .ts-overview-detail { gap: 32px; }
+  .ts-overview-block { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .ts-overview-block-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    padding-bottom: 8px; border-bottom: 1px solid var(--ts-line); font-variant-numeric: tabular-nums;
   }
-  .ts-overview-step:first-child, .ts-overview-feed-row:first-child { border-top: 0; }
-  .ts-overview-step-mark {
-    display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--ts-line-strong); border-radius: var(--ts-r-pill);
-    color: var(--ts-muted); font-family: var(--ts-font-mono); font-size: var(--ts-t-label); font-variant-numeric: tabular-nums;
+  .ts-overview-block-title { margin: 0; font-size: var(--ts-t-ui); font-weight: var(--ts-w-medium); color: var(--ts-ink); }
+  .ts-overview-endpoints, .ts-overview-regions { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .ts-overview-endpoint {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 6px 16px; align-items: center;
+    padding: 10px 0; border-top: 1px solid var(--ts-line); font-size: var(--ts-t-label);
   }
-  .ts-overview-step.is-done .ts-overview-step-mark { border-color: transparent; background: var(--ts-ok-soft); color: var(--ts-ok); }
-  .ts-overview-step-title { font-weight: var(--ts-w-medium); color: var(--ts-ink); }
-  .ts-overview-step.is-done .ts-overview-step-title { color: var(--ts-muted); }
+  .ts-overview-endpoint:first-child, .ts-overview-region:first-child { border-top: 0; }
+  .ts-overview-endpoint > .ts-sharebar { grid-column: 1 / -1; height: 4px; }
+  .ts-overview-endpoint-num { min-width: 7ch; text-align: right; white-space: nowrap; }
+  .ts-overview-region {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center;
+    padding: 10px 0; border-top: 1px solid var(--ts-line);
+  }
   .ts-overview-feed { display: grid; grid-template-columns: auto auto minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 16px; }
   .ts-overview-feed-row {
     display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center;
@@ -1128,6 +1144,7 @@
     .ts-db-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ts-db-uses { grid-template-columns: minmax(0, 1fr); }
     .ts-db-col-wide { display: none; }
+    ts-chart-group.ts-overview-charts { grid-template-columns: minmax(0, 1fr); }
     .ts-overview-split, .ts-billing-hero, .ts-billing-grid, .ts-studio, .ts-profile-settings > .ts-settings-row, .auth-designer {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -1228,8 +1245,11 @@
   }
 
   @media (max-width: 640px) {
-    .ts-overview-step { grid-template-columns: 28px minmax(0, 1fr); }
-    .ts-overview-step > .ts-btn { grid-column: 2; justify-self: start; }
+    .ts-overview-traffic-actions { width: 100%; justify-content: space-between; }
+    .ts-overview-endpoint { grid-template-columns: minmax(0, 1fr) auto auto; }
+    .ts-overview-endpoint > .ts-overview-endpoint-num:nth-of-type(4) { display: none; }
+    .ts-overview-region { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .ts-overview-region > .mono { display: none; }
     .ts-overview-feed { display: flex; }
     .ts-overview-feed-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
     .ts-slideover-header, .ts-slideover-body, .ts-slideover-footer { padding: 14px 16px; }

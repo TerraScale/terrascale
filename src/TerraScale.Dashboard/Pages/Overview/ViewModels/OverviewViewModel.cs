@@ -6,20 +6,20 @@ namespace TerraScale.Dashboard.Pages.Overview.ViewModels;
 
 public static class OverviewViewModel
 {
-    public static ValueTask<OverviewModel> LoadAsync(TerraScaleClient sdk, ProjectInfo project, CancellationToken cancellationToken) =>
-        LoadAsync(sdk, project, hostingEnabled: true, cancellationToken);
-
     public static async ValueTask<OverviewModel> LoadAsync(
         TerraScaleClient sdk,
         ProjectInfo project,
+        string range,
         bool hostingEnabled,
+        TimeProvider clock,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(project);
+        ArgumentNullException.ThrowIfNull(clock);
         var projectId = project.Id;
         var manage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
-        var trafficTask = sdk.Analytics.GetMetricsSummaryAsync(projectId, new AnalyticsRange(OverviewRoutes.TrafficRange), cancellationToken);
+        var trafficTask = LoadTrafficAsync(sdk, projectId, range, clock, cancellationToken).AsTask();
         var databasesTask = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
         var bucketsTask = PagedListing.BucketsAsync(sdk.Files(projectId), cancellationToken);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
@@ -33,12 +33,11 @@ public static class OverviewViewModel
             new Task?[] { trafficTask, databasesTask, bucketsTask, membersTask, appsTask, keysTask, webhooksTask, activityTask }
                 .OfType<Task>());
 
-        var (traffic, trafficError) = TrafficOf(await trafficTask);
         var databases = DatabasesOf(await databasesTask, project.IsPlatform);
         var buckets = CountOf(await bucketsTask, "Object storage buckets");
-        var (members, invites) = MembersOf(await membersTask);
+        var members = MembersOf(await membersTask);
         var apps = appsTask is null ? OverviewCount.Unavailable : AppsOf(await appsTask);
-        var (keys, keyUsed) = keysTask is null ? (OverviewCount.Restricted, (bool?)null) : KeysOf(await keysTask);
+        var keys = keysTask is null ? OverviewCount.Restricted : CountOf(await keysTask, "Project API keys");
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);
 
@@ -52,81 +51,26 @@ public static class OverviewViewModel
             new("overview-apps", "Apps", "Rocket", apps, DashboardTabs.PageUrl("apps", projectId)),
         ];
 
-        return new OverviewModel(
-            project,
-            traffic,
-            trafficError,
-            resources,
-            project.IsPlatform ? [] : StepsFor(project, manage, databases, keys, keyUsed, traffic, members, invites),
-            activity,
-            activityError,
-            manage);
+        return new OverviewModel(project, await trafficTask, resources, activity, activityError, manage);
     }
 
-    private static List<OverviewStep> StepsFor(
-        ProjectInfo project,
-        bool manage,
-        OverviewCount databases,
-        OverviewCount keys,
-        bool? keyUsed,
-        MetricsSummary? traffic,
-        OverviewCount members,
-        int invites)
+    public static async ValueTask<OverviewTraffic> LoadTrafficAsync(
+        TerraScaleClient sdk,
+        string projectId,
+        string range,
+        TimeProvider clock,
+        CancellationToken cancellationToken)
     {
-        var projectId = project.Id;
-        var write = project.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member;
-        List<OverviewStep> steps = [];
-        if (write || databases.Value > 0)
+        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(clock);
+        var outcome = await sdk.Analytics.GetAnalyticsAsync(projectId, new AnalyticsRange(range), null, cancellationToken);
+        var now = clock.GetUtcNow();
+        return outcome switch
         {
-            steps.Add(new(
-                "overview-step-database",
-                "Create a database",
-                "Each database is isolated in its own file and placed in the regions you choose.",
-                databases.Value > 0,
-                OverviewRoutes.PageUrl("databases", projectId, "#databases-create"),
-                "Create database"));
-        }
-
-        if (manage)
-        {
-            steps.Add(new(
-                "overview-step-key",
-                "Create an API key",
-                "Scoped keys let your app and scripts call this project.",
-                keys.Value > 0,
-                OverviewRoutes.PageUrl("keys", projectId, "#keys-api-form"),
-                "Create key"));
-        }
-
-        var connected = keyUsed ?? (traffic is { Requests: > 0 });
-        steps.Add(new(
-            "overview-step-connect",
-            manage ? "Send your first request" : "Send a request in the last 24 hours",
-            "Install an SDK and paste the prefilled snippet from Connect.",
-            connected,
-            DashboardTabs.ConnectAnchor,
-            "Open Connect",
-            InPage: true));
-
-        if (manage && !project.IsPersonal)
-        {
-            steps.Add(new(
-                "overview-step-team",
-                "Invite a teammate",
-                "Share this project with roles from viewer to admin.",
-                members.Value > 1 || invites > 0,
-                OverviewRoutes.PageUrl("team", projectId, "#team-invite-drawer"),
-                "Invite"));
-        }
-
-        return steps;
+            ProjectAnalytics analytics => new OverviewTraffic(projectId, range, analytics, null, now),
+            ApiFailure failure => new OverviewTraffic(projectId, range, null, DashboardErrorMapper.Map(failure) with { Title = "Traffic unavailable" }, now),
+        };
     }
-
-    private static (MetricsSummary? Traffic, DashboardError? Error) TrafficOf(GetMetricsSummaryOutcome outcome) => outcome switch
-    {
-        MetricsSummary summary => (summary, null),
-        ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Traffic unavailable" }),
-    };
 
     private static OverviewCount DatabasesOf(DatabaseCapacityOutcome outcome, bool platform) => outcome switch
     {
@@ -137,29 +81,21 @@ public static class OverviewViewModel
         ApiFailure failure => Failed(failure),
     };
 
-    private static (OverviewCount Keys, bool? AnyUsed) KeysOf(PagedListingOutcome<ApiKeyInfo> outcome) => outcome switch
-    {
-        IReadOnlyList<ApiKeyInfo> items => (new(items.Count, "Project API keys"), items.Any(static key => key.LastUsedAt is not null)),
-        ApiFailure failure => (Failed(failure), null),
-    };
-
     private static OverviewCount CountOf<T>(PagedListingOutcome<T> outcome, string detail) => outcome switch
     {
         IReadOnlyList<T> items => new(items.Count, detail),
         ApiFailure failure => Failed(failure),
     };
 
-    private static (OverviewCount Members, int Invites) MembersOf(ListMembersOutcome outcome) => outcome switch
+    private static OverviewCount MembersOf(ListMembersOutcome outcome) => outcome switch
     {
-        ProjectMembersResponse team => (
-            new(team.Members.Count, team.Invites.Count switch
-            {
-                0 => "No pending invites",
-                1 => "1 pending invite",
-                var pending => $"{DashboardFormat.Count(pending)} pending invites",
-            }),
-            team.Invites.Count),
-        ApiFailure failure => (Failed(failure), 0),
+        ProjectMembersResponse team => new(team.Members.Count, team.Invites.Count switch
+        {
+            0 => "No pending invites",
+            1 => "1 pending invite",
+            var pending => $"{DashboardFormat.Count(pending)} pending invites",
+        }),
+        ApiFailure failure => Failed(failure),
     };
 
     private static OverviewCount AppsOf(ListAppsOutcome outcome) => outcome switch

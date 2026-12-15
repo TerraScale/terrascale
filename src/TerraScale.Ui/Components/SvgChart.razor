@@ -176,7 +176,9 @@
                 }
 
                 maximum = Math.Max(maximum, totals?[i] ?? value);
-                values[i] = FormatValue is { } format ? format(value) : DashboardFormat.Count((long)Math.Round(value));
+                values[i] = IsGap(series, i)
+                    ? GapLabel
+                    : FormatValue is { } format ? format(value) : DashboardFormat.Count((long)Math.Round(value));
             }
 
             Legend.Add(new LegendEntry(series.Name, tone, string.Join('|', values), values[^1]));
@@ -283,17 +285,58 @@
             return;
         }
 
-        for (var i = 0; i < count; i++)
+        var area = FillArea ? new StringBuilder() : null;
+        var segment = new List<(double X, double Y)>();
+        for (var i = 0; i <= count; i++)
         {
-            path.Append(CultureInfo.InvariantCulture, $"{(i == 0 ? 'M' : 'L')}{(i + .5) * step:0.##} {Height - Scale(Value(series, i)):0.##}");
+            if (i < count && !IsGap(series, i))
+            {
+                segment.Add(((i + .5) * step, Height - Scale(Value(series, i))));
+                continue;
+            }
+
+            if (segment.Count == 0)
+            {
+                continue;
+            }
+
+            if (segment.Count == 1)
+            {
+                var (x, y) = segment[0];
+                var half = Math.Max(2d, step * .3);
+                segment = [(Math.Max(0d, x - half), y), (Math.Min(Width, x + half), y)];
+            }
+
+            for (var j = 0; j < segment.Count; j++)
+            {
+                path.Append(CultureInfo.InvariantCulture, $"{(j == 0 ? 'M' : 'L')}{segment[j].X:0.##} {segment[j].Y:0.##}");
+            }
+
+            if (area is not null)
+            {
+                for (var j = 0; j < segment.Count; j++)
+                {
+                    area.Append(CultureInfo.InvariantCulture, $"{(j == 0 ? 'M' : 'L')}{segment[j].X:0.##} {segment[j].Y:0.##}");
+                }
+
+                area.Append(CultureInfo.InvariantCulture, $"V{Height}H{segment[0].X:0.##}Z");
+            }
+
+            segment.Clear();
         }
 
-        var points = path.ToString();
-        var area = FillArea ? $"{points}V{Height}H{N(step / 2)}Z" : null;
-        Shapes.Add(new Shape(SafeTone(series.Tone), points, true, area));
+        if (path.Length > 0)
+        {
+            Shapes.Add(new Shape(SafeTone(series.Tone), path.ToString(), true, area?.ToString()));
+        }
     }
 
     private double Scale(double value) => Math.Clamp(value / Max, 0d, 1d) * Math.Max(1d, Height - TopInset);
+
+    private const string GapLabel = "—";
+
+    private static bool IsGap(ChartSeries series, int index) =>
+        index < series.Values.Count && double.IsNaN(series.Values[index]);
 
     private static double Value(ChartSeries series, int index) =>
         index < series.Values.Count && double.IsFinite(series.Values[index]) ? Math.Max(0d, series.Values[index]) : 0d;

@@ -1,5 +1,5 @@
-using TerraScale.Dashboard.Pages.Analytics.Models;
 using TerraScale.Dashboard.Pages.Projects.Models;
+using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Overview.Models;
 
@@ -7,12 +7,44 @@ public static class OverviewRoutes
 {
     public const string Key = DashboardTabs.DefaultKey;
 
-    public const string TrafficRange = "24h";
+    public const string RangeQuery = "range";
 
+    public const string DefaultRange = "24h";
+
+    public const string TrafficRoute = "/app/_/overview/traffic";
+
+    public const string TrafficId = "overview-traffic";
 
     public const int ActivityLimit = 6;
 
+    public const int EndpointLimit = 5;
+
+    public static readonly IReadOnlyList<string> Ranges = ["1h", "24h", "7d", "30d"];
+
+    public static readonly string OpenConnect =
+        $"$_overviewTab = 'connect'; history.replaceState(history.state, '', '{DashboardTabs.ConnectAnchor}'); requestAnimationFrame(() => document.getElementById('tab-overview-connect')?.focus())";
+
     public static string PageUrl(string tab, string projectId, string anchor = "") => DashboardTabs.PageUrl(tab, projectId) + anchor;
+
+    public static string RangeOf(WorkspaceView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        return RangeOf(view[RangeQuery]);
+    }
+
+    public static string RangeOf(string? requested) =>
+        requested is { Length: > 0 } && Ranges.Contains(requested, StringComparer.Ordinal) ? requested : DefaultRange;
+
+    public static string RangeUrl(string projectId, string range) =>
+        WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), (RangeQuery, range == DefaultRange ? null : range));
+
+    public static string TrafficUrl(string projectId, string range) =>
+        WorkspaceExpressions.WithQuery(
+            $"{TrafficRoute}?{DashboardTabs.ProjectQuery}={Uri.EscapeDataString(projectId)}",
+            (RangeQuery, range == DefaultRange ? null : range));
+
+    public static string TrafficSelector(string projectId) =>
+        $"{DashboardTabs.MainSelector}[data-tab='{Key}'][data-project='{Uri.EscapeDataString(projectId)}'] #{TrafficId}";
 }
 
 public readonly record struct OverviewCount(int? Value, string Detail, bool AtLeast = false)
@@ -26,14 +58,10 @@ public readonly record struct OverviewCount(int? Value, string Detail, bool AtLe
 
 public sealed record OverviewResource(string Id, string Label, string Icon, OverviewCount Count, string Href);
 
-public sealed record OverviewStep(string Id, string Title, string Description, bool Done, string Href, string ActionLabel, bool InPage = false);
-
 public sealed record OverviewModel(
     ProjectInfo Project,
-    MetricsSummary? Traffic,
-    DashboardError? TrafficError,
+    OverviewTraffic Traffic,
     IReadOnlyList<OverviewResource> Resources,
-    IReadOnlyList<OverviewStep> Steps,
     IReadOnlyList<AuditLogEntry> Activity,
     DashboardError? ActivityError,
     bool CanViewActivity)
@@ -47,46 +75,6 @@ public sealed record OverviewModel(
     public string RoleLabel => System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(ProjectsModel.RoleOf(Project));
 
     public string KindLabel => ProjectsModel.KindOf(Project) + " project";
-
-    public int StepsDone => Steps.Count(static step => step.Done);
-
-    public bool SetupComplete => Steps.Count > 0 && StepsDone == Steps.Count;
-
-    public long Requests => Traffic?.Requests ?? 0L;
-
-    public string RequestsDisplay => Traffic is { } traffic ? DashboardFormat.Compact(traffic.Requests) : "—";
-
-    public string ErrorRateDisplay => Traffic is { } traffic ? AnalyticsRoutes.ErrorRate(traffic.ErrorRate) : "—";
-
-    public string ErrorsDetail => Traffic is { } traffic
-        ? $"{DashboardFormat.Count(traffic.Errors)} failed {(traffic.Errors == 1 ? "request" : "requests")}"
-        : "Traffic unavailable";
-
-    public string ErrorTone => Traffic switch
-    {
-        { Requests: > 0, ErrorRate: >= 0.05d } => DashboardTones.Danger,
-        { Requests: > 0, ErrorRate: >= 0.01d } => DashboardTones.Warn,
-        _ => DashboardTones.Muted,
-    };
-
-    public string LatencyDisplay => Traffic is { Requests: > 0 } traffic ? AnalyticsRoutes.Milliseconds(traffic.P95Ms) : "—";
-
-    public string LatencyDetail => Traffic switch
-    {
-        null => "Traffic unavailable",
-        { Requests: > 0 } traffic => $"p50 {AnalyticsRoutes.Milliseconds(traffic.P50Ms)} · p99 {AnalyticsRoutes.Milliseconds(traffic.P99Ms)}",
-        _ => "No requests yet",
-    };
-
-    public long StoredBytes => Traffic is { } traffic ? traffic.HotDbBytes + traffic.ColdDbBytes + traffic.BlobBytes : 0L;
-
-    public string StoredDisplay => Traffic is null ? "—" : DashboardFormat.Bytes(StoredBytes);
-
-    public string StoredDetail => Traffic is { } traffic
-        ? $"Documents {DashboardFormat.Bytes(traffic.HotDbBytes + traffic.ColdDbBytes)} · Files {DashboardFormat.Bytes(traffic.BlobBytes)}"
-        : "Storage unavailable";
-
-    public string MetricsUrl => DashboardTabs.PageUrl(DashboardTabs.MetricsKey, ProjectId);
 
     public string TeamAuditUrl => $"{DashboardTabs.PageUrl("team", ProjectId)}&section=audit#team-audit";
 

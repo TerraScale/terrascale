@@ -14,7 +14,7 @@
                     <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@OverviewRoutes.PageUrl("keys", Model.ProjectId, "#keys-api-form")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("KeyRound", 14) New API key</a>
                 }
             }
-            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Browse documents</a>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardTabs.PageUrl("explorer", Model.ProjectId)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Search", 14) Browse documents</a>
         </Actions>
     </PageHeader>
 
@@ -53,87 +53,7 @@
     </SubTabBar>
 
     <div id="overview-summary" class="stack-lg" role="tabpanel" aria-labelledby="tab-overview-summary" tabindex="0" data-show="$_overviewTab === 'summary'">
-        @if (!Model.SetupComplete && Model.Steps.Count > 0)
-        {
-            <section class="ts-section-flat" id="overview-setup" aria-labelledby="overview-setup-heading">
-                <header class="ts-card-header">
-                    <div class="stack-xs">
-                        <h3 class="card-title" id="overview-setup-heading">Get started</h3>
-                        <p class="card-sub">Finish these steps to serve your first live request.</p>
-                    </div>
-                    <span class="muted tabular-nums" id="overview-setup-progress">@($"{Model.StepsDone} of {Model.Steps.Count} done")</span>
-                </header>
-                <ol class="ts-overview-steps">
-                    @for (var index = 0; index < Model.Steps.Count; index++)
-                    {
-                        var step = Model.Steps[index];
-                        <li class="@(step.Done ? "ts-overview-step is-done" : "ts-overview-step")" id="@step.Id" data-done="@(step.Done ? "true" : "false")">
-                            <span class="ts-overview-step-mark" aria-hidden="true">
-                                @if (step.Done)
-                                {
-                                    @UiIcons.Svg("Check", 14)
-                                }
-                                else
-                                {
-                                    @((index + 1).ToString(CultureInfo.InvariantCulture))
-                                }
-                            </span>
-                            <div class="stack-xs">
-                                <strong class="ts-overview-step-title">@step.Title<span class="sr-only">@(step.Done ? " (done)" : string.Empty)</span></strong>
-                                <span class="muted">@step.Description</span>
-                            </div>
-                            @if (!step.Done)
-                            {
-                                @if (step.InPage)
-                                {
-                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@step.Href" data-on:click__prevent="@OpenConnect">@step.ActionLabel</a>
-                                }
-                                else
-                                {
-                                    <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@step.Href" data-on:click="@DashboardNav.Page">@step.ActionLabel</a>
-                                }
-                            }
-                        </li>
-                    }
-                </ol>
-            </section>
-        }
-
-        <section class="ts-section-flat" id="overview-traffic" aria-labelledby="overview-traffic-heading">
-            <header class="ts-card-header">
-                <div class="stack-xs">
-                    <h3 class="card-title" id="overview-traffic-heading">Last 24 hours</h3>
-                    <p class="card-sub">Requests served for this project across every region.</p>
-                </div>
-                <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.MetricsUrl" data-on:click="@DashboardNav.Page">View metrics @UiIcons.Svg("ArrowRight", 13)</a>
-            </header>
-            @if (Model.TrafficError is { } trafficError)
-            {
-                <ErrorBanner Error="@trafficError" Id="overview-traffic-error" />
-            }
-            <MetricSummaryBar Id="overview-metrics" AriaLabel="Traffic in the last 24 hours">
-                <div class="ts-metric-item" id="overview-requests">
-                    <span class="stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
-                    <strong class="stat-value tabular-nums">@Model.RequestsDisplay</strong>
-                    <span class="stat-sub">@(Model.Traffic is null ? "Traffic unavailable" : Model.Requests > 0 ? "Across all databases" : "No requests yet")</span>
-                </div>
-                <div class="@($"ts-metric-item stat-{Model.ErrorTone}")" id="overview-errors">
-                    <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Error rate</span></span>
-                    <strong class="stat-value tabular-nums">@Model.ErrorRateDisplay</strong>
-                    <span class="stat-sub tabular-nums">@Model.ErrorsDetail</span>
-                </div>
-                <div class="ts-metric-item" id="overview-latency">
-                    <span class="stat-label">@UiIcons.Svg("Clock", 14)<span>p95 latency</span></span>
-                    <strong class="stat-value tabular-nums">@Model.LatencyDisplay</strong>
-                    <span class="stat-sub tabular-nums">@Model.LatencyDetail</span>
-                </div>
-                <div class="ts-metric-item" id="overview-storage">
-                    <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Stored data</span></span>
-                    <strong class="stat-value tabular-nums">@Model.StoredDisplay</strong>
-                    <span class="stat-sub tabular-nums">@Model.StoredDetail</span>
-                </div>
-            </MetricSummaryBar>
-        </section>
+        <OverviewTrafficPanel Traffic="@Model.Traffic" />
 
         <section class="ts-section-flat" id="overview-resources" aria-labelledby="overview-resources-heading">
             <header class="ts-card-header">
@@ -223,9 +143,6 @@
 
     private const string SelectTab =
         "const id = el.getAttribute('aria-controls'); $_overviewTab = id.slice(9); history.replaceState(history.state, '', '#' + id)";
-
-    private static readonly string OpenConnect =
-        $"$_overviewTab = 'connect'; history.replaceState(history.state, '', '{DashboardTabs.ConnectAnchor}'); requestAnimationFrame(() => document.getElementById('tab-overview-connect')?.focus())";
 
     private static readonly string TabFromHash =
         $"$_overviewTab = ['{DashboardTabs.ConnectAnchor}', '#connect'].includes(location.hash) ? 'connect' : 'summary'";

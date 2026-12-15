@@ -1,0 +1,202 @@
+@using TerraScale.Dashboard.Pages.Analytics.Models
+<section class="ts-section-flat ts-overview-traffic" id="@OverviewRoutes.TrafficId" aria-labelledby="overview-traffic-heading"
+         data-range="@Traffic.Range" data-health="@HealthKey" data-loaded-at="@Traffic.LoadedAtIso" data-refine-scope>
+    <header class="ts-overview-traffic-head">
+        <div class="stack-xs ts-overview-traffic-title">
+            <div class="ts-overview-status-line">
+                <h3 class="card-title" id="overview-traffic-heading">Traffic</h3>
+                <span id="overview-status" role="status" data-tone="@Traffic.StatusTone">
+                    <StatusPill Label="@Traffic.StatusLabel" Tone="@Traffic.StatusTone" Title="@Traffic.StatusDetail" />
+                </span>
+            </div>
+            <p class="card-sub ts-overview-window" id="overview-window">
+                <span>@Traffic.Window</span>
+                <span aria-hidden="true">·</span>
+                <time datetime="@Traffic.LoadedAtIso" id="overview-freshness">@Traffic.Freshness</time>
+            </p>
+        </div>
+        <div class="ts-overview-traffic-actions">
+            <RangeSegmentedControl AriaLabel="Traffic time range" Id="overview-range">
+                @foreach (var range in OverviewRoutes.Ranges)
+                {
+                    var active = range == Traffic.Range;
+                    <a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")"
+                       aria-current="@(active ? "page" : null)"
+                       data-range-option="@range"
+                       href="@Traffic.RangeUrl(range)"
+                       data-on:click="@DashboardNav.InTab(Traffic.TrafficUrl(range), refine: true)">@range</a>
+                }
+            </RangeSegmentedControl>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" id="overview-metrics-link" href="@Traffic.MetricsUrl" data-on:click="@DashboardNav.Page">Metrics @UiIcons.Svg("ArrowRight", 13)</a>
+        </div>
+    </header>
+
+    @if (Traffic.Error is { } error)
+    {
+        <ErrorBanner Error="@error" RetryUrl="@Traffic.RangeUrl(Traffic.Range)" Id="overview-traffic-error" />
+    }
+    @if (Traffic.CoverageWarning is { } coverage)
+    {
+        <ErrorBanner Title="Partial data" Message="@coverage" Tone="@DashboardTones.Warn" Id="overview-coverage" />
+    }
+
+    <MetricSummaryBar Id="overview-metrics" AriaLabel="@($"Traffic in the {Traffic.RangeLabel}")">
+        <div class="ts-metric-item" id="overview-requests">
+            <span class="stat-label">@UiIcons.Svg("Activity", 14)<span>Requests</span></span>
+            <strong class="stat-value tabular-nums" title="@Traffic.RequestsTitle">@Traffic.RequestsDisplay</strong>
+            <span class="stat-sub tabular-nums">@Traffic.RequestsDetail</span>
+        </div>
+        <div class="@($"ts-metric-item stat-{Traffic.ErrorTone}")" id="overview-errors">
+            <span class="stat-label">@UiIcons.Svg("CircleAlert", 14)<span>Error rate</span></span>
+            <strong class="stat-value tabular-nums">@Traffic.ErrorRateDisplay</strong>
+            <span class="stat-sub tabular-nums">@Traffic.ErrorDetail</span>
+        </div>
+        <div class="@($"ts-metric-item stat-{Traffic.SuccessTone}")" id="overview-success">
+            <span class="stat-label">@UiIcons.Svg("ShieldCheck", 14)<span>Served without 5xx</span></span>
+            <strong class="stat-value tabular-nums">@Traffic.SuccessDisplay</strong>
+            <span class="stat-sub tabular-nums">@Traffic.SuccessDetail</span>
+        </div>
+        <div class="ts-metric-item" id="overview-latency">
+            <span class="stat-label">@UiIcons.Svg("Clock", 14)<span>p95 latency</span></span>
+            <strong class="stat-value tabular-nums">@Traffic.LatencyDisplay</strong>
+            <span class="stat-sub tabular-nums">@Traffic.LatencyDetail</span>
+        </div>
+        <div class="ts-metric-item" id="overview-storage">
+            <span class="stat-label">@UiIcons.Svg("HardDrive", 14)<span>Stored now</span></span>
+            <strong class="stat-value tabular-nums">@Traffic.StoredDisplay</strong>
+            <span class="stat-sub tabular-nums">@Traffic.StoredDetail</span>
+        </div>
+    </MetricSummaryBar>
+
+    @if (Traffic.HasTraffic && Traffic.Charts is { } charts)
+    {
+        <ts-chart-group class="ts-overview-charts" id="overview-charts">
+            <SvgChart Id="overview-requests-chart"
+                      Title="Requests"
+                      Summary="@($"{DashboardFormat.Count(Traffic.Requests)} · {Traffic.Interval.ToLowerInvariant()}")"
+                      Kind="@(new StackedBarChart())"
+                      Height="200"
+                      Labels="@charts.Labels"
+                      Times="@charts.Times"
+                      Series="@charts.Requests"
+                      ZeroSeriesMessage="@($"No requests in the {Traffic.RangeLabel}")">
+                <HeaderMeta>
+                    @if (charts.PeakRequests > 0)
+                    {
+                        <Badge Tone="@DashboardTones.Info" Mono="true" Text="@($"Peak {DashboardFormat.Compact(charts.PeakRequests)} · {charts.PeakTime}")" />
+                    }
+                </HeaderMeta>
+            </SvgChart>
+            <SvgChart Id="overview-latency-chart"
+                      Title="Latency"
+                      Summary="@Traffic.LatencyBreakdown"
+                      Kind="@(new LineChart())"
+                      Height="200"
+                      Labels="@charts.Labels"
+                      Times="@charts.Times"
+                      Series="@charts.Latency"
+                      FormatValue="@AnalyticsRoutes.Milliseconds"
+                      ZeroSeriesMessage="No timed requests in this range" />
+        </ts-chart-group>
+        <p class="ts-hint" id="overview-chart-hint">Hover, tap or focus a chart and use the arrow keys to read each @Traffic.IntervalUnit. Gaps in latency mark intervals with no requests.</p>
+    }
+    else if (Traffic.Loaded && !Traffic.HasTraffic)
+    {
+        <EmptyState Id="overview-traffic-empty"
+                    Title="@($"No requests in the {Traffic.RangeLabel}")"
+                    Message="No traffic was measured in this window, so there is no error rate or latency to report. This does not indicate an outage."
+                    Icon="LineChart"
+                    Compact="true">
+            @foreach (var wider in Traffic.WiderRanges)
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Traffic.RangeUrl(wider)" data-on:click="@DashboardNav.InTab(Traffic.TrafficUrl(wider), refine: true)">@($"Last {wider}")</a>
+            }
+            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@DashboardTabs.ConnectAnchor" data-on:click__prevent="@OverviewRoutes.OpenConnect">Connect an app</a>
+        </EmptyState>
+    }
+
+    @if (Traffic.Loaded)
+    {
+        <div class="ts-overview-split ts-overview-detail">
+            <section class="ts-overview-block" id="overview-endpoints" aria-labelledby="overview-endpoints-heading">
+                <header class="ts-overview-block-head">
+                    <h4 class="ts-overview-block-title" id="overview-endpoints-heading">Top endpoints</h4>
+                    @if (Traffic.EndpointCount > 0)
+                    {
+                        <span class="muted tabular-nums" id="overview-endpoints-count">@(Traffic.EndpointCount > Traffic.TopEndpoints.Count ? $"Top {Traffic.TopEndpoints.Count} of {DashboardFormat.Count(Traffic.EndpointCount)}" : DashboardFormat.Count(Traffic.EndpointCount))</span>
+                    }
+                </header>
+                @if (Traffic.TopEndpoints.Count == 0)
+                {
+                    <p class="muted" id="overview-endpoints-empty">@($"Endpoint groups appear once requests arrive in the {Traffic.RangeLabel}.")</p>
+                }
+                else
+                {
+                    <ol class="ts-overview-endpoints">
+                        @foreach (var endpoint in Traffic.TopEndpoints)
+                        {
+                            var share = OverviewTraffic.Share(endpoint.Requests, Traffic.Requests);
+                            <li class="ts-overview-endpoint" data-endpoint-group="@endpoint.EndpointGroup">
+                                <span class="mono truncate" title="@endpoint.EndpointGroup">@endpoint.EndpointGroup</span>
+                                <span class="mono tabular-nums ts-overview-endpoint-num">@DashboardFormat.Compact(endpoint.Requests)</span>
+                                <span class="@($"mono tabular-nums ts-overview-endpoint-num {(endpoint.Errors == 0 ? "muted" : Traffic.Status5xx > 0 ? "text-danger" : "text-warn")}")" title="Errors">@(endpoint.Errors > 0 ? $"{DashboardFormat.Compact(endpoint.Errors)} err" : "0 err")</span>
+                                <span class="mono tabular-nums muted ts-overview-endpoint-num" title="p95 latency">@(endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</span>
+                                <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
+                            </li>
+                        }
+                    </ol>
+                }
+            </section>
+
+            <section class="ts-overview-block" id="overview-regions" aria-labelledby="overview-regions-heading">
+                <header class="ts-overview-block-head">
+                    <h4 class="ts-overview-block-title" id="overview-regions-heading">Regions reporting</h4>
+                    @if (Traffic.Regions.Count > 0)
+                    {
+                        <span class="muted tabular-nums" id="overview-regions-count">@($"{Traffic.Regions.Count(static region => region.Reporting)} of {Traffic.Regions.Count}")</span>
+                    }
+                </header>
+                @if (Traffic.Regions.Count == 0)
+                {
+                    <p class="muted" id="overview-regions-empty">Region coverage was not reported for this window.</p>
+                }
+                else
+                {
+                    <ul class="ts-overview-regions">
+                        @foreach (var region in Traffic.Regions)
+                        {
+                            <li class="ts-overview-region" data-region="@region.Meta.Code" data-reporting="@(region.Reporting ? "true" : "false")">
+                                <RegionFlag Meta="@region.Meta" />
+                                <span class="truncate">@region.Meta.Name</span>
+                                <span class="mono muted">@(string.Equals(region.Meta.Name, region.Meta.Code, StringComparison.OrdinalIgnoreCase) ? string.Empty : region.Meta.Code.ToUpperInvariant())</span>
+                                @if (region.Reporting)
+                                {
+                                    <StatusPill Label="Reporting" Tone="@DashboardTones.Ok" />
+                                }
+                                else
+                                {
+                                    <StatusPill Label="Not reporting" Tone="@DashboardTones.Warn" Title="@region.Reason" Detail="@(region.MissingSince is { } since ? $"since {DashboardFormat.Time(since)}" : null)" />
+                                }
+                            </li>
+                        }
+                    </ul>
+                    <p class="ts-hint">Regions whose nodes contributed metrics to this window. Reporting means measurements arrived, not that every request succeeded.</p>
+                }
+            </section>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public OverviewTraffic Traffic { get; set; } = default!;
+
+    private string HealthKey => Traffic.Health switch
+    {
+        OverviewHealth.Unavailable => "unavailable",
+        OverviewHealth.NoTraffic => "no-traffic",
+        OverviewHealth.ClientErrors => "client-errors",
+        OverviewHealth.ServerErrors => "server-errors",
+        _ => "serving",
+    };
+}
