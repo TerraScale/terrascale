@@ -142,15 +142,24 @@ jobs:
       - uses: ./.github/actions/compile-cache
         if: steps.published.outputs.cache-hit != 'true'
 
-      - name: Prepare native ARM64 runtime, builder and registry
+      - name: Prepare native ARM64 runtime, Podman and registry
         env:
           CACHE_HIT: ${{ steps.published.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          docker run --detach --publish 127.0.0.1:5000:5000 registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469 &
+          if ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends podman crun catatonit netavark aardvark-dns
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          if ! grep -q "^${USER}:" /etc/subuid 2>/dev/null; then
+            printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subuid >/dev/null
+          fi
+          if ! grep -q "^${USER}:" /etc/subgid 2>/dev/null; then
+            printf '%s:100000:65536\n' "$USER" | sudo tee -a /etc/subgid >/dev/null
+          fi
+          podman run --detach --publish 127.0.0.1:5000:5000 docker.io/library/registry:3@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469 &
           registry_pid=$!
-          docker buildx create --name terrascale --driver docker-container --bootstrap &
-          builder_pid=$!
           if [[ "$CACHE_HIT" != true ]]; then
             bash .github/scripts/publish-arm64.sh
           fi
@@ -160,7 +169,6 @@ jobs:
           echo "ARM64 publish cache hit: ${CACHE_HIT:-false}" >> "$GITHUB_STEP_SUMMARY"
           du -sh "$RUNNER_TEMP/runtime/"{deps,out} >> "$GITHUB_STEP_SUMMARY"
           wait "$registry_pid"
-          wait "$builder_pid"
 
       - name: Set up ORAS
         uses: oras-project/setup-oras@6c7c53b4590464855840e6196435c3af71140f64
@@ -169,21 +177,24 @@ jobs:
 
       - name: Build linux/arm64 image once
         id: build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
-        with:
-          builder: terrascale
-          context: ${{ runner.temp }}/runtime
-          file: ./Dockerfile
-          build-args: |
-            PUBLISH_STAGE=native
-            TS_SENTRY_RELEASE=terrascale@${{ github.sha }}
-          platforms: linux/arm64
-          provenance: false
-          sbom: false
-          outputs: type=oci,dest=${{ runner.temp }}/terrascale-oci,tar=false
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          podman build \
+            --platform linux/arm64 \
+            --format oci \
+            --file ./Dockerfile \
+            --build-arg PUBLISH_STAGE=native \
+            --build-arg "TS_SENTRY_RELEASE=terrascale@${GITHUB_SHA}" \
+            --label "org.opencontainers.image.source=https://github.com/${REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag localhost/terrascale:build \
+            "$RUNNER_TEMP/runtime"
+          rm -rf "$RUNNER_TEMP/terrascale-oci"
+          podman push --format oci localhost/terrascale:build "oci:$RUNNER_TEMP/terrascale-oci"
+          digest=$(jq -er '.manifests[0].digest' "$RUNNER_TEMP/terrascale-oci/index.json")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Stage the built image by digest
         env:
@@ -193,6 +204,12 @@ jobs:
           layout="$RUNNER_TEMP/terrascale-oci"
           [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           jq -e --arg digest "$DIGEST" '.manifests | length == 1 and .[0].digest == $digest' "$layout/index.json"
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.5
+          done
           oras copy --from-oci-layout "$layout@$DIGEST" --to-plain-http "127.0.0.1:5000/terrascale:$GITHUB_SHA"
           staged="$(oras resolve --plain-http "127.0.0.1:5000/terrascale:$GITHUB_SHA")"
           [[ "$staged" == "$DIGEST" ]]

@@ -23,12 +23,12 @@ export function freePort(): Promise<number> {
 }
 
 export function docker(args: readonly string[], allowFail = false): { status: number; stdout: string; stderr: string } {
-  const res = spawnSync("docker", args, { encoding: "utf8" });
+  const res = spawnSync("podman", args, { encoding: "utf8" });
   const status = res.status ?? 1;
   const stdout = (res.stdout ?? "").trim();
   const stderr = (res.stderr ?? "").trim();
   if (!allowFail && status !== 0) {
-    throw new Error(`docker ${args.join(" ")} failed (${status}): ${stderr || stdout}`);
+    throw new Error(`podman ${args.join(" ")} failed (${status}): ${stderr || stdout}`);
   }
   return { status, stdout, stderr };
 }
