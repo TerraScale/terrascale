@@ -100,7 +100,8 @@ public sealed partial class RegionProxyClient : IDisposable
             $"{peer.Url}{context.Request.PathBase.ToUriComponent()}{context.Request.Path.ToUriComponent()}{context.Request.QueryString.ToUriComponent()}",
             UriKind.Absolute);
 
-        if (context.WebSockets.IsWebSocketRequest && ProjectAccessPolicy.For(context).Route == "/databases/{database}/channels/socket")
+        if (regions is not null && context.WebSockets.IsWebSocketRequest
+            && ProjectAccessPolicy.For(context).Route == "/databases/{database}/channels/socket")
         {
             return await ForwardSocketAsync(context, targetUri, regions, cancellationToken);
         }
