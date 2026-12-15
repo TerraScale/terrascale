@@ -682,7 +682,7 @@ public sealed partial class SystemStore(
     private static ApiKeyInfo ToApiKeyInfo(StoredDocument doc) =>
         new(doc.Id, GetString(doc, "project_id"), GetString(doc, "name"), GetString(doc, "prefix"), doc.CreatedAt);
 
-    private static DatabaseInfo ToDatabaseInfo(StoredDocument doc)
+    internal static DatabaseInfo ToDatabaseInfo(StoredDocument doc)
     {
         var projectId = GetString(doc, "project_id");
         var name = GetString(doc, "name");

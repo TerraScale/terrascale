@@ -31,8 +31,8 @@ func runE2e(env *Env) []E2eStep {
 	s.step("query: Count, Aggregate and BM25 Search", s.countAggregateSearch)
 	s.step("query: Select projection into CollectionOf[ItemSummary]", s.projection)
 	s.step("live: LiveSession query receives put/chg/rm from a second client", s.liveFrames)
-	s.step("live: optimistic insert visible before ack, settles without duplicates", s.optimisticInsert)
-	s.step("live: optimistic update rejected by server constraint rolls back", s.optimisticRollback)
+	s.step("live: insert appears only once the server confirms it, exactly once", s.confirmedInsert)
+	s.step("live: update rejected by server constraint never becomes visible", s.rejectedUpdate)
 	return s.steps
 }
 

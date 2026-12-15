@@ -215,25 +215,20 @@ impl SessionInner {
         if disable_verify {
             self.verify = false;
         }
-        let Self { entries, layer, .. } = self;
-        for (name, entry) in entries.iter_mut() {
+        for (name, entry) in self.entries.iter_mut() {
             if entry.invalid.is_some() || applied.contains(name) || !entry.store.is_healthy() {
                 continue;
             }
-            if entry.store.set_position(&position_of(name)) && layer.touches(&entry.store.collection) {
-                entry.store.needs_publish = true;
-            }
+            entry.store.set_position(&position_of(name));
         }
         self.settle();
         resync
     }
 
     pub(crate) fn flush(&mut self) {
-        let Self { entries, layer, .. } = self;
-        for entry in entries.values_mut() {
+        for entry in self.entries.values_mut() {
             if entry.store.needs_publish {
-                let overlay = layer.fold(&mut entry.store);
-                entry.store.publish(overlay);
+                entry.store.publish();
             }
         }
     }

@@ -68,18 +68,10 @@ type LiveMutation struct {
 	id         string
 	kind       LiveMutationKind
 	collection string
-	patch      Patch
-	unset      []string
-	row        *LiveRow
-	body       Document
-	into       map[*liveStore]struct{}
-	at         InsertPosition
 	hooks      *liveHooks
 	written    chan struct{}
 	settled    chan struct{}
 	timer      *time.Timer
-	cleared    []*liveStore
-	done       bool
 
 	mu        sync.Mutex
 	status    LiveMutationStatus
@@ -164,36 +156,6 @@ func (m *LiveMutation) writtenOK() bool {
 	return m.hasResult && m.writeErr == nil
 }
 
-func (m *LiveMutation) creates(store *liveStore) bool {
-	if m.kind != LiveMutationInsert && m.kind != LiveMutationUpsert {
-		return false
-	}
-	_, ok := m.into[store]
-	return ok
-}
-
-func (m *LiveMutation) clearedFor(store *liveStore) bool {
-	for _, c := range m.cleared {
-		if c == store {
-			return true
-		}
-	}
-	return false
-}
-
-func liveIntoSet(into []*LiveQuery) map[*liveStore]struct{} {
-	if len(into) == 0 {
-		return nil
-	}
-	set := make(map[*liveStore]struct{}, len(into))
-	for _, q := range into {
-		if q != nil {
-			set[q.store] = struct{}{}
-		}
-	}
-	return set
-}
-
 const crockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 var ulidState = struct {
@@ -250,15 +212,4 @@ func liveClone(src map[string]any, skip string, hasSkip bool, extra int) map[str
 		out[k] = v
 	}
 	return out
-}
-
-func liveMergeData(data Document, patch Patch, unset []string) Document {
-	next := liveClone(data, "", false, len(patch))
-	for k, v := range patch {
-		next[k] = v
-	}
-	for _, k := range unset {
-		delete(next, k)
-	}
-	return next
 }

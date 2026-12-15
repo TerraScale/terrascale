@@ -37,7 +37,7 @@ public sealed partial class DocumentEngine
     private const int MaxGroupCommitBatch = 512;
     private const int GroupCoalesceTargetDepth = 32;
     private const long GroupPressureRecencyMs = 50;
-    private static readonly long GroupCoalesceWindowTicks = Math.Max(1L, (Stopwatch.Frequency * 400L) / 1_000_000L);
+    private static readonly long GroupCoalesceWindowTicks = Math.Max(1L, (Stopwatch.Frequency * 200L) / 1_000_000L);
 
     [ThreadStatic]
     private static GroupBatchScratch? s_groupScratch;
@@ -374,6 +374,16 @@ public sealed partial class DocumentEngine
         }
 
         var queueEmpty = slot.GroupWrites.IsEmpty;
+        if (Environment.ProcessorCount <= 1)
+        {
+            if (queueEmpty && slot.HasRecentGroupPressure(Environment.TickCount64, GroupPressureRecencyMs))
+            {
+                Thread.Yield();
+            }
+
+            return;
+        }
+
         if (!hasQueuedItem && queueEmpty && !slot.HasRecentGroupPressure(Environment.TickCount64, GroupPressureRecencyMs))
         {
             return;
@@ -385,7 +395,6 @@ public sealed partial class DocumentEngine
         }
 
         var deadline = Stopwatch.GetTimestamp() + GroupCoalesceWindowTicks;
-        var spin = new SpinWait();
         while (!cancellationToken.IsCancellationRequested && slot.State == HotState.Hot)
         {
             if (slot.GroupWrites.Count >= GroupCoalesceTargetDepth || Stopwatch.GetTimestamp() >= deadline)
@@ -393,7 +402,7 @@ public sealed partial class DocumentEngine
                 return;
             }
 
-            spin.SpinOnce(-1);
+            Thread.Yield();
         }
     }
 

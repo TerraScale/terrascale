@@ -45,7 +45,6 @@ let ssrHtml = "";
 let initialPosts: Post[] = [];
 let focusId = "";
 let targetId = "";
-const history: string[] = [];
 
 const $ = (selector: string): Element | null => dom?.document.querySelector(selector) ?? null;
 const text = (selector: string): string => $(selector)?.textContent ?? "";
@@ -116,64 +115,54 @@ await step("realtime: insert from a second independent client auto-updates the R
   return `DOM updated ${(now() - t0).toFixed(1)}ms after write; ${listTexts("#posts").length} rows`;
 });
 
-await step("optimistic: useMutation update + $unset renders before server ack and converges without flicker", async () => {
+function watchRow(id: string): { readonly entries: string[]; readonly stop: () => void } {
+  const entries: string[] = [];
+  const record = () => {
+    const row = rowOf(id);
+    const entry = `${row?.textContent ?? "<missing>"}#${row?.getAttribute("data-pending") ?? ""}`;
+    if (entries.at(-1) !== entry) {
+      entries.push(entry);
+    }
+  };
+  record();
+  const observer = new (globalThis as unknown as { MutationObserver: typeof MutationObserver }).MutationObserver(record);
+  observer.observe($("#posts") as unknown as Node, { subtree: true, childList: true, characterData: true, attributes: true });
+  return { entries, stop: () => observer.disconnect() };
+}
+
+await step("confirmed: useMutation update + $unset renders only the server-confirmed row, without flicker", async () => {
   const mutation = controls.mutation;
   check(mutation !== null, "useMutation not mounted");
   const original = rowOf(targetId)?.textContent ?? "";
   check(original === "feed post 10|200|sub 10", `unexpected starting row ${original}`);
-  history.length = 0;
-  const observer = new (globalThis as unknown as { MutationObserver: typeof MutationObserver }).MutationObserver(() => {
-    const row = rowOf(targetId);
-    const entry = `${row?.textContent ?? "<missing>"}#${row?.getAttribute("data-pending") ?? ""}`;
-    if (history.at(-1) !== entry) {
-      history.push(entry);
-    }
-  });
-  observer.observe($("#posts") as unknown as Node, { subtree: true, childList: true, characterData: true, attributes: true });
-  let acked = false;
-  const write = mutation.update(targetId, { views: 777 }, { unset: ["subtitle"] }).then((result) => {
-    acked = true;
-    return result;
-  });
-  await waitFor(() => rowOf(targetId)?.textContent === "feed post 10|777|-" || acked, TIMEOUT, "optimistic DOM");
-  const beforeAck = !acked && rowOf(targetId)?.textContent === "feed post 10|777|-";
-  const pendingBeforeAck = rowOf(targetId)?.getAttribute("data-pending") === "true";
-  const result = await write;
+  const watch = watchRow(targetId);
+  const result = await mutation.update(targetId, { views: 777 }, { unset: ["subtitle"] });
   check(result.ok, `update failed: ${result.ok ? "" : result.error.code}`);
-  await waitFor(() => rowOf(targetId)?.getAttribute("data-pending") === "false" && text("#mutation-state") === "idle:none", TIMEOUT, "pending to clear");
-  observer.disconnect();
-  check(beforeAck, "DOM did not show the optimistic value before the server ack");
-  check(pendingBeforeAck, "optimistic row was not flagged pending");
-  check(rowOf(targetId)?.textContent === "feed post 10|777|-", `converged row ${rowOf(targetId)?.textContent ?? ""}`);
-  const firstOptimistic = history.findIndex((entry) => entry.startsWith("feed post 10|777|-"));
-  check(firstOptimistic >= 0 && history.slice(firstOptimistic).every((entry) => entry.startsWith("feed post 10|777|-")), `flicker: ${history.join(" -> ")}`);
+  await waitFor(() => rowOf(targetId)?.textContent === "feed post 10|777|-" && text("#mutation-state") === "idle:none", TIMEOUT, "confirmed DOM");
+  watch.stop();
+  const history = watch.entries;
+  check(history.every((entry) => entry.endsWith("#false")), `tentative row rendered: ${history.join(" -> ")}`);
+  check(history.every((entry) => entry === "feed post 10|200|sub 10#false" || entry === "feed post 10|777|-#false"), `unexpected row states: ${history.join(" -> ")}`);
+  const firstConfirmed = history.indexOf("feed post 10|777|-#false");
+  check(firstConfirmed >= 0 && history.slice(firstConfirmed).every((entry) => entry === "feed post 10|777|-#false"), `flicker: ${history.join(" -> ")}`);
   const stored = must(await col.get(targetId), "server get");
   check(stored.data.views === 777 && (stored.data.subtitle ?? null) === null, "server state differs");
   return history.join(" -> ");
 });
 
-await step("rollback: server constraint violation (views min 0) rolls the optimistic DOM back cleanly", async () => {
+await step("rejected: server constraint violation (views min 0) never reaches the DOM", async () => {
   const mutation = controls.mutation;
   check(mutation !== null, "useMutation not mounted");
-  history.length = 0;
-  let acked = false;
-  let sawOptimistic = false;
-  const write = mutation.update(targetId, { views: -5 }).then((result) => {
-    acked = true;
-    return result;
-  });
-  await waitFor(() => {
-    sawOptimistic ||= rowOf(targetId)?.textContent === "feed post 10|-5|-";
-    return sawOptimistic || acked;
-  }, TIMEOUT, "optimistic -5");
-  const result: SdkResult<unknown> = await write;
+  const watch = watchRow(targetId);
+  const result: SdkResult<unknown> = await mutation.update(targetId, { views: -5 });
   check(!result.ok, "server accepted views -5");
-  await waitFor(() => rowOf(targetId)?.textContent === "feed post 10|777|-" && rowOf(targetId)?.getAttribute("data-pending") === "false", TIMEOUT, "rollback");
   await waitFor(() => text("#mutation-state") === `idle:${result.ok ? "none" : result.error.code}`, TIMEOUT, "mutation error state");
-  check(sawOptimistic, "optimistic -5 never reached the DOM");
   const stored = must(await col.get(targetId), "server get");
   check(stored.data.views === 777, "server state changed");
-  return `rejected ${result.ok ? "" : result.error.code}, DOM restored, state "${text("#mutation-state")}"`;
+  watch.stop();
+  check(watch.entries.every((entry) => entry === "feed post 10|777|-#false"), `rejected value rendered: ${watch.entries.join(" -> ")}`);
+  check(rowOf(targetId)?.textContent === "feed post 10|777|-", `row after rejection ${rowOf(targetId)?.textContent ?? ""}`);
+  return `rejected ${result.ok ? "" : result.error.code}, DOM unchanged, state "${text("#mutation-state")}"`;
 });
 
 await step("useLiveDoc: document view follows a write from the second client", async () => {

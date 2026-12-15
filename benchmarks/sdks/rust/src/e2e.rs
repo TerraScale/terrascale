@@ -165,13 +165,13 @@ impl Suite {
         )
         .await;
         self.step(
-            "live: optimistic insert visible before ack, settles without duplicates",
-            crate::e2e_live::optimistic_insert,
+            "live: insert appears only once the server confirms it, exactly once",
+            crate::e2e_live::confirmed_insert,
         )
         .await;
         self.step(
-            "live: optimistic update rejected by server constraint rolls back",
-            crate::e2e_live::optimistic_rollback,
+            "live: update rejected by server constraint never becomes visible",
+            crate::e2e_live::rejected_update,
         )
         .await;
         self.steps

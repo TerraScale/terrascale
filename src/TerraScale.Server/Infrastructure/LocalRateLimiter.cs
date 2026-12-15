@@ -22,7 +22,20 @@ public readonly union RateLimitPolicy(NotRateLimited, AuthRateLimit, BillingRate
 
 public sealed class LocalRateLimiterMiddleware(RequestDelegate next, LocalRateLimiter limiter)
 {
-    public Task InvokeAsync(HttpContext context) => limiter.InvokeAsync(context, next);
+    public Task InvokeAsync(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var rawPath = context.Request.Path.Value;
+        if (string.IsNullOrEmpty(rawPath)
+            || rawPath.Length < 6
+            || rawPath[0] != '/'
+            || rawPath[1] is not ('a' or 'A' or 'o' or 'O' or 'b' or 'B'))
+        {
+            return next(context);
+        }
+
+        return limiter.InvokeAsync(context, next);
+    }
 }
 
 public sealed class LocalRateLimiter(SecurityConfig config, TimeProvider timeProvider)

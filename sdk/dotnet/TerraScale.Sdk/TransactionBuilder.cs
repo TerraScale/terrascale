@@ -72,7 +72,7 @@ public sealed class TransactionBuilder
         {
             throw new ArgumentException(invalidName.Message, nameof(queue));
         }
-        var wire = QueueClient.ToWire(body, options, out var failure)
+        var wire = NativeQueueClient.ToWire(body, options, out var failure)
             ?? throw new ArgumentException(failure?.Message ?? "Invalid queue message.", nameof(body));
         return Add(TransactionOpKind.Enqueue, queue, null, JsonSerializer.SerializeToElement(wire, SdkWireJsonContext.Default.QueueSendWire));
     }
@@ -83,7 +83,7 @@ public sealed class TransactionBuilder
     public TransactionBuilder Enqueue<TMessage>(string queue, TMessage body, JsonTypeInfo<TMessage> typeInfo, QueueSendOptions? options = null) =>
         Enqueue(queue, ToElement(body, typeInfo), options);
 
-    public TransactionBuilder Enqueue(QueueClient queue, JsonElement body, QueueSendOptions? options = null)
+    public TransactionBuilder Enqueue(NativeQueueClient queue, JsonElement body, QueueSendOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(queue);
         return Enqueue(queue.Name, body, options);

@@ -29,7 +29,7 @@ internal static partial class SdkGoSnippets
                 fmt.Println(row.ID, row.Data.Title, row.Data.Views)
             }
             if snap.Total != nil {
-                fmt.Println("total", *snap.Total, "pending", snap.Pending)
+                fmt.Println("total", *snap.Total)
             }
         }
         return nil
@@ -102,7 +102,7 @@ internal static partial class SdkGoSnippets
         defer unsubscribe()
 
         if row, ok := doc.Row("welcome"); ok {
-            fmt.Println(row.Data["title"], row.Pending)
+            fmt.Println(row.Data["title"], row.UpdatedAt)
         }
         fmt.Println(counts.Get().AggregateRows, len(hits.Items()))
         <-session.Done()
@@ -118,13 +118,10 @@ internal static partial class SdkGoSnippets
         fmt.Println(review.Name(), review.Kind(), review.Session().Status())
         """;
 
-    public const string Optimistic = """
+    public const string LiveMutations = """
         mutate := session.Mutate()
 
-        draft := mutate.Insert(ctx, "posts", terrascale.Document{"title": "Draft", "views": 0}, &terrascale.LiveInsertOptions{
-            Into: []*terrascale.LiveQuery{feed},
-            At:   terrascale.InsertAtStart,
-        })
+        draft := mutate.Insert(ctx, "posts", terrascale.Document{"title": "Draft", "views": 0}, nil)
         written, err := draft.WaitWritten(ctx)
         if err != nil {
             return err
@@ -133,12 +130,15 @@ internal static partial class SdkGoSnippets
         if _, err := draft.WaitSettled(ctx); err != nil {
             return err
         }
+        if row, ok := feed.Row(written.Document.ID); ok {
+            fmt.Println(row.Data["title"])
+        }
 
         bump := mutate.Update(ctx, "posts", "welcome", terrascale.Patch{"views": 11}, &terrascale.LiveUpdateOptions{Unset: []string{"draft_note"}})
         remove := mutate.Delete(ctx, "posts", "old-post")
         for _, m := range []*terrascale.LiveMutation{bump, remove} {
             if _, err := m.WaitSettled(ctx); err != nil {
-                fmt.Println(m.Kind(), m.ID(), "rolled back:", describe(err))
+                fmt.Println(m.Kind(), m.ID(), "failed:", describe(err))
             }
         }
         """;

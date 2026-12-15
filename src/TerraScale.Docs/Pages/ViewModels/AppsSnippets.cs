@@ -129,4 +129,59 @@ internal static class AppsSnippets
         const stopped = await worker.run(stop.signal)
         if (!stopped.ok) throw new Error(`${stopped.error.code}: ${stopped.error.message}`)
         """;
+
+    public const string TypedProject = """
+        dotnet pack sdk/dotnet/TerraScale.Sdk.Core -c Release -o ../terrascale-packages
+        dotnet add ../practice-club package TerraScale.Sdk.Core --version 0.1.0 --source ../terrascale-packages
+        """;
+
+    public const string TypedProperty = """
+        <PropertyGroup>
+          <TerraScaleAppDocuments>true</TerraScaleAppDocuments>
+        </PropertyGroup>
+        """;
+
+    public const string TypedDatabase = """
+        if (request.Path == "/api/mine")
+        {
+            if (request.UserId.Length == 0)
+                return Response.Text("Sign in first", 401);
+            if (!request.HasDatabase)
+                return Response.Text("No database attached", 503);
+            if (request.Method == "POST")
+                return Response.Text("Recorded").Insert(request.InvocationId, new Practice(request.UserId, request.UnixTime));
+            if (request.Read<Practice>() is not { } page)
+                return Response.Query(DocumentQuery.For<Practice>().Equal("member", request.UserId).OrderByDescending("at").Take(20));
+            return Response.Json($"{{\"onPage\":{page.Rows.Count},\"unreadable\":{page.Undecodable.Count}}}");
+        }
+
+        [TerraScaleCollection("practice")]
+        public sealed record Practice(string Member, long At);
+        """;
+
+    public const string Queue = """
+        if (request.Path == "/api/remind" && request.Method == "POST")
+        {
+            if (request.UserId.Length == 0)
+                return Response.Text("Sign in first", 401);
+            var key = $"remind:{request.UserId}:{request.UnixTime / 86400}";
+            var payload = $"{{\"member\":\"{request.UserId}\"}}";
+            return Queues.Prepare(request, "reminders", payload, new EnqueueOptions { IdempotencyKey = key }) switch
+            {
+                QueueRejected rejected => Response.Text(rejected.Message, 422),
+                QueueMessage message when request.Results is null => Response.FindQueued(message),
+                QueueMessage message when message.ExistsIn(request) => Response.Text("Already queued"),
+                QueueMessage message => Response.Text("Queued", 202).Enqueue(message),
+            };
+        }
+        """;
+
+    public const string BrowserAssets = """
+        practice-club/
+          App.cs
+          dist/browser/
+            netwasm.browser.mjs
+            scripts/chart.js
+            styles/chart.css
+        """;
 }

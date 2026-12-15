@@ -3,7 +3,9 @@
 @for (var index = 0; index < Nodes.Count; index++)
 {
     var node = Nodes[index];
-    var id = $"{IdPrefix}-{index}";
+    var id = FormId is { } form && node.Kind is "input" or "select" or "textarea"
+        ? Ids.Field(form, node.Name, $"{IdPrefix}-{index}")
+        : $"{IdPrefix}-{index}";
     var children = node.Children ?? [];
     @switch (node.Kind)
     {
@@ -13,7 +15,7 @@
         case "card":
             <div class="@Classes(node)">
                 @Title(node)
-                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" Depth="@(Depth + 1)" />
+                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" Depth="@(Depth + 1)" Ids="@Ids" FormId="@FormId" />
             </div>
             break;
         case "heading":
@@ -28,14 +30,14 @@
             break;
         case "nav":
             <nav class="ts-nav" aria-label="@node.Text">
-                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" Depth="@(Depth + 1)" />
+                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" Depth="@(Depth + 1)" Ids="@Ids" FormId="@FormId" />
             </nav>
             break;
         case "details":
-            <details class="ts-details" id="@id">
+            <details class="ts-details" id="@id" data-preserve-attr="open">
                 <summary>@node.Text</summary>
                 <div class="ts-stack">
-                    <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" Depth="@(Depth + 1)" />
+                    <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="@InForm" Depth="@(Depth + 1)" Ids="@Ids" FormId="@FormId" />
                 </div>
             </details>
             break;
@@ -95,9 +97,10 @@
             </a>
             break;
         case "form" when !InForm:
-            <form class="ts-form" id="@id" method="post" action="@ActionUrl(node)" data-on:submit="@Submit">
+            var formId = Ids.Form(node, AppIds.Hidden(children));
+            <form class="ts-form" id="@formId" method="post" action="@ActionUrl(node)" data-on:submit="@Submit">
                 @Title(node)
-                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@id" InForm="true" Depth="@(Depth + 1)" />
+                <AppNodes Version="@Version" Nodes="@children" EncodedPage="@EncodedPage" IdPrefix="@formId" InForm="true" Depth="@(Depth + 1)" Ids="@Ids" FormId="@formId" />
             </form>
             break;
         case "button":
@@ -107,7 +110,7 @@
             }
             else
             {
-                <form class="ts-action" id="@id" method="post" action="@ActionUrl(node)" data-on:submit="@Submit">
+                <form class="ts-action" id="@(Ids.Form(node, [node]))" method="post" action="@ActionUrl(node)" data-on:submit="@Submit">
                     @Button(node)
                 </form>
             }
@@ -161,6 +164,12 @@
 
     [Parameter]
     public int Depth { get; set; }
+
+    [Parameter]
+    public AppIds Ids { get; set; } = new();
+
+    [Parameter]
+    public string? FormId { get; set; }
 
     private string ActionUrl(AppNode node) => $"/_actions/{Uri.EscapeDataString(node.Action ?? string.Empty)}?page={EncodedPage}&version={Version}";
 

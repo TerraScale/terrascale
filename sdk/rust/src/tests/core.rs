@@ -5,7 +5,7 @@ use crate::bookmark::{BookmarkTracker, CausalBookmark};
 use crate::error::{categorize_status, ErrorCategory, ErrorKind, SdkError};
 use crate::http_error::http_error;
 use crate::path::{encode_component, form_body, path_of, scoped_path, segment_problem};
-use crate::ulid::{format_iso_millis, ulid, ulid_at};
+use crate::ulid::{ulid, ulid_at};
 use crate::unset::{encode_patch, merge_unset_fields, merge_unset_patch};
 use crate::webhook_sig::{compute_webhook_signature, parse_webhook_signature, to_hex, verify_webhook_signature, VerifyWebhookOptions};
 
@@ -151,12 +151,6 @@ fn ulid_is_monotonic_within_a_millisecond() {
     assert_eq!(ulid().len(), 26);
 }
 
-#[test]
-fn iso_formatting() {
-    assert_eq!(format_iso_millis(0), "1970-01-01T00:00:00.000Z");
-    assert_eq!(format_iso_millis(951_782_400_123), "2000-02-29T00:00:00.123Z");
-    assert_eq!(format_iso_millis(1_767_225_599_999), "2025-12-31T23:59:59.999Z");
-}
 
 #[test]
 fn debug_redacts_bearer_token() {

@@ -61,6 +61,8 @@ public sealed class CompiledApp : IDisposable
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    private const ulong MaxRandomBytes = 4096;
+
     private readonly WasmEngine engine;
     private readonly Component component;
     private readonly ComponentExport handle;
@@ -87,6 +89,7 @@ public sealed class CompiledApp : IDisposable
                 || JsonMarshal.GetRawUtf8Value(input.GetProperty("state")).Length > HostingLimits.MaxStateBytes
                 || JsonMarshal.GetRawUtf8Value(input.GetProperty("shared")).Length > HostingLimits.MaxStateBytes
                 || JsonMarshal.GetRawUtf8Value(input.GetProperty("documents")).Length > HostingLimits.MaxStateBytes
+                || JsonMarshal.GetRawUtf8Value(input.GetProperty("results")).Length > HostingLimits.MaxStateBytes
                 || JsonMarshal.GetRawUtf8Value(input).Length > 3 * HostingLimits.MaxStateBytes + 2 * HostingLimits.MaxRequestBytes)
             {
                 return HostingError.Invalid("The application request is too large.");
@@ -115,6 +118,7 @@ public sealed class CompiledApp : IDisposable
                     }
                 });
             }
+            var randomLimitExceeded = false;
             using (var root = linker.Root())
             using (var random = root.AddInstance("wasi:random/random@0.3.2"))
             {
@@ -125,6 +129,22 @@ public sealed class CompiledApp : IDisposable
                         Span<byte> bytes = stackalloc byte[sizeof(ulong)];
                         RandomNumberGenerator.Fill(bytes);
                         results[0] = ComponentValue.U64(BitConverter.ToUInt64(bytes));
+                    }
+                });
+                random.DefineFunction("get-random-bytes", (arguments, results) =>
+                {
+                    if (results.Length == 1)
+                    {
+                        var requested = arguments.Length == 1 ? arguments[0].AsU64() : 0;
+                        randomLimitExceeded |= requested > MaxRandomBytes;
+                        var length = randomLimitExceeded ? 0 : (int)requested;
+                        var bytes = RandomNumberGenerator.GetBytes(length);
+                        var items = new ComponentValue[length];
+                        for (var i = 0; i < length; i++)
+                        {
+                            items[i] = ComponentValue.U8(bytes[i]);
+                        }
+                        results[0] = ComponentValue.List(items);
                     }
                 });
             }
@@ -138,7 +158,7 @@ public sealed class CompiledApp : IDisposable
             }
 
             var result = function.Call(ComponentValue.String(input.GetRawText()));
-            if (result is not { Kind: ComponentValueKind.String })
+            if (randomLimitExceeded || result is not { Kind: ComponentValueKind.String })
             {
                 return HostingError.Failed();
             }

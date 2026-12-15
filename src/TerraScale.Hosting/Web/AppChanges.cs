@@ -134,7 +134,7 @@ public sealed class AppChanges : IDisposable
                 if (entry.Collection == HostingSchema.State)
                 {
                     var partitioned = id.Length > 65 && id[^65] == '_';
-                    Publish(partitioned ? id[..^65] : id, partitioned ? id : null, _submittingView.Value);
+                    Publish(partitioned ? id[..^65] : id, partitioned ? id : null, _submittingView.Value, release: false);
                 }
                 else
                 {
@@ -144,13 +144,13 @@ public sealed class AppChanges : IDisposable
         }
     }
 
-    private void Publish(string id, string? stateId = null, Guid origin = default)
+    private void Publish(string id, string? stateId = null, Guid origin = default, bool release = true)
     {
         lock (_gate)
         {
             if (_subscriptions.TryGetValue(id, out var group))
             {
-                Notify(group, stateId, origin);
+                Notify(group, stateId, origin, release);
             }
         }
     }
@@ -180,7 +180,7 @@ public sealed class AppChanges : IDisposable
             {
                 foreach (var subscription in group)
                 {
-                    if (subscription.DatabaseKey is null || subscription.DatabaseKey == databaseKey)
+                    if (!subscription.ReleaseOnly && (subscription.DatabaseKey is null || subscription.DatabaseKey == databaseKey))
                     {
                         subscription.Notify();
                     }
@@ -189,11 +189,12 @@ public sealed class AppChanges : IDisposable
         }
     }
 
-    private static void Notify(HashSet<AppSubscription> group, string? stateId = null, Guid origin = default)
+    private static void Notify(HashSet<AppSubscription> group, string? stateId = null, Guid origin = default, bool release = true)
     {
         foreach (var subscription in group)
         {
-            if ((origin == Guid.Empty || subscription.View != origin)
+            if ((release || !subscription.ReleaseOnly)
+                && (origin == Guid.Empty || subscription.View != origin)
                 && (stateId is null || subscription.StateId is null || subscription.StateId == stateId))
             {
                 subscription.Notify();
@@ -214,13 +215,19 @@ public sealed class AppSubscription : IDisposable
     private AppChanges? _owner;
     private string? _stateId;
     private string? _databaseKey;
+    private volatile bool _releaseOnly;
+
+    internal bool ReleaseOnly
+    {
+        get => _releaseOnly;
+        set => _releaseOnly = value;
+    }
 
     internal string? DatabaseKey
     {
         get => Volatile.Read(ref _databaseKey);
         set => Volatile.Write(ref _databaseKey, value);
     }
-
 
     internal string? StateId
     {

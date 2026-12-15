@@ -12,8 +12,31 @@ public sealed class LiveWriterMiddleware(RequestDelegate next)
     {
         ArgumentNullException.ThrowIfNull(context);
         var method = context.Request.Method;
-        return (HttpMethods.IsPost(method) || HttpMethods.IsPut(method) || HttpMethods.IsPatch(method) || HttpMethods.IsDelete(method))
-            && context.Request.Headers[StreamHeader].ToString() is { Length: > 0 and <= MaxStreamIdLength } streamId
+        if (HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method))
+        {
+            return next(context);
+        }
+
+        if (HttpMethods.IsPost(method))
+        {
+            if (ParsedDatabaseRouteFeature.GetOrParse(context) is { } parsed
+                && (parsed.IsReadOnlyPostPath || parsed.IsCountEndpoint))
+            {
+                return next(context);
+            }
+        }
+        else if (!HttpMethods.IsPut(method) && !HttpMethods.IsPatch(method) && !HttpMethods.IsDelete(method))
+        {
+            return next(context);
+        }
+
+        if (!context.Request.Headers.TryGetValue(StreamHeader, out var values) || values.Count == 0)
+        {
+            return next(context);
+        }
+
+        var streamId = values.Count == 1 ? values[0] : values.ToString();
+        return streamId is { Length: > 0 and <= MaxStreamIdLength }
             ? InvokeWriterAsync(context, streamId)
             : next(context);
     }

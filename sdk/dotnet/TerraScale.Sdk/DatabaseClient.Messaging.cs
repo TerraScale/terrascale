@@ -5,7 +5,7 @@ public sealed partial class DatabaseClient
     private readonly Lock _channelsGate = new();
     private ChannelSocket? _sharedChannels;
 
-    public QueueClient Queue(string name) => new(this, name);
+    public NativeQueueClient Queue(string name) => new(this, name);
 
     public Task<ListQueuesOutcome> ListQueuesAsync(CancellationToken cancellationToken = default) =>
         Transport.GetAsync<QueueListResponse, ListQueuesOutcome>(

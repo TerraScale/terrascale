@@ -140,11 +140,6 @@ fn replace_in(items: &mut Arc<Vec<Arc<RawRow>>>, old: &Arc<RawRow>, next: Arc<Ra
     }
 }
 
-pub(crate) struct OverlayOutput {
-    pub items: Option<Vec<Arc<RawRow>>>,
-    pub pending: bool,
-}
-
 struct Slot {
     row: Arc<RawRow>,
     hash: String,
@@ -154,7 +149,6 @@ pub(crate) struct StoreCore {
     pub id: u64,
     pub collection: String,
     pub kind: LiveQueryKind,
-    pub memo: HashMap<String, super::optimistic::OverlayMemo>,
     pub needs_publish: bool,
     items: RawItems,
     slots: HashMap<String, Slot>,
@@ -181,7 +175,6 @@ impl StoreCore {
             id,
             collection,
             kind,
-            memo: HashMap::new(),
             needs_publish: false,
             items: Arc::new(Vec::new()),
             slots: HashMap::new(),
@@ -448,10 +441,6 @@ impl StoreCore {
         true
     }
 
-    pub fn server_items(&mut self) -> RawItems {
-        self.items.clone()
-    }
-
     fn materialize_aggregates(&mut self) {
         if !std::mem::take(&mut self.agg_pending) {
             return;
@@ -481,7 +470,7 @@ impl StoreCore {
         Arc::new(ItemsCell::shared(self.items.clone()))
     }
 
-    pub fn publish(&mut self, overlay: OverlayOutput) {
+    pub fn publish(&mut self) {
         if self.closed {
             return;
         }
@@ -493,11 +482,7 @@ impl StoreCore {
         } else {
             let server = self.server_cell(&previous.cell);
             self.server_cell = Some(server.clone());
-            match overlay.items {
-                Some(items) if !same_items(&items, previous.items()) => Arc::new(ItemsCell::new(items)),
-                Some(_) => previous.cell.clone(),
-                None => server,
-            }
+            server
         };
         let total = if self.torn { previous.total } else { self.total };
         let unchanged = Arc::ptr_eq(&cell, &previous.cell)
@@ -505,8 +490,7 @@ impl StoreCore {
             && opt_ptr_eq(&self.aggregates, &previous.aggregate_rows)
             && self.status == previous.status
             && self.error == previous.error
-            && opt_ptr_eq(&self.at, &previous.at)
-            && overlay.pending == previous.pending;
+            && opt_ptr_eq(&self.at, &previous.at);
         if unchanged {
             return;
         }
@@ -517,7 +501,7 @@ impl StoreCore {
             status: self.status,
             error: self.error.clone(),
             at: self.at.clone(),
-            pending: overlay.pending,
+            pending: false,
         });
         self.sinks.retain(|sink| !sink.is_detached());
         for sink in &self.sinks {
@@ -530,10 +514,9 @@ impl StoreCore {
             return;
         }
         self.set_status(LiveStatus::Closed, error);
-        self.publish(OverlayOutput { items: None, pending: false });
+        self.publish();
         self.closed = true;
         self.sinks.clear();
-        self.memo.clear();
     }
 }
 

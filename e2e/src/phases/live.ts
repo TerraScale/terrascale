@@ -231,26 +231,31 @@ export async function livePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(await http.get(`/databases/${db}/collections/customers/count`, { token: readOnly.secret }), 401, "revoked key rejected");
   });
 
-  await step("TS SDK db.live(): optimistic update settles on vv even when no watched result changes, 409 conflict rolls back, unwatched write reaches vv", async () => {
+  await step("TS SDK db.live(): only confirmed rows reach subscribers, conflicts leave rows unchanged and writes settle on the watermark", async () => {
     const session: LiveSession = createClient({ url: http.baseUrl, apiKey: token }).db(db).live({ debounceMs: 0 });
     try {
       const people = session.query("customers", { total: true });
       await until("SDK live snapshot", () => people.get().status === "live" && people.get().total === 3);
-      const optimistic = session.mutate.update("customers", "c1", { name: "Ada Lovelace" });
-      ok(rowOf(people, "c1")?.pending === true && rowOf(people, "c1")?.data["name"] === "Ada Lovelace", "optimistic overlay applied synchronously");
-      const settled = await within("optimistic update", optimistic.settled);
-      ok(settled.ok && optimistic.status === "settled", `optimistic update must settle: ${JSON.stringify(settled)}`);
-      const mark = parseBookmark(optimistic.bookmark);
+      const before = people.get();
+      const update = session.mutate.update("customers", "c1", { name: "Ada Lovelace" });
+      ok(people.get() === before && !before.pending, "submitting a write cannot change the live snapshot");
+      const settled = await within("confirmed update", update.settled);
+      ok(settled.ok && update.status === "settled", `update must settle: ${JSON.stringify(settled)}`);
+      const mark = parseBookmark(update.bookmark);
       const watermark = session.watermark;
       ok(mark !== null && watermark !== null && vectorCovers(watermark, mark.originNode, mark.seq), "settled only once live vv covers the write bookmark");
-      ok(rowOf(people, "c1")?.data["name"] === "Ada Lovelace" && rowOf(people, "c1")?.pending !== true, "server truth replaces overlay");
+      ok(rowOf(people, "c1")?.data["name"] === "Ada Lovelace" && rowOf(people, "c1")?.pending !== true, "the database frame supplies the updated row");
       const original = rowOf(people, "c3")?.data["email"];
+      let sawUnconfirmed = false;
+      const unsubscribe = people.subscribe(() => {
+        sawUnconfirmed ||= people.get().pending || rowOf(people, "c3")?.data["email"] !== original;
+      });
       const conflict = session.mutate.update("customers", "c3", { email: "ada@example.com" });
-      ok(rowOf(people, "c3")?.data["email"] === "ada@example.com" && people.get().pending, "conflicting overlay applied optimistically");
       const failed: SdkResult<unknown> = await within("conflicting update", conflict.settled);
+      unsubscribe();
       ok(!failed.ok && failed.error.status === 409 && failed.error.code === "unique_violation", `conflict must fail with 409 unique_violation: ${JSON.stringify(failed)}`);
       equal(conflict.status, "failed", "conflict mutation status");
-      ok(rowOf(people, "c3")?.data["email"] === original && rowOf(people, "c3")?.pending !== true && !people.get().pending, "overlay rolled back to server truth");
+      ok(!sawUnconfirmed && rowOf(people, "c3")?.data["email"] === original, "a rejected write must never appear in live results");
     } finally {
       session.close();
     }

@@ -205,7 +205,6 @@ function createSnapshot<T, K extends string>(
   status: LiveStatus,
   error: SdkError | null,
   at: LiveWatermark | null,
-  pending: boolean,
 ): LiveSnapshot<T, K> {
   return {
     items: index.items,
@@ -217,7 +216,7 @@ function createSnapshot<T, K extends string>(
     status,
     error,
     at,
-    pending,
+    pending: false,
   };
 }
 
@@ -235,7 +234,6 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
   readonly kind: LiveQueryKind;
   readonly session: LiveSession;
   readonly memo = new Map<string, OverlayMemo>();
-  readonly #overlay: OverlaySource;
   readonly #onClose: (store: LiveStore<T, K>) => void;
   readonly #listeners = new Set<LiveListener>();
   #items: LiveRow<T>[] = [];
@@ -263,17 +261,16 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
     name: string,
     collection: string,
     kind: LiveQueryKind,
-    overlay: OverlaySource,
+    _overlay: OverlaySource,
     onClose: (store: LiveStore<T, K>) => void,
   ) {
     this.session = session;
     this.name = name;
     this.collection = collection;
     this.kind = kind;
-    this.#overlay = overlay;
     this.#onClose = onClose;
     this.#index = new LazyIndex<T>(EMPTY_ITEMS);
-    this.#snapshot = createSnapshot<T, K>(this.#index, null, null, 'connecting', null, null, false);
+    this.#snapshot = createSnapshot<T, K>(this.#index, null, null, 'connecting', null, null);
   }
 
   readonly subscribe = (listener: LiveListener): (() => void) => {
@@ -426,9 +423,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       this.#shared = true;
     }
     const previous = this.#snapshot;
-    const server = this.#serverItems;
-    const folded = this.#overlay.fold(this, server);
-    const items = sameItems(folded.items, previous.items) ? previous.items : folded.items;
+    const items = this.#serverItems;
     const total = this.#torn ? previous.total : this.#total;
     const unchanged =
       items === previous.items &&
@@ -436,8 +431,7 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       this.#aggregates === previous.aggregateRows &&
       this.#status === previous.status &&
       this.#error === previous.error &&
-      this.#at === previous.at &&
-      folded.pending === previous.pending;
+      this.#at === previous.at;
     if (unchanged) {
       return;
     }
@@ -451,7 +445,6 @@ export class LiveStore<T = Record<string, unknown>, K extends string = string> i
       this.#status,
       this.#error,
       this.#at,
-      folded.pending,
     );
     if (this.#listeners.size === 0) {
       return;

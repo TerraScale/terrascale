@@ -53,7 +53,12 @@ public sealed partial class DocumentEngine
         }
 
         var result = await TryReadColdAsync(databaseKey, new ColdReadRequest(collection, request), token).ConfigureAwait(false);
-        return result is { } read && read is QueryDocumentsOutcome outcome ? outcome : null;
+        if (result is not { } read || read is not QueryDocumentsOutcome outcome)
+        {
+            return null;
+        }
+
+        return outcome;
     }
 
     private ValueTask<ColdReadOutcome?> TryReadColdAsync(string databaseKey, ColdReadRequest request, CancellationToken token) =>

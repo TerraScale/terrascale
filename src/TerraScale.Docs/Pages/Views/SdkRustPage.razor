@@ -315,7 +315,7 @@
 <CodeSnippet Language="Rust" Title="Share one LiveSession across handles" Code="@SdkRustSnippets.LiveSession" Id="sdk-rust-code-live-session" />
 <ApiParameterTable Caption="LiveSession and LiveQuery members" Headers="@MemberPurposeHeaders">
     <tr><td><code>session.query::&lt;T&gt;</code>, <code>doc::&lt;T&gt;</code>, <code>search::&lt;T&gt;</code>, <code>aggregate</code></td><td>Open a <code>LiveQuery&lt;T&gt;</code> on the shared stream (<code>aggregate</code> returns <code>LiveQuery&lt;Value&gt;</code>)</td></tr>
-    <tr><td><code>handle.get()</code></td><td>Current <code>Arc&lt;LiveSnapshot&lt;T&gt;&gt;</code> with <code>items()</code>, <code>len()</code>, <code>get(id)</code>, <code>total</code>, <code>status</code>, <code>error</code>, <code>at</code> and <code>pending</code></td></tr>
+    <tr><td><code>handle.get()</code></td><td>Current <code>Arc&lt;LiveSnapshot&lt;T&gt;&gt;</code> with <code>items()</code>, <code>len()</code>, <code>get(id)</code>, <code>total</code>, <code>status</code>, <code>error</code> and <code>at</code></td></tr>
     <tr><td><code>handle.changed().await</code>, <code>wait_for(pred).await</code></td><td>Wait for the next snapshot or one matching a predicate</td></tr>
     <tr><td><code>handle.receiver()</code></td><td>Cloneable <code>tokio::sync::watch::Receiver</code> for background tasks</td></tr>
     <tr><td><code>snapshot.aggregates::&lt;R&gt;()</code></td><td>Decodes aggregate rows into your serde type</td></tr>
@@ -328,7 +328,7 @@
     <tr><td><code>idle_timeout</code></td><td class="tabular-nums">60 s</td><td>Reconnect when no events or heartbeats arrive</td></tr>
     <tr><td><code>max_event_bytes</code></td><td class="tabular-nums">8 MiB (<code>DEFAULT_MAX_EVENT_BYTES</code>)</td><td>Largest event accepted (min <span class="tabular-nums">65,536</span> via <code>MIN_MAX_EVENT_BYTES</code>)</td></tr>
     <tr><td><code>verify_digests</code></td><td><code>true</code></td><td>Verify per-query digests and resync on mismatch</td></tr>
-    <tr><td><code>settle_timeout</code></td><td class="tabular-nums">30 s</td><td>Timeout for optimistic mutation confirmation</td></tr>
+    <tr><td><code>settle_timeout</code></td><td class="tabular-nums">30 s</td><td>Time a write waits for the live stream to confirm it before it turns <code>Stale</code></td></tr>
     <tr><td><code>headers</code></td><td>empty</td><td>Extra headers on the stream request</td></tr>
 </ApiParameterTable>
 <CodeSnippet Language="Rust" Title="Convert a QueryBuilder into a live query" Code="@SdkRustSnippets.LiveFromQuery" Id="sdk-rust-code-live-from-query" />
@@ -336,9 +336,12 @@
     <div><strong>Per-query error isolation:</strong> Dropping the last handle closes the session. If a single query exceeds <code>max_event_bytes</code>, only that handle enters <code>LiveStatus::Error</code> (<code>event_too_large</code>) while keeping its last rows, leaving the session and all other queries live until it recovers with a full reset.</div>
 </div>
 
-<DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Optimistic mutations" />
-<CodeSnippet Language="Rust" Title="Apply optimistic mutations and await settled()" Code="@SdkRustSnippets.Optimistic" Id="sdk-rust-code-optimistic" />
-<p><code>session.mutate()</code> overlays writes immediately (<code>Pending</code> → <code>Written</code> → <code>Settled</code>, or <code>Failed</code> with rollback). Writes send <code>X-TerraScale-Live-Stream</code> (<code>LIVE_STREAM_HEADER</code>) so the server confirms them immediately. <code>LiveInsertOptions { into, at }</code> places new rows at <code>InsertPosition::Start</code>, <code>End</code> or <code>At(n)</code>; <code>insert</code>, <code>update</code> and <code>delete</code> are supported (no live <code>upsert</code>).</p>
+<DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Database-confirmed live writes" />
+<CodeSnippet Language="Rust" Title="Track writes and await settled()" Code="@SdkRustSnippets.Optimistic" Id="sdk-rust-code-optimistic" />
+<p>On <code>main</code>, only database frames change live rows, order and totals. <code>session.mutate()</code> sends the write and reports its progress: <code>Pending</code> while the request runs, <code>Written</code> once the database accepts it, then <code>Settled</code> when the live stream has caught up to the write’s bookmark. A rejected write ends <code>Failed</code> and never appears in the result. A write that the stream has not confirmed within <code>settle_timeout</code> ends <code>Stale</code>. <code>written()</code> and <code>settled()</code> return the stored document. Writes send <code>X-TerraScale-Live-Stream</code> (<code>LIVE_STREAM_HEADER</code>) so the stream confirms them quickly. <code>LiveInsertOptions::into</code> only chooses the pooled session for a <code>LiveQueryCache</code> write, and <code>at</code> has no effect. <code>insert</code>, <code>update</code> and <code>delete</code> are supported (no live <code>upsert</code>).</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Version 0.1.0 differs:</strong> <code>sdks-v0.1.0</code> still shows local writes in live rows before the database confirms them, marks them with <code>pending</code> and rolls them back on failure. Use the <strong>Checkout</strong> install tab for database-confirmed rows until the next tagged release.</div>
+</div>
 
 <DocsHeadingAnchor Level="3" Id="live-query-cache" Text="Live query cache" />
 <CodeSnippet Language="Rust" Title="Deduplicate live queries with LiveQueryCache" Code="@SdkRustSnippets.LiveCache" Id="sdk-rust-code-live-cache" />

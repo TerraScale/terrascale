@@ -23,9 +23,9 @@ public sealed class Payment
     public string Mode { get; }
 }
 
-public sealed class QueueMessage
+public sealed class QueueDelivery
 {
-    internal QueueMessage(JsonElement value)
+    internal QueueDelivery(JsonElement value)
     {
         Queue = value.GetProperty("queue").GetString() ?? "";
         Id = value.GetProperty("id").GetString() ?? "";
@@ -65,10 +65,24 @@ public sealed class Request
             ? new Payment(payment) : null;
         Body = root.GetProperty("body").GetString() ?? "";
         Message = root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object
-            ? new QueueMessage(message) : null;
+            ? new QueueDelivery(message) : null;
         HasDatabase = root.TryGetProperty("hasDatabase", out var attached) && attached.GetBoolean();
         Documents = root.TryGetProperty("documents", out var data) && data.ValueKind == JsonValueKind.Object
             ? new Documents(data) : null;
+        if (root.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
+        {
+            var sets = new List<Documents>();
+            foreach (var item in results.EnumerateArray())
+            {
+                sets.Add(new Documents(item));
+            }
+            Results = sets;
+            Documents ??= sets.Count > 0 ? sets[0] : null;
+        }
+        else
+        {
+            Results = Documents is null ? null : [Documents];
+        }
         if (root.TryGetProperty("uploads", out var uploads) && uploads.ValueKind == JsonValueKind.Object)
         {
             var items = new List<Upload>();
@@ -95,11 +109,12 @@ public sealed class Request
     public string Body { get; }
     public string PaymentMode { get; }
     public Payment? Payment { get; }
-    public QueueMessage? Message { get; }
+    public QueueDelivery? Message { get; }
     public string Partition { get; }
     public bool HasDatabase { get; }
     public IReadOnlyList<Upload>? Uploads { get; }
     public Documents? Documents { get; }
+    public IReadOnlyList<Documents>? Results { get; }
     public IEnumerable<string> Keys => _state.Keys;
     public IEnumerable<string> SharedKeys => _shared.Keys;
 

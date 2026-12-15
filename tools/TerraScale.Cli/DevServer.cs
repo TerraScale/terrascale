@@ -52,7 +52,7 @@ internal static class DevServer
         var web = app.Services.GetRequiredService<AppWeb>();
         var assets = app.Services.GetRequiredService<DashboardAssets>();
         var initial = await ReloadAsync(apps, key, directory, ct);
-        if (!initial && (!watch || !await AvailableAsync(apps, key, ct)))
+        if (initial == Reload.Failed && (!watch || !await AvailableAsync(apps, key, ct)))
         {
             return 1;
         }
@@ -81,9 +81,9 @@ internal static class DevServer
         }
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, app.Lifetime.ApplicationStopping);
-        var watcher = watch ? DevWatcher.WatchAsync(directory, async token =>
+        var watcher = watch ? DevWatcher.WatchAsync(directory, initial == Reload.Stale, async token =>
         {
-            if (!await ReloadAsync(apps, key, directory, token))
+            if (await ReloadAsync(apps, key, directory, token) == Reload.Failed)
             {
                 Console.Error.WriteLine("Serving the last good version.");
             }
@@ -100,46 +100,60 @@ internal static class DevServer
             HostingError => false,
         };
 
-    private static async Task<bool> ReloadAsync(AppService apps, AppKey key, string directory, CancellationToken ct)
+    private enum Reload
+    {
+        Failed,
+        Ready,
+        Stale,
+    }
+
+    private static async Task<Reload> ReloadAsync(AppService apps, AppKey key, string directory, CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
-        var built = await AppBuild.PublishAsync(directory, ct);
+        var built = await AppBuild.PublishAsync(directory, rebuild: false, ct);
         var compiled = Stopwatch.GetElapsedTime(started);
         return built switch
         {
-            byte[] bytes => await ActivateAsync(bytes),
+            AppBuildOutput output => await ActivateAsync(output),
             HostingError error => Failed(error),
         };
 
-        async Task<bool> ActivateAsync(byte[] bytes)
+        async Task<Reload> ActivateAsync(AppBuildOutput output)
         {
-            var request = new DeployAppRequest(new Sdk.DeployAppRequest(bytes).Compressed().Component, Database: "main");
+            var request = new DeployAppRequest(new Sdk.DeployAppRequest(output.Component).Compressed().Component, Database: "main");
             return await apps.DeployAsync(key, request, ct) switch
             {
-                HostedAppInfo app => await ReadyAsync(app, directory, bytes, compiled, Stopwatch.GetElapsedTime(started) - compiled, ct),
+                HostedAppInfo app => await ReadyAsync(app, directory, output, compiled, Stopwatch.GetElapsedTime(started) - compiled, ct),
                 HostingError error => Failed(error),
             };
         }
     }
 
-    private static bool Failed(HostingError error)
+    private static Reload Failed(HostingError error)
     {
         Console.Error.WriteLine(error.Message);
-        return false;
+        return Reload.Failed;
     }
 
-    private static async Task<bool> ReadyAsync(HostedAppInfo app, string directory, byte[] bytes, TimeSpan build, TimeSpan activate, CancellationToken ct)
+    private static async Task<Reload> ReadyAsync(HostedAppInfo app, string directory, AppBuildOutput output, TimeSpan build, TimeSpan activate, CancellationToken ct)
     {
-        Console.WriteLine($"Active {app.Version[..12]}   build {build.TotalSeconds:F1}s   activate {activate.TotalMilliseconds:F0}ms");
+        var source = output.Cached ? "unchanged" : $"build {build.TotalSeconds:F1}s";
+        Console.WriteLine($"Active {app.Version[..12]}   {source}   activate {activate.TotalMilliseconds:F0}ms");
+        if (output.Stamp is not { } stamp)
+        {
+            Console.WriteLine("Files changed during the build. Rebuilding before the preview is updated.");
+            return Reload.Stale;
+        }
+
         try
         {
-            await AppBuild.SaveAsync(AppBuild.PreviewPath(directory), bytes, ct);
+            await BuildStore.WriteAsync(BuildStore.PreviewDirectory(directory), output.Component, stamp, ct);
             Console.WriteLine("Run ts deploy --preview in this app directory to publish this build.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Console.Error.WriteLine("Could not update bin/preview/app.wasm. Use ts deploy to rebuild before deployment.");
+            Console.Error.WriteLine("Could not update bin/preview. Use ts deploy to rebuild before deployment.");
         }
-        return true;
+        return Reload.Ready;
     }
 }

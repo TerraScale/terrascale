@@ -15,8 +15,6 @@ const IDLE_DIGEST_MS = 1000;
 
 const NO_RESYNC: readonly string[] = Object.freeze([]);
 
-const NOTHING_CHANGED: ReadonlySet<object> = new Set<object>();
-
 export class LiveFrames {
   readonly #core: SessionCore;
   readonly #layer: OptimisticLayer;
@@ -133,9 +131,11 @@ export class LiveFrames {
   }
 
   #settle(): void {
-    const changed = this.#layer.size === 0 ? NOTHING_CHANGED : this.#layer.observe(this.#core.queries());
+    if (this.#layer.size > 0) {
+      this.#layer.observe(this.#core.queries());
+    }
     for (const entry of this.#core.entries.values()) {
-      if (entry.touched || changed.has(entry.store)) {
+      if (entry.touched) {
         entry.touched = false;
         entry.store.refresh();
       }

@@ -194,7 +194,7 @@ internal static partial class SdkTypeScriptSnippets
           return (
             <ul data-live={isLive}>
               {items.map((row) => (
-                <li key={row.id} style={{ opacity: row.pending ? 0.5 : 1 }}>
+                <li key={row.id}>
                   {row.data.title} ({row.data.views})
                 </li>
               ))}

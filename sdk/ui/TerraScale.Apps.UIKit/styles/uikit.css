@@ -1,0 +1,108 @@
+.uk-list-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.uk-list-item {
+  cursor: default;
+  outline-offset: -2px;
+}
+
+.uk-list-item[tabindex] {
+  cursor: pointer;
+}
+
+.uk-list-item[aria-selected="true"] {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.uk-list-item[data-state="pending"] {
+  opacity: 0.72;
+}
+
+.uk-list-item[data-state="failed"] .uk-badge-failed {
+  color: #b42318;
+}
+
+.uk-badge {
+  font-size: 0.75rem;
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.uk-badge-failed {
+  display: inline-flex;
+  gap: 0.5rem;
+}
+
+.uk-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.uk-status {
+  font-size: 0.75rem;
+  padding: 0.25rem 0.75rem;
+}
+
+.uk-status[data-status="offline"],
+.uk-status[data-status="reconnecting"] {
+  background: #fef3c7;
+  color: #78350f;
+}
+
+.uk-composer {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+
+.uk-composer-input {
+  flex: 1;
+  resize: none;
+  font: inherit;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.uk-navbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3rem;
+}
+
+.uk-navbar-title {
+  font-size: 1rem;
+  margin: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uk-empty {
+  padding: 2rem 1rem;
+  text-align: center;
+}
+
+.uk-empty-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.uk-empty-detail {
+  margin: 0.25rem 0 0;
+  opacity: 0.7;
+}
+
+.uk-badge[data-state="confirmed"] {
+  display: none;
+}

@@ -135,28 +135,42 @@ func countTitle(items []*ts.LiveRow, title string) int {
 	return n
 }
 
-func (s *e2eSuite) optimisticInsert() string {
+func (s *e2eSuite) confirmedInsert() string {
 	session := s.db.Live(nil)
 	defer session.Close()
-	feed := must(session.Query(e2eCollection, &ts.LiveQueryOptions{Where: filterPtr(ts.Eq("category", "optimistic")), Limit: ts.Int(50)}))("live query")
+	feed := must(session.Query(e2eCollection, &ts.LiveQueryOptions{Where: filterPtr(ts.Eq("category", "confirmed")), Limit: ts.Int(50)}))("live query")
 	waitLive(feed)
-	m := session.Mutate().Insert(bg, e2eCollection, ts.Document{"title": "optimistic insert", "category": "optimistic", "score": 3}, &ts.LiveInsertOptions{Into: []*ts.LiveQuery{feed}})
-	snapshot := feed.Get()
-	check(countTitle(snapshot.Items, "optimistic insert") == 1, "optimistic row not visible before server ack")
-	check(m.Status() != ts.LiveMutationPending || (len(snapshot.Items) == 1 && snapshot.Items[0].Pending), "unexpected rows during optimistic insert")
+	var mu sync.Mutex
+	maxSeen := 0
+	pendingSeen := false
+	unsubscribe := feed.Subscribe(func() {
+		items := feed.Items()
+		mu.Lock()
+		maxSeen = max(maxSeen, countTitle(items, "confirmed insert"))
+		for _, row := range items {
+			pendingSeen = pendingSeen || row.Pending
+		}
+		mu.Unlock()
+	})
+	defer unsubscribe()
+	m := session.Mutate().Insert(bg, e2eCollection, ts.Document{"title": "confirmed insert", "category": "confirmed", "score": 3}, nil)
 	outcome := describe(m)
 	check(strings.HasPrefix(outcome, "settled:"), "insert outcome %s", outcome)
 	waitUntil(func() bool {
 		items := feed.Items()
-		return countTitle(items, "optimistic insert") == 1 && len(items) == 1 && !items[0].Pending
-	}, "converged insert")
-	server := must(s.items.Query().WhereEq("category", "optimistic").Run(bg))("server check")
+		return countTitle(items, "confirmed insert") == 1 && len(items) == 1
+	}, "confirmed insert")
+	server := must(s.items.Query().WhereEq("category", "confirmed").Run(bg))("server check")
 	items := feed.Items()
 	check(len(server.Items) == 1 && server.Items[0].ID == items[0].ID && items[0].ID == m.ID(), "server state differs from live state")
+	mu.Lock()
+	defer mu.Unlock()
+	check(maxSeen <= 1, "insert appeared %d times", maxSeen)
+	check(!pendingSeen && !items[0].Pending, "tentative row surfaced in live results")
 	return outcome
 }
 
-func (s *e2eSuite) optimisticRollback() string {
+func (s *e2eSuite) rejectedUpdate() string {
 	seeded := must(s.items.Insert(bg, Item{Title: "rollback target", Category: "rollback", Score: 50}))("seed")
 	session := s.db.Live(nil)
 	defer session.Close()
@@ -173,14 +187,16 @@ func (s *e2eSuite) optimisticRollback() string {
 	})
 	defer unsubscribe()
 	m := session.Mutate().Update(bg, e2eCollection, seeded.ID, ts.Patch{"score": -5}, nil)
-	optimistic, _ := liveRowNum(feed, seeded.ID, "score")
-	check(optimistic == -5, "optimistic score %v not applied before ack", optimistic)
 	outcome := describe(m)
 	check(strings.HasPrefix(outcome, "rejected:"), "constraint violation not rejected (%s)", outcome)
-	waitUntil(func() bool { v, ok := liveRowNum(feed, seeded.ID, "score"); return ok && v == 50 }, "rollback to 50")
+	score, ok := liveRowNum(feed, seeded.ID, "score")
+	check(ok && score == 50, "live score %v after rejection", score)
 	server := must(s.items.Get(bg, seeded.ID, nil))("server check")
 	check(server.Data.Score == 50, "server state changed despite rejection")
 	mu.Lock()
 	defer mu.Unlock()
+	for _, v := range scores {
+		check(v == "50", "rejected score became visible: [%s]", strings.Join(scores, ","))
+	}
 	return fmt.Sprintf("%s, observed scores [%s]", outcome, strings.Join(scores, ","))
 }

@@ -1,6 +1,7 @@
 @{
     var sidebar = Page.Children.FirstOrDefault() is { Kind: "sidebar", Children.Count: > 1 } panel ? panel : null;
     var encoded = Uri.EscapeDataString(PageUrl);
+    var ids = new AppIds();
 }
 <main id="ts-content" class="ts-content @(sidebar != null ? "ts-workspace" : null)" data-version="@Version" data-signals="{_tsMenuOpen: false}" data-on:keydown__window="evt.key === 'Escape' && ($_tsMenuOpen = false)">
     @if (sidebar?.Children is { } sections)
@@ -9,7 +10,7 @@
             <div class="ts-appbar-inner">
                 <a class="ts-brand" href="/">@(Page.Brand ?? Page.Title)</a>
                 <strong>@sidebar.Text</strong>
-                <AppNodes Version="@Version" Nodes="@(sections.Take(1).ToArray())" EncodedPage="@encoded" IdPrefix="ts-account" />
+                <AppNodes Version="@Version" Nodes="@(sections.Take(1).ToArray())" EncodedPage="@encoded" IdPrefix="ts-account" Ids="@ids" />
             </div>
         </header>
         <aside class="ts-menu" aria-label="@(Page.Language == "pt-BR" ? "Navegação lateral" : "Workspace navigation")">
@@ -24,14 +25,14 @@
                     var group = sections[i];
                     <div class="ts-section">
                         <span class="ts-section-label">@group.Text</span>
-                        <AppNodes Version="@Version" Nodes="@(new[] { group })" EncodedPage="@encoded" IdPrefix="@($"ts-menu-{i}")" />
+                        <AppNodes Version="@Version" Nodes="@(new[] { group })" EncodedPage="@encoded" IdPrefix="@($"ts-menu-{i}")" Ids="@ids" />
                     </div>
                 }
             </div>
         </aside>
         <div class="ts-stage ts-stack">
             @Intro()
-            <AppNodes Version="@Version" Nodes="@(Page.Children.Skip(1).ToArray())" EncodedPage="@encoded" />
+            <AppNodes Version="@Version" Nodes="@(Page.Children.Skip(1).ToArray())" EncodedPage="@encoded" Ids="@ids" />
         </div>
     }
     else
@@ -43,11 +44,11 @@
             </header>
         }
         @Intro()
-        <AppNodes Version="@Version" Nodes="@Page.Children" EncodedPage="@encoded" />
+        <AppNodes Version="@Version" Nodes="@Page.Children" EncodedPage="@encoded" Ids="@ids" />
     }
-    @if (Page.Live)
+    @if (Version.Length != 0)
     {
-        <form id="ts-live" hidden method="get" action="@($"/_events?page={encoded}")" data-init="@Subscribe"></form>
+        <form id="@(Page.Live ? "ts-live" : "ts-watch")" hidden method="get" action="@WatchUrl(encoded)" data-init="@Subscribe"></form>
     }
 </main>
 
@@ -62,6 +63,11 @@
 
     [Parameter, EditorRequired]
     public string Version { get; set; } = string.Empty;
+
+    private string WatchUrl(string encoded) =>
+        $"/_events?page={encoded}&version={Uri.EscapeDataString(Version)}"
+        + (Page.Language?.StartsWith("pt", StringComparison.OrdinalIgnoreCase) == true ? "&lang=pt-BR" : "")
+        + (Page.Live ? "" : "&watch=release");
 
     private RenderFragment Intro() => @<div class="ts-intro">
         <h1>@Page.Title</h1>

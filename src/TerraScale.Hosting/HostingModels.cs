@@ -74,6 +74,7 @@ public sealed record AppRequest(
     string PaymentMode = "",
     AppPayment? Payment = null,
     AppFileList? Uploads = null,
+    IReadOnlyList<AppDocuments>? Results = null,
     AppQueueMessage? Message = null);
 
 public sealed record AppReply(
@@ -88,6 +89,8 @@ public sealed record AppReply(
     string? Filename = null,
     string? ListUploads = null,
     AppAttachment? Attachment = null,
-    AppTextFile? SaveFile = null);
+    AppTextFile? SaveFile = null,
+    IReadOnlyList<AppQuery>? Queries = null,
+    IReadOnlyList<AppWrite>? Writes = null);
 
 public readonly union AppReplyResult(AppReply, HostingError);

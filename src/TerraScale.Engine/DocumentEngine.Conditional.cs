@@ -30,6 +30,16 @@ public readonly union ConditionalDeleteOutcome(
     ForeignKeyFailure,
     StorageFailure);
 
+public readonly union ConditionalTransactionOutcome(
+    TransactionResponse,
+    CollectionNotFound,
+    DocumentNotFound,
+    PreconditionFailed,
+    EngineValidationFailure,
+    UniqueConstraintFailure,
+    ForeignKeyFailure,
+    StorageFailure);
+
 public sealed record DatabaseStorageInfo(
     string DatabaseKey,
     string Tier,
@@ -108,6 +118,170 @@ public sealed partial class DocumentEngine
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
     }
+
+    private async ValueTask<TransactionOutcome> ExecuteTransactionOperationsAsync(
+        SqliteConnection conn,
+        string databaseKey,
+        TransactionRequest request,
+        CompiledSchemaCatalog catalog,
+        CancellationToken cancellationToken) =>
+        await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected: null, cancellationToken).ConfigureAwait(false) switch
+        {
+            TransactionResponse response => response,
+            CollectionNotFound nf => nf,
+            DocumentNotFound dnf => dnf,
+            EngineValidationFailure v => v,
+            UniqueConstraintFailure u => u,
+            ForeignKeyFailure fk => fk,
+            StorageFailure f => f,
+            PreconditionFailed => new StorageFailure("Precondition check ended in an inconsistent state."),
+        };
+
+    public async ValueTask<ConditionalTransactionOutcome> ExecuteTransactionConditionalAsync(
+        string databaseKey,
+        TransactionRequest request,
+        IReadOnlyList<string?> expectedUpdatedAt,
+        CancellationToken cancellationToken = default)
+    {
+        if (request.Operations is null || request.Operations.Count == 0)
+        {
+            return new EngineValidationFailure("Transaction must contain at least one operation.");
+        }
+
+        if (request.Operations.Count > MaxTransactionOperations)
+        {
+            return new EngineValidationFailure($"Transaction cannot contain more than {MaxTransactionOperations} operations.");
+        }
+
+        if (expectedUpdatedAt is null || expectedUpdatedAt.Count != request.Operations.Count)
+        {
+            return new EngineValidationFailure("Supply one expected version per transaction operation.");
+        }
+
+        var expected = new DateTimeOffset?[expectedUpdatedAt.Count];
+        for (var i = 0; i < expected.Length; i++)
+        {
+            var parsed = ParseExpectedVersion(expectedUpdatedAt[i]);
+            if (parsed is EngineValidationFailure invalid)
+            {
+                return invalid;
+            }
+
+            if (parsed is DateTimeOffset at)
+            {
+                if (request.Operations[i] is not { Id: { } id } || !Identifiers.IsValidDocumentId(id))
+                {
+                    return new EngineValidationFailure($"Operation {i} needs a valid document id to check its expected version.");
+                }
+
+                expected[i] = at;
+            }
+        }
+
+        await using var lease = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryRentHotConnection(databaseKey, out var hot))
+        {
+            using (hot)
+            {
+                if (hot.Slot.Catalog is { } fastCatalog)
+                {
+                    return await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, fastCatalog, expected, cancellationToken).ConfigureAwait(false);
+                }
+
+                var catalogOutcome = await LoadCatalogAsync(databaseKey, hot.Connection, transaction: null, cancellationToken).ConfigureAwait(false);
+                return catalogOutcome switch
+                {
+                    StorageFailure f => f,
+                    CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(hot.Connection, databaseKey, request, catalog, expected, cancellationToken).ConfigureAwait(false),
+                };
+            }
+        }
+
+        var openOutcome = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        return openOutcome switch
+        {
+            HotConnectionScope connScope => await RunConditionalTransactionAsync(connScope, databaseKey, request, expected, cancellationToken).ConfigureAwait(false),
+            SqliteBusy b => StorageFailure.Busy(b.Detail),
+            SqliteStorageFailure f => new StorageFailure(f.Detail),
+        };
+    }
+
+    private async ValueTask<ConditionalTransactionOutcome> RunConditionalTransactionAsync(
+        HotConnectionScope connScope,
+        string databaseKey,
+        TransactionRequest request,
+        IReadOnlyList<DateTimeOffset?> expected,
+        CancellationToken cancellationToken)
+    {
+        using (connScope)
+        {
+            var conn = connScope.Connection;
+            var catalogOutcome = await LoadCatalogForSlotAsync(connScope.Slot ?? _hot.Peek(databaseKey), conn, transaction: null, cancellationToken).ConfigureAwait(false);
+            return catalogOutcome switch
+            {
+                StorageFailure f => f,
+                CompiledSchemaCatalog catalog => await ExecuteTransactionOperationsAsync(conn, databaseKey, request, catalog, expected, cancellationToken).ConfigureAwait(false),
+            };
+        }
+    }
+
+    private ConditionalTransactionOutcome? CheckTransactionPreconditions(
+        SqliteConnection conn,
+        string databaseKey,
+        TransactionRequest request,
+        CompiledSchemaCatalog catalog,
+        IReadOnlyList<DateTimeOffset?> expected,
+        CancellationToken cancellationToken)
+    {
+        for (var i = 0; i < expected.Count; i++)
+        {
+            if (expected[i] is not { } want)
+            {
+                continue;
+            }
+
+            var op = request.Operations[i];
+            if (op?.Collection is not { } collection || op.Id is not { } id)
+            {
+                return new EngineValidationFailure($"Operation {i} needs a collection and document id to check its expected version.");
+            }
+
+            if (!catalog.TryGetCollection(collection, out var compiled))
+            {
+                return new CollectionNotFound(collection);
+            }
+
+            var fetched = FetchVersionAndRowidRaw(conn, compiled, id, cancellationToken);
+            if (fetched is not VersionAndRowid current)
+            {
+                return fetched switch
+                {
+                    DocumentNotFound dnf => dnf,
+                    StorageFailure f => f,
+                    VersionAndRowid => new StorageFailure("Precondition check ended in an inconsistent state."),
+                };
+            }
+
+            ObserveWriteTimestamp(databaseKey, current.UpdatedAt);
+            if (!MatchesUpdatedAt(current.UpdatedAt, want))
+            {
+                return new PreconditionFailed(compiled.Schema.Name, id, current.UpdatedAt);
+            }
+        }
+
+        return null;
+    }
+
+    private static ConditionalTransactionOutcome Widen(TransactionOutcome outcome) => outcome switch
+    {
+        TransactionResponse response => response,
+        CollectionNotFound nf => nf,
+        DocumentNotFound dnf => dnf,
+        EngineValidationFailure v => v,
+        UniqueConstraintFailure u => u,
+        ForeignKeyFailure fk => fk,
+        StorageFailure f => f,
+    };
 
     public async ValueTask<DatabaseStorageInfoOutcome> GetDatabaseStorageInfoAsync(string databaseKey, CancellationToken cancellationToken = default)
     {

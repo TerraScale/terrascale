@@ -15,10 +15,13 @@
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="stylesheet" href="/apps.css" />
     <script type="module" src="/vendor/datastar/datastar.js"></script>
+    <script type="module" src="/apps.js"></script>
 </head>
 <body class="ts-app" data-accent="@(Page.Accent ?? "blue")" data-app-view="@Guid.NewGuid().ToString("N")">
     <a class="ts-skip-link" href="#ts-content">@(pt ? "Pular para o conteúdo" : "Skip to content")</a>
+    <AppReleaseNotice Language="@Page.Language" PageUrl="@PageUrl" />
     <AppContent Page="@Page" PageUrl="@PageUrl" Version="@Version" />
+    <AppIsland Entry="@Island" Version="@Version" />
 </body>
 </html>
 
@@ -31,4 +34,7 @@
 
     [Parameter, EditorRequired]
     public string Version { get; set; } = string.Empty;
+
+    [Parameter]
+    public string? Island { get; set; }
 }

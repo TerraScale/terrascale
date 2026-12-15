@@ -338,7 +338,7 @@ internal sealed partial class CodecEmitter
     {
         var direct = shape.Kind switch
         {
-            ShapeKind.String or ShapeKind.DateTime or ShapeKind.DateTimeOffset or ShapeKind.Guid => "writer.WriteString(" + property + ", " + value + ");",
+            ShapeKind.String or ShapeKind.Guid => "writer.WriteString(" + property + ", " + value + ");",
             ShapeKind.Boolean => "writer.WriteBoolean(" + property + ", " + value + ");",
             ShapeKind.Int32 or ShapeKind.UInt32 or ShapeKind.Int64 or ShapeKind.UInt64 or ShapeKind.Single or ShapeKind.Double or ShapeKind.Decimal =>
                 "writer.WriteNumber(" + property + ", " + value + ");",

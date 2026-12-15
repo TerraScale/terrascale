@@ -311,7 +311,7 @@
                      Method="POST"
                      Route="/databases/{database}/live"
                      Scope="API key: read or session"
-                     Description="Multiplexes up to 16 reactive queries, docs, searches and aggregates over one SSE stream with digest verification and optimistic mutations." />
+                     Description="Multiplexes up to 16 reactive queries, docs, searches and aggregates over one SSE stream with digest verification and writes confirmed by the stream." />
 <p>A Live query maintains a local immutable snapshot over one SSE stream, verifies digests, reconnects with backoff and resyncs after gaps. See <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>.</p>
 <CodeSnippet Language="Go" Title="Open a single live query" Code="@SdkGoSnippets.LiveBasic" Id="sdk-go-code-live-basic" />
 <p><code>collection.Live(ctx, query, opts)</code> opens a private session owned by the handle. Live queries reject <code>Offset</code> and <code>Cursor</code>; shape the window with <code>Limit</code> and <code>Sort</code>.</p>
@@ -326,7 +326,7 @@
 <CodeSnippet Language="Go" Title="Share one LiveSession across handles" Code="@SdkGoSnippets.LiveSession" Id="sdk-go-code-live-session" />
 <ApiParameterTable Caption="LiveSession and LiveQuery members" Headers="@MemberPurposeHeaders">
     <tr><td><code>session.Query</code>, <code>Doc</code>, <code>Aggregate</code>, <code>Search</code></td><td>Open a <code>*LiveQuery</code> handle on the shared stream</td></tr>
-    <tr><td><code>handle.Get()</code></td><td>Immutable <code>*LiveSnapshot{Items, Total, AggregateRows, Status, Err, At, Pending}</code></td></tr>
+    <tr><td><code>handle.Get()</code></td><td>Immutable <code>*LiveSnapshot{Items, Total, AggregateRows, Status, Err, At}</code></td></tr>
     <tr><td><code>handle.Changes()</code></td><td>Coalescing <code>&lt;-chan struct{}</code> plus stop function</td></tr>
     <tr><td><code>handle.Subscribe(fn)</code></td><td>Calls <code>fn</code> after each debounced change and returns unsubscribe</td></tr>
     <tr><td><code>terrascale.LiveItems[T](handle)</code></td><td>Decodes rows into <code>[]StoredDocument[T]</code></td></tr>
@@ -338,7 +338,7 @@
     <tr><td><code>ReconnectDelay</code> / <code>MaxReconnectDelay</code></td><td class="tabular-nums">1 s / 30 s</td><td>Exponential backoff bounds (capped by <code>MaxReconnectAttempts</code>)</td></tr>
     <tr><td><code>IdleTimeout</code></td><td class="tabular-nums">60 s</td><td>Reconnect when no events or heartbeats arrive</td></tr>
     <tr><td><code>VerifyDigests</code></td><td><code>true</code></td><td>Verify per-query digests and resync on mismatch</td></tr>
-    <tr><td><code>SettleTimeout</code></td><td class="tabular-nums">30 s</td><td>Timeout for optimistic write confirmation</td></tr>
+    <tr><td><code>SettleTimeout</code></td><td class="tabular-nums">30 s</td><td>How long a live write waits for the stream to confirm it</td></tr>
     <tr><td><code>MaxEventBytes</code></td><td class="tabular-nums">8 MiB (<code>DefaultMaxEventBytes</code>)</td><td>Largest event accepted (minimum <span class="tabular-nums">65,536</span> via <code>MinEventBytes</code>)</td></tr>
     <tr><td><code>Context</code>, <code>Headers</code>, <code>MaxQueries</code>, <code>OnListenerPanic</code></td><td></td><td>Base context, extra headers, query cap and panic hook</td></tr>
 </ApiParameterTable>
@@ -347,9 +347,12 @@
     <div><strong>Per-query error isolation:</strong> If one query exceeds <code>MaxEventBytes</code>, only that handle enters <code>LiveStatusError</code> (<code>event_too_large</code>) while keeping its last rows. The session and all other queries stay live without reconnecting, and the handle recovers automatically with a full reset once its result fits again.</div>
 </div>
 
-<DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Optimistic mutations" />
-<CodeSnippet Language="Go" Title="Apply optimistic mutations and wait for settlement" Code="@SdkGoSnippets.Optimistic" Id="sdk-go-code-optimistic" />
-<p><code>session.Mutate()</code> overlays changes immediately marked <code>Pending</code>, moves through <code>written</code> and <code>settled</code> (<code>WaitWritten</code> / <code>WaitSettled</code>), and rolls back on failure. Writes attach <code>X-TerraScale-Live-Stream</code> for fast confirmation in tens of milliseconds; <code>LiveInsertOptions.Into</code> places inserted rows at <code>InsertAtStart</code> or <code>InsertAtEnd</code>.</p>
+<DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Live mutations" />
+<CodeSnippet Language="Go" Title="Write through a live session and wait for settlement" Code="@SdkGoSnippets.LiveMutations" Id="sdk-go-code-live-mutations" />
+<p><code>session.Mutate()</code> sends the write to the database and leaves every live query unchanged until the stream delivers the committed result. Each <code>*LiveMutation</code> moves from <code>pending</code> to <code>written</code> when the server responds (<code>WaitWritten</code>), then to <code>settled</code> once every open query has caught up to the write's bookmark (<code>WaitSettled</code>), so a settled write is already in the snapshots. A rejected write ends <code>failed</code> with the server error and changes nothing locally. A write the stream does not confirm within <code>SettleTimeout</code> ends <code>stale</code> with <code>settle_timeout</code> and <code>OutcomeUnknown</code> set. Cancelling <code>ctx</code> abandons the request, and closing the session fails writes still waiting. Writes attach <code>X-TerraScale-Live-Stream</code> for confirmation in tens of milliseconds. <code>LiveInsertOptions.Into</code> and <code>At</code>, and <code>LiveUpsertOptions.Into</code> and <code>At</code>, are still accepted and no longer place rows.</p>
+<div class="ts-callout ts-callout-info" role="note">
+    <div><strong>Source checkout until the next release:</strong> in <code>v0.1.0</code>, <code>Mutate()</code> shows the change in matching queries before the server confirms it, marks those rows and the snapshot <code>Pending</code>, and removes them if the write fails. On <code>main</code>, live queries only show data the database has committed, and <code>Pending</code> stays <code>false</code>.</div>
+</div>
 
 <DocsHeadingAnchor Level="3" Id="live-query-cache" Text="Live query cache" />
 <CodeSnippet Language="Go" Title="Pool and deduplicate live queries" Code="@SdkGoSnippets.LiveCache" Id="sdk-go-code-live-cache" />

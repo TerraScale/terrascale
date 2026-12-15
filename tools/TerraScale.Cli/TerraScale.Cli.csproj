@@ -8,7 +8,23 @@
     <ToolCommandName>ts</ToolCommandName>
     <PackageId>TerraScale.Cli</PackageId>
     <Version>0.1.0</Version>
-    <Description>Develop, deploy and roll back C# WebAssembly apps with TerraScale.</Description>
+    <Authors>TerraScale</Authors>
+    <Company>TerraScale</Company>
+    <Product>TerraScale</Product>
+    <Title>TerraScale CLI</Title>
+    <Copyright>Copyright (c) TerraScale</Copyright>
+    <Description>The ts command for TerraScale: create, run locally, build, deploy and roll back C# WebAssembly apps, and import Firebase, Supabase and Turso data.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/TerraScale/terrascale</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <PackageProjectUrl>https://terrascale.tech/docs/apps</PackageProjectUrl>
+    <PackageReleaseNotes>Changes for every release: https://github.com/TerraScale/terrascale/commits/main/tools/TerraScale.Cli</PackageReleaseNotes>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageTags>terrascale;cli;dotnet-tool;webassembly;wasm;apps;database</PackageTags>
+    <RollForward>Major</RollForward>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <TerraScaleToolRuntimes>linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-x64;osx-arm64;win-x64;win-arm64;unix;win;linux;osx</TerraScaleToolRuntimes>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="templates/*.cs" />
@@ -16,4 +32,13 @@
     <EmbeddedResource Include="../../sdk/apps/*" LogicalName="Sdk.%(Filename)%(Extension)" />
     <ProjectReference Include="../../src/TerraScale.Hosting/TerraScale.Hosting.csproj" />
   </ItemGroup>
+  <Target Name="TerraScaleTrimToolRuntimes" AfterTargets="ComputeResolvedFilesToPublishList">
+    <PropertyGroup>
+      <_TerraScaleRuntimePattern>^runtimes/($(TerraScaleToolRuntimes.Replace(';', '|')))/</_TerraScaleRuntimePattern>
+    </PropertyGroup>
+    <ItemGroup>
+      <_TerraScaleUnsupportedRuntimeFile Include="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\', '/').StartsWith('runtimes/')) and !$([System.Text.RegularExpressions.Regex]::IsMatch($([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').Replace('\', '/')), '$(_TerraScaleRuntimePattern)'))" />
+      <ResolvedFileToPublish Remove="@(_TerraScaleUnsupportedRuntimeFile)" />
+    </ItemGroup>
+  </Target>
 </Project>

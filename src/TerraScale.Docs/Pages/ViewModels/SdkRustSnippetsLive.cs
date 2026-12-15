@@ -22,10 +22,10 @@ internal static partial class SdkRustSnippets
                 }
             }
             for row in snapshot.items() {
-                println!("{} {} {} {}", row.id, row.data.title, row.data.views, row.pending);
+                println!("{} {} {}", row.id, row.data.title, row.data.views);
             }
             if let Some(total) = snapshot.total {
-                println!("total {total}, pending {}", snapshot.pending);
+                println!("total {total}");
             }
         }
         """;
@@ -109,7 +109,7 @@ internal static partial class SdkRustSnippets
         let draft = mutate.insert(
             "posts",
             &Post { title: "Draft".into(), ..Post::default() },
-            LiveInsertOptions { into: vec![feed.target()], at: InsertPosition::Start, ..LiveInsertOptions::default() },
+            LiveInsertOptions::default(),
         );
         let written = draft.written().await?;
         println!("{} {:?} {:?}", written.id, draft.status(), draft.bookmark());
@@ -123,7 +123,7 @@ internal static partial class SdkRustSnippets
         );
         let remove = mutate.delete("posts", "old-post", None);
         if let Err(error) = bump.settled().await {
-            println!("{:?} {} rolled back: {}", bump.kind(), bump.id(), describe(&error));
+            println!("{:?} {} failed: {}", bump.kind(), bump.id(), describe(&error));
         }
         remove.settled().await?;
         """;

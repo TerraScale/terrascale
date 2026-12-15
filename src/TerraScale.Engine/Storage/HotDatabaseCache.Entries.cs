@@ -586,6 +586,11 @@ public sealed class DbLeaseSlot
 
     private bool TryAcquireRawSlotContended()
     {
+        if (Environment.ProcessorCount <= 1)
+        {
+            return false;
+        }
+
         var spin = new SpinWait();
         for (var i = 0; i < RawSlotContendedSpins; i++)
         {

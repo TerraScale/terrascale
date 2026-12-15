@@ -203,7 +203,7 @@ func liveDigestError(name string) *SdkError {
 }
 
 func liveSettleError(timeout time.Duration) *SdkError {
-	err := NewSdkError(KindTimeout, CodeSettleTimeout, "The write was not confirmed by the live stream within "+timeout.String()+"; the optimistic change was rolled back.", 0, nil)
+	err := NewSdkError(KindTimeout, CodeSettleTimeout, "The write was not confirmed by the live stream within "+timeout.String()+"; its outcome is unknown.", 0, nil)
 	err.OutcomeUnknown = true
 	return err
 }

@@ -43,7 +43,7 @@ public readonly union ConsumeQueueOutcome(QueueConsumeSummary, ApiFailure) : ISd
     static ConsumeQueueOutcome ISdkOutcome<ConsumeQueueOutcome>.FromFailure(ApiFailure failure) => failure;
 }
 
-public sealed partial class QueueClient
+public sealed partial class NativeQueueClient
 {
     private static readonly TimeSpan MinBackoff = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);

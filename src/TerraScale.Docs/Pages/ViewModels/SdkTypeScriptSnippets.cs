@@ -5,7 +5,8 @@ namespace TerraScale.Docs.Pages.ViewModels;
 internal static partial class SdkTypeScriptSnippets
 {
     public const string S01 = """
-        cd sdk/ts && bun install --frozen-lockfile && bun pm pack
+        git clone --depth 1 https://github.com/TerraScale/terrascale.git ../terrascale
+        bun ../terrascale/sdk/ts/scripts/install.ts
         """;
 
     public const string S02 = """
@@ -428,7 +429,7 @@ internal static partial class SdkTypeScriptSnippets
         """;
 
     public const string S30 = """
-        const created = live.mutate.insert('posts', { title: 'Draft', views: 0, published: true }, { into: [top], at: 'start' })
+        const created = live.mutate.insert('posts', { title: 'Draft', views: 0, published: true })
         const bumped = live.mutate.update('posts', 'live-queries', { views: 100 }, { unset: ['rating'] })
         const removed = live.mutate.delete('posts', 'old-post')
 
@@ -465,7 +466,7 @@ internal static partial class SdkTypeScriptSnippets
           return (
             <ul>
               {snap.items.map((row) => (
-                <li key={row.id} style={{ opacity: row.pending ? 0.5 : 1 }}>
+                <li key={row.id}>
                   {row.data.title} ({row.data.views})
                 </li>
               ))}

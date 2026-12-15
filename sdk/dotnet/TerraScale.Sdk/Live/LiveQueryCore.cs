@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace TerraScale.Sdk;
 
-internal sealed record LiveRowsFull(IReadOnlyList<LiveRow<StoredDocument>> Rows, bool Exact);
+internal sealed record LiveRowsFull(IReadOnlyList<LiveRow<StoredDocument>> Rows);
 
 internal sealed record LiveRowsIncremental(LiveJournal Journal);
 
@@ -115,7 +115,6 @@ internal abstract class LiveQueryCore
             {
                 return LiveApplied.Empty;
             }
-            var integrityFailed = false;
             if (frame is not null)
             {
                 try
@@ -125,7 +124,6 @@ internal abstract class LiveQueryCore
                         LiveApplied applied => MarkApplied(applied, position),
                         LiveIntegrityFailed failed => failed,
                     };
-                    integrityFailed = result is LiveIntegrityFailed;
                 }
                 catch (Exception ex)
                 {
@@ -136,10 +134,6 @@ internal abstract class LiveQueryCore
             else if (position is not null && HealthyLocked)
             {
                 Position = position;
-            }
-            if (!faulted && !integrityFailed && HealthyLocked && Position is { } reached && DropCoveredLocked(reached))
-            {
-                MarkDirtyLocked();
             }
         }
         if (faulted)
@@ -250,13 +244,9 @@ internal abstract class LiveQueryCore
 
     protected abstract void PublishSnapshotLocked();
 
-    protected virtual bool DropCoveredLocked(LiveWatermark position) => false;
-
     protected virtual void AbortPending()
     {
     }
-
-    protected void MarkDirtyLocked() => _dirty = true;
 
     protected void PublishLocked()
     {
@@ -278,19 +268,6 @@ internal abstract class LiveQueryCore
         {
             FaultLocked(ex);
         }
-    }
-
-    protected void PublishAndNotify()
-    {
-        lock (Gate)
-        {
-            if (_closed)
-            {
-                return;
-            }
-            PublishLocked();
-        }
-        _view.NotifyChanged();
     }
 
     private LiveApplyOutcome MarkApplied(LiveApplied applied, LiveWatermark? position)
@@ -347,12 +324,12 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
         new Dictionary<string, IReadOnlyList<LiveFieldPatch>>(StringComparer.Ordinal);
 
     private readonly LiveStore _store = new();
-    private readonly OptimisticOverlay _overlay = new();
+    private readonly List<PendingMutation> _pending = [];
     private readonly ILiveRowsView _view;
     private readonly CollectionClient _collection;
     private IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> _patches = NoPatches;
     private bool _digestTrusted = true;
-    private bool _lastPublishExact;
+    private bool _lastPublishComplete;
 
     public LiveRowsCore(LiveClient session, string name, CollectionClient collection, JsonObject spec, ILiveRowsView view)
         : base(session, name, collection.Name, spec, view)
@@ -367,8 +344,6 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
 
     protected override void InvalidateResumeLocked() => _store.Invalidate();
 
-    protected override bool DropCoveredLocked(LiveWatermark position) => _overlay.DropCovered(position);
-
     protected override LiveApplyOutcome ApplyLocked(LiveQueryFrame frame)
     {
         var outcome = _store.Apply(frame, _digestTrusted, Name, out var digestMatched);
@@ -381,34 +356,22 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
 
     protected override void PublishSnapshotLocked()
     {
-        var exact = _overlay.IsEmpty;
         var journal = _store.Journal;
-        LiveRowsSource source;
-        IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> patches;
-        bool hasRows;
-        if (exact && _lastPublishExact && !journal.Full)
-        {
-            source = new LiveRowsIncremental(journal);
-            patches = _patches;
-            hasRows = _store.Order.Count > 0;
-        }
-        else
-        {
-            var visible = _overlay.Apply(_store.Rows(), _patches, out patches);
-            source = new LiveRowsFull(visible, exact);
-            hasRows = visible.Count > 0;
-        }
+        LiveRowsSource source = _lastPublishComplete && !journal.Full
+            ? new LiveRowsIncremental(journal)
+            : new LiveRowsFull(_store.Rows());
+        var patches = _patches;
         _patches = NoPatches;
         try
         {
-            _view.Publish(new LiveRowsSnapshot(source, patches, _store.HasData || hasRows, _store.Total, Status, Position, Error));
+            _view.Publish(new LiveRowsSnapshot(source, patches, _store.HasData, _store.Total, Status, Position, Error));
             journal.Restart();
-            _lastPublishExact = exact;
+            _lastPublishComplete = true;
         }
         catch
         {
             journal.Overflow();
-            _lastPublishExact = false;
+            _lastPublishComplete = false;
             throw;
         }
     }
@@ -418,7 +381,8 @@ internal sealed partial class LiveRowsCore : LiveQueryCore
         List<PendingMutation> aborted;
         lock (Gate)
         {
-            aborted = _overlay.TakeAll();
+            aborted = [.. _pending];
+            _pending.Clear();
         }
         foreach (var pending in aborted)
         {

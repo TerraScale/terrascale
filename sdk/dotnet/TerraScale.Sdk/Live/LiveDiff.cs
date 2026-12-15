@@ -198,7 +198,7 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
 
     public LiveProjected<TRow, TOp> Project(LiveRowsSnapshot snapshot) => snapshot.Source switch
     {
-        LiveRowsFull full => ProjectFull(full.Rows, full.Exact, snapshot.Patches),
+        LiveRowsFull full => ProjectFull(full.Rows, snapshot.Patches),
         LiveRowsIncremental incremental => ProjectIncremental(incremental.Journal, snapshot.Patches),
     };
 
@@ -208,7 +208,7 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
     {
         if (!_exact)
         {
-            return ProjectFull(journal.Rows(), true, patches);
+            return ProjectFull(journal.Rows(), patches);
         }
         var order = journal.Order;
         var touched = journal.Touched;
@@ -223,7 +223,7 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
             {
                 if (repositioned is not null)
                 {
-                    return ProjectFull(journal.Rows(), true, patches);
+                    return ProjectFull(journal.Rows(), patches);
                 }
                 repositioned = id;
             }
@@ -246,7 +246,7 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
                 {
                     if (convert(slot.Document).Row is not { } fresh)
                     {
-                        return ProjectFull(journal.Rows(), true, patches);
+                        return ProjectFull(journal.Rows(), patches);
                     }
                     value = fresh;
                     (converted ??= []).Add(i);
@@ -400,7 +400,6 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
 
     private LiveProjected<TRow, TOp> ProjectFull(
         IReadOnlyList<LiveRow<StoredDocument>> source,
-        bool exact,
         IReadOnlyDictionary<string, IReadOnlyList<LiveFieldPatch>> patches)
     {
         var cache = new Dictionary<string, LiveRow<TRow>>(_published.Length, StringComparer.Ordinal);
@@ -442,7 +441,7 @@ internal sealed class LiveRowsProjection<TRow, TOp>(LiveOpFactory<TRow, TOp> fac
             unique ? null : Ordered(published),
             ops,
             conversionError,
-            exact && unique && conversionError is null);
+            unique && conversionError is null);
     }
 
     private static Dictionary<string, TRow> Ordered(LiveRow<TRow>[] rows)
