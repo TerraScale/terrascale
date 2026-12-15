@@ -25,6 +25,7 @@
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-dotnet-cg-install" AriaLabel="Install .NET SDK" Tabs="@InstallTabs" />
 <p>Download the package from <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">GitHub Releases</a>. Keep the package directory available for future restores. If you previously built this same version locally, clear the cached copy of <code>TerraScale.Sdk</code> before installing. The package bundles <code>TerraScale.Sdk.Generators</code> under <code>analyzers/dotnet/cs</code> with symbols packed as a <code>.snupkg</code>.</p>
+<p>For watched queries and database-confirmed writes, choose <strong>Source package</strong>. Use a clean checkout at <code>../terrascale</code> next to your app. The package version includes the Git revision so NuGet can distinguish builds. If you change the source locally, use a new version for each build.</p>
 <ApiParameterTable Caption=".NET SDK package summary" Headers="@PropertyHeaders">
     <tr><td>Package</td><td><code>TerraScale.Sdk</code> (MIT, version <span class="tabular-nums">0.1.0</span>)</td></tr>
     <tr><td>Runtime</td><td>.NET 11 / C# 15</td></tr>
@@ -402,20 +403,21 @@
                      Method="POST"
                      Route="/databases/{database}/live"
                      Scope="API key: read or session"
-                     Description="Multiplexes up to 16 live queries, documents, searches and aggregates over one SSE stream with optimistic writes." />
-<p><code>db.Live()</code> opens one <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink> stream. <code>LiveQuery&lt;T&gt;</code> exposes the thread-safe <code>Current</code> snapshot (<code>Items</code>, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code>, <code>Error</code>), a <code>Changed</code> event, an exhaustive <code>ChangesAsync()</code> stream of <code>LiveChange&lt;T&gt;</code> (<code>LiveReset&lt;T&gt;</code>, <code>LiveDelta&lt;T&gt;</code>, <code>LiveFailed</code>), and optimistic writes (<code>InsertAsync</code>, <code>UpdateAsync</code>, <code>DeleteAsync</code>) that roll back automatically on <code>MutationRejected</code>:</p>
-<CodeSnippet Language="C#" Title="Live queries and optimistic writes" Code="@SdkDotnetSnippets.LiveQueries" Id="sdk-dotnet-code-live-queries" />
-<p>Each query tracks its own stream position (per-query cut or frame watermark) and drops optimistic overlays in the exact update that covers the write's bookmark. Optimistic writes attach <code>X-TerraScale-Live-Stream</code> so the server confirms them within tens of milliseconds; <code>MutationSettled</code> resolves once every healthy query covers the bookmark.</p>
+                     Description="Multiplexes up to 16 live queries, documents, searches and aggregates over one SSE stream with confirmed writes." />
+<p><code>db.Live()</code> opens one <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink> stream. <code>LiveQuery&lt;T&gt;</code> exposes the thread-safe <code>Current</code> snapshot (<code>Items</code>, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code>, <code>Error</code>), a <code>Changed</code> event, an exhaustive <code>ChangesAsync()</code> stream of <code>LiveChange&lt;T&gt;</code> (<code>LiveReset&lt;T&gt;</code>, <code>LiveDelta&lt;T&gt;</code>, <code>LiveFailed</code>), and writes (<code>InsertAsync</code>, <code>UpdateAsync</code>, <code>DeleteAsync</code>) that complete once the database confirms them:</p>
+<CodeSnippet Language="C#" Title="Live queries and confirmed writes" Code="@SdkDotnetSnippets.LiveQueries" Id="sdk-dotnet-code-live-queries" />
+<p>Rows in <code>Current</code> always come from the database. Live writes never change <code>Current</code> on their own: the written row appears, changes or disappears only when the stream delivers the update that covers the write's bookmark. Each query tracks its own stream position (per-query cut or frame watermark). Live writes attach <code>X-TerraScale-Live-Stream</code> so the server confirms them within tens of milliseconds; <code>MutationSettled</code> resolves once every healthy query covers the bookmark. <code>MutationRejected</code> and <code>MutationOutcomeUnknown</code> leave <code>Current</code> untouched. Cancelling the token throws <code>OperationCanceledException</code>; the write may still have been saved.</p>
+<p>From a source checkout, live writes no longer show rows before the database confirms them. Package <span class="tabular-nums">0.1.0</span> still shows inserts, updates and deletes in <code>Current</code> immediately and removes them again on <code>MutationRejected</code>, <code>MutationOutcomeUnknown</code> or <code>MutationTimedOut</code>.</p>
 <ApiParameterTable Caption="LiveSessionOptions properties" Headers="@LiveOptionHeaders">
     <tr><td><code>MaxEventBytes</code></td><td class="tabular-nums">8 MiB (<code>DefaultMaxEventBytes</code>)</td><td>Largest live event accepted (<code>maxEventBytes</code>). Minimum <span class="tabular-nums">65,536</span> (<code>MinimumMaxEventBytes</code>); smaller values fail locally with <code>validation_error</code></td></tr>
     <tr><td><code>Debounce</code></td><td class="tabular-nums">16 ms</td><td>Wait after adding or removing queries before reopening the stream</td></tr>
     <tr><td><code>ReconnectDelay</code> / <code>MaxReconnectDelay</code></td><td class="tabular-nums">500 ms / 30 s</td><td>Full-jitter reconnect backoff bounds</td></tr>
-    <tr><td><code>MutationTimeout</code></td><td class="tabular-nums">15 s</td><td>How long an optimistic write waits to settle before rolling back with <code>MutationTimedOut</code></td></tr>
+    <tr><td><code>MutationTimeout</code></td><td class="tabular-nums">15 s</td><td>How long a live write waits for the stream to confirm it before returning <code>MutationTimedOut</code>. The write may still have been saved</td></tr>
 </ApiParameterTable>
 <p>A query exceeding <code>MaxEventBytes</code> receives a per-query <code>event_too_large</code> error while keeping its last rows and leaving the session and all other queries live; it recovers with a full reset once its result fits again. Other live shapes on the same session: <code>live.Document&lt;T&gt;</code>, <code>live.Search&lt;T&gt;</code> and <code>live.Aggregate</code>. Dispose both <code>LiveQuery&lt;T&gt;</code> (<code>using</code>) and <code>LiveClient</code> (<code>await using</code>).</p>
 
 <DocsHeadingAnchor Level="3" Id="watch-queries" Text="Watch a query" />
-<p>Available from a source checkout of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a> until the next SDK release; package <span class="tabular-nums">0.1.0</span> does not include it. Pack the checkout with <code>dotnet pack sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj -c Release -p:Version=0.1.1-source -o ./packages</code>, add <code>./packages</code> as a package source and reference <code>TerraScale.Sdk</code> version <code>0.1.1-source</code>.</p>
+<p>Follow the <a href="#install">Source package instructions</a> to use <code>WatchAsync</code>. The 0.1.0 release predates this API.</p>
 <p>End any <code>Query()</code> chain with <code>WatchAsync()</code> to receive its results as an <code>IAsyncEnumerable</code> of ordered snapshots. Typed queries yield <code>LiveResult&lt;T&gt;</code> and untyped queries yield <code>LiveResult</code>. Each snapshot carries <code>Items</code> in query order, <code>ById</code>, <code>Total</code>, <code>Status</code>, <code>Watermark</code> and <code>Error</code>. Updates are pushed over <DocsLink Href="/docs/realtime#terrascale-live">TerraScale Live</DocsLink>, never polled. To share one stream between several queries, pass each query to <code>live.Watch(query)</code> on a <code>LiveClient</code> and read <code>SnapshotsAsync()</code>:</p>
 <CodeSnippet Language="C#" Title="Watch queries as snapshot streams" Code="@SdkDotnetSnippets.WatchQueries" Id="sdk-dotnet-code-watch-queries" />
 <ul>
@@ -572,6 +574,7 @@
     private static readonly DocsCodeTab[] InstallTabs =
     [
         new("Download & install", "Shell", SdkDotnetSnippets.S01),
+        new("Source package", "Shell", SourceInstallSnippets.Dotnet),
         new("ProjectReference", "XML", SdkDotnetSnippets.S02),
     ];
 

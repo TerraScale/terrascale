@@ -47,12 +47,14 @@ async fn live_session_streams_mutates_settles_and_resyncs() {
 
     let options = LiveInsertOptions { id: Some("b".into()), into: vec![todos.target()], at: InsertPosition::End, request: None };
     let mutation = session.mutate().insert("todos", &json!({"title": "B"}), options);
-    let optimistic = timeout(WAIT, todos.wait_for(|s| s.len() == 2 && s.pending)).await.unwrap().unwrap();
-    assert!(optimistic.items()[1].pending);
     let written = timeout(WAIT, mutation.written()).await.unwrap().unwrap();
     assert_eq!(written.id, "b");
     assert_eq!(mutation.status(), LiveMutationStatus::Written);
     assert_eq!(mutation.bookmark().as_deref(), Some("n1:6:100"));
+    let before = todos.get();
+    assert!(before.shares_items_with(&first));
+    assert!(!before.pending);
+    assert_eq!(before.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["a"]);
 
     server.send(live_frame(json!({
         "w": {"e": 1, "n": "n1", "s": 2, "vv": {"n1": 6}},
@@ -61,8 +63,9 @@ async fn live_session_streams_mutates_settles_and_resyncs() {
     let settled = timeout(WAIT, mutation.settled()).await.unwrap().unwrap();
     assert_eq!(settled.data, json!({"title": "B"}));
     assert_eq!(mutation.status(), LiveMutationStatus::Settled);
-    let confirmed = timeout(WAIT, todos.wait_for(|s| s.len() == 2 && !s.pending)).await.unwrap().unwrap();
-    assert!(!confirmed.items()[1].pending);
+    let confirmed = timeout(WAIT, todos.wait_for(|s| s.len() == 2)).await.unwrap().unwrap();
+    assert!(!confirmed.pending && confirmed.items().iter().all(|r| !r.pending));
+    assert_eq!(confirmed.items()[1].data, Todo { title: "B".into() });
 
     server.send(live_frame(json!({
         "w": {"e": 1, "n": "n1", "s": 3, "vv": {"n1": 6}},

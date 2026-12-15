@@ -80,24 +80,34 @@ public sealed partial class E2eSuite
         }
     }
 
-    private async Task<string?> OptimisticInsertAsync()
+    private async Task<string?> ConfirmedInsertAsync()
     {
         await using var live = _db.Live();
-        using var feed = live.Query<Item>(q => q.WhereEq("category", "optimistic").Limit(50));
+        using var feed = live.Query<Item>(q => q.WhereEq("category", "confirmed").Limit(50));
         await WaitUntilAsync(() => feed.Current.Status == LiveStatus.Live, "live status");
-        var pending = feed.InsertAsync(new Item("optimistic insert", "optimistic", 3));
-        var visibleBeforeAck = feed.Current.Items.Any(d => d.Data.Title == "optimistic insert");
-        Ok.Check(visibleBeforeAck, "optimistic row not visible before server ack");
-        Ok.Check(!pending.IsCompleted || feed.Current.Items.Count == 1, "unexpected rows during optimistic insert");
-        var outcome = Ok.Describe(await pending);
+        var maxSeen = 0;
+        var gate = new object();
+        feed.Changed += () =>
+        {
+            var count = feed.Current.Items.Count(d => d.Data.Title == "confirmed insert");
+            lock (gate)
+            {
+                maxSeen = Math.Max(maxSeen, count);
+            }
+        };
+        var outcome = Ok.Describe(await feed.InsertAsync(new Item("confirmed insert", "confirmed", 3)));
         Ok.Check(outcome.StartsWith("settled:", StringComparison.Ordinal), $"insert outcome {outcome}");
-        await WaitUntilAsync(() => feed.Current.Items.Count(d => d.Data.Title == "optimistic insert") == 1, "converged insert");
-        var server = Ok.Page(await Items.Query().WhereEq("category", "optimistic").RunAsync(), "server check");
+        await WaitUntilAsync(() => feed.Current.Items.Count(d => d.Data.Title == "confirmed insert") == 1, "confirmed insert");
+        var server = Ok.Page(await Items.Query().WhereEq("category", "confirmed").RunAsync(), "server check");
         Ok.Check(server.Items.Count == 1 && server.Items[0].Id == feed.Current.Items.Single().Id, "server state differs from live state");
+        lock (gate)
+        {
+            Ok.Check(maxSeen <= 1, $"insert appeared {maxSeen} times");
+        }
         return outcome;
     }
 
-    private async Task<string?> OptimisticRollbackAsync()
+    private async Task<string?> RejectedUpdateAsync()
     {
         var seeded = Ok.Doc(await Items.InsertAsync(new Item("rollback target", "rollback", 50)), "seed");
         await using var live = _db.Live();
@@ -114,14 +124,16 @@ public sealed partial class E2eSuite
                 }
             }
         };
-        var pending = feed.UpdateAsync(seeded.Id, new JsonObject { ["score"] = -5 });
-        var optimistic = feed.Current.ById[seeded.Id].Data.Score;
-        Ok.Check(optimistic == -5, $"optimistic score {optimistic} not applied before ack");
-        var outcome = Ok.Describe(await pending);
+        var outcome = Ok.Describe(await feed.UpdateAsync(seeded.Id, new JsonObject { ["score"] = -5 }));
         Ok.Check(outcome.StartsWith("rejected:", StringComparison.Ordinal), $"constraint violation not rejected ({outcome})");
-        await WaitUntilAsync(() => feed.Current.ById[seeded.Id].Data.Score == 50, "rollback to 50");
+        var score = feed.Current.ById[seeded.Id].Data.Score;
+        Ok.Check(score == 50, $"live score {score} after rejection");
         var server = Ok.Doc(await Items.GetAsync(seeded.Id), "server check");
         Ok.Check(server.Data.Score == 50, "server state changed despite rejection");
-        return $"{outcome}, observed scores [{string.Join(",", scores)}]";
+        lock (scores)
+        {
+            Ok.Check(scores.All(s => s == 50), $"rejected score became visible: [{string.Join(",", scores)}]");
+            return $"{outcome}, observed scores [{string.Join(",", scores)}]";
+        }
     }
 }

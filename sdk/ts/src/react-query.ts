@@ -1,8 +1,9 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CollectionHandle, sessionRevision, type UpdateDocumentOptions, type WriteConditionOptions } from './collection.js';
-import type { DatabaseClient } from './database.js';
+import { DatabaseClient } from './database.js';
 import { resolveFilter, type FilterInput } from './filter.js';
+import { cacheDatabase } from './live/cache.js';
 import { canonicalKey, type LiveInsertOptions, type LiveQueryCache } from './live/index.js';
 import { repeatedCursorError } from './pagination.js';
 import { toIncludeSpec, toSortSpecs, type IncludeInput, type SortInput } from './query.js';
@@ -122,7 +123,7 @@ function noDatabase<T>(): Promise<SdkResult<T>> {
       createSdkError(
         'invalid',
         'validation_error',
-        'useMutation() needs a database for non-optimistic writes; pass options.database or configure TerraScaleProvider with a database.',
+        'useMutation() needs a database for confirmed writes; pass options.database or configure TerraScaleProvider with a database.',
       ),
     ),
   );
@@ -152,12 +153,9 @@ function handleFor(target: LiveHookTarget, database: DatabaseClient | null): Unt
   return database.collection(hookTargetName(target));
 }
 
-function sameDatabase(target: LiveHookTarget, database: DatabaseClient | null): boolean {
-  if (!(target instanceof CollectionHandle)) {
-    return true;
-  }
-  return database !== null && target[sessionRevision] === database[sessionRevision]
-    && target.database === database.name && target.projectId === database.projectId;
+function cacheClient(cache: LiveQueryCache | null): DatabaseClient | null {
+  const owner = cache?.[cacheDatabase];
+  return owner instanceof DatabaseClient ? owner : null;
 }
 
 export function useMutation<TDef extends AnyCollectionDef>(target: TDef, options?: UseMutationOptions): UseMutationResult<ShapeOf<TDef>>;
@@ -174,13 +172,14 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
   const database = options?.database ?? context.database;
   const cache = resolveLiveCache(context, options?.cache, options?.database);
   const name = hookTargetName(target);
-  const handle = useMemo(() => handleFor(target, database), [target, database]);
+  const writer = database ?? cacheClient(cache);
+  const handle = useMemo(() => handleFor(target, writer), [target, writer]);
   if (handle === null && cache === null) {
     throw missingDatabaseError('useMutation()');
   }
   const handleRef = useRef(handle);
   handleRef.current = handle;
-  const optimistic = options?.optimistic !== false && cache !== null && sameDatabase(target, database);
+  const viaSession = handle === null && cache !== null;
   const mounted = useMounted();
   const [state, setState] = useState<MutationState>(IDLE_MUTATION);
   const track = useCallback(
@@ -217,9 +216,8 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
   const insert = useCallback(
     (data: Record<string, unknown>, insertOptions?: LiveInsertOptions) =>
       track(() => {
-        if (optimistic && cache !== null) {
-          const targeted = insertOptions?.into === undefined ? { ...insertOptions, into: cache.queryHandles(name) } : insertOptions;
-          return cache.mutate.insert<Record<string, unknown>>(name, data, targeted).written;
+        if (viaSession && cache !== null) {
+          return cache.mutate.insert<Record<string, unknown>>(name, data, insertOptions).written;
         }
         const current = handleRef.current;
         if (current === null) {
@@ -228,29 +226,29 @@ export function useMutation(target: LiveHookTarget, options?: UseMutationOptions
         const body = insertOptions?.id === undefined ? data : { ...data, id: insertOptions.id };
         return direct(current.insert(body, insertOptions));
       }),
-    [track, direct, optimistic, cache, name],
+    [track, direct, viaSession, cache, name],
   );
   const update = useCallback(
     (id: string, patch: Record<string, unknown>, updateOptions?: UpdateDocumentOptions) =>
       track(() => {
-        if (optimistic && cache !== null && updateOptions?.expectedUpdatedAt === undefined) {
+        if (viaSession && cache !== null && updateOptions?.expectedUpdatedAt === undefined) {
           return cache.mutate.update<Record<string, unknown>>(name, id, patch, updateOptions).written;
         }
         const current = handleRef.current;
         return current === null ? noDatabase<StoredDocument<unknown>>() : direct(current.update(id, patch, updateOptions));
       }),
-    [track, direct, optimistic, cache, name],
+    [track, direct, viaSession, cache, name],
   );
   const remove = useCallback(
     (id: string, removeOptions?: WriteConditionOptions) =>
       track(() => {
-        if (optimistic && cache !== null && removeOptions?.expectedUpdatedAt === undefined) {
+        if (viaSession && cache !== null && removeOptions?.expectedUpdatedAt === undefined) {
           return cache.mutate.delete(name, id, removeOptions).written;
         }
         const current = handleRef.current;
         return current === null ? noDatabase<DeletedResponse>() : direct(current.delete(id, removeOptions));
       }),
-    [track, direct, optimistic, cache, name],
+    [track, direct, viaSession, cache, name],
   );
   const reset = useCallback(() => {
     setState((current) => (current.error === null ? current : { pendingCount: current.pendingCount, error: null }));

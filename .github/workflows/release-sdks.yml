@@ -300,7 +300,7 @@ jobs:
             exit 1
           fi
           contents="$(tar -tzf "$tarball")"
-          for entry in package/dist/index.js package/dist/index.d.ts package/dist/signals.js package/dist/signals.d.ts package/dist/react.js package/dist/react.d.ts; do
+          for entry in package/dist/{index,signals,react,react-watch,react-pagination,jobs,vector-search}.{js,d.ts}; do
             if ! grep -qxF "$entry" <<< "$contents"; then
               printf '%s\n' "$contents"
               echo "::error title=npm pack::tarball is missing $entry."
@@ -321,7 +321,8 @@ jobs:
           const expectations = {
             "@terrascale/sdk": ["createClient", "TerraScaleClient", "DiscoveryClient"],
             "@terrascale/sdk/signals": ["signal", "computed", "effect"],
-            "@terrascale/sdk/react": ["useLive", "useSignal"],
+            "@terrascale/sdk/react": ["useLive", "useSignal", "useWatch", "useMutation", "usePaginatedQuery"],
+            "@terrascale/sdk/jobs": ["createJobQueue"],
           };
           for (const [specifier, names] of Object.entries(expectations)) {
             const module = await import(specifier);

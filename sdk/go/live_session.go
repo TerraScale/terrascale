@@ -252,7 +252,6 @@ func (s *LiveSession) add(requested string, kind LiveQueryKind, collection strin
 		Name:       name,
 		Collection: collection,
 		Kind:       kind,
-		Overlay:    s.layer,
 		OnClose:    s.release,
 		Owner:      s,
 	})
@@ -374,14 +373,6 @@ func (s *LiveSession) watchesLocked(collection string) bool {
 		}
 	}
 	return false
-}
-
-func (s *LiveSession) refreshLocked(collection string) {
-	for _, e := range s.entries {
-		if e.store.Collection() == collection {
-			e.store.Refresh()
-		}
-	}
 }
 
 func (s *LiveSession) broadcast(ctx context.Context, status LiveStatus, err *SdkError) {

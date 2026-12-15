@@ -10,8 +10,8 @@ internal static partial class SdkDotnetSnippets
 
     public const string S02 = """
         <ItemGroup>
-          <ProjectReference Include="sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
-          <ProjectReference Include="sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+          <ProjectReference Include="../terrascale/sdk/dotnet/TerraScale.Sdk/TerraScale.Sdk.csproj" />
+          <ProjectReference Include="../terrascale/sdk/dotnet/TerraScale.Sdk.Generators/TerraScale.Sdk.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
         </ItemGroup>
         """;
 

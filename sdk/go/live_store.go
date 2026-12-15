@@ -64,26 +64,10 @@ func (s *LiveSnapshot) Row(id string) (*LiveRow, bool) {
 	return s.index.lookup(id)
 }
 
-type liveOverlayResult struct {
-	Items   []*LiveRow
-	Pending bool
-}
-
-type liveOverlay interface {
-	Fold(store *liveStore, server []*LiveRow) liveOverlayResult
-}
-
-type liveOverlayMemo struct {
-	Base      *LiveRow
-	Mutations []any
-	Result    *LiveRow
-}
-
 type liveStoreOptions struct {
 	Name       string
 	Collection string
 	Kind       LiveQueryKind
-	Overlay    liveOverlay
 	OnClose    func(*liveStore)
 	Owner      any
 }
@@ -133,9 +117,7 @@ type liveStore struct {
 	collection string
 	kind       LiveQueryKind
 	owner      any
-	overlay    liveOverlay
 	onClose    func(*liveStore)
-	memo       map[string]liveOverlayMemo
 
 	snapshot   atomic.Pointer[LiveSnapshot]
 	closed     atomic.Bool
@@ -173,9 +155,7 @@ func newLiveStore(opts liveStoreOptions) *liveStore {
 		collection: opts.Collection,
 		kind:       opts.Kind,
 		owner:      opts.Owner,
-		overlay:    opts.Overlay,
 		onClose:    opts.OnClose,
-		memo:       make(map[string]liveOverlayMemo),
 		rows:       make(map[string]*liveNode),
 		status:     LiveStatusConnecting,
 		server:     emptyLiveItems,
@@ -187,13 +167,12 @@ func newLiveStore(opts liveStoreOptions) *liveStore {
 	return s
 }
 
-func (s *liveStore) Name() string                     { return s.name }
-func (s *liveStore) Collection() string               { return s.collection }
-func (s *liveStore) Kind() LiveQueryKind              { return s.kind }
-func (s *liveStore) Owner() any                       { return s.owner }
-func (s *liveStore) Memo() map[string]liveOverlayMemo { return s.memo }
-func (s *liveStore) Get() *LiveSnapshot               { return s.snapshot.Load() }
-func (s *liveStore) Closed() bool                     { return s.closed.Load() }
+func (s *liveStore) Name() string        { return s.name }
+func (s *liveStore) Collection() string  { return s.collection }
+func (s *liveStore) Kind() LiveQueryKind { return s.kind }
+func (s *liveStore) Owner() any          { return s.owner }
+func (s *liveStore) Get() *LiveSnapshot  { return s.snapshot.Load() }
+func (s *liveStore) Closed() bool        { return s.closed.Load() }
 
 func (s *liveStore) Status() LiveStatus {
 	s.mu.Lock()
@@ -307,9 +286,6 @@ func (s *liveStore) MarkClosed(err *SdkError) {
 			l.stop()
 		}
 	}
-	s.mu.Lock()
-	clear(s.memo)
-	s.mu.Unlock()
 }
 
 func (s *liveStore) SetStatus(status LiveStatus, err *SdkError) {
@@ -697,24 +673,16 @@ func (s *liveStore) Refresh() {
 		return
 	}
 	s.mu.Lock()
-	folded := liveOverlayResult{Items: s.server}
-	if s.overlay != nil {
-		server := s.server[:len(s.server):len(s.server)]
-		s.mu.Unlock()
-		folded = s.overlay.Fold(s, server)
-		s.mu.Lock()
-		s.shared = true
-	}
-	changed := s.refreshLocked(folded)
+	changed := s.refreshLocked()
 	s.mu.Unlock()
 	if changed {
 		s.notify()
 	}
 }
 
-func (s *liveStore) refreshLocked(folded liveOverlayResult) bool {
+func (s *liveStore) refreshLocked() bool {
 	previous := s.snapshot.Load()
-	items := folded.Items
+	items := s.server
 	fromServer := sameSlice(items, s.server)
 	reused := sameLiveItems(items, previous.Items)
 	if reused {
@@ -727,7 +695,7 @@ func (s *liveStore) refreshLocked(folded liveOverlayResult) bool {
 		s.shared = true
 	}
 	totalSame := sameTotal(previous.Total, s.hasTotal, s.total)
-	if reused && totalSame && s.aggGen == s.snapAggGen && s.status == previous.Status && s.err == previous.Err && s.at == previous.At && folded.Pending == previous.Pending {
+	if reused && totalSame && s.aggGen == s.snapAggGen && s.status == previous.Status && s.err == previous.Err && s.at == previous.At {
 		return false
 	}
 	if !reused {
@@ -748,7 +716,6 @@ func (s *liveStore) refreshLocked(folded liveOverlayResult) bool {
 		Status:        s.status,
 		Err:           s.err,
 		At:            s.at,
-		Pending:       folded.Pending,
 		index:         s.cell,
 	})
 	return true

@@ -51,7 +51,7 @@
 <div class="ts-callout ts-callout-info">
     <div class="ts-stack-xs">
         <strong>Source checkout required</strong>
-        <p>SDK 0.1.0 does not include watched query builders. Build the SDK from a checkout of the <a href="https://github.com/TerraScale/terrascale" target="_blank" rel="noopener">TerraScale repository</a> to use <code>watch</code> today. The Python, Swift, Kotlin and Dart SDKs are available from source only. With 0.1.0, use the Live sessions listed under <a href="#sdks">SDKs</a>.</p>
+        <p>SDK 0.1.0 does not include watched query builders. Follow the <DocsLink Href="/docs/quickstart#integrations">source installation guide</DocsLink> to use <code>watch</code> today. The Python, Swift, Kotlin and Dart SDKs are available from source only. With 0.1.0, use the Live sessions listed under <a href="#sdks">SDKs</a>.</p>
     </div>
 </div>
 
@@ -213,11 +213,12 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="sdks" Text="SDKs" />
+<p>Current source builds keep live rows and totals at their last confirmed values while a write is in flight. Track progress on the write itself. A conflict leaves the visible data intact. Older 0.1.0 clients can preview local changes. See <DocsLink Href="/docs/quickstart#integrations">source installs</DocsLink>.</p>
 <ul>
-    <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#live-queries"><code>db.live()</code> and <code>collection.live()</code></DocsLink> return reactive handles with optimistic mutations, plus <code>@@terrascale/sdk/signals</code> and <code>@@terrascale/sdk/react</code>.</li>
-    <li>.NET: <DocsLink Href="/docs/sdk-dotnet#live-queries"><code>db.Live()</code></DocsLink> returns a <code>LiveClient</code> whose <code>LiveQuery&lt;T&gt;</code> exposes <code>Current</code>, <code>Changed</code> and an exhaustive <code>LiveChange&lt;T&gt;</code> stream, plus optimistic writes.</li>
-    <li>Go: <DocsLink Href="/docs/sdk-go#live-queries"><code>db.Live(opts)</code> and <code>collection.Live(ctx, query, opts)</code></DocsLink> return <code>*LiveQuery</code> handles with immutable snapshots, optimistic mutations via <code>session.Mutate()</code> and pooling with <code>NewLiveQueryCache</code>.</li>
-    <li>Rust: <DocsLink Href="/docs/sdk-rust#live-queries"><code>db.live(opts)</code></DocsLink> returns typed <code>LiveQuery&lt;T&gt;</code> handles backed by <code>tokio::sync::watch</code>, optimistic writes via <code>session.mutate()</code> and pooling with <code>LiveQueryCache</code>.</li>
+    <li>TypeScript: <DocsLink Href="/docs/sdk-typescript#live-queries"><code>db.live()</code> and <code>collection.live()</code></DocsLink> return reactive handles. Use them with <code>@@terrascale/sdk/signals</code> and <code>@@terrascale/sdk/react</code>.</li>
+    <li>.NET: <DocsLink Href="/docs/sdk-dotnet#live-queries"><code>db.Live()</code></DocsLink> returns a <code>LiveClient</code> whose <code>LiveQuery&lt;T&gt;</code> exposes <code>Current</code>, <code>Changed</code> and an exhaustive <code>LiveChange&lt;T&gt;</code> stream.</li>
+    <li>Go: <DocsLink Href="/docs/sdk-go#live-queries"><code>db.Live(opts)</code> and <code>collection.Live(ctx, query, opts)</code></DocsLink> return <code>*LiveQuery</code> handles with immutable snapshots, writes via <code>session.Mutate()</code> and pooling with <code>NewLiveQueryCache</code>.</li>
+    <li>Rust: <DocsLink Href="/docs/sdk-rust#live-queries"><code>db.live(opts)</code></DocsLink> returns typed <code>LiveQuery&lt;T&gt;</code> handles backed by <code>tokio::sync::watch</code>, writes via <code>session.mutate()</code> and pooling with <code>LiveQueryCache</code>.</li>
 </ul>
 
 <DocsHeadingAnchor Level="2" Id="datastar" Text="Datastar" />

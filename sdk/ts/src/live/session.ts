@@ -62,7 +62,6 @@ export class LiveSession {
       watches: (collection) => core.watches(collection),
       queries: () => core.queries(),
       streamId: () => core.streamId,
-      refresh: (collections) => core.refresh(collections),
     });
     const frames = new LiveFrames(core, this.#layer, () => this.#connection.connect());
     this.#connection = new LiveConnection(transport, path, core, frames);

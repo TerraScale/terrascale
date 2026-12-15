@@ -418,15 +418,20 @@ check_typescript_sdk() {
   (cd sdk/ts && bun test && bun run build && bun run typecheck)
 
   step "sdk/ts pack check"
-  local pack_listing
-  pack_listing="$(cd sdk/ts && npm pack --dry-run --json --ignore-scripts)"
-  if ! grep -q '"path": "dist/index.js"' <<< "$pack_listing" || ! grep -q '"path": "dist/index.d.ts"' <<< "$pack_listing" || ! grep -q '"path": "dist/react.js"' <<< "$pack_listing"; then
-    printf '%s\n' "$pack_listing" >&2
-    echo "verify: npm pack for sdk/ts is missing dist/index.js, dist/index.d.ts, or dist/react.js" >&2
-    exit 1
-  fi
-  if grep -qE '"path": "(src|tests|scripts)/' <<< "$pack_listing"; then
-    echo "verify: npm pack for sdk/ts must ship dist only" >&2
+  local pack_listing entry archive
+  archive="$(mktemp -d)"
+  (cd sdk/ts && bun pm pack --ignore-scripts --silent --filename "$archive/sdk.tgz")
+  pack_listing="$(tar -tzf "$archive/sdk.tgz")"
+  rm -f "$archive/sdk.tgz"
+  rmdir "$archive"
+  for entry in package/dist/{index,signals,react,react-watch,react-pagination,jobs,vector-search}.{js,d.ts}; do
+    if ! grep -qxF "$entry" <<< "$pack_listing"; then
+      echo "verify: sdk/ts package is missing $entry" >&2
+      exit 1
+    fi
+  done
+  if grep -qE '^package/(src|tests|scripts)/' <<< "$pack_listing"; then
+    echo "verify: sdk/ts package must ship dist only" >&2
     exit 1
   fi
   echo "ok"

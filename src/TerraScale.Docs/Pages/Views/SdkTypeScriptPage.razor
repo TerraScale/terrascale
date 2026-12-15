@@ -24,18 +24,20 @@
 
 <DocsHeadingAnchor Level="2" Id="install" Text="Install" />
 <DocsCodeGroup Id="sdk-typescript-cg-01" AriaLabel="Install TypeScript SDK" Tabs="@SdkTypeScriptSnippets.Group01" />
-<p>Install <code>@@terrascale/sdk</code> from the <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">versioned release</a>. The npm release <code>0.0.17</code> lacks the <code>createClient</code> API used in this guide. The current SDK is ESM only, requires Node.js <span class="tabular-nums">20</span> or newer and exposes three entry points. Deep imports like <code>dist/http.js</code> are unsupported.</p>
+<p>The commands above install the <a href="https://github.com/TerraScale/terrascale/releases/tag/sdks-v0.1.0">0.1.0 release</a>. For watched builders, live pagination, database-confirmed writes, vector search and jobs, use the <a href="#install-from-source">source installer</a>. The SDK uses ESM and requires Node.js 20 or newer when running on Node. Import only the public entry points.</p>
 <ApiParameterTable Caption="Package entry points" Headers="@ImportHeaders">
     <tr><td><code>@@terrascale/sdk</code></td><td>Client, collections, queries, <a href="#live-queries">Live queries</a>, files, webhooks and all TypeScript types</td></tr>
     <tr><td><code>@@terrascale/sdk/signals</code></td><td>Dependency-free reactive signals library turning Live handles into signals</td></tr>
     <tr><td><code>@@terrascale/sdk/react</code></td><td><code>TerraScaleProvider</code> and <a href="#react-and-nextjs">React hooks</a> (<code>useWatch</code>, <code>usePaginatedQuery</code>, <code>useLiveQuery</code>, <code>useLiveDoc</code>, <code>useLiveAggregate</code>, <code>useLiveSearch</code>, <code>useMutation</code>, <code>useQuery</code>, <code>useLive</code>, <code>useSignal</code>); requires React <span class="tabular-nums">18</span>+ only when imported</td></tr>
+    <tr><td><code>@@terrascale/sdk/jobs</code></td><td>Scheduled jobs for a <DocsLink Href="/docs/apps#scheduled-jobs">worker on your backend</DocsLink> (source build)</td></tr>
 </ApiParameterTable>
 <div class="ts-callout ts-callout-info" role="note">
     <div><strong>Next.js Server and Client boundaries:</strong> <code>@@terrascale/sdk</code> and <code>@@terrascale/sdk/signals</code> carry no <code>'use client'</code> directive and run in Server Components, Route Handlers, Server Actions, middleware and Edge runtimes. Only <code>@@terrascale/sdk/react</code> starts with <code>'use client'</code> — import it from client components only.</div>
 </div>
-<CodeSnippet Language="Shell" Title="Build and pack from sdk/ts" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
-<p>Install the resulting tarball in another project with <code>bun add ./terrascale-sdk-0.1.0.tgz</code>.</p>
-<p>To run scheduled jobs in a worker process you host, build <code>@@terrascale/sdk/jobs</code> from source and follow <DocsLink Href="/docs/apps#scheduled-jobs">Run delayed and recurring jobs</DocsLink>.</p>
+<DocsHeadingAnchor Level="3" Id="install-from-source" Text="Install the current SDK from source" />
+<p>Run this in the app directory that contains <code>package.json</code>. If you already have a checkout, skip the clone and adjust the path. React apps need React 18 or later.</p>
+<CodeSnippet Language="Shell" Title="Install the current SDK with Git and Bun" Code="@SdkTypeScriptSnippets.S01" Id="sdk-typescript-code-01" />
+<p>The installer builds the SDK, saves a package named by its content in <code>vendor/</code> and runs <code>bun add</code> on that file. Commit the archive with the app manifest and lockfile. Teammates and CI can then run <code>bun install --frozen-lockfile</code> without a TerraScale checkout. To upgrade, update the checkout and rerun the installer.</p>
 
 <DocsHeadingAnchor Level="2" Id="connect" Text="Connect" />
 <MethodSignatureCard Name="createClient(options)"
@@ -365,7 +367,7 @@
 <div class="ts-callout ts-callout-info" role="note">
     <div class="ts-stack-xs">
         <strong>Source checkout required</strong>
-        <p>SDK 0.1.0 does not include <code>watch()</code>, <code>subscribe()</code> on query builders or <code>useWatch</code>. Build <code>@@terrascale/sdk</code> from <code>sdk/ts</code> in a checkout of the <a href="https://github.com/TerraScale/terrascale" target="_blank" rel="noopener">TerraScale repository</a> to use them today. With 0.1.0, use <code>col.live()</code>, <code>db.live()</code> and <code>useLiveQuery</code>.</p>
+        <p>Use the <a href="#install-from-source">source installer</a> for <code>watch()</code>, <code>subscribe()</code>, <code>useWatch</code> and <code>usePaginatedQuery</code>. With 0.1.0, use <code>col.live()</code>, <code>db.live()</code> and <code>useLiveQuery</code>.</p>
     </div>
 </div>
 <p><code>watch(options?)</code> works like <code>col.live(builder, options?)</code>: it opens a session owned by the returned <code>LiveQueryHandle</code>, and <code>close()</code> ends it. It takes the <a href="#handles-and-snapshots">session options</a> below.</p>
@@ -397,7 +399,7 @@
     <tr><td><code>status</code></td><td><code>connecting</code>, <code>live</code>, <code>reconnecting</code>, <code>error</code> or <code>closed</code></td></tr>
     <tr><td><code>error</code></td><td><code>SdkError</code> for this query or session</td></tr>
     <tr><td><code>at</code></td><td>Per-query stream position <code>{ e, n, s, vv }</code></td></tr>
-    <tr><td><code>pending</code></td><td><code>true</code> while an optimistic mutation is overlaid</td></tr>
+    <tr><td><code>pending</code></td><td>Always <code>false</code> in the source build. Check <code>mutation.status</code> for pending writes</td></tr>
 </ApiParameterTable>
 <ApiParameterTable Caption="db.live() session options" Headers="@LiveOptionHeaders">
     <tr><td><code>debounceMs</code></td><td class="tabular-nums">16</td><td>Wait before reconnecting after queries are added/closed (<code>0</code> uses a microtask)</td></tr>
@@ -407,20 +409,20 @@
     <tr><td><code>idleTimeoutMs</code></td><td class="tabular-nums">60000</td><td>Reconnect when no bytes or heartbeats arrive (<code>0</code>/<code>null</code> disables)</td></tr>
     <tr><td><code>maxEventBytes</code></td><td class="tabular-nums">8388608</td><td>Max event size (<code>DEFAULT_MAX_EVENT_BYTES</code>; min <span class="tabular-nums">65536</span> via <code>MIN_EVENT_BYTES</code>)</td></tr>
     <tr><td><code>verifyDigests</code></td><td><code>true</code></td><td>Recompute query digests and resync on mismatch</td></tr>
-    <tr><td><code>settleTimeoutMs</code></td><td class="tabular-nums">30000</td><td>Mark unconfirmed optimistic writes <code>stale</code> after this duration</td></tr>
+    <tr><td><code>settleTimeoutMs</code></td><td class="tabular-nums">30000</td><td>Mark writes still awaiting stream confirmation <code>stale</code> after this duration</td></tr>
     <tr><td><code>signal</code>, <code>headers</code></td><td></td><td>AbortSignal to close session; extra request headers</td></tr>
 </ApiParameterTable>
 <p>Per-query errors (such as <code>event_too_large</code>) move only that handle to <code>error</code> while keeping its last rows and leaving the session and every other query live; it returns to <code>live</code> on the next applied delta. See <DocsLink Href="/docs/realtime#lifecycle-events">Lifecycle events</DocsLink>.</p>
 
-<DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Optimistic mutations" />
-<p><code>live.mutate</code> writes through normal document routes while overlaying changes on matching live queries until confirmed:</p>
-<CodeSnippet Language="TypeScript" Title="Optimistic insert, update and delete" Code="@SdkTypeScriptSnippets.S30" Id="sdk-typescript-code-30" />
+<DocsHeadingAnchor Level="3" Id="optimistic-mutations" Text="Database-confirmed live writes" />
+<p>In the <a href="#install-from-source">source build</a>, only database frames change live rows, order and totals. You can show a saving indicator while a request runs. A rejected write never appears in the result. Version 0.1.0 still previews local mutations.</p>
+<CodeSnippet Language="TypeScript" Title="Track an insert, update and delete" Code="@SdkTypeScriptSnippets.S30" Id="sdk-typescript-code-30" />
 <ApiParameterTable Caption="live.mutate methods" Headers="@MutateHeaders">
-    <tr><td><code>insert(collection, data, { id, into, at })</code></td><td><code>POST .../documents</code> with client ULID unless <code>id</code> is given</td><td>Inserted into handles in <code>into</code> at <code>'start'</code>, <code>'end'</code> or index fn</td></tr>
-    <tr><td><code>update(collection, id, patch, { unset })</code></td><td><code>PATCH .../documents/{id}</code> with <code>$unset</code></td><td>Patch merged into every matching row</td></tr>
-    <tr><td><code>delete(collection, id)</code></td><td><code>DELETE .../documents/{id}</code></td><td>Row hidden immediately</td></tr>
+    <tr><td><code>insert(collection, data, { id })</code></td><td><code>POST .../documents</code> with a generated ID unless supplied</td><td>The new row appears if it matches the filter and falls inside the watched window</td></tr>
+    <tr><td><code>update(collection, id, patch, { unset })</code></td><td><code>PATCH .../documents/{id}</code> with <code>$unset</code></td><td>The server can move the row or remove it from the result</td></tr>
+    <tr><td><code>delete(collection, id)</code></td><td><code>DELETE .../documents/{id}</code></td><td>The server removes the row and fills the open slot when more rows match</td></tr>
 </ApiParameterTable>
-<p>Each call returns a <code>LiveMutation</code> with <code>written</code> and <code>settled</code> promises, moving <code>pending</code> → <code>written</code> → <code>settled</code> (or <code>failed</code> with rollback / <code>stale</code> after <code>settleTimeoutMs</code>). Writes carry <code>X-TerraScale-Live-Stream</code> for fast confirmation in tens of milliseconds; aggregates are never overlaid.</p>
+<p>Each call returns a <code>LiveMutation</code>. Await <code>written</code> for the write response and <code>settled</code> for stream confirmation. A write can settle on a watermark even when no rows change. Check <code>status</code> for <code>failed</code> or <code>stale</code>. A stale write succeeded but the stream missed its confirmation deadline. The older <code>into</code> and <code>at</code> options cannot place a row in the result.</p>
 
 <DocsHeadingAnchor Level="3" Id="live-query-cache" Text="Live query cache" />
 <p><code>createLiveCache(db, options?)</code> deduplicates identical queries and pools up to <code>maxQueriesPerSession</code> (default <span class="tabular-nums">16</span>) queries per session with a <span class="tabular-nums">300</span>ms <code>graceMs</code> window (ideal for React StrictMode remounts):</p>
@@ -496,16 +498,16 @@
 </ApiParameterTable>
 
 <DocsHeadingAnchor Level="3" Id="live-documents-aggregates-and-search" Text="Live documents, aggregates and search" />
-<p><code>useLiveDoc(collection, id, options?)</code> follows a single document with bound optimistic <code>update</code> and <code>remove</code> helpers (pauses when <code>id</code> is nullish or empty):</p>
+<p><code>useLiveDoc(collection, id, options?)</code> follows a single document with database-backed <code>update</code> and <code>remove</code> helpers (pauses when <code>id</code> is nullish or empty):</p>
 <CodeSnippet Language="TSX" Title="Live document with bound mutations" Code="@SdkTypeScriptSnippets.ReactLiveDoc" Id="sdk-typescript-code-react-live-doc" />
 <p><code>useLiveAggregate(collection, aggregate, options?)</code> returns typed aggregate <code>rows</code>:</p>
 <CodeSnippet Language="TSX" Title="Live aggregate hook" Code="@SdkTypeScriptSnippets.ReactLiveAggregate" Id="sdk-typescript-code-react-live-aggregate" />
 <p><code>useLiveSearch(collection, text, options?)</code> debounces BM25 search (default <span class="tabular-nums">150</span>ms, <code>minLength</code> <span class="tabular-nums">1</span>) while keeping previous hits during transitions:</p>
 <CodeSnippet Language="TSX" Title="Debounced live BM25 search" Code="@SdkTypeScriptSnippets.ReactLiveSearch" Id="sdk-typescript-code-react-live-search" />
 
-<DocsHeadingAnchor Level="3" Id="use-mutation" Text="Optimistic writes with useMutation" />
-<p><code>useMutation(collection, options?)</code> returns <code>insert</code>, <code>update</code> and <code>remove</code> (resolving to <code>SdkResult</code>) plus <code>isPending</code>, <code>pendingCount</code>, <code>error</code> and <code>reset()</code>. Writes apply optimistically across live queries and refetch matching <code>useQuery</code> hooks (pass <code>{ optimistic: false }</code> to disable overlays):</p>
-<CodeSnippet Language="TSX" Title="Optimistic writes with useMutation" Code="@SdkTypeScriptSnippets.ReactMutation" Id="sdk-typescript-code-react-mutation" />
+<DocsHeadingAnchor Level="3" Id="use-mutation" Text="Track writes with useMutation" />
+<p><code>useMutation(collection, options?)</code> returns <code>insert</code>, <code>update</code> and <code>remove</code>. Each resolves to an <code>SdkResult</code>. Use <code>isPending</code> and <code>pendingCount</code> for progress, and <code>error</code> and <code>reset()</code> for failures. Successful writes refresh matching <code>useQuery</code> hooks. In the source build, live results change only when the database sends an update, even if older code passes <code>optimistic: true</code>.</p>
+<CodeSnippet Language="TSX" Title="Track writes with useMutation" Code="@SdkTypeScriptSnippets.ReactMutation" Id="sdk-typescript-code-react-mutation" />
 
 <DocsHeadingAnchor Level="3" Id="use-query" Text="One-shot queries with useQuery" />
 <p><code>useQuery(collection, query?, options?)</code> runs non-live cursor-paginated queries returning <code>items</code>, <code>total</code>, <code>hasNextPage</code>, <code>nextCursor</code>, <code>isLoading</code>, <code>isFetching</code>, <code>isFetchingNextPage</code>, <code>error</code>, <code>refetch()</code> and <code>fetchNextPage()</code>:</p>
@@ -648,7 +650,7 @@
     private static readonly string[] MemberPurposeHeaders = ["Member", "Purpose"];
     private static readonly string[] SnapshotFieldHeaders = ["LiveSnapshot field", "Meaning"];
     private static readonly string[] LiveOptionHeaders = ["db.live() option", "Default", "Purpose"];
-    private static readonly string[] MutateHeaders = ["Call", "Request", "Overlay"];
+    private static readonly string[] MutateHeaders = ["Call", "Request", "Live result"];
     private static readonly string[] PropPurposeHeaders = ["Prop", "Purpose"];
     private static readonly string[] UseLiveQueryHeaders = ["useLiveQuery option", "Meaning"];
     private static readonly string[] StreamScopeHeaders = ["Call", "Stream", "Resume"];

@@ -7,7 +7,6 @@ import type { AnyCollectionDef, CollectionShape } from '../schema.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import { identityOf, ownsWatch, sameLiveCacheIdentity, watchCacheError, watchSourceOf, type LiveCacheIdentity } from './identity.js';
 import type { LiveCollectionRef, LiveInsertOptions, LiveMutation, LiveMutations, LiveUpdateOptions } from './mutation.js';
-import { OptimisticLayer } from './optimistic.js';
 import {
   nonNegative,
   targetName,
@@ -20,6 +19,8 @@ import {
 } from './options.js';
 import type { LiveSession } from './session.js';
 import type { LiveQueryHandle } from './store.js';
+
+export const cacheDatabase = Symbol();
 
 export const DEFAULT_LIVE_CACHE_GRACE_MS = 300;
 
@@ -319,6 +320,10 @@ export class LiveQueryCache {
 
   get mutate(): LiveMutations {
     return this.#mutations;
+  }
+
+  get [cacheDatabase](): LiveCacheDatabase {
+    return this.#database;
   }
 
   get isClosed(): boolean {
@@ -701,16 +706,6 @@ export class LiveQueryCache {
   }
 
   #track(pool: Pool, collection: string, mutation: LiveMutation<unknown>): void {
-    const mirrored = new Set<Pool>();
-    for (const entry of this.#entries.values()) {
-      if (entry.collection === collection && entry.pool !== pool && !entry.disposed && !mirrored.has(entry.pool)) {
-        mirrored.add(entry.pool);
-        const layer = entry.pool.session.mutate;
-        if (layer instanceof OptimisticLayer) {
-          layer.mirror(mutation);
-        }
-      }
-    }
     pool.inflight++;
     void mutation.written.then((result) => {
       if (result.ok) {

@@ -1,6 +1,6 @@
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::optimistic::{
-    rejected, Coverage, LiveMutation, LiveMutations, MutationState, NewMutation, Optimistic, PendingMutation, WriteRequest,
+    rejected, Coverage, LiveMutation, LiveMutations, MutationState, NewMutation, PendingMutation, WriteRequest, Writes,
 };
 use super::store::StoreCore;
 use super::view::{typed_sink, LiveQuery, QueryHandle, SnapshotReceiver};
@@ -50,7 +50,7 @@ pub(crate) struct SessionInner {
     pub error: Option<SdkError>,
     pub watermark: Option<Arc<LiveWatermark>>,
     pub owner: Option<u64>,
-    pub layer: Optimistic,
+    pub writes: Writes,
     pub sid: Option<String>,
 }
 
@@ -60,17 +60,11 @@ impl SessionInner {
     }
 
     pub fn refresh_where<F: Fn(&StoreCore) -> bool>(&mut self, predicate: F) {
-        let Self { entries, layer, .. } = self;
-        for entry in entries.values_mut() {
+        for entry in self.entries.values_mut() {
             if predicate(&entry.store) {
-                let overlay = layer.fold(&mut entry.store);
-                entry.store.publish(overlay);
+                entry.store.publish();
             }
         }
-    }
-
-    pub fn refresh_collection(&mut self, collection: &str) {
-        self.refresh_where(|store| store.collection == collection);
     }
 
     pub fn coverage(&self) -> Coverage {
@@ -85,28 +79,9 @@ impl SessionInner {
         Coverage { healthy, waiting }
     }
 
-    pub fn prune(&mut self) {
-        let Self { entries, layer, .. } = self;
-        layer.take_where(|m| {
-            m.lingering()
-                && entries
-                    .values()
-                    .filter(|entry| entry.invalid.is_none() && m.targets(&entry.store))
-                    .all(|entry| m.cleared_by(entry.store.position().map(Arc::as_ref)))
-        });
-    }
-
     pub fn settle(&mut self) {
         let coverage = self.coverage();
-        let settled = self.layer.observe(&coverage);
-        if !settled.is_empty() {
-            for entry in self.entries.values_mut() {
-                if settled.contains(&entry.store.collection) {
-                    entry.store.needs_publish = true;
-                }
-            }
-        }
-        self.prune();
+        self.writes.observe(&coverage);
     }
 }
 
@@ -204,7 +179,7 @@ impl SessionShared {
         for (_, mut entry) in std::mem::take(&mut inner.entries) {
             entry.store.mark_closed(None);
         }
-        inner.layer.close(&SdkError::aborted("The live session was closed before the write was confirmed."));
+        inner.writes.close(&SdkError::aborted("The live session was closed before the write was confirmed."));
     }
 
     pub fn release(shared: &Arc<Self>, name: &str, store_id: u64) {
@@ -222,9 +197,8 @@ impl SessionShared {
             entry.store.mark_closed(None);
             Self::schedule(shared, &mut inner);
             let watched = inner.watches(&entry.store.collection);
-            inner.layer.release(&entry.store.collection, watched);
+            inner.writes.release(&entry.store.collection, watched);
             inner.settle();
-            inner.refresh_collection(&entry.store.collection);
         }
     }
 
@@ -239,12 +213,9 @@ impl SessionShared {
     fn on_written(&self, seq: u64, result: SdkResult<Value>, bookmark: Option<String>) {
         let mut inner = self.lock();
         let coverage = inner.coverage();
-        let SessionInner { layer, entries, .. } = &mut *inner;
+        let SessionInner { writes, entries, .. } = &mut *inner;
         let watches = |collection: &str| entries.values().any(|entry| entry.store.collection == collection);
-        if let Some(collection) = layer.written(seq, result, bookmark, &coverage, watches) {
-            inner.prune();
-            inner.refresh_collection(&collection);
-        }
+        writes.written(seq, result, bookmark, &coverage, watches);
     }
 
     fn stream_header(&self) -> Option<reqwest::header::HeaderValue> {
@@ -289,7 +260,7 @@ impl LiveSession {
             error: None,
             watermark: None,
             owner: None,
-            layer: Optimistic::default(),
+            writes: Writes::default(),
             sid: None,
         };
         let shared = Arc::new(SessionShared { id: next_id(), inner: Mutex::new(inner), database, options });
@@ -423,7 +394,7 @@ impl LiveSession {
         if let Some(mut previous) = inner.entries.remove(&name) {
             previous.store.mark_closed(None);
             let watched = inner.watches(&previous.store.collection);
-            inner.layer.release(&previous.store.collection, watched);
+            inner.writes.release(&previous.store.collection, watched);
         }
         let limit = self.shared.options.max_queries.max(1);
         let active = inner.entries.values().filter(|entry| entry.invalid.is_none()).count();
@@ -454,8 +425,7 @@ impl LiveSession {
         match input {
             Err(error) => {
                 store.set_status(LiveStatus::Error, Some(error.clone()));
-                let overlay = inner.layer.fold(&mut store);
-                store.publish(overlay);
+                store.publish();
                 let entry = Entry { store, input: json!({ "collection": collection }), invalid: Some(error), resume: false };
                 inner.entries.insert(name, entry);
             }
@@ -481,36 +451,24 @@ impl LiveSession {
             return rejected(mutation.kind, &mutation.collection, &mutation.id, error);
         };
         let mut inner = self.shared.lock();
-        if inner.closed || inner.layer.closed {
+        if inner.closed || inner.writes.closed {
             return rejected(mutation.kind, &mutation.collection, &mutation.id, SdkError::aborted("The live session is closed."));
         }
-        let seq = inner.layer.next_seq;
-        inner.layer.next_seq += 1;
-        let into: HashSet<u64> = mutation.into.iter().filter(|t| t.session == self.shared.id).map(|t| t.store).collect();
+        let seq = inner.writes.next_seq;
+        inner.writes.next_seq += 1;
         let (tx, rx) = watch::channel(MutationState::pending());
         let weak = Arc::downgrade(&self.shared);
         let settle = self.shared.options.settle_timeout;
         let timer = handle.spawn(async move {
             tokio::time::sleep(settle).await;
             if let Some(shared) = weak.upgrade() {
-                let mut inner = shared.lock();
-                if let Some(collection) = inner.layer.mark_stale(seq) {
-                    inner.refresh_collection(&collection);
-                }
+                shared.lock().writes.mark_stale(seq);
             }
         });
         let result = LiveMutation::new(mutation.id.clone(), mutation.kind, mutation.collection.clone(), rx);
-        let collection = mutation.collection.clone();
-        inner.layer.pending.push(PendingMutation {
+        inner.writes.pending.push(PendingMutation {
             seq,
-            id: mutation.id,
-            kind: mutation.kind,
             collection: mutation.collection,
-            patch: mutation.patch,
-            unset: mutation.unset,
-            row: mutation.row,
-            into,
-            at: mutation.at,
             status: super::LiveMutationStatus::Pending,
             parsed: None,
             result: None,
@@ -518,7 +476,6 @@ impl LiveSession {
             timer: Some(timer),
             finished: false,
         });
-        inner.refresh_collection(&collection);
         drop(inner);
         let shared = self.shared.clone();
         handle.spawn(async move {

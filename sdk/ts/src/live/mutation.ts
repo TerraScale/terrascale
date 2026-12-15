@@ -1,9 +1,7 @@
 import { BOOKMARK_HEADER, type CallSpec, type ParsedBookmark, type RequestOptions, type Transport } from '../http.js';
-import { isRecord as isPlainRecord } from '../http-errors.js';
 import { createSdkError, ok, type SdkError, type SdkResult } from '../result.js';
 import type { DeletedResponse, StoredDocument } from '../types.js';
 import type { LiveQueryHandle, LiveRow } from './store.js';
-import { copyRecord, defineOwn } from './wire.js';
 
 export type LiveMutationKind = 'insert' | 'update' | 'delete';
 
@@ -108,22 +106,6 @@ export function collectionName(ref: LiveCollectionRef): string {
   return typeof ref === 'string' ? ref : ref.name;
 }
 
-export function mergeData(data: unknown, patch: Readonly<Record<string, unknown>>, unset: readonly string[]): Record<string, unknown> {
-  const next = isPlainRecord(data) ? copyRecord(data) : {};
-  for (const key of Object.keys(patch)) {
-    const value = patch[key];
-    if (value !== undefined) {
-      defineOwn(next, key, value);
-    }
-  }
-  for (const key of unset) {
-    if (Object.hasOwn(next, key)) {
-      delete next[key];
-    }
-  }
-  return next;
-}
-
 function invalidUnset(message: string): SdkError {
   return createSdkError('invalid', 'validation_error', message);
 }
@@ -154,22 +136,12 @@ export function mergeUnset(fromPatch: unknown, fromOptions: unknown): readonly s
   return collectUnset(fromPatch, 'patch.$unset', seen, out) ?? collectUnset(fromOptions, 'options.unset', seen, out) ?? out;
 }
 
-export function sameList(left: readonly object[], right: readonly object[]): boolean {
-  return left.length === right.length && left.every((item, index) => item === right[index]);
-}
-
 export class PendingMutation<T> implements LiveMutation<T> {
   readonly id: string;
   readonly kind: LiveMutationKind;
   readonly collection: string;
   readonly written: Promise<SdkResult<T>>;
   readonly settled: Promise<SdkResult<T>>;
-  readonly patch: Readonly<Record<string, unknown>>;
-  readonly unset: readonly string[];
-  readonly row: LiveRow<unknown> | null;
-  readonly into: ReadonlySet<object>;
-  readonly cleared = new Set<object>();
-  at: InsertPosition;
   status: LiveMutationStatus = 'pending';
   bookmark: string | null = null;
   parsed: ParsedBookmark | null = null;
@@ -180,26 +152,10 @@ export class PendingMutation<T> implements LiveMutation<T> {
   #resolveWritten!: (result: SdkResult<T>) => void;
   #resolveSettled!: (result: SdkResult<T>) => void;
 
-  constructor(
-    kind: LiveMutationKind,
-    collection: string,
-    id: string,
-    extra: {
-      readonly patch?: Readonly<Record<string, unknown>>;
-      readonly unset?: readonly string[];
-      readonly row?: LiveRow<unknown>;
-      readonly into?: readonly object[];
-      readonly at?: InsertPosition;
-    },
-  ) {
+  constructor(kind: LiveMutationKind, collection: string, id: string) {
     this.kind = kind;
     this.collection = collection;
     this.id = id;
-    this.patch = extra.patch ?? {};
-    this.unset = extra.unset ?? [];
-    this.row = extra.row ?? null;
-    this.into = new Set(extra.into ?? []);
-    this.at = extra.at ?? 'start';
     this.written = new Promise((resolve) => {
       this.#resolveWritten = resolve;
     });

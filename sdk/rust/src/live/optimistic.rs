@@ -1,7 +1,6 @@
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use serde_json::Value;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -9,9 +8,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::session::LiveSession;
-use super::store::{LiveRow, OverlayOutput, RawRow, StoreCore};
 use super::wire::LiveWatermark;
-use super::LiveQueryKind;
 use crate::bookmark::{parse_bookmark, CausalBookmark};
 use crate::error::{SdkError, SdkResult};
 use crate::models::{DeletedResponse, StoredDocument};
@@ -40,16 +37,6 @@ pub enum InsertPosition {
     Start,
     End,
     At(usize),
-}
-
-impl InsertPosition {
-    fn index(self, len: usize) -> usize {
-        match self {
-            Self::Start => 0,
-            Self::End => len,
-            Self::At(index) => index.min(len),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -196,14 +183,7 @@ pub(crate) fn rejected<T>(kind: LiveMutationKind, collection: &str, id: &str, er
 
 pub(crate) struct PendingMutation {
     pub seq: u64,
-    pub id: String,
-    pub kind: LiveMutationKind,
     pub collection: String,
-    pub patch: Map<String, Value>,
-    pub unset: Vec<String>,
-    pub row: Option<Arc<RawRow>>,
-    pub into: HashSet<u64>,
-    pub at: InsertPosition,
     pub status: LiveMutationStatus,
     pub parsed: Option<CausalBookmark>,
     pub result: Option<SdkResult<Value>>,
@@ -250,157 +230,16 @@ impl PendingMutation {
             _ => None,
         }
     }
-
-    pub fn targets(&self, store: &StoreCore) -> bool {
-        self.collection == store.collection
-            && store.kind != LiveQueryKind::Aggregate
-            && (self.kind != LiveMutationKind::Insert || self.into.contains(&store.id))
-    }
-
-    pub fn cleared_by(&self, position: Option<&LiveWatermark>) -> bool {
-        if self.succeeded().is_none() {
-            return false;
-        }
-        match (&self.parsed, position) {
-            (Some(parsed), Some(position)) => position.covers(&parsed.origin_node, parsed.seq),
-            (Some(_), None) => false,
-            (None, _) => self.finished && self.status == LiveMutationStatus::Settled,
-        }
-    }
-
-    pub fn lingering(&self) -> bool {
-        self.finished && self.status == LiveMutationStatus::Settled
-    }
-}
-
-pub(crate) struct OverlayMemo {
-    base: Option<Arc<RawRow>>,
-    mutations: Vec<u64>,
-    result: Option<Arc<RawRow>>,
-}
-
-fn same_base(left: Option<&Arc<RawRow>>, right: Option<&Arc<RawRow>>) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        _ => false,
-    }
-}
-
-fn merge_data(data: &Value, patch: &Map<String, Value>, unset: &[String]) -> Value {
-    let mut next = data.as_object().cloned().unwrap_or_default();
-    for (key, value) in patch {
-        next.insert(key.clone(), value.clone());
-    }
-    for key in unset {
-        next.remove(key);
-    }
-    Value::Object(next)
-}
-
-fn patched(memo: &mut HashMap<String, OverlayMemo>, base: Option<&Arc<RawRow>>, mutations: &[&PendingMutation]) -> Option<Arc<RawRow>> {
-    let key = mutations.first().map_or("", |m| m.id.as_str());
-    let seqs: Vec<u64> = mutations.iter().map(|m| m.seq).collect();
-    if let Some(entry) = memo.get(key) {
-        if same_base(entry.base.as_ref(), base) && entry.mutations == seqs {
-            return entry.result.clone();
-        }
-    }
-    let mut row = base.cloned();
-    for mutation in mutations {
-        match mutation.kind {
-            LiveMutationKind::Insert => {
-                if row.is_none() {
-                    row = mutation.row.clone();
-                }
-            }
-            LiveMutationKind::Update => {
-                row = row.map(|current| {
-                    Arc::new(LiveRow {
-                        id: current.id.clone(),
-                        created_at: current.created_at.clone(),
-                        updated_at: current.updated_at.clone(),
-                        data: merge_data(&current.data, &mutation.patch, &mutation.unset),
-                        pending: true,
-                    })
-                });
-            }
-            LiveMutationKind::Delete => row = None,
-        }
-    }
-    memo.insert(key.to_owned(), OverlayMemo { base: base.cloned(), mutations: seqs, result: row.clone() });
-    row
 }
 
 #[derive(Default)]
-pub(crate) struct Optimistic {
+pub(crate) struct Writes {
     pub pending: Vec<PendingMutation>,
     pub next_seq: u64,
     pub closed: bool,
 }
 
-impl Optimistic {
-    pub fn fold(&self, store: &mut StoreCore) -> OverlayOutput {
-        let server = store.server_items();
-        let position = store.position().map(Arc::as_ref);
-        let relevant: Vec<&PendingMutation> = self.pending.iter().filter(|m| m.targets(store) && !m.cleared_by(position)).collect();
-        if relevant.is_empty() || store.kind == LiveQueryKind::Aggregate {
-            store.memo.clear();
-            return OverlayOutput { items: None, pending: false };
-        }
-        let mut groups: Vec<(&str, Vec<&PendingMutation>)> = Vec::new();
-        let mut index: HashMap<&str, usize> = HashMap::new();
-        for mutation in relevant {
-            match index.get(mutation.id.as_str()) {
-                Some(&slot) => {
-                    if let Some(group) = groups.get_mut(slot) {
-                        group.1.push(mutation);
-                    }
-                }
-                None => {
-                    index.insert(mutation.id.as_str(), groups.len());
-                    groups.push((mutation.id.as_str(), vec![mutation]));
-                }
-            }
-        }
-        let mut items = Vec::with_capacity(server.len() + groups.len());
-        let mut used: HashSet<&str> = HashSet::new();
-        let mut touched = false;
-        for row in server.iter() {
-            let Some(group) = index.get(row.id.as_str()).and_then(|slot| groups.get(*slot)) else {
-                items.push(row.clone());
-                continue;
-            };
-            used.insert(group.0);
-            let next = patched(&mut store.memo, Some(row), &group.1);
-            touched |= !next.as_ref().is_some_and(|n| Arc::ptr_eq(n, row));
-            if let Some(next) = next {
-                items.push(next);
-            }
-        }
-        for (id, mutations) in &groups {
-            let Some(first) = mutations.first() else {
-                continue;
-            };
-            if used.contains(id) || first.kind != LiveMutationKind::Insert {
-                continue;
-            }
-            used.insert(id);
-            let Some(next) = patched(&mut store.memo, None, mutations) else {
-                continue;
-            };
-            touched = true;
-            let position = first.at.index(items.len());
-            items.insert(position, next);
-        }
-        store.memo.retain(|id, _| used.contains(id.as_str()));
-        OverlayOutput { items: if touched { Some(items) } else { None }, pending: touched }
-    }
-
-    pub fn touches(&self, collection: &str) -> bool {
-        self.pending.iter().any(|m| m.collection == collection)
-    }
-
+impl Writes {
     pub fn take_where<F: FnMut(&PendingMutation) -> bool>(&mut self, mut predicate: F) -> Vec<PendingMutation> {
         let mut taken = Vec::new();
         let mut index = 0;
@@ -414,18 +253,15 @@ impl Optimistic {
         taken
     }
 
-    pub fn observe(&mut self, coverage: &Coverage) -> HashSet<String> {
-        let mut settled = HashSet::new();
-        for mutation in &mut self.pending {
-            if mutation.finished || mutation.status != LiveMutationStatus::Written || !coverage.covers(mutation.parsed.as_ref()) {
-                continue;
-            }
+    pub fn observe(&mut self, coverage: &Coverage) {
+        let covered = self.take_where(|m| {
+            !m.finished && m.status == LiveMutationStatus::Written && m.succeeded().is_some() && coverage.covers(m.parsed.as_ref())
+        });
+        for mut mutation in covered {
             if let Some(result) = mutation.succeeded() {
-                settled.insert(mutation.collection.clone());
                 mutation.finish(LiveMutationStatus::Settled, result);
             }
         }
-        settled
     }
 
     pub fn release(&mut self, collection: &str, watched: bool) {
@@ -449,22 +285,26 @@ impl Optimistic {
         }
     }
 
-    pub fn mark_stale(&mut self, seq: u64) -> Option<String> {
-        let position = self.pending.iter().position(|m| m.seq == seq && !m.finished)?;
-        let mutation = self.pending.get_mut(position)?;
+    pub fn mark_stale(&mut self, seq: u64) {
+        let Some(position) = self.pending.iter().position(|m| m.seq == seq && !m.finished) else {
+            return;
+        };
+        let Some(mutation) = self.pending.get_mut(position) else {
+            return;
+        };
         match mutation.status {
             LiveMutationStatus::Pending => {
                 mutation.status = LiveMutationStatus::Stale;
                 mutation.tx.send_modify(|state| state.status = LiveMutationStatus::Stale);
-                None
             }
             LiveMutationStatus::Written => {
-                let result = mutation.succeeded()?;
+                let Some(result) = mutation.succeeded() else {
+                    return;
+                };
                 let mut mutation = self.pending.remove(position);
                 mutation.finish(LiveMutationStatus::Stale, result);
-                Some(mutation.collection)
             }
-            LiveMutationStatus::Stale | LiveMutationStatus::Settled | LiveMutationStatus::Failed => None,
+            LiveMutationStatus::Stale | LiveMutationStatus::Settled | LiveMutationStatus::Failed => {}
         }
     }
 
@@ -475,9 +315,13 @@ impl Optimistic {
         bookmark: Option<String>,
         coverage: &Coverage,
         watches: W,
-    ) -> Option<String> {
-        let position = self.pending.iter().position(|m| m.seq == seq && !m.finished)?;
-        let mutation = self.pending.get_mut(position)?;
+    ) {
+        let Some(position) = self.pending.iter().position(|m| m.seq == seq && !m.finished) else {
+            return;
+        };
+        let Some(mutation) = self.pending.get_mut(position) else {
+            return;
+        };
         mutation.result = Some(result.clone());
         mutation.parsed = parse_bookmark(bookmark.as_deref());
         let advance = result.is_ok() && mutation.status == LiveMutationStatus::Pending;
@@ -500,14 +344,11 @@ impl Optimistic {
                 (covered || !watches(&mutation.collection)).then_some(LiveMutationStatus::Settled)
             }
         };
-        let status = finish?;
-        if status == LiveMutationStatus::Settled {
-            mutation.finish(status, result);
-            return Some(mutation.collection.clone());
-        }
+        let Some(status) = finish else {
+            return;
+        };
         let mut mutation = self.pending.remove(position);
         mutation.finish(status, result);
-        Some(mutation.collection)
     }
 }
 
@@ -522,11 +363,6 @@ pub(crate) struct NewMutation {
     pub id: String,
     pub kind: LiveMutationKind,
     pub collection: String,
-    pub patch: Map<String, Value>,
-    pub unset: Vec<String>,
-    pub row: Option<Arc<RawRow>>,
-    pub into: Vec<LiveTarget>,
-    pub at: InsertPosition,
 }
 
 #[derive(Debug, Clone)]
@@ -542,14 +378,6 @@ impl LiveMutations {
             Err(error) => return rejected(LiveMutationKind::Insert, collection, &id, error),
         };
         body.remove("id");
-        let now = crate::ulid::iso_now();
-        let row = Arc::new(LiveRow {
-            id: id.clone(),
-            created_at: now.clone(),
-            updated_at: now,
-            data: Value::Object(body.clone()),
-            pending: true,
-        });
         let mut payload = body;
         payload.insert(String::from("id"), Value::String(id.clone()));
         let path = self.session.collection_path(collection, None);
@@ -562,11 +390,6 @@ impl LiveMutations {
             id,
             kind: LiveMutationKind::Insert,
             collection: collection.to_owned(),
-            patch: Map::new(),
-            unset: Vec::new(),
-            row: Some(row),
-            into: options.into,
-            at: options.at,
         };
         let request = WriteRequest { method: reqwest::Method::POST, path, body: Some(encoded), request: options.request };
         self.session.start_mutation(mutation, request).typed()
@@ -582,7 +405,7 @@ impl LiveMutations {
             Ok(prepared) => prepared,
             Err(error) => return rejected(LiveMutationKind::Update, collection, id, error),
         };
-        let mut payload = changes.clone();
+        let mut payload = changes;
         if !unset.is_empty() {
             payload.insert(String::from(UNSET_KEY), Value::Array(unset.iter().cloned().map(Value::String).collect()));
         }
@@ -596,11 +419,6 @@ impl LiveMutations {
             id: id.to_owned(),
             kind: LiveMutationKind::Update,
             collection: collection.to_owned(),
-            patch: changes,
-            unset,
-            row: None,
-            into: Vec::new(),
-            at: InsertPosition::Start,
         };
         let request = WriteRequest { method: reqwest::Method::PATCH, path, body: Some(encoded), request: options.request };
         self.session.start_mutation(mutation, request).typed()
@@ -615,11 +433,6 @@ impl LiveMutations {
             id: id.to_owned(),
             kind: LiveMutationKind::Delete,
             collection: collection.to_owned(),
-            patch: Map::new(),
-            unset: Vec::new(),
-            row: None,
-            into: Vec::new(),
-            at: InsertPosition::Start,
         };
         let request = WriteRequest { method: reqwest::Method::DELETE, path, body: None, request };
         self.session.start_mutation(mutation, request).typed()

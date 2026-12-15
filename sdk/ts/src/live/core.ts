@@ -77,12 +77,4 @@ export class SessionCore {
       }
     }
   }
-
-  refresh(collections: ReadonlySet<string>): void {
-    for (const entry of this.entries.values()) {
-      if (collections.has(entry.store.collection)) {
-        entry.store.refresh();
-      }
-    }
-  }
 }

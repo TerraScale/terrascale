@@ -62,7 +62,7 @@ fn change_events_expose_an_omitted_document() {
 }
 
 #[tokio::test]
-async fn per_query_positions_drive_overlay_and_settle_while_a_query_is_in_error() {
+async fn per_query_positions_settle_while_a_query_is_in_error_without_local_rows() {
     let server = start("n1:6:100").await;
     let client = TerraScaleClient::new(ClientOptions::new(server.url.clone())).unwrap();
     let session = client.db("main").live(LiveSessionOptions { debounce: Duration::ZERO, ..LiveSessionOptions::default() });
@@ -87,7 +87,10 @@ async fn per_query_positions_drive_overlay_and_settle_while_a_query_is_in_error(
     timeout(WAIT, mutation.written()).await.unwrap().unwrap();
     let write = server.requests.lock().unwrap().iter().find(|r| r.path.ends_with("/documents")).cloned().unwrap();
     assert!(write.head.contains("x-terrascale-live-stream: s1"), "{}", write.head);
-    assert!(a.get().pending && b.get().pending);
+    let (before_a, before_b) = (a.get(), b.get());
+    assert!(!before_a.pending && !before_b.pending);
+    assert_eq!(before_a.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["x"]);
+    assert_eq!(before_b.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["y"]);
 
     server.send(live_frame(json!({
         "w": {"e": 1, "n": "n1", "s": 5, "vv": {"n1": 5}},
@@ -96,17 +99,18 @@ async fn per_query_positions_drive_overlay_and_settle_while_a_query_is_in_error(
     })));
     timeout(WAIT, mutation.settled()).await.unwrap().unwrap();
     assert_eq!(mutation.status(), LiveMutationStatus::Settled);
-    let confirmed = timeout(WAIT, a.wait_for(|s| !s.pending && s.len() == 2)).await.unwrap().unwrap();
-    assert!(!confirmed.items()[1].pending);
+    let confirmed = timeout(WAIT, a.wait_for(|s| s.len() == 2)).await.unwrap().unwrap();
+    assert!(!confirmed.pending && confirmed.items().iter().all(|r| !r.pending));
     let held = b.get();
-    assert!(held.pending && held.status == LiveStatus::Error);
-    assert_eq!(held.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["y", "z"]);
+    assert!(!held.pending && held.status == LiveStatus::Error);
+    assert_eq!(held.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["y"]);
 
     server.send(live_frame(json!({
         "w": {"e": 1, "n": "n1", "s": 6, "vv": {"n1": 6}},
         "q": {"b": {"reset": true, "put": [row("z", "h3")], "d": digest(&[("z", "h3")])}}
     })));
-    let recovered = timeout(WAIT, b.wait_for(|s| s.status == LiveStatus::Live && !s.pending)).await.unwrap().unwrap();
+    let recovered = timeout(WAIT, b.wait_for(|s| s.status == LiveStatus::Live)).await.unwrap().unwrap();
+    assert!(!recovered.pending);
     assert!(recovered.error.is_none());
     assert_eq!(recovered.items().iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["z"]);
     assert_eq!(server.live_requests().len(), 1);
@@ -132,7 +136,7 @@ async fn a_query_waiting_for_its_first_result_holds_settled_open() {
         "w": {"e": 1, "n": "n1", "s": 6, "vv": {"n1": 6}},
         "q": {"a": {"put": [row("z", "h3")], "d": digest(&[("x", "h1"), ("z", "h3")])}}
     })));
-    timeout(WAIT, a.wait_for(|s| !s.pending && s.len() == 2)).await.unwrap().unwrap();
+    timeout(WAIT, a.wait_for(|s| s.len() == 2)).await.unwrap().unwrap();
     assert_eq!(mutation.status(), LiveMutationStatus::Written);
     server.send(live_frame(json!({
         "w": {"e": 1, "n": "n1", "s": 6, "vv": {"n1": 6}},
