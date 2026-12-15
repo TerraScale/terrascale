@@ -15,6 +15,12 @@ public static class OverviewRoutes
 
     public const string TrafficId = "overview-traffic";
 
+    public const string ConnectRoute = "/app/_/overview/connect";
+
+    public const string ConnectId = "overview-connect";
+
+    public const string ConnectBodyId = "overview-connect-body";
+
     public const int ActivityLimit = 6;
 
     public const int EndpointLimit = 5;
@@ -45,6 +51,12 @@ public static class OverviewRoutes
 
     public static string TrafficSelector(string projectId) =>
         $"{DashboardTabs.MainSelector}[data-tab='{Key}'][data-project='{Uri.EscapeDataString(projectId)}'] #{TrafficId}";
+
+    public static string ConnectUrl(string projectId) =>
+        $"{ConnectRoute}?{DashboardTabs.ProjectQuery}={Uri.EscapeDataString(projectId)}";
+
+    public static string ConnectSelector(string projectId) =>
+        $"{DashboardTabs.MainSelector}[data-tab='{Key}'][data-project='{Uri.EscapeDataString(projectId)}'] #{ConnectBodyId}";
 }
 
 public readonly record struct OverviewCount(int? Value, string Detail, bool AtLeast = false)

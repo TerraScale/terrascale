@@ -119,14 +119,23 @@
         </section>
     </div>
 
-    <div id="overview-connect" role="tabpanel" aria-labelledby="tab-overview-connect" tabindex="0" data-show="$_overviewTab === 'connect'" style="display: none">
+    <div id="@OverviewRoutes.ConnectId" role="tabpanel" aria-labelledby="tab-overview-connect" tabindex="0" data-show="$_overviewTab === 'connect'" style="display: none"
+         data-effect="@(Model.Project.IsPlatform ? null : LoadConnect)"
+         data-on:datastar-fetch="@(Model.Project.IsPlatform ? null : ConnectFetch)">
         @if (Model.Project.IsPlatform)
         {
             <p class="muted">Only the platform owner can access this project. API keys and team invitations are disabled.</p>
         }
         else
         {
-            <OverviewConnectPanel Project="@Model.Project" />
+            <div id="@OverviewRoutes.ConnectBodyId" data-connect-state="idle">
+                <p class="muted" id="overview-connect-loading">Loading connection instructions…</p>
+            </div>
+            <div id="overview-connect-error" hidden>
+                <ErrorBanner Title="Connection details unavailable" Message="Could not load connection details. Try again." Id="overview-connect-fetch-error">
+                    <button type="button" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" id="overview-connect-retry" data-on:click="@RetryConnect">Retry</button>
+                </ErrorBanner>
+            </div>
         }
     </div>
 </ConsolePage>
@@ -152,4 +161,26 @@
         + "const tabs = [...bar.querySelectorAll('[role=tab]')], i = tabs.indexOf(evt.target); "
         + "const next = { ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[evt.key]; "
         + "if (next !== undefined) { evt.preventDefault(); tabs[next].focus(); tabs[next].click() }";
+
+    private string ConnectGet =>
+        $"@get({DashboardJson.JsString(OverviewRoutes.ConnectUrl(Model.ProjectId))}, {{requestCancellation: 'cleanup', retryMaxCount: 1}})";
+
+    private string LoadConnect =>
+        $"$_overviewTab === 'connect' && el.querySelector('#{OverviewRoutes.ConnectBodyId}')?.dataset.connectState === 'idle' && ("
+        + $"el.querySelector('#{OverviewRoutes.ConnectBodyId}').dataset.connectState = 'loading', "
+        + $"el.querySelector('#overview-connect-error').hidden = true, "
+        + $"{ConnectGet})";
+
+    private string RetryConnect =>
+        $"const panel = el.closest('#{OverviewRoutes.ConnectId}'), body = panel?.querySelector('#{OverviewRoutes.ConnectBodyId}'), err = panel?.querySelector('#overview-connect-error'); "
+        + "if (body) { body.hidden = false; body.dataset.connectState = 'loading'; } "
+        + "if (err) { err.hidden = true; } "
+        + $"{ConnectGet}";
+
+    private const string ConnectFetch =
+        "const body = el.querySelector('#overview-connect-body'); "
+        + "if (!body || !el.contains(evt.detail.el)) return; "
+        + "if (evt.detail.type === 'error' || evt.detail.type === 'retries-failed') { "
+        + "body.hidden = true; body.dataset.connectState = 'error'; "
+        + "const err = el.querySelector('#overview-connect-error'); if (err) err.hidden = false; }";
 }

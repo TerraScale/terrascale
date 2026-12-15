@@ -86,3 +86,67 @@ public sealed class OverviewTrafficEndpoint(DashboardTabScopes scopes, TimeProvi
             cancellationToken);
     }
 }
+
+public sealed class OverviewConnectEndpoint(DashboardTabScopes scopes) : EndpointWithoutRequest<DatastarResponse>
+{
+    public override void Configure()
+    {
+        Get(OverviewRoutes.ConnectRoute);
+        AllowAnonymous();
+        Tags("Dashboard");
+        Metadata(new ExcludeFromDescriptionAttribute());
+    }
+
+    public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken)
+    {
+        HttpContext.Response.Headers.CacheControl = "no-store";
+        return scopes.RespondAsync(
+            HttpContext,
+            OverviewRoutes.Key,
+            scope => ValueTask.FromResult(DatastarResults.Stream(async (writer, ct) =>
+            {
+                if (scope.ProjectId is not { Length: > 0 } projectId)
+                {
+                    return;
+                }
+
+                var selector = OverviewRoutes.ConnectSelector(projectId);
+                if (scope.InitialProject is { } active && string.Equals(active.Id, projectId, StringComparison.Ordinal))
+                {
+                    await PatchConnectAsync(writer, active, selector, ct);
+                    return;
+                }
+
+                await (await scope.Client.Projects.GetProjectAsync(projectId, ct) switch
+                {
+                    ProjectInfo project => PatchConnectAsync(writer, project, selector, ct),
+                    ApiFailure failure => writer.PatchComponentAsync<ErrorBanner>(
+                        DashboardResponses.Parameters(
+                            (nameof(ErrorBanner.Error), DashboardErrorMapper.Map(failure) with { Title = "Connection details unavailable" }),
+                            (nameof(ErrorBanner.RetryUrl), OverviewRoutes.PageUrl(OverviewRoutes.Key, projectId, DashboardTabs.ConnectAnchor)),
+                            (nameof(ErrorBanner.Id), "overview-connect-api-error")),
+                        selector,
+                        DatastarPatchMode.Inner,
+                        ct),
+                });
+            })),
+            cancellationToken);
+    }
+
+    private static ValueTask PatchConnectAsync(
+        DatastarWriter writer,
+        ProjectInfo project,
+        string selector,
+        CancellationToken cancellationToken) =>
+        project.IsPlatform
+            ? writer.PatchElementsAsync(
+                "<p class=\"muted\">Only the platform owner can access this project. API keys and team invitations are disabled.</p>",
+                selector,
+                DatastarPatchMode.Replace,
+                cancellationToken)
+            : writer.PatchComponentAsync<OverviewConnectPanel>(
+                DashboardResponses.Parameters((nameof(OverviewConnectPanel.Project), project)),
+                selector,
+                DatastarPatchMode.Replace,
+                cancellationToken);
+}
