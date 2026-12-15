@@ -191,14 +191,15 @@ public sealed partial class DashboardPreferencesStore
 
     private async ValueTask<PreferenceReadOutcome> ReadStateAsync(string databaseKey, string projectId, CancellationToken cancellationToken)
     {
-        var pins = await QueryRowsAsync(databaseKey, PinsCollection, projectId, PinnedAtField, MaxPins, 0, cancellationToken);
-        var recents = await QueryRowsAsync(databaseKey, RecentsCollection, projectId, SelectedAtField, MaxRecents, 0, cancellationToken);
-        var filter = await engine.GetDocumentAsync(databaseKey, FiltersCollection, projectId, cancellationToken: cancellationToken);
-        return pins switch
+        var pinsTask = QueryRowsAsync(databaseKey, PinsCollection, projectId, PinnedAtField, MaxPins, 0, cancellationToken).AsTask();
+        var recentsTask = QueryRowsAsync(databaseKey, RecentsCollection, projectId, SelectedAtField, MaxRecents, 0, cancellationToken).AsTask();
+        var filterTask = engine.GetDocumentAsync(databaseKey, FiltersCollection, projectId, cancellationToken: cancellationToken).AsTask();
+        await Task.WhenAll(pinsTask, recentsTask, filterTask);
+        return await pinsTask switch
         {
-            IReadOnlyList<StoredDocument> pinRows => recents switch
+            IReadOnlyList<StoredDocument> pinRows => await recentsTask switch
             {
-                IReadOnlyList<StoredDocument> recentRows => Compose(projectId, pinRows, recentRows, filter),
+                IReadOnlyList<StoredDocument> recentRows => Compose(projectId, pinRows, recentRows, await filterTask),
                 SystemStorageError s => s,
             },
             SystemStorageError s => s,

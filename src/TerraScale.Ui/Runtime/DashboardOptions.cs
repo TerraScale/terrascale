@@ -16,6 +16,8 @@ public sealed record DashboardOptions(
 {
     public const string ConsoleHeader = "X-TerraScale-Console-Internal";
 
+    public bool HostingEnabled { get; init; } = true;
+
     private const int ConsoleSecretBytes = 32;
 
     public static DashboardOptions ForLoopback(

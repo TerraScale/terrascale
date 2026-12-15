@@ -250,18 +250,32 @@ public sealed partial class ReplicationCoordinator
         IReadOnlyList<string> stores = PlatformStorage.IsSplit && string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal)
             ? PlatformReplication.Stores
             : [databaseKey];
-        var originMaxHlc = 0L;
-        var authoritative = true;
+        if (stores.Count == 1)
+        {
+            var single = await PullDatabaseAsync(peer, stores[0], highWaterHint: -1, cancellationToken);
+            return single.CaughtUp
+                ? new TargetedPullResult(single.OriginMaxHlc, single.Authoritative)
+                : TargetedPullResult.Failed;
+        }
+
+        var tasks = new Task<PullResult>[stores.Count];
         for (var i = 0; i < stores.Count; i++)
         {
-            var pulled = await PullDatabaseAsync(peer, stores[i], highWaterHint: -1, cancellationToken);
-            if (!pulled.CaughtUp)
+            tasks[i] = PullDatabaseAsync(peer, stores[i], highWaterHint: -1, cancellationToken).AsTask();
+        }
+
+        var results = await Task.WhenAll(tasks);
+        var originMaxHlc = 0L;
+        var authoritative = true;
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (!results[i].CaughtUp)
             {
                 return TargetedPullResult.Failed;
             }
 
-            originMaxHlc = Math.Max(originMaxHlc, pulled.OriginMaxHlc);
-            authoritative &= pulled.Authoritative;
+            originMaxHlc = Math.Max(originMaxHlc, results[i].OriginMaxHlc);
+            authoritative &= results[i].Authoritative;
         }
 
         return new TargetedPullResult(originMaxHlc, authoritative);

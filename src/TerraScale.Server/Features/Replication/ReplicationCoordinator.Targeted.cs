@@ -51,6 +51,26 @@ public sealed partial class ReplicationCoordinator
         return result.OriginMaxHlc == 0 && result.Authoritative ? bookmark with { Hlc = 0 } : bookmark;
     }
 
+    public static bool IsAuthoritativelyAbsent(
+        CausalBookmark bookmark,
+        Task<TargetedPullResult>? targetedPull,
+        TimeProvider timeProvider)
+    {
+        if (targetedPull is not { IsCompletedSuccessfully: true } done)
+        {
+            return false;
+        }
+
+        var bookmarkPhysicalMs = bookmark.Hlc >> 16;
+        if (bookmarkPhysicalMs > timeProvider.GetUtcNow().ToUnixTimeMilliseconds() + FutureBookmarkGraceMs)
+        {
+            return false;
+        }
+
+        var result = done.Result;
+        return result.Authoritative && result.OriginMaxHlc >= bookmark.Hlc;
+    }
+
     private TargetedPullLease? AcquireTargetedPull(string databaseKey, CausalBookmark bookmark)
     {
         if (string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
@@ -65,7 +85,7 @@ public sealed partial class ReplicationCoordinator
             if (!_targetedPulls.TryGetValue(key, out var shared) || shared.Task.IsCompleted)
             {
                 var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
-                shared = new SharedTargetedPull(cancellation);
+                shared = new SharedTargetedPull(cancellation, _timeProvider.GetTimestamp());
                 shared.Task = RunTargetedPullAsync(peer, databaseKey, cancellation.Token);
                 _ = shared.Task.ContinueWith(
                     static (_, state) => ((CancellationTokenSource)state!).Dispose(),
@@ -143,9 +163,11 @@ public sealed partial class ReplicationCoordinator
         }
     }
 
-    private sealed class SharedTargetedPull(CancellationTokenSource cancellation)
+    private sealed class SharedTargetedPull(CancellationTokenSource cancellation, long startedAt)
     {
         private readonly Lock _cancelGate = new();
+
+        public long StartedAt { get; } = startedAt;
 
         public Task<TargetedPullResult> Task { get; set; } = System.Threading.Tasks.Task.FromResult(TargetedPullResult.Failed);
 
@@ -175,6 +197,8 @@ public sealed partial class ReplicationCoordinator
     private sealed class TargetedPullLease(ReplicationCoordinator owner, string key, SharedTargetedPull shared) : IDisposable
     {
         private int _disposed;
+
+        public long StartedAt => shared.StartedAt;
 
         public Task<TargetedPullResult> Task => shared.Task;
 

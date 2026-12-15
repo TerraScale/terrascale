@@ -24,11 +24,14 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
         }
 
         var files = sdk.Files(projectId);
-        var listed = PagedListing.BucketsAsync(files, cancellationToken);
+        var listedTask = PagedListing.BucketsAsync(files, cancellationToken);
         var usageTask = sdk.Billing.GetProjectUsageAsync(projectId, cancellationToken);
-        GetProjectOutcome project = initialProject is null
-            ? await sdk.Projects.GetProjectAsync(projectId, cancellationToken)
-            : initialProject;
+        var projectTask = initialProject is null ? sdk.Projects.GetProjectAsync(projectId, cancellationToken) : null;
+        var speculativeDetailTask = requestedBucket.Length > 0
+            ? DetailAsync(files, requestedBucket, prefix, cursor, cancellationToken)
+            : null;
+        await Task.WhenAll(new Task?[] { listedTask, usageTask, projectTask, speculativeDetailTask }.OfType<Task>());
+        GetProjectOutcome project = initialProject is not null ? initialProject : await projectTask!;
         var (role, error) = project switch
         {
             ProjectInfo info => (info.Role, actionError),
@@ -39,21 +42,46 @@ public sealed class FilesViewModel(TimeProvider timeProvider, DashboardOptions o
             ProjectUsage projectUsage => projectUsage,
             ApiFailure => null,
         };
-        return await listed switch
+        return await listedTask switch
         {
-            IReadOnlyList<BucketInfo> buckets => new FilesTabModel(
+            IReadOnlyList<BucketInfo> buckets => await WithDetailAsync(
+                files,
                 projectId,
                 buckets,
-                await DetailAsync(files, DashboardSelection.RequestedOrFirst(buckets, requestedBucket, static bucket => bucket.Name), prefix, cursor, cancellationToken),
+                requestedBucket,
+                speculativeDetailTask,
+                prefix,
+                cursor,
                 error,
                 now,
                 trigger,
                 role,
-                options.MaxUploadBytes,
-                options.PublicUri,
-                usage),
+                usage,
+                cancellationToken),
             ApiFailure failure => new FilesTabModel(projectId, [], null, actionError ?? DashboardErrorMapper.Map(failure), now, trigger, role, options.MaxUploadBytes, options.PublicUri, usage),
         };
+    }
+
+    private async ValueTask<FilesTabModel> WithDetailAsync(
+        FilesClient files,
+        string projectId,
+        IReadOnlyList<BucketInfo> buckets,
+        string requestedBucket,
+        Task<BucketDetailModel?>? speculativeDetailTask,
+        string prefix,
+        string cursor,
+        DashboardError? error,
+        DateTimeOffset now,
+        DashboardLiveEvent? trigger,
+        string? role,
+        ProjectUsage? usage,
+        CancellationToken cancellationToken)
+    {
+        var chosen = DashboardSelection.RequestedOrFirst(buckets, requestedBucket, static bucket => bucket.Name);
+        var detail = speculativeDetailTask is not null && string.Equals(chosen, requestedBucket, StringComparison.Ordinal)
+            ? await speculativeDetailTask
+            : await DetailAsync(files, chosen, prefix, cursor, cancellationToken);
+        return new FilesTabModel(projectId, buckets, detail, error, now, trigger, role, options.MaxUploadBytes, options.PublicUri, usage);
     }
 
     public async ValueTask<FilesCommandOutcome> UploadObjectAsync(

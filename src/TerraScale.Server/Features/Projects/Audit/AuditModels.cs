@@ -21,7 +21,8 @@ public sealed record AuditLogListResponse(IReadOnlyList<AuditLogEntry> Items, st
 public sealed record AuditLogQuery(
     [property: Description("Only return entries with this action, for example api_key.created.")] string? Action = null,
     [property: Description("Page size, 1-200 (default 50).")] int? Limit = null,
-    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null);
+    [property: Description(CursorPagination.CursorDescription)] string? Cursor = null,
+    [property: Description("Only return entries whose action starts with any of these comma-separated prefixes, for example auth_page.,oauth_client.,feature..")] string? ActionPrefix = null);
 
 public readonly record struct AuditStoreReady(string Collection);
 

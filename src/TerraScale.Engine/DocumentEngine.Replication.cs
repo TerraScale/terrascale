@@ -352,8 +352,10 @@ public sealed partial class DocumentEngine
         CancellationToken cancellationToken = default)
     {
         if (_hot.Peek(databaseKey) is { State: HotState.Hot } slot
-            && slot.TryGetOriginWatermark(bookmark.OriginNode, out var cached)
-            && HasReached(bookmark, new OpLogStats(cached.MaxSeq, cached.MaxHlc)))
+            && ((slot.TryGetOriginWatermark(bookmark.OriginNode, out var cached)
+                    && HasReached(bookmark, new OpLogStats(cached.MaxSeq, cached.MaxHlc)))
+                || (!string.Equals(bookmark.OriginNode, nodeId, StringComparison.Ordinal)
+                    && slot.HasConfirmedRemoteBookmark(bookmark.OriginNode, bookmark.Hlc))))
         {
             return true;
         }

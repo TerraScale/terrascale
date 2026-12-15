@@ -106,6 +106,41 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
     public string RenderMark() =>
         string.Create(CultureInfo.InvariantCulture, $"{_instance}.{timeProvider.GetTimestamp()}");
 
+    public string? Prime(string userId, string? projectId, bool documents)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        var project = projectId is { Length: > 0 } ? projectId : null;
+        var key = $"{project}\u001f{(documents ? 'd' : 'w')}";
+        List<SharedTopic> evicted = [];
+        var primed = false;
+        lock (_gate)
+        {
+            var user = _users.TryGetValue(userId, out var existing) ? existing : new UserShare(userId);
+            if (user.Topics.ContainsKey(key))
+            {
+                primed = true;
+            }
+            else if (user.Streams < MaxStreamsPerUser)
+            {
+                var opened = Open(user, key, project, documents);
+                if (opened is SharedTopic topic)
+                {
+                    Track(user, topic, evicted);
+                    _users[user.UserId] = user;
+                    topic.Linger = timeProvider.CreateTimer(_ => Expire(topic), null, Handoff, Timeout.InfiniteTimeSpan);
+                    primed = true;
+                }
+            }
+        }
+
+        foreach (var lingering in evicted)
+        {
+            lingering.Close();
+        }
+
+        return primed ? RenderMark() : null;
+    }
+
     public bool RenderedSince(string? mark, DashboardLiveLease lease)
     {
         ArgumentNullException.ThrowIfNull(lease);

@@ -5,7 +5,7 @@
         <link rel="stylesheet" href="@StaticAssets["console-shell.css"]" />
         <link rel="stylesheet" href="@StaticAssets["console-variants.css"]" />
         <link rel="stylesheet" href="@StaticAssets["directory.css"]" />
-        <script src="@StaticAssets["console-shell.js"]"></script>
+        <script src="@StaticAssets["console-shell.js"]" defer></script>
         <script src="@StaticAssets["assets/passkeys.js"]" defer></script>
         <script src="@StaticAssets["assets/console-ux.js"]" defer></script>
         <script src="@StaticAssets["files.js"]" defer></script>
@@ -68,12 +68,16 @@
             </div>
         </aside>
         <div class="ts-route-progress" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
-        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" />
+        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" InitialContent="@InitialContent" />
     </div>
     <Toast />
     <ConfirmModal />
     <VariantReview />
     <div id="@DashboardTabs.ModalId"></div>
+    @if (CanonicalScript is { Length: > 0 } canonicalScript)
+    {
+        <script>@((MarkupString)canonicalScript)</script>
+    }
     </ChildContent>
 </DocumentShell>
 
@@ -110,8 +114,14 @@
     [Parameter]
     public DashboardError? ProjectsError { get; set; }
 
-    [Parameter, EditorRequired]
-    public string StreamUrl { get; set; } = string.Empty;
+    [Parameter]
+    public string? StreamUrl { get; set; }
+
+    [Parameter]
+    public MarkupString? InitialContent { get; set; }
+
+    [Parameter]
+    public string? CanonicalScript { get; set; }
 
     [Parameter]
     public AccountSummary? Summary { get; set; }
@@ -120,7 +130,8 @@
     public bool PlatformOwner { get; set; }
 
     private bool StartsLoading =>
-        StreamUrl.Length > 0
+        InitialContent is null
+        && StreamUrl is { Length: > 0 }
         && (!(Tab.ProjectScoped || Tab.Key == DashboardTabs.DefaultKey)
             || Projects.Any(project => string.Equals(project.Id, ActiveProjectId, StringComparison.Ordinal)));
 

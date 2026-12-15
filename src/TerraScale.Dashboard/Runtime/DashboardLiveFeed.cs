@@ -20,6 +20,12 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
 
     public string RenderMark() => share.RenderMark();
 
+    public string? PrimeRenderMark(DashboardTabScope scope, bool documents = false)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return share.Prime(scope.User.Info.Id, scope.ProjectId, documents);
+    }
+
     public static string WithRenderMark(string streamUrl, string mark) => DashboardUrls.Append(streamUrl, RenderedQuery, mark);
 
     public DatastarResponse Stream(

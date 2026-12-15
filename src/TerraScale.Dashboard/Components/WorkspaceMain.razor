@@ -91,6 +91,10 @@ else
                         }
                     }
                 }
+                else if (InitialContent is { } initial)
+                {
+                    @initial
+                }
                 else
                 {
                     <div class="ts-callout ts-callout-danger alert alert-danger error-banner tab-failed" id="ts-tab-failed" role="alert" style="display: none" data-show="@($"${DashboardTabs.FailedSignal}")">
@@ -204,6 +208,9 @@ else
 
     [Parameter]
     public bool Pending { get; set; }
+
+    [Parameter]
+    public MarkupString? InitialContent { get; set; }
 
     private ProjectInfo? ActiveProject => Projects.FirstOrDefault(p => string.Equals(p.Id, ActiveProjectId, StringComparison.Ordinal));
 

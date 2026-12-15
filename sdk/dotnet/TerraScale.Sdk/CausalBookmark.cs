@@ -204,10 +204,21 @@ internal sealed class BookmarkEntry(CausalBookmark parsed, string source)
 internal sealed class BookmarkTracker
 {
     private BookmarkEntry? _latest;
+    private string? _lastStatus;
 
     public BookmarkTracker(string? initial) => Set(initial);
 
     public string? Current => Volatile.Read(ref _latest)?.Text;
+
+    public string? LastStatus => Volatile.Read(ref _lastStatus);
+
+    public void ObserveStatus(string? status)
+    {
+        if (status is { Length: > 0 })
+        {
+            Volatile.Write(ref _lastStatus, status);
+        }
+    }
 
     public void Observe(string? raw)
     {

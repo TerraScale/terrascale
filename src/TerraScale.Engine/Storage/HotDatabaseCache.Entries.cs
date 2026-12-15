@@ -66,7 +66,7 @@ internal sealed class RawHotEntry : IDisposable
     }
 }
 
-public sealed class DbLeaseSlot
+public sealed partial class DbLeaseSlot
 {
     private const int NotHotBit = 1 << 30;
     private const int ReaderCountMask = NotHotBit - 1;
@@ -329,6 +329,7 @@ public sealed class DbLeaseSlot
         Volatile.Write(ref _localMaxHlc, 0);
         Volatile.Write(ref _localOriginNode, null);
         Volatile.Read(ref _originWatermarks)?.Clear();
+        ClearConfirmedRemoteBookmarks();
     }
 
     private static bool UpdateMax(ref long target, long candidate)

@@ -24,6 +24,7 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Shell.ViewModels.ShellViewModel>();
             services.AddSingleton<Pages.Team.ViewModels.TeamViewModel>();
             services.AddSingleton<Pages.Webhooks.ViewModels.WebhooksViewModel>();
+            services.AddSingleton<WorkspaceTabRenderer>();
             GeneratedEndpoints.AddTerraScaleEndpoints(services);
             services.AddFrame<Pages.Overview.Endpoints.OverviewTabEndpoint>(DashboardTabs.DefaultKey);
             services.AddFrame<Pages.Projects.Endpoints.ProjectsStreamEndpoint>(DashboardTabs.ProjectsKey);

@@ -6,7 +6,14 @@ namespace TerraScale.Dashboard.Pages.Overview.ViewModels;
 
 public static class OverviewViewModel
 {
-    public static async ValueTask<OverviewModel> LoadAsync(TerraScaleClient sdk, ProjectInfo project, CancellationToken cancellationToken)
+    public static ValueTask<OverviewModel> LoadAsync(TerraScaleClient sdk, ProjectInfo project, CancellationToken cancellationToken) =>
+        LoadAsync(sdk, project, hostingEnabled: true, cancellationToken);
+
+    public static async ValueTask<OverviewModel> LoadAsync(
+        TerraScaleClient sdk,
+        ProjectInfo project,
+        bool hostingEnabled,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sdk);
         ArgumentNullException.ThrowIfNull(project);
@@ -16,7 +23,7 @@ public static class OverviewViewModel
         var databasesTask = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
         var bucketsTask = PagedListing.BucketsAsync(sdk.Files(projectId), cancellationToken);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
-        var appsTask = sdk.Apps.ListAsync(projectId, cancellationToken);
+        var appsTask = hostingEnabled ? sdk.Apps.ListAsync(projectId, cancellationToken) : null;
         var keysTask = manage ? PagedListing.ApiKeysAsync(sdk, projectId, cancellationToken) : null;
         var webhooksTask = manage ? sdk.Webhooks(projectId).ListAsync(cancellationToken) : null;
         var activityTask = manage
@@ -30,7 +37,7 @@ public static class OverviewViewModel
         var databases = DatabasesOf(await databasesTask, project.IsPlatform);
         var buckets = CountOf(await bucketsTask, "Object storage buckets");
         var (members, invites) = MembersOf(await membersTask);
-        var apps = AppsOf(await appsTask);
+        var apps = appsTask is null ? OverviewCount.Unavailable : AppsOf(await appsTask);
         var (keys, keyUsed) = keysTask is null ? (OverviewCount.Restricted, (bool?)null) : KeysOf(await keysTask);
         var webhooks = webhooksTask is null ? OverviewCount.Restricted : WebhooksOf(await webhooksTask);
         var (activity, activityError) = activityTask is null ? ([], null) : ActivityOf(await activityTask);

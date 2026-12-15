@@ -28,19 +28,21 @@ public sealed partial class AnalyticsCluster(
 
     private static readonly TimeSpan ReuseFor = TimeSpan.FromSeconds(2);
 
+    private static readonly TimeSpan StaleFor = TimeSpan.FromSeconds(30);
+
     private readonly SingleFlightCache<QueryKey, ClusterRollupOutcome> _reads = new(
         timeProvider, ReuseFor, MaxSharedReads, static outcome => outcome switch
         {
             ClusterRollup => true,
             AnalyticsStorageFailure => false,
-        });
+        }, StaleFor);
 
     private readonly SingleFlightCache<string, StorageBreakdownOutcome> _storageReads = new(
         timeProvider, ReuseFor, MaxSharedReads, static outcome => outcome switch
         {
             StorageBreakdown => true,
             AnalyticsStorageFailure => false,
-        });
+        }, StaleFor);
 
     private readonly SemaphoreSlim _fanOut = new(MaxConcurrentReads, MaxConcurrentReads);
 

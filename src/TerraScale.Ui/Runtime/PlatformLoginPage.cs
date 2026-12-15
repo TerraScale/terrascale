@@ -5,12 +5,40 @@ public sealed record PlatformLogin(AuthBranding Branding, AuthMethods Methods)
     public static PlatformLogin Default { get; } = new(AuthBranding.Platform, AuthMethods.Platform);
 }
 
-public sealed class PlatformLoginPage(IHttpClientFactory httpClientFactory, DashboardOptions options)
+public sealed class PlatformLoginPage(IHttpClientFactory httpClientFactory, DashboardOptions options, TimeProvider? timeProvider = null)
 {
     private static readonly TimeSpan LookupTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(30);
+
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly Lock _gate = new();
+    private PlatformLogin? _cached;
+    private long _expiresAt;
+    private long _generation;
+
+    public void Invalidate()
+    {
+        lock (_gate)
+        {
+            _generation++;
+            _cached = null;
+            _expiresAt = 0;
+        }
+    }
 
     public async ValueTask<PlatformLogin> GetAsync(CancellationToken cancellationToken)
     {
+        long generation;
+        lock (_gate)
+        {
+            if (_cached is { } cached && _timeProvider.GetTimestamp() < _expiresAt)
+            {
+                return cached;
+            }
+
+            generation = _generation;
+        }
+
         using var client = new TerraScaleClient(new TerraScaleClientOptions
         {
             BaseUrl = options.ApiBaseUri,
@@ -23,11 +51,22 @@ public sealed class PlatformLoginPage(IHttpClientFactory httpClientFactory, Dash
             },
         });
         var outcome = await client.Auth.LoginPage(options.PlatformProjectId).GetAsync(cancellationToken);
-        return outcome switch
+        if (outcome is LoginPageSettings settings)
         {
-            LoginPageSettings settings => new PlatformLogin(ToBranding(settings.Branding), ToMethods(settings.Methods)),
-            ApiFailure => PlatformLogin.Default,
-        };
+            var resolved = new PlatformLogin(ToBranding(settings.Branding), ToMethods(settings.Methods));
+            lock (_gate)
+            {
+                if (_generation == generation)
+                {
+                    _cached = resolved;
+                    _expiresAt = _timeProvider.GetTimestamp() + (long)(CacheLifetime.TotalSeconds * _timeProvider.TimestampFrequency);
+                }
+            }
+
+            return resolved;
+        }
+
+        return PlatformLogin.Default;
     }
 
     public static AuthBranding ToBranding(LoginPageBranding branding)

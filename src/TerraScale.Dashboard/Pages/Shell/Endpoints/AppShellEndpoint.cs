@@ -9,7 +9,7 @@ using TerraScale.Endpoints.Razor;
 
 namespace TerraScale.Dashboard.Pages.Shell.Endpoints;
 
-public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
+public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFactory sdk, WorkspaceTabRenderer tabRenderer) : EndpointWithoutRequest<IResult>
 {
     public override void Configure()
     {
@@ -51,8 +51,9 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
     private async ValueTask<IResult> RenderAsync(DashboardUser user, DashboardTab tab, CancellationToken cancellationToken)
     {
         var requested = DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery);
+        var client = sdk.ForToken(HttpContext, user.Token);
         var state = await ShellViewModel.LoadAsync(
-            sdk.ForToken(HttpContext, user.Token),
+            client,
             requested,
             DashboardCookies.Read(HttpContext, DashboardCookies.Project),
             cancellationToken);
@@ -68,6 +69,10 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         }
 
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
+        var initial = await tabRenderer.RenderAsync(user, client, tab, state, HttpContext.Request.Query, cancellationToken);
+        var streamUrl = initial is not null
+            ? initial.StreamUrl
+            : DashboardTabs.FeedUrl(tab, state.ActiveProject?.Id, HttpContext.Request.Query);
         return RazorResults.Page<AppShell>(DashboardResponses.Parameters(
             (nameof(AppShell.User), user),
             (nameof(AppShell.ShellVersion), state.VersionFor(user)),
@@ -77,7 +82,9 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
             (nameof(AppShell.ProjectsError), state.ProjectsError),
             (nameof(AppShell.Summary), state.Summary),
             (nameof(AppShell.PlatformOwner), state.PlatformOwner),
-            (nameof(AppShell.StreamUrl), DashboardTabs.FeedUrl(tab, state.ActiveProject?.Id, HttpContext.Request.Query))));
+            (nameof(AppShell.StreamUrl), streamUrl),
+            (nameof(AppShell.InitialContent), initial?.Html),
+            (nameof(AppShell.CanonicalScript), initial?.CanonicalScript)));
     }
 
     private static RazorComponentResult<ShellMessagePage> RenderMessage(ShellMessageModel model, int statusCode) =>

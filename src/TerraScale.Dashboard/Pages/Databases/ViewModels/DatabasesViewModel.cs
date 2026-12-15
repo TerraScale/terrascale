@@ -37,9 +37,22 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider, Dashbo
             : DiscoveryAsync(sdk, cancellationToken).AsTask();
         var tenancyTask = TenancyAsync(sdk, projectId, cancellationToken);
         var capacityTask = CapacityAsync(sdk, projectId, cancellationToken);
-        var preferences = await PreferencesAsync(sdk, projectId, cancellationToken);
-        var effective = query.IsBare ? ApplyDefault(query, preferences.DefaultView) : query;
-        var resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, cancellationToken);
+        DirectoryPreferences preferences;
+        DirectoryResolution resolution;
+        if (query.IsBare)
+        {
+            preferences = await PreferencesAsync(sdk, projectId, cancellationToken);
+            var effective = ApplyDefault(query, preferences.DefaultView);
+            resolution = await ResolveAsync(sdk, projectId, view, effective, interactive, cancellationToken);
+        }
+        else
+        {
+            var preferencesTask = PreferencesAsync(sdk, projectId, cancellationToken);
+            var resolutionTask = ResolveAsync(sdk, projectId, view, query, interactive, cancellationToken);
+            await Task.WhenAll(preferencesTask, resolutionTask);
+            preferences = await preferencesTask;
+            resolution = await resolutionTask;
+        }
         var (known, knownRegions) = await discoveryTask;
         var final = resolution.Effective;
         return new DatabasesModel(

@@ -18,7 +18,7 @@ public sealed class CommitBookmarkSlot
         lock (_gate)
         {
             _latest = bookmark;
-            if (PlatformStorage.IsSplit && PlatformReplication.IsStore(databaseKey))
+            if (PlatformReplication.IsReplicatedStore(databaseKey))
             {
                 _latestPlatform = bookmark;
             }
@@ -55,10 +55,9 @@ public sealed class CommitBookmarkSlot
     {
         lock (_gate)
         {
-            var system = string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal);
-            if (system && PlatformStorage.IsSplit && _latestPlatform is { } platform)
+            if (string.Equals(databaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
             {
-                return platform;
+                return _latestPlatform;
             }
 
             if (_byDatabase is not null)
@@ -73,10 +72,23 @@ public sealed class CommitBookmarkSlot
                 return _firstBookmark;
             }
 
-            return system ? _latest : null;
+            return null;
         }
     }
 
     public CausalBookmark? ResolveForResponse(string databaseKey, int statusCode) =>
         statusCode is >= 200 and < 300 ? Resolve(databaseKey) : null;
+
+    public CausalBookmark? ResolveLatestForResponse(int statusCode)
+    {
+        if (statusCode is not (>= 200 and < 300))
+        {
+            return null;
+        }
+
+        lock (_gate)
+        {
+            return _latest;
+        }
+    }
 }

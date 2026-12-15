@@ -143,7 +143,7 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
     {
         if (_cache.TryGet(projectId, out var cached))
         {
-            return cached;
+            return await ActiveCachedAsync(cached, cancellationToken);
         }
 
         long version;
@@ -158,6 +158,20 @@ public sealed partial class WebhookStore(DocumentEngine engine, ILogger<WebhookS
             IReadOnlyList<WebhookRecord> records => CacheProject(projectId, version, records),
             WebhookStorageFailure failure => failure,
         };
+    }
+
+    private async ValueTask<WebhookRecordsOutcome> ActiveCachedAsync(WebhookRecord[] cached, CancellationToken cancellationToken)
+    {
+        await revoked.WhenLoadedAsync(cancellationToken);
+        for (var i = 0; i < cached.Length; i++)
+        {
+            if (IsRevoked(cached[i]))
+            {
+                return cached.Where(record => !IsRevoked(record)).ToArray();
+            }
+        }
+
+        return cached;
     }
 
     public async ValueTask<WebhookRecordOutcome> InsertWebhookAsync(

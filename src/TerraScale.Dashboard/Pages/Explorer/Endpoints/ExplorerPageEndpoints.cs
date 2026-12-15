@@ -70,6 +70,8 @@ public sealed class ExplorerTabEndpoint(DashboardTabScopes scopes, DashboardLive
 {
     protected override string TabKey => ExplorerRoutes.Key;
 
+    protected override bool FollowsDocuments(WorkspaceView view) => ExplorerRoutes.FollowsDocuments(ExplorerState.From(view));
+
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
         ExplorerRenderer.RenderAsync(viewModel, writer, scope, ExplorerState.From(view), null, null, cancellationToken);
 }

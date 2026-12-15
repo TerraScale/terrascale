@@ -23,6 +23,10 @@
     }
     <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
     <link rel="preload" href="/fonts/GeistMono-Variable.woff2" as="font" type="font/woff2" crossorigin="anonymous" />
+    @if (Scripts)
+    {
+        <link rel="modulepreload" href="@StaticAssets[DashboardAssets.Datastar]" />
+    }
     @foreach (var sheet in IncludeCoreStyles ? CoreStylesheets : TokenStylesheets)
     {
         <link rel="stylesheet" href="@StaticAssets[sheet]" />
@@ -111,13 +115,37 @@
       });
     })();
     </script>
-    @if (BodyClass is "auth-page" or "app-page")
+    @if (BodyClass == "app-page")
     {
-        <script src="@StaticAssets["assets/region-map.js"]" defer></script>
-    }
-    <script type="module" src="@StaticAssets[DashboardAssets.Datastar]"></script>
+    <script>
+    (function () {
+      var root = document.documentElement;
+      try {
+        var saved = JSON.parse(localStorage.getItem('ts_console_variants') || '{}');
+        if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+          Object.keys(saved).forEach(function (name) {
+            var value = saved[name];
+            if (/^[a-z]{2,16}$/.test(name) && typeof value === 'string' && /^[a-z]$/.test(value)) {
+              root.setAttribute('data-v-' + name, value);
+            }
+          });
+        }
+        var reviewParam = new URLSearchParams(location.search).get('variants');
+        if (reviewParam === '1') localStorage.setItem('ts_console_variants_review', '1');
+        if (reviewParam === '0') localStorage.removeItem('ts_console_variants_review');
+        if (localStorage.getItem('ts_console_variants_review') === '1') root.setAttribute('data-variant-review', '');
+      } catch {}
+    })();
+    </script>
+    <script src="@StaticAssets["assets/region-map.js"]" defer></script>
     }
     @HeadContent
+    <script type="module" src="@StaticAssets[DashboardAssets.Datastar]"></script>
+    }
+    else
+    {
+    @HeadContent
+    }
 </head>
 <body class="@BodyClass" data-accent="@(Accent is { Length: > 0 } and not "blue" ? Accent : null)">
     @ChildContent

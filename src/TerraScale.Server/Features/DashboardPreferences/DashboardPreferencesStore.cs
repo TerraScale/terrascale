@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Engine.Replication;
 using TerraScale.Engine.Schema;
 using TerraScale.Engine.Storage;
 using TerraScale.Server.Features.Tenancy;
@@ -17,22 +19,83 @@ public sealed partial class DashboardPreferencesStore(
     TenantCatalog catalog,
     TimeProvider timeProvider) : IDisposable, IServerInitializer
 {
+    private const int MaxMissingDashboards = 4096;
+
     private readonly KeyedGatePool _projectWrites = new();
     private readonly KeyedGatePool _personalWrites = new();
+    private readonly ConcurrentDictionary<string, byte> _missingProjectDashboards = new(StringComparer.Ordinal);
+    private long _missingVersion;
+    private IDisposable? _localCommitSub;
+    private IDisposable? _remoteApplySub;
+    private IDisposable? _restoredSub;
+    private IDisposable? _deletedSub;
 
     int IServerInitializer.Order => 2;
 
     ValueTask<StartupOutcome> IServerInitializer.InitializeServerAsync(CancellationToken cancellationToken)
     {
         _legacy = PlatformStorage.IsSplit && engine.DatabaseExists(SystemStore.DashboardDb);
+        _localCommitSub ??= engine.AddLocalCommitListener(OnEngineCommit);
+        _remoteApplySub ??= engine.AddRemoteApplyListener(OnEngineCommit);
+        _restoredSub ??= engine.AddDatabaseRestoredListener(OnEngineDatabaseChanged);
+        _deletedSub ??= engine.AddDatabaseDeletedListener(OnEngineDatabaseChanged);
         return ValueTask.FromResult<StartupOutcome>(new StartupReady());
     }
 
     public void Dispose()
     {
+        _localCommitSub?.Dispose();
+        _remoteApplySub?.Dispose();
+        _restoredSub?.Dispose();
+        _deletedSub?.Dispose();
         _cutover.Dispose();
         _projectWrites.Dispose();
         _personalWrites.Dispose();
+    }
+
+    private void ClearMissingDashboards()
+    {
+        Interlocked.Increment(ref _missingVersion);
+        _missingProjectDashboards.Clear();
+    }
+
+    private void OnEngineCommit(CommittedOpBatch batch)
+    {
+        if (!string.Equals(batch.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (batch.SeqsChangingOtherRows.Count > 0)
+        {
+            ClearMissingDashboards();
+            return;
+        }
+
+        for (var i = 0; i < batch.Entries.Count; i++)
+        {
+            if (string.Equals(batch.Entries[i].Collection, "databases", StringComparison.Ordinal))
+            {
+                ClearMissingDashboards();
+                return;
+            }
+        }
+    }
+
+    private void OnEngineDatabaseChanged(DatabaseRestoredEvent restored)
+    {
+        if (string.Equals(restored.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            ClearMissingDashboards();
+        }
+    }
+
+    private void OnEngineDatabaseChanged(TerraScale.Engine.DatabaseDeletedEvent deleted)
+    {
+        if (string.Equals(deleted.DatabaseKey, SystemStore.SystemDb, StringComparison.Ordinal))
+        {
+            ClearMissingDashboards();
+        }
     }
 
     public async ValueTask<DirectoryViewListOutcome> ListViewsAsync(string projectId, CancellationToken cancellationToken)
@@ -53,15 +116,36 @@ public sealed partial class DashboardPreferencesStore(
             }
         }
 
+        if (_missingProjectDashboards.ContainsKey(projectId))
+        {
+            return new DirectoryViewList([], null);
+        }
+
+        var version = Volatile.Read(ref _missingVersion);
         var found = await systemStore.GetDatabaseByNameAsync(PlatformIdentity.ProjectId, ProjectDashboard.Handle(projectId), cancellationToken);
         return found switch
         {
             DatabaseInfo info when ProjectDashboard.Matches(info, projectId) =>
                 await ReadViewsAsync(ProjectDashboard.Key(projectId), projectId, cancellationToken),
             DatabaseInfo => new SystemStorageError("Invalid Dashboard database binding."),
-            SystemNotFound => new DirectoryViewList([], null),
+            SystemNotFound => RememberMissingDashboard(projectId, version),
             SystemStorageError error => error,
         };
+    }
+
+    private DirectoryViewList RememberMissingDashboard(string projectId, long version)
+    {
+        if (Volatile.Read(ref _missingVersion) == version)
+        {
+            if (_missingProjectDashboards.Count >= MaxMissingDashboards)
+            {
+                _missingProjectDashboards.Clear();
+            }
+
+            _missingProjectDashboards.TryAdd(projectId, 0);
+        }
+
+        return new DirectoryViewList([], null);
     }
 
     private async ValueTask<DirectoryViewListOutcome> ReadViewsAsync(string key, string projectId, CancellationToken cancellationToken)

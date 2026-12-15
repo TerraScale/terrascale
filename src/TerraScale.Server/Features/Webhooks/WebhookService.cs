@@ -71,7 +71,7 @@ public sealed class WebhookService(
 
     public async ValueTask<WebhookListOutcome> ListAsync(string projectId, CancellationToken cancellationToken)
     {
-        var listed = await store.ListWebhookRecordsAsync(projectId, cancellationToken);
+        var listed = await store.GetProjectWebhooksAsync(projectId, cancellationToken);
         return listed switch
         {
             IReadOnlyList<WebhookRecord> records => new WebhookListResponse([.. records.Select(static record => record.ToInfo())]),

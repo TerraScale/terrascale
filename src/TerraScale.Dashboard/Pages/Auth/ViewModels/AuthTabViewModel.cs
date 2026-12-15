@@ -9,25 +9,66 @@ internal static class AuthTabViewModel
 {
     private const int AuditPageSize = 100;
     private const int OverviewAuditCount = 5;
-    private const int MaxAuditPages = 20;
 
-    private static readonly string[] AuditPrefixes = ["auth_page.", "oauth_client.", "feature."];
+    private const string AuditActionPrefixQuery = "auth_page.,oauth_client.,feature.";
 
     internal static async ValueTask<AuthTabModel> LoadAsync(
         TerraScaleClient sdk,
         string projectId,
         AuthSection section,
         WorkspaceView view,
+        ProjectInfo? initialProject,
+        bool hostingEnabled,
         CancellationToken cancellationToken)
     {
-        var projectTask = sdk.Projects.GetProjectAsync(projectId, cancellationToken);
+        var projectTask = initialProject is null ? sdk.Projects.GetProjectAsync(projectId, cancellationToken) : null;
         var pageTask = sdk.Auth.LoginPage(projectId).GetAsync(cancellationToken);
-        await Task.WhenAll(projectTask, pageTask);
-        var project = await projectTask switch
+        var knownManage = initialProject is { Role: ProjectRoles.Owner or ProjectRoles.Admin };
+
+        Task<AppsLoad>? appsTask = null;
+        Task<KeysTabModel>? oauthTask = null;
+        Task<FeatureGatesModel>? gatesTask = null;
+        Task<PagedListingOutcome<OAuthClientInfo>>? oauthCountTask = null;
+        Task<ListFeatureGatesOutcome>? gateCountTask = null;
+        Task<ListPageOutcome<AuditLogEntry>>? auditTask = null;
+
+        switch (section.Key)
+        {
+            case AuthSections.Overview:
+                appsTask = AppsAsync(sdk, projectId, hostingEnabled, cancellationToken).AsTask();
+                if (knownManage)
+                {
+                    oauthCountTask = PagedListing.OAuthClientsAsync(sdk, projectId, cancellationToken);
+                    gateCountTask = sdk.Auth.Features(projectId).ListAsync(cancellationToken);
+                    auditTask = sdk.Projects.ListAuditLogsAsync(projectId, new PageOptions(OverviewAuditCount), null, AuditActionPrefixQuery, cancellationToken);
+                }
+                break;
+            case AuthSections.LoginPage:
+                appsTask = AppsAsync(sdk, projectId, hostingEnabled, cancellationToken).AsTask();
+                break;
+            case AuthSections.OAuth:
+                oauthTask = OAuthAsync(sdk, projectId, cancellationToken).AsTask();
+                break;
+            case AuthSections.Features:
+                if (initialProject is not null)
+                {
+                    gatesTask = FeatureGatesViewModel.LoadAsync(sdk, projectId, view[FeatureGatesModel.Selection], initialProject.IsPlatform, cancellationToken).AsTask();
+                }
+                break;
+            case AuthSections.Audit:
+                if (knownManage)
+                {
+                    auditTask = sdk.Projects.ListAuditLogsAsync(projectId, new PageOptions(AuditPageSize), null, AuditActionPrefixQuery, cancellationToken);
+                }
+                break;
+        }
+
+        await Task.WhenAll(new Task?[] { projectTask, pageTask, appsTask, oauthTask, gatesTask, oauthCountTask, gateCountTask, auditTask }.OfType<Task>());
+        var project = initialProject ?? (await projectTask! switch
         {
             ProjectInfo info => info,
             ApiFailure => null,
-        };
+        });
         var pageOutcome = await pageTask;
         LoginPageSettings? page = pageOutcome switch
         {
@@ -39,23 +80,40 @@ internal static class AuthTabViewModel
             LoginPageSettings => null,
             ApiFailure failure => DashboardErrorMapper.Map(failure),
         };
+        var canManage = project?.Role is ProjectRoles.Owner or ProjectRoles.Admin;
         var model = new AuthTabModel(
             projectId,
             project?.Name ?? "Your app",
             section,
-            project?.Role is ProjectRoles.Owner or ProjectRoles.Admin,
+            canManage,
             page,
             pageError)
         {
             IsPlatform = project is { IsPlatform: true },
         };
+
+        if (section.Key == AuthSections.Overview)
+        {
+            var withApps = WithApps(model, await appsTask!);
+            if (!canManage)
+            {
+                return withApps;
+            }
+
+            if (oauthCountTask is not null && gateCountTask is not null && auditTask is not null)
+            {
+                return ApplyOverview(withApps, await oauthCountTask, await gateCountTask, await auditTask);
+            }
+
+            return await OverviewManageAsync(sdk, withApps, cancellationToken);
+        }
+
         return section.Key switch
         {
-            AuthSections.Overview => await OverviewAsync(sdk, model, cancellationToken),
-            AuthSections.LoginPage => WithApps(model, await AppsAsync(sdk, projectId, cancellationToken)),
-            AuthSections.OAuth => model with { OAuth = await OAuthAsync(sdk, projectId, cancellationToken) },
-            AuthSections.Features => model with { Gates = await FeatureGatesViewModel.LoadAsync(sdk, projectId, view[FeatureGatesModel.Selection], model.IsPlatform, cancellationToken) },
-            AuthSections.Audit => await AuditAsync(sdk, model, AuditPageSize, cancellationToken),
+            AuthSections.LoginPage => WithApps(model, await appsTask!),
+            AuthSections.OAuth => model with { OAuth = await oauthTask! },
+            AuthSections.Features => model with { Gates = gatesTask is not null ? await gatesTask : await FeatureGatesViewModel.LoadAsync(sdk, projectId, view[FeatureGatesModel.Selection], model.IsPlatform, cancellationToken) },
+            AuthSections.Audit => auditTask is not null ? ApplyAudit(model, await auditTask) : await AuditAsync(sdk, model, AuditPageSize, cancellationToken),
             _ => model,
         };
     }
@@ -151,28 +209,30 @@ internal static class AuthTabViewModel
             ApiFailure failure => new ConsoleApiFailed(failure),
         };
 
-    private static async ValueTask<AuthTabModel> OverviewAsync(TerraScaleClient sdk, AuthTabModel model, CancellationToken cancellationToken)
+    private static async ValueTask<AuthTabModel> OverviewManageAsync(TerraScaleClient sdk, AuthTabModel model, CancellationToken cancellationToken)
     {
-        if (!model.CanManage)
-        {
-            return WithApps(model, await AppsAsync(sdk, model.ProjectId, cancellationToken));
-        }
-
-        var appsTask = AppsAsync(sdk, model.ProjectId, cancellationToken).AsTask();
-
         var oauthTask = PagedListing.OAuthClientsAsync(sdk, model.ProjectId, cancellationToken);
         var gatesTask = sdk.Auth.Features(model.ProjectId).ListAsync(cancellationToken);
-        var auditTask = AuditAsync(sdk, model, OverviewAuditCount, cancellationToken).AsTask();
-        await Task.WhenAll(appsTask, oauthTask, gatesTask, auditTask);
-        var audited = await auditTask;
-        return WithApps(model, await appsTask) with
+        var auditTask = sdk.Projects.ListAuditLogsAsync(model.ProjectId, new PageOptions(OverviewAuditCount), null, AuditActionPrefixQuery, cancellationToken);
+        await Task.WhenAll(oauthTask, gatesTask, auditTask);
+        return ApplyOverview(model, await oauthTask, await gatesTask, await auditTask);
+    }
+
+    private static AuthTabModel ApplyOverview(
+        AuthTabModel model,
+        PagedListingOutcome<OAuthClientInfo> oauthOutcome,
+        ListFeatureGatesOutcome gatesOutcome,
+        ListPageOutcome<AuditLogEntry> auditOutcome)
+    {
+        var audited = ApplyAudit(model, auditOutcome);
+        return model with
         {
-            OAuthCount = await oauthTask switch
+            OAuthCount = oauthOutcome switch
             {
                 IReadOnlyList<OAuthClientInfo> items => items.Count,
                 ApiFailure => null,
             },
-            GateCount = await gatesTask switch
+            GateCount = gatesOutcome switch
             {
                 IReadOnlyList<FeatureGate> items => items.Count,
                 ApiFailure => null,
@@ -182,12 +242,14 @@ internal static class AuthTabViewModel
         };
     }
 
-    private static async ValueTask<AppsLoad> AppsAsync(TerraScaleClient sdk, string projectId, CancellationToken cancellationToken) =>
-        await sdk.Apps.ListAsync(projectId, cancellationToken) switch
-        {
-            HostedAppList list => new AppsLoad([.. list.Items.OrderBy(static app => app.Name, StringComparer.Ordinal)], null),
-            ApiFailure failure => new AppsLoad([], DashboardErrorMapper.Map(failure)),
-        };
+    private static async ValueTask<AppsLoad> AppsAsync(TerraScaleClient sdk, string projectId, bool hostingEnabled, CancellationToken cancellationToken) =>
+        !hostingEnabled
+            ? new AppsLoad([], null)
+            : await sdk.Apps.ListAsync(projectId, cancellationToken) switch
+            {
+                HostedAppList list => new AppsLoad([.. list.Items.OrderBy(static app => app.Name, StringComparer.Ordinal)], null),
+                ApiFailure failure => new AppsLoad([], DashboardErrorMapper.Map(failure)),
+            };
 
     private static AuthTabModel WithApps(AuthTabModel model, AppsLoad apps) =>
         model with { Apps = apps.Items, AppsError = apps.Error };
@@ -208,27 +270,15 @@ internal static class AuthTabViewModel
             return model;
         }
 
-        var found = new List<AuditLogEntry>();
-        string? cursor = null;
-        for (var page = 0; page < MaxAuditPages && found.Count < wanted; page++)
-        {
-            var outcome = await sdk.Projects.ListAuditLogsAsync(model.ProjectId, new PageOptions(AuditPageSize, cursor), cancellationToken: cancellationToken);
-            switch (outcome)
-            {
-                case ItemPage<AuditLogEntry> items:
-                    found.AddRange(items.Items.Where(static entry => AuditPrefixes.Any(prefix => entry.Action.StartsWith(prefix, StringComparison.Ordinal))));
-                    cursor = items.NextCursor;
-                    break;
-                case ApiFailure failure:
-                    return model with { AuditError = DashboardErrorMapper.Map(failure) };
-            }
-
-            if (cursor is null)
-            {
-                break;
-            }
-        }
-
-        return model with { Audit = [.. found.Take(wanted)] };
+        return ApplyAudit(
+            model,
+            await sdk.Projects.ListAuditLogsAsync(model.ProjectId, new PageOptions(wanted), null, AuditActionPrefixQuery, cancellationToken));
     }
+
+    private static AuthTabModel ApplyAudit(AuthTabModel model, ListPageOutcome<AuditLogEntry> outcome) =>
+        outcome switch
+        {
+            ItemPage<AuditLogEntry> items => model with { Audit = items.Items },
+            ApiFailure failure => model with { AuditError = DashboardErrorMapper.Map(failure) },
+        };
 }

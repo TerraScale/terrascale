@@ -498,6 +498,7 @@ public static class ServicesExtension
         {
             ArgumentNullException.ThrowIfNull(config);
             ArgumentNullException.ThrowIfNull(security);
+            var hostingEnabled = services.Any(static descriptor => descriptor.ServiceType == typeof(TerraScale.Hosting.AppOrigins));
             var options = DashboardOptions.ForLoopback(
                 config.Port,
                 config.PublicUrl,
@@ -505,7 +506,10 @@ public static class ServicesExtension
                 config.Google.IsConfigured,
                 config.GitHub.IsConfigured,
                 config.Stripe.IsConfigured,
-                security.MaxObjectBytes);
+                security.MaxObjectBytes) with
+            {
+                HostingEnabled = hostingEnabled,
+            };
             services.AddSingleton<DashboardBookmarkTarget>(ReplicationBookmarkMiddleware.ResolveTargetDatabase);
             services.AddTerraScaleUi(options);
             services.AddTerraScaleDashboard(options);
@@ -514,6 +518,7 @@ public static class ServicesExtension
             services.AddSingleton<IDashboardLiveSource, ServerDashboardLiveSource>();
             services.AddSingleton<IAuthPageProtector, AuthPageProtector>();
             services.AddSingleton<IOAuthConsentBridge, ServerOAuthConsentBridge>();
+            services.AddServerInitializer<ServerPlatformLoginPageCache>();
             return services;
         }
 

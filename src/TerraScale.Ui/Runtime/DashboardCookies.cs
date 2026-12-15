@@ -9,6 +9,8 @@ public static class DashboardCookies
 
     public static readonly TimeSpan MfaChallengeLifetime = TimeSpan.FromMinutes(5);
 
+    public static readonly TimeSpan BookmarkLifetime = TimeSpan.FromMinutes(5);
+
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromDays(30);
 
     private const string ResetPrefix = "ts_reset_next_";
@@ -29,7 +31,10 @@ public static class DashboardCookies
         context.Response.Cookies.Delete(Session, Options(context, maxAge: null, httpOnly: true));
 
     public static void SetBookmark(HttpContext context, string bookmark) =>
-        context.Response.Cookies.Append(Bookmark, bookmark, Options(context, TimeSpan.FromHours(6), httpOnly: true));
+        context.Response.Cookies.Append(Bookmark, bookmark, Options(context, BookmarkLifetime, httpOnly: true));
+
+    public static void ClearBookmark(HttpContext context) =>
+        context.Response.Cookies.Delete(Bookmark, Options(context, maxAge: null, httpOnly: true));
 
     public static void SetProject(HttpContext context, string projectId) =>
         context.Response.Cookies.Append(Project, projectId, Options(context, PreferenceLifetime, httpOnly: true));

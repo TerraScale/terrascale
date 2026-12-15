@@ -1,6 +1,10 @@
 namespace TerraScale.Ui.Runtime;
 
-public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, DashboardOptions options, DashboardBookmarkTarget target)
+public sealed class DashboardSdkFactory(
+    IHttpMessageHandlerFactory handlers,
+    DashboardOptions options,
+    DashboardBookmarkTarget target,
+    TimeProvider? timeProvider = null)
 {
     public const string HttpClientName = "TerraScale.Dashboard";
     public const string UploadHttpClientName = "TerraScale.Dashboard.Upload";
@@ -12,6 +16,8 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
     private const string AnonymousKey = "";
 
     private static readonly object ClientsKey = new();
+
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public DashboardOptions Options => options;
 
@@ -77,7 +83,7 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
             headers[ForwardedForHeader] = address.ToString();
         }
 
-        var (bookmark, scope) = DashboardBookmarks.Read(context);
+        var (bookmark, scope, stale) = DashboardBookmarks.Read(context, _timeProvider);
         var bookmarks = new DashboardBookmarks(handlers.CreateHandler(httpClientName), target, bookmark, scope);
         var http = new HttpClient(bookmarks)
         {
@@ -95,7 +101,7 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
         context.Response.RegisterForDispose(client);
         context.Response.OnStarting(() =>
         {
-            bookmarks.Persist(context, bookmark, client.LastBookmark);
+            bookmarks.Persist(context, bookmark, client.LastBookmark, client.LastBookmarkStatus, stale);
             return Task.CompletedTask;
         });
         return client;

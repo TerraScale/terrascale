@@ -81,8 +81,16 @@ public sealed partial class ProjectsClient
         PageOptions page = default,
         string? action = null,
         CancellationToken cancellationToken = default) =>
+        ListAuditLogsAsync(projectId, page, action, null, cancellationToken);
+
+    public Task<ListPageOutcome<AuditLogEntry>> ListAuditLogsAsync(
+        string projectId,
+        PageOptions page,
+        string? action,
+        string? actionPrefix,
+        CancellationToken cancellationToken = default) =>
         _transport.GetAsync<ItemsResponse<AuditLogEntry>, ListPageOutcome<AuditLogEntry>>(
-            WithPage($"{ProjectPath(projectId)}/audit", page, ("action", action)),
+            WithPage($"{ProjectPath(projectId)}/audit", page, ("action", action), ("actionPrefix", actionPrefix)),
             SdkWireJsonContext.Default.ItemsResponseAuditLogEntry,
             static body => body.ToPage(),
             cancellationToken);

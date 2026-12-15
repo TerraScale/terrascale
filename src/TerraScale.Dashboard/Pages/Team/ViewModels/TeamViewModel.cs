@@ -17,22 +17,23 @@ public sealed class TeamViewModel(TimeProvider timeProvider)
         var sdk = scope.Client;
         var currentUserId = scope.User.Id;
         ArgumentNullException.ThrowIfNull(auditCursor);
-        var projectTask = trigger is null && scope.InitialProject is { } active && active.Id == projectId
-            ? Task.FromResult<GetProjectOutcome>(active)
-            : sdk.Projects.GetProjectAsync(projectId, cancellationToken);
+        var initialProject = trigger is null && scope.InitialProject is { } active && active.Id == projectId ? active : null;
+        var projectTask = initialProject is null ? sdk.Projects.GetProjectAsync(projectId, cancellationToken) : null;
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
         var auditTask = sdk.Projects.ListAuditLogsAsync(
             projectId,
             new PageOptions(TeamRoutes.AuditPageSize, auditCursor.Length > 0 ? auditCursor : null),
             action.Length > 0 ? action : null,
             cancellationToken);
-        await Task.WhenAll(membersTask, auditTask, projectTask);
-        var (projectName, personal) = await projectTask switch
-        {
-            ProjectInfo project => (project.Name, project.IsPersonal),
-            ApiFailure => (string.Empty, false),
-            null => (string.Empty, false),
-        };
+        await Task.WhenAll(new Task?[] { membersTask, auditTask, projectTask }.OfType<Task>());
+        var (projectName, personal) = initialProject is not null
+            ? (initialProject.Name, initialProject.IsPersonal)
+            : await projectTask! switch
+            {
+                ProjectInfo project => (project.Name, project.IsPersonal),
+                ApiFailure => (string.Empty, false),
+                null => (string.Empty, false),
+            };
         var (members, invites, membersError) = MembersOf(await membersTask);
         var (audit, nextCursor, auditError) = AuditOf(await auditTask);
         var callerRole = members.FirstOrDefault(member => string.Equals(member.UserId, currentUserId, StringComparison.Ordinal))?.Role ?? string.Empty;

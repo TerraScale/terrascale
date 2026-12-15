@@ -291,6 +291,18 @@ public sealed partial class ReplicationCoordinator : IDisposable
                         return done;
                     }
 
+                    if (targeted is { Task.IsCompletedSuccessfully: true } completedTargeted
+                        && IsAuthoritativelyAbsent(bookmark, completedTargeted.Task, _timeProvider))
+                    {
+                        if (completedTargeted.StartedAt >= started)
+                        {
+                            return new BookmarkTimedOut(databaseKey, bookmark);
+                        }
+
+                        completedTargeted.Dispose();
+                        targeted = null;
+                    }
+
                     if (!string.Equals(bookmark.OriginNode, _config.NodeId, StringComparison.Ordinal)
                         && _discovery.Find(bookmark.OriginNode) is null)
                     {

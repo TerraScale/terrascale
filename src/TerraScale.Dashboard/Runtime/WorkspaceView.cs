@@ -35,9 +35,13 @@ public sealed class WorkspaceView
             ? Math.Clamp(value, min, max)
             : fallback;
 
-    internal static WorkspaceView FromQuery(IQueryCollection query) => new(DashboardForm.Empty, query);
-
     public static WorkspaceView FromRequest(HttpContext context, string tabKey) => From(context, tabKey, DashboardForm.Empty);
+
+    public static WorkspaceView FromQuery(IQueryCollection query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return new WorkspaceView(DashboardForm.Empty, query);
+    }
 
     public static WorkspaceView From(HttpContext context, string tabKey, DashboardForm form)
     {
