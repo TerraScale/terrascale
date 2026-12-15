@@ -24,6 +24,11 @@ public static class BillingFailures
                 Title = "Contact support to manage billing",
                 Message = "Your Stripe customer is linked to more than one TerraScale account. Support must resolve the link before the billing portal can open.",
             }),
+            ApiErrorCodes.StorageError or ApiErrorCodes.StorageUnavailable => new BillingApiFailed(error with
+            {
+                Title = "Billing is temporarily unavailable",
+                Message = $"The billing portal couldn’t be opened. {Unchanged} Try again in a moment, or contact support if it keeps failing.",
+            }),
             _ when error.StatusCode >= 500 => new BillingApiFailed(error with
             {
                 Title = "Stripe didn’t respond",
@@ -54,6 +59,11 @@ public static class BillingFailures
             {
                 Title = "Contact support to upgrade",
                 Message = "Your Stripe customer is linked to more than one TerraScale account. Support must resolve the link before checkout can open.",
+            }),
+            ApiErrorCodes.StorageError or ApiErrorCodes.StorageUnavailable => new BillingApiFailed(error with
+            {
+                Title = "Billing is temporarily unavailable",
+                Message = $"Checkout couldn’t be opened and nothing was charged. {Unchanged} Try again in a moment, or contact support if it keeps failing.",
             }),
             _ when error.StatusCode >= 500 => new BillingApiFailed(error with
             {

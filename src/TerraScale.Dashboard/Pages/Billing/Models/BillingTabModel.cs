@@ -63,6 +63,8 @@ public sealed record BillingTabModel(
 
     public bool Paused => Status == "paused";
 
+    public bool Trialing => Status == "trialing";
+
     public string PortalAction => PaymentPending ? "Finish payment in Stripe"
         : Paused ? "Manage subscription in Stripe"
         : "Update payment method in Stripe";

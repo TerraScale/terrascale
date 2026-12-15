@@ -157,6 +157,8 @@
         : Model.AccountError is not null || Model.SubscriptionError is not null ? "Unavailable"
         : !Model.HasLiveSubscription ? "No charges"
         : Model.PaymentPending ? "No charges yet"
+        : Model.Paused ? "No charges while paused"
+        : Model.Trialing ? "No charges during trial"
         : Price(Model.SubscribedSlug);
 
     private string EstimateNote =>
@@ -168,6 +170,12 @@
                     ? "You have no paid subscription, so nothing is billed. Usage above your plan limits is blocked, never billed."
                     : Model.PaymentPending
                         ? "Your first payment hasn't completed, so Free limits apply and nothing is billed until Stripe confirms it."
+                    : Model.Paused
+                        ? "Your subscription is paused, so Free limits apply and Stripe collects nothing until it resumes."
+                    : Model.Trialing
+                        ? $"Your {Model.SubscribedName} trial. Stripe issues the first invoice when the trial ends."
+                    : Model.PlanOf(Model.SubscribedSlug) is null
+                        ? $"Plan prices couldn't be loaded. {BillingFailures.Unchanged} Reload to try again."
                         : Model.Subscription is { CancelAtPeriodEnd: true }
                             ? $"Your {Model.SubscribedName} subscription price for this period. It is set to cancel at period end, so Stripe issues no renewal invoice."
                             : $"Your {Model.SubscribedName} subscription price. No metered usage is authorized this month, so nothing else is added. Stripe issues invoices at renewal.";

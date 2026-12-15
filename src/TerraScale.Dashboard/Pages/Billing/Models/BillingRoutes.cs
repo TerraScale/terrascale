@@ -118,7 +118,8 @@ public static class BillingRoutes
 
     private static bool IsLoopbackHost(string host) =>
         string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-        || (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var address) && System.Net.IPAddress.IsLoopback(address));
+        || string.Equals(host, "127.0.0.1", StringComparison.Ordinal)
+        || string.Equals(host, "[::1]", StringComparison.Ordinal);
 
     public static bool IsSafeRedirect(string? url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri)
