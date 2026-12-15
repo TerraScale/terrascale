@@ -12,7 +12,7 @@
             <p class="card-sub ts-overview-window" id="overview-window">
                 <span>@Traffic.Window</span>
                 <span aria-hidden="true">·</span>
-                <time datetime="@Traffic.LoadedAtIso" id="overview-freshness">@Traffic.Freshness</time>
+                <time datetime="@Traffic.LoadedAtIso" id="overview-freshness" title="@OverviewTraffic.Lag">@Traffic.Freshness</time>
             </p>
         </div>
         <div class="ts-overview-traffic-actions">
@@ -98,13 +98,13 @@
                       FormatValue="@AnalyticsRoutes.Milliseconds"
                       ZeroSeriesMessage="No timed requests in this range" />
         </ts-chart-group>
-        <p class="ts-hint" id="overview-chart-hint">Hover, tap or focus a chart and use the arrow keys to read each @Traffic.IntervalUnit. Gaps in latency mark intervals with no requests.</p>
+        <p class="ts-hint" id="overview-chart-hint">Hover, tap or focus a chart and use the arrow keys to read each @Traffic.IntervalUnit. Gaps in latency mark intervals with no requests. @OverviewTraffic.Lag</p>
     }
     else if (Traffic.Loaded && !Traffic.HasTraffic)
     {
         <EmptyState Id="overview-traffic-empty"
                     Title="@($"No requests in the {Traffic.RangeLabel}")"
-                    Message="No traffic was measured in this window, so there is no error rate or latency to report. This does not indicate an outage."
+                    Message="No traffic was measured in this window, so there is no error rate or latency to report. This does not indicate an outage. Requests from the last minute may not appear yet."
                     Icon="LineChart"
                     Compact="true">
             @foreach (var wider in Traffic.WiderRanges)

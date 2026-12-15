@@ -86,7 +86,9 @@ public sealed record OverviewTraffic(
         " · ",
         new[] { "All databases", $"Last {Range}", Interval, "UTC" });
 
-    public string Freshness => $"Updated {DashboardFormat.Time(LoadedAt)}";
+    public string Freshness => $"Loaded {DashboardFormat.Time(LoadedAt)}";
+
+    public const string Lag = "Metrics are collected in batches, so totals can trail live traffic by up to a minute.";
 
     public string LoadedAtIso => LoadedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
