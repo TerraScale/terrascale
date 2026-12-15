@@ -278,18 +278,21 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     expectStatus(login, 303, "POST /login");
     const cookie = sessionCookie(login.headers.getSetCookie());
     const query = `projectId=${projectId}&db=${db}&col=${col}`;
-    const live = await SseStream.open(http.baseUrl, `/app/_/explorer/live-query?${query}`, { headers: { cookie } });
+    const datastarHeaders = { cookie, accept: "text/event-stream, text/html, application/json", "accept-encoding": "gzip, br", "datastar-request": "true" };
+    const live = await SseStream.open(http.baseUrl, `/app/_/explorer/live-query?${query}`, { headers: datastarHeaders });
     const docs = `/databases/${db}/collections/${col}/documents`;
     try {
       const [explorer, nav] = await Promise.all([
         http.get(`/app/explorer?${query}`, { headers: { cookie } }),
-        http.get(`/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}`, { headers: { cookie } }),
+        http.get(`/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}`, { headers: datastarHeaders }),
       ]);
       expectStatus(explorer, 200, "GET /app/explorer");
       ok(explorer.text.includes('id="ts-confirm"'), "explorer must render the ts-confirm dialog");
       ok(explorer.text.includes("/api/docs"), "explorer must link the API reference");
       ok(!explorer.text.includes("window.confirm("), "explorer must not use window.confirm(");
       expectStatus(nav, 200, "GET /app/_/navigate");
+      equal(nav.headers.get("content-encoding"), "br", "dashboard navigation compresses Datastar patches");
+      equal(live.headers.get("content-encoding"), "br", "live dashboard rows use negotiated compression");
       ok((nav.headers.get("content-type") ?? "").startsWith("text/event-stream"), "navigate content-type");
       ok(nav.text.includes('"_tab":"databases"'), "navigate patches _tab signal");
       ok(nav.text.split("\n\n").some((block) => block.includes("event: datastar-patch-elements") && block.includes("data: selector #ts-main-leaving\n") && block.includes("data: mode after\n")), "navigate stages the next #ts-main after the current view");

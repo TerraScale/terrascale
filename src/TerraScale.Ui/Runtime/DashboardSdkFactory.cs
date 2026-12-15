@@ -1,6 +1,6 @@
 namespace TerraScale.Ui.Runtime;
 
-public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, DashboardOptions options)
+public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, DashboardOptions options, DashboardBookmarkTarget target, TimeProvider clock)
 {
     public const string HttpClientName = "TerraScale.Dashboard";
     public const string UploadHttpClientName = "TerraScale.Dashboard.Upload";
@@ -10,7 +10,6 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
 
     private const string ForwardedForHeader = "X-Forwarded-For";
     private const string AnonymousKey = "";
-    private const int MaxBookmarkLength = 512;
 
     private static readonly object ClientsKey = new();
 
@@ -40,14 +39,6 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
     }
 
     public static string? SessionToken(HttpContext context) => DashboardCookies.Read(context, DashboardCookies.Session);
-
-    public static string? IncomingBookmark(HttpContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        var fromQuery = context.Request.Query.TryGetValue(BookmarkQuery, out var values) && values.Count > 0 ? values[0] : null;
-        var candidate = fromQuery is { Length: > 0 } ? fromQuery : DashboardCookies.Read(context, DashboardCookies.Bookmark);
-        return IsValidBookmark(candidate) ? candidate : null;
-    }
 
     private TerraScaleClient Resolve(HttpContext context, string token)
     {
@@ -86,31 +77,27 @@ public sealed class DashboardSdkFactory(IHttpClientFactory httpClientFactory, Da
             headers[ForwardedForHeader] = address.ToString();
         }
 
-        var bookmark = IncomingBookmark(context);
+        var (bookmark, scope) = DashboardBookmarks.Read(context, clock);
+        var bookmarks = new DashboardBookmarks(handlers.CreateHandler(httpClientName), target, bookmark, scope);
+        var http = new HttpClient(bookmarks)
+        {
+            Timeout = httpClientName == UploadHttpClientName ? UiRegistration.UploadTimeout : UiRegistration.ApiTimeout,
+        };
+        context.Response.RegisterForDispose(http);
         var client = new TerraScaleClient(new TerraScaleClientOptions
         {
             BaseUrl = options.ApiBaseUri,
-            HttpClient = httpClientFactory.CreateClient(httpClientName),
+            HttpClient = http,
             Token = token,
             Bookmark = bookmark,
             DefaultHeaders = headers,
         });
         context.Response.RegisterForDispose(client);
-        context.Response.OnStarting(static state =>
+        context.Response.OnStarting(() =>
         {
-            var (httpContext, sdk, initial) = ((HttpContext, TerraScaleClient, string?))state;
-            if (sdk.LastBookmark is { } latest && IsValidBookmark(latest) && !string.Equals(latest, initial, StringComparison.Ordinal))
-            {
-                DashboardCookies.SetBookmark(httpContext, latest);
-            }
-
+            bookmarks.Persist(context, bookmark, client.LastBookmark);
             return Task.CompletedTask;
-        }, (context, client, bookmark));
+        });
         return client;
     }
-
-    private static bool IsValidBookmark(string? value) =>
-        value is { Length: > 0 and <= MaxBookmarkLength }
-        && value.AsSpan().IndexOfAny('\r', '\n') < 0
-        && value.All(static c => c is > ' ' and < (char)127);
 }

@@ -249,15 +249,8 @@ public sealed class ThresholdCompressionMiddleware(RequestDelegate next)
         return 1.0;
     }
 
-    private static bool IsDatastarPath(PathString path)
-    {
-        var value = path.Value;
-        return value is not null
-            && value.Length >= 2
-            && value[0] == '/'
-            && value[1] == '_'
-            && (value.Length == 2 || value[2] == '/');
-    }
+    private static bool IsDatastarPath(PathString path) =>
+        path.StartsWithSegments("/_") || path.StartsWithSegments("/app/_");
 
     private static bool IsApiDataPath(PathString path)
     {

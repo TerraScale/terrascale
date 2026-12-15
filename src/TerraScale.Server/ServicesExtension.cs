@@ -505,6 +505,7 @@ public static class ServicesExtension
                 config.GitHub.IsConfigured,
                 config.Stripe.IsConfigured,
                 security.MaxObjectBytes);
+            services.AddSingleton<DashboardBookmarkTarget>(ReplicationBookmarkMiddleware.ResolveTargetDatabase);
             services.AddTerraScaleUi(options);
             services.AddTerraScaleDashboard(options);
             services.AddTerraScaleDocs();
