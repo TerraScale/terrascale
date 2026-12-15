@@ -162,7 +162,9 @@ export type KnownErrorCode =
   | 'invalid_name'
   | 'socket_unavailable'
   | 'socket_closed'
-  | 'frame_too_large';
+  | 'frame_too_large'
+  | 'queue_invalid_options'
+  | 'queue_invalid_record';
 
 export type SdkErrorCode = KnownErrorCode | (string & {});
 

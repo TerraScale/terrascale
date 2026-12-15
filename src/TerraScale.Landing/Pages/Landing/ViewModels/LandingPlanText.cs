@@ -32,6 +32,10 @@ public static class LandingPlanText
         ? $"{Dollars(rate)} per million extra operations · opt in with a cap"
         : null;
 
+    public static string? ExtraStorage(BillingPlan plan) => plan is { PerExtraGiBMonthCents: { } rate, MaxAuthorizedStorageBytes: { } total }
+        ? $"{Dollars(rate)} per extra GiB-month · opt in up to {DashboardFormat.Bytes(total)}"
+        : null;
+
     public static string? MeteredRequests(BillingPlan plan) => plan.PerMillionRequestsCents is { } rate
         ? $"{Dollars(rate)} per million database operations, metered from the first operation"
         : null;

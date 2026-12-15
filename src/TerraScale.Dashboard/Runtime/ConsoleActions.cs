@@ -30,7 +30,7 @@ public static class ConsoleActions
         return builder.ToString();
     }
 
-    public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled'}})";
+    public static string Submit(string url) => $"@post({DashboardJson.JsString(url)}, {{contentType: 'form', requestCancellation: 'disabled', retryMaxCount: 0}})";
 
     public static string ConfirmSubmit(string url, string question, string title = "Are you sure?", string label = "Confirm", bool danger = true) =>
         DashboardConfirm.Guard(Submit(url), title, question, label, danger);

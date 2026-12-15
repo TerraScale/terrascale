@@ -120,11 +120,23 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         out UploadStorageReservationOutcome outcome)
     {
-        if (_cache.FindAccount(ownerId, out _) is not { Effective: { } plan }
+        if (_cache.FindAccount(ownerId, out _) is not { Effective: { } plan } account
             || !_cache.TryGetOwnerStorage(ownerId, out var ownerStorage))
         {
             outcome = default;
             return false;
+        }
+
+        var limit = plan.Limits.MaxStorageBytes;
+        if (StorageRate(plan, account.Subscription) > 0)
+        {
+            if (!_cache.TryGetStorageQuota(ownerId, out var cachedQuota) || cachedQuota is not QuotaAvailable { Resource: StorageResource } available)
+            {
+                outcome = default;
+                return false;
+            }
+
+            limit = available.Limit;
         }
 
         lock (_reservationLock)
@@ -136,7 +148,7 @@ public sealed partial class BillingStore : IDisposable
             }
 
             var usedBytes = objectBytes + ownerStorage.DatabaseBytes + ownerStorage.BackupBytes;
-            outcome = ReserveForUploadLocked(ownerId, plan, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, usedBytes);
+            outcome = ReserveForUploadLocked(ownerId, plan, limit, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, usedBytes);
             return true;
         }
     }
@@ -149,20 +161,31 @@ public sealed partial class BillingStore : IDisposable
         long releasedBytes,
         CancellationToken cancellationToken)
     {
-        var plan = await ResolveEffectivePlanAsync(ownerId, cancellationToken);
-        return plan switch
+        var billing = await ReadAccountBillingAsync(ownerId, cancellationToken);
+        if (billing is not AccountBilling account)
         {
-            PlanInfo info => await WithMeasuredStorageAsync<UploadStorageReservationOutcome>(
-                ownerId,
-                storage => storage switch
-                {
-                    StorageBreakdownBytes used => ReserveForUploadLocked(ownerId, info, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total),
-                    BillingStorageError s => s,
-                },
-                cancellationToken),
-            BillingNotFound nf => new BillingStorageError(nf.Message),
-            BillingStorageError s => s,
-        };
+            return billing is BillingNotFound nf ? new BillingStorageError(nf.Message)
+                : billing is BillingStorageError s ? s : new BillingStorageError("Account billing unavailable.");
+        }
+
+        var info = account.Effective;
+        var limit = await StorageLimitAsync(ownerId, info, account.Subscription, cancellationToken);
+        return await WithMeasuredStorageAsync<UploadStorageReservationOutcome>(
+            ownerId,
+            storage => (storage, limit) switch
+            {
+                (StorageBreakdownBytes used, long cap) =>
+                    ReserveForUploadLocked(ownerId, info, cap, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total),
+                (StorageBreakdownBytes used, BillingStorageError unconfirmed) =>
+                    ReserveForUploadLocked(ownerId, info, info.Limits.MaxStorageBytes, declaredBytes, maxObjectBytes, chunkSliceBytes, releasedBytes, used.Total) switch
+                    {
+                        UploadStorageReservation granted => granted,
+                        PlanLimitExceeded => unconfirmed,
+                        BillingStorageError failure => failure,
+                    },
+                (BillingStorageError s, _) => s,
+            },
+            cancellationToken);
     }
 
     private async ValueTask<T> WithMeasuredStorageAsync<T>(
@@ -203,6 +226,7 @@ public sealed partial class BillingStore : IDisposable
     private UploadStorageReservationOutcome ReserveForUploadLocked(
         string ownerId,
         PlanInfo plan,
+        long limit,
         long? declaredBytes,
         long maxObjectBytes,
         long chunkSliceBytes,
@@ -212,11 +236,11 @@ public sealed partial class BillingStore : IDisposable
         var reserved = _reservedBytes.GetValueOrDefault(ownerId);
         var inUse = usedBytes + reserved;
         var effectiveUsed = Math.Max(0L, inUse - releasedBytes);
-        var remaining = Math.Max(0L, plan.Limits.MaxStorageBytes - effectiveUsed);
+        var remaining = Math.Max(0L, limit - effectiveUsed);
         var reserveBytes = declaredBytes ?? Math.Min(remaining, Math.Min(maxObjectBytes, Math.Max(chunkSliceBytes, releasedBytes)));
-        if (effectiveUsed > plan.Limits.MaxStorageBytes || reserveBytes > remaining)
+        if (effectiveUsed > limit || reserveBytes > remaining)
         {
-            return new PlanLimitExceeded(StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse);
+            return new PlanLimitExceeded(StorageResource, plan.Slug, limit, inUse);
         }
 
         var replacementBytes = Math.Min(releasedBytes, reserveBytes);
@@ -228,7 +252,7 @@ public sealed partial class BillingStore : IDisposable
         }
 
         var reservation = new StorageReservation(this, ownerId, reserveBytes, replacementBytes);
-        return new UploadStorageReservation(reservation, StorageResource, plan.Slug, plan.Limits.MaxStorageBytes, inUse);
+        return new UploadStorageReservation(reservation, StorageResource, plan.Slug, limit, inUse);
     }
 
     internal void Release(string ownerId, long bytes)

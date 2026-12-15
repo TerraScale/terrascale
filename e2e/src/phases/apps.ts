@@ -38,6 +38,15 @@ async function buildStarter(): Promise<Buffer> {
   try {
     const cwd = path.join(root, name);
     await run("dotnet", [cliDll, "new", cwd]);
+    const source = path.join(cwd, "App.cs");
+    const original = await readFile(source, "utf8");
+    await writeFile(source, original.replace('if (request.Path != "/")', `if (request.Path == "/api/mine")
+        {
+            if (request.Method == "POST") return Response.Text("saved").Insert("notes", "shared", """{"title":"Private"}""");
+            if (request.Documents is null) return Response.Find("notes", "shared");
+            return Response.Text(request.Documents.Rows.Count == 0 ? "empty" : "found");
+        }
+        if (request.Path != "/")`));
     await mkdir(path.join(cwd, "dist", "browser", "scripts"), { recursive: true });
     await writeFile(path.join(cwd, "dist", "browser", "scripts", "brew.js"), script);
     await writeFile(path.join(cwd, "dist", "browser", "netwasm.browser.mjs"), script);
@@ -65,8 +74,12 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
     }
     const component = result.value;
     const settings = `/projects/${a.id}/tenancy`;
+    const notes = { name: "notes", mode: "Schema", fields: [{ name: "title", type: "Text", required: true }] };
+    const template = { name: "notebook", version: 1, collections: [notes] };
+    expectJson(await http.post(`/projects/${a.id}/schema-templates`, template, { token }), 200, "publish personal notes schema");
+    const databases = [{ name: "main", template: template.name, version: template.version }];
     const configure = async (fields: object[]) =>
-      expectJson(await http.send("PUT", settings, { token, json: { personalDatabases: true, types: [{ key: "person", fields }] } }), 200, "configure personal databases");
+      expectJson(await http.send("PUT", settings, { token, json: { personalDatabases: true, types: [{ key: "person", fields, databases }] } }), 200, "configure personal databases");
     await configure([{ name: "department", type: "text", required: true }]);
     const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
     const deployed = expectJson(await deploy(component), 200, "deploy starter");
@@ -74,10 +87,12 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       const first = str(deployed["version"], "deployed version");
       let version = first;
       const origin = new URL(str(deployed["url"], "app URL"));
-      const send = async (method: "GET" | "POST", route: string, accept?: string, address = origin) => {
+      const send = async (method: "GET" | "POST", route: string, accept?: string, address = origin, expected?: string, cookie?: string) => {
         const headers: Record<string, string> = method === "POST"
           ? { Host: address.host, Origin: address.origin, "Content-Type": "application/x-www-form-urlencoded" }
           : { Host: address.host };
+        if (expected !== undefined) headers["X-App-Version"] = expected;
+        if (cookie) headers["Cookie"] = cookie;
         if (accept !== undefined) {
           headers["Accept"] = accept;
         }
@@ -108,6 +123,13 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       const mount = "/classes/inbox";
       const tenant = new URL("http://demo.club.example");
       const scoped = (route: string, host = tenant) => send("GET", route, undefined, host);
+      const domains = `/projects/${a.id}/app-domains`;
+      const pending = new URL(`http://pending-${a.id.toLowerCase()}.com`);
+      const registration = expectJson(await http.post(domains, { host: pending.hostname, app: name, path: "/team" }, { token }), 201, "request route");
+      equal(registration["status"], "pending_verification", "a host needs ownership verification");
+      equal(obj(registration["verification"], "DNS challenge")["type"], "TXT", "DNS verification");
+      equal((await scoped("/team", pending)).headers["x-app-version"], undefined, "an unverified name cannot serve the project app");
+      expectStatus(await http.delete(`${domains}/${str(registration["id"], "route id")}`, { token }), 200, "remove pending route");
       await writeFile(routeFile + ".new", JSON.stringify([
         { host: "club.example", projectId: a.id, app: name },
         { host: "*.club.example", projectId: a.id, app: name },
@@ -157,6 +179,10 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       version = str(updated["version"], "second version");
       ok(version !== first, "second release has a new version");
       equal(arr(updated["releases"], "releases").map((item, i) => str(obj(item, `release ${i}`)["version"], `release ${i}.version`)), [version, first], "release history");
+      const staleApi = await send("GET", "/api/results", "application/json", origin, first);
+      equal(staleApi.status, 409, "old island cannot read a new release");
+      equal(staleApi.headers["x-app-conflict"], "release", "island can distinguish release changes from data conflicts");
+      equal((await send("GET", "/api/results", "application/json", origin, version)).status, 200, "current island can read");
       const stale = await send("POST", action, "text/html");
       ok(!str(stale.headers["content-security-policy"], "error policy").includes("blob:"), "stale errors keep the default policy");
       equal(stale.status, 409, `stale submission ${stale.body.slice(0, 200)}`);
@@ -170,17 +196,18 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       version = first;
       equal(await results(), { coffee: 1, tea: 0, total: 1 }, "rollback keeps poll results");
       const member = new URLSearchParams({ email: `member-${version.slice(0, 8)}@example.com`, password: "correct-horse-battery-staple" }).toString();
-      const signIn = async (mode: "register" | "login"): Promise<void> => {
+      const signIn = async (mode: "register" | "login", form = member): Promise<string> => {
         const response = await new Promise<IncomingMessage>((resolve, reject) => {
           request(`${http.baseUrl}/_auth/${mode}`, {
             method: "POST",
-            headers: { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(member.length) },
+            headers: { Host: origin.host, Origin: origin.origin, "Content-Type": "application/x-www-form-urlencoded", "Content-Length": String(form.length) },
             signal: AbortSignal.timeout(15_000),
-          }, resolve).on("error", reject).end(member);
+          }, resolve).on("error", reject).end(form);
         });
         const body = await text(response);
         ok(response.statusCode === 302 || response.statusCode === 303, `app ${mode}: ${response.statusCode} ${body.slice(0, 200)}`);
         ok(response.headers["set-cookie"] !== undefined, `app ${mode} sets a session cookie`);
+        return response.headers["set-cookie"].map((value) => value.split(";")[0]).join("; ");
       };
       const people = async () => arr(expectJson(await http.get(`/projects/${a.id}/tenants?type=person`, { token }), 200, "person tenants")["items"], "people.items")
         .map((item, i) => str(obj(item, `person ${i}`)["id"], `person ${i}.id`));
@@ -208,10 +235,28 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
         return { id: db["id"], name: tenant["name"], environment: tenant["environment"], service: tenant["service"], state: tenant["state"] };
       });
       const created = await personal();
-      equal(created.map(({ id: _, ...spec }) => spec), [{ name: "main", environment: "production", service: "app", state: "ready" }], "one default personal database");
-      await signIn("login");
+      equal(created.map(({ id: _, ...spec }) => spec), [{ name: "main", environment: "production", service: "app", state: "pending" }], "one personal database awaiting its first write");
+      const firstUser = await signIn("login");
       equal(await people(), person, "login keeps one person tenant");
       equal(await personal(), created, "login keeps the same personal database");
+      const bound = expectJson(await http.post(`${app}/deploy`, { component: withMarker(component, "personal").toString("base64"), database: "@personal" }, { token }), 200, "deploy a personal release");
+      version = str(bound["version"], "personal version");
+      equal(obj(arr(bound["releases"], "personal releases")[0], "personal release")["database"], { name: "@personal", id: "@personal", readOnly: false }, "release binds each user to their personal database");
+      equal(await results(), { coffee: 1, tea: 0, total: 1 }, "personal release keeps shared poll results");
+      const mine = (cookie: string, method: "POST" | "GET" = "GET") => send(method, "/api/mine", undefined, origin, version, cookie);
+      equal((await mine("")).status, 401, "a personal read requires sign-in");
+      equal((await mine(firstUser, "POST")).body, "saved", "write in the first user's database");
+      equal((await personal())[0]?.state, "ready", "first write activates the personal schema");
+      const secondUser = await signIn("register", member.replace("member-", "other-"));
+      const provisionBy = Date.now() + 5000;
+      let other = await mine(secondUser);
+      while (other.status === 503 && Date.now() < provisionBy) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        other = await mine(secondUser);
+      }
+      equal(other.body, "empty", "the second user cannot see the first user's note");
+      equal((await mine(secondUser, "POST")).body, "saved", "the same document id is available to another user");
+      equal((await mine(firstUser)).body, "found", "the first user still sees their note");
       const rejected = expectJson(await deploy(component.subarray(0, 8)), 400, "deploy truncated starter");
       equal(rejected["code"], "invalid_app", "rejected release");
       equal(await results(), { coffee: 1, tea: 0, total: 1 }, "retained poll results");
@@ -222,6 +267,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       equal(staleInvoke["code"], "app_conflict", "stale release");
       const reader = expectJson(await http.post(`/projects/${a.id}/keys`, { name: "app-logs-reader", scopes: ["read"] }, { token }), 201, "create read key");
       const readKey = str(reader["secret"], "read key secret");
+      expectStatus(await http.get(domains, { token: readKey }), 403, "project keys cannot manage app domains");
       equal(expectJson(await http.post(`${app}/invoke`, { path: "/api/results", body: "" }, { token: readKey }), 403, "read key invoke")["code"], "insufficient_scope", "invoke needs admin");
       equal(expectJson(await http.get(`${app}/logs`, { token: readKey }), 403, "read key logs")["code"], "insufficient_scope", "logs need admin");
       expectStatus(await http.delete(`/projects/${a.id}/keys/${str(obj(reader["key"], "read key")["id"], "read key id")}`, { token }), 200, "delete read key");

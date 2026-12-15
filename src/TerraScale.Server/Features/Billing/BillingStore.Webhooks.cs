@@ -239,6 +239,7 @@ public sealed partial class BillingStore
         }
 
         await ReviewDepartingUsageAsync(previous.Billing, next.Billing, cancellationToken);
+        await EndStorageGrantAsync(previous.Billing, next.Billing, cancellationToken);
         return new AccountRefresh(Transition(previous.Billing.Subscription, next.Billing.Subscription), notices);
     }
 

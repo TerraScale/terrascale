@@ -6,12 +6,19 @@
 <div id="ts-release" class="ts-release" role="status" hidden="@(!Stale)" data-state="updated">
     <div class="ts-release-inner">
         <span class="ts-release-icon" aria-hidden="true">@UiIcons.Svg("RefreshCw", 18)</span>
-        <p class="ts-release-copy">
+        <p class="ts-release-copy ts-release-release">
             <strong>@(pt ? "Este app foi atualizado." : "This app was updated.")</strong>
             <span class="ts-release-updated">@(pt ? "Alterações não salvas continuam nesta página até você carregar a versão mais recente." : "Unsaved changes stay on this page until you load the latest version.")</span>
             <span class="ts-release-rejected">@(pt ? "Suas alterações não foram enviadas e nada foi salvo. Copie o que precisar e carregue a versão mais recente." : "Your changes weren’t sent, so nothing was saved. Copy what you need, then load the latest version.")</span>
         </p>
-        <a class="ts-button ts-tone-primary" href="@(AppNodes.Prefix(Mount) + href)">@(pt ? "Carregar versão mais recente" : "Load latest version")</a>
+        <p class="ts-release-copy ts-release-conflict">
+            <strong>@(pt ? "Estes dados mudaram." : "This data changed.")</strong>
+            <span>@(pt ? "Outra alteração foi salva antes da sua, então nada foi salvo. Suas alterações continuam no formulário para você revisar e enviar de novo." : "Another change was saved before yours, so nothing was saved. Your changes stay in the form so you can review them and submit again.")</span>
+        </p>
+        <a class="ts-button ts-tone-primary" href="@(AppNodes.Prefix(Mount) + href)">
+            <span class="ts-release-release">@(pt ? "Carregar versão mais recente" : "Load latest version")</span>
+            <span class="ts-release-conflict">@(pt ? "Carregar dados mais recentes" : "Load latest data")</span>
+        </a>
     </div>
 </div>
 

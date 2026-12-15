@@ -31,7 +31,8 @@ public sealed partial class BillingStore
         long LastHeard = 0,
         long? TieAt = null,
         string? LatestStatusEventId = null,
-        bool StripeKnown = false);
+        bool StripeKnown = false,
+        long[]? StorageBreaks = null);
 
     private sealed record AccountSources(StoredDocument? Account, IReadOnlyList<PlanInfo> Plans, IReadOnlyList<EventRow> Rows, IReadOnlySet<string>? Shared = null, bool Cacheable = true)
     {
@@ -182,7 +183,10 @@ public sealed partial class BillingStore
             state.SubscriptionId,
             state.PeriodEnd,
             state.CancelAtPeriodEnd,
-            plan.Limits);
+            plan.Limits)
+        {
+            StorageBreaks = state.StorageBreaks ?? [],
+        };
 
     private static SubscriptionInfo Pending(string userId, StoredDocument? account, SubscriptionState state, PlanInfo free) =>
         new(account?.Id ?? string.Empty, userId, free.Slug, free.Name, IncompleteStatus, state.CustomerId, state.SubscriptionId, null, false, free.Limits);
@@ -410,8 +414,14 @@ public sealed partial class BillingStore
             heard.Max(static row => (long?)row.Created) ?? 0,
             TieAt(heard, latest),
             latest?.EventId,
-            created.HasValue);
+            created.HasValue,
+            [.. rows.Where(row => EndsStorageGrant(row, plans)).Select(static row => row.Created)]);
     }
+
+    private static bool EndsStorageGrant(EventRow row, Dictionary<string, PlanInfo> plans) =>
+        (row.PlanId is { } planId && plans.TryGetValue(planId, out var plan) && plan.Slug != "pro")
+        || (IsStatusRow(row.EventType) && row.Status is { } status
+            && MapStripeStatus(status) is UnpaidStatus or PausedStripeStatus or CanceledStatus);
 
     private static long? TieAt(IEnumerable<EventRow> heard, EventRow? latest)
     {

@@ -15,6 +15,10 @@ const binaryName = process.platform === "win32" ? "terrascale.exe" : "terrascale
 
 export const cliDll = path.join(repoRoot, "tools", "TerraScale.Cli", "bin", "Release", "net11.0", "ts.dll");
 
+export const containerAllowlistFile = (dataDir: string): string => path.join(dataDir, "containers.json");
+
+export const containerLedgerFile = (dataDir: string): string => path.join(dataDir, "containers", "releases.db");
+
 export const serverIdentity = { region: "local", node: "local-e2e" } as const;
 
 export const PLATFORM_OWNER_EMAIL = "platform-owner@terrascale.test";
@@ -235,6 +239,7 @@ export class ServerProcess {
     const purgeCapture = await CloudflarePurgeCapture.start();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-"));
     fs.writeFileSync(path.join(dataDir, "app-routes.json"), "[]");
+    fs.writeFileSync(containerAllowlistFile(dataDir), JSON.stringify({ services: [] }));
     const s3Dir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-s3-"));
     const mailDir = fs.mkdtempSync(path.join(os.tmpdir(), "terrascale-e2e-mail-"));
     return new ServerProcess(binary, reservation, port, dataDir, s3Dir, mailDir, purgeCapture, resolveDotnetRoot());
@@ -258,6 +263,8 @@ export class ServerProcess {
       TS_LOCAL_DEV: "true",
       TS_APPS_DOMAIN: "localhost",
       TS_APP_ROUTES_FILE: path.join(this.dataDir, "app-routes.json"),
+      TS_CONTAINERS_ALLOWLIST: containerAllowlistFile(this.dataDir),
+      TS_CONTAINERS_LEDGER: containerLedgerFile(this.dataDir),
       TS_REGION: serverIdentity.region,
       TS_NODE: serverIdentity.node,
       TS_AUTH_RATE_LIMIT_PER_MINUTE: String(serverLimits.authRateLimitPerMinute),

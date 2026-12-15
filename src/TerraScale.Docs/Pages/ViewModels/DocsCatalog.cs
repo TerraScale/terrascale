@@ -56,13 +56,13 @@ public static class DocsCatalog
             "sdk-typescript",
             "TypeScript SDK",
             "SDKs",
-            "Use @terrascale/sdk with generated schema types, vector search and usePaginatedQuery, and resolve personal databases and run schema rollouts from a trusted backend.",
+            "Use @terrascale/sdk with generated schema types, shared queues, vector search and usePaginatedQuery, and resolve personal databases and run schema rollouts from a trusted backend.",
             typeof(SdkTypeScriptPage)),
         new(
             "sdk-go",
             "Go SDK",
             "SDKs",
-            "Use the standard-library Go client for personal databases, background schema rollouts, typed documents, vector search, streaming iterators and live queries.",
+            "Use the standard-library Go client for shared queues, personal databases, background schema rollouts, typed documents, vector search, streaming iterators and live queries.",
             typeof(SdkGoPage)),
         new(
             "sdk-rust",

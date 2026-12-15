@@ -70,6 +70,19 @@ public sealed class BillingClient
             cancellationToken);
     }
 
+    public Task<SetStorageBudgetOutcome> SetStorageBudgetAsync(SetStorageBudget request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return _transport.SendBodyAsync<SetStorageBudget, StorageBudget, SetStorageBudgetOutcome>(
+            HttpMethod.Post,
+            "billing/storage-budget",
+            request,
+            SdkWireJsonContext.Default.SetStorageBudget,
+            SdkWireJsonContext.Default.StorageBudget,
+            static body => body,
+            cancellationToken);
+    }
+
     public Task<GetAccountUsageOutcome> GetAccountUsageAsync(CancellationToken cancellationToken = default) =>
         _transport.GetAsync<AccountUsage, GetAccountUsageOutcome>("billing/usage", SdkWireJsonContext.Default.AccountUsage, static body => body, cancellationToken);
 

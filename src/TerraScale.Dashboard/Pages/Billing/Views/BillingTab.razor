@@ -99,6 +99,10 @@
                         {
                             <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#billing-request-budget">Authorize extra operations</a>
                         }
+                        else if (CanExtendStorage(account))
+                        {
+                            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="#billing-storage-budget">Authorize extra storage</a>
+                        }
                         else
                         {
                             <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="#billing-plans" data-on:click="@PanelTabs.Open("billing", "plans")">View plans</a>
@@ -164,6 +168,37 @@
                     }
                 </div>
             }
+            @if (account.EffectivePlanSlug == "pro" && account.StorageBudget is { } storage)
+            {
+                <div class="ts-section-flat ts-stack-sm" id="billing-storage-budget">
+                    <h3 class="card-title">Extra storage</h3>
+                    <p class="ts-hint">@Dollars(storage.RateCentsPerGiBMonth) per extra GiB-month above the included @Bytes(storage.IncludedBytes), averaged hourly. Choose how much extra storage Pro may use, up to @Count(storage.MaxExtraGiB) GiB for @Bytes(storage.IncludedBytes + storage.MaxExtraGiB * 1_073_741_824L) in total. The limit stays until you change or stop it, or your Pro subscription ends. It never rises on its own, and your operation cap never pays for storage. When it ends, your data stays and writes that need more space stop.</p>
+                    @if (storage.ExtraGiB > 0)
+                    {
+                        <p class="tabular-nums">@Count(storage.ExtraGiB) GiB extra authorized · limit @Bytes(storage.StorageLimitBytes) · @Bytes(storage.BillableBytes) billable now · @Dollars(storage.EstimatedExtraCents) so far this month, at most @Dollars(storage.MaxMonthlyCents) for a full month.</p>
+                    }
+                    @if (storage.MinExtraGiB > 0)
+                    {
+                        <p class="ts-hint">You store more than the included storage. Delete data before lowering the limit below @Count(storage.MinExtraGiB) GiB.</p>
+                    }
+                    <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                        <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                        <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
+                        <label class="ts-label" for="storage-extra">Extra GiB</label>
+                        <input class="ts-input input" type="number" id="storage-extra" name="extra" min="@Math.Max(1, storage.MinExtraGiB)" max="@storage.MaxExtraGiB" step="1" value="@(storage.ExtraGiB > 0 ? storage.ExtraGiB : null)" required />
+                        <SubmitButton Busy="@StorageBusy" Variant="primary" Size="sm">@(storage.ExtraGiB == 0 ? "Authorize extra storage" : "Change extra storage")</SubmitButton>
+                    </form>
+                    @if (storage.ExtraGiB > 0 && storage.MinExtraGiB == 0)
+                    {
+                        <form method="post" action="@Model.StorageBudgetUrl" class="ts-row" data-indicator="@StorageBusy" data-on:submit__prevent="@ConsoleActions.Submit(Model.StorageBudgetUrl)">
+                            <input type="hidden" name="planSlug" value="@account.EffectivePlanSlug" />
+                            <input type="hidden" name="rate" value="@storage.RateCentsPerGiBMonth" />
+                            <input type="hidden" name="extra" value="0" />
+                            <SubmitButton Busy="@StorageBusy" Variant="secondary" Size="sm">Stop extra storage</SubmitButton>
+                        </form>
+                    }
+                </div>
+            }
             <p class="ts-hint">Bulk writes count one operation per affected document. Transactions count one per committed item. Other database requests count once. CDN hits and non-database tasks use zero operations.</p>
             <details class="ts-quick-connect" id="billing-cdn-savings" data-preserve-attr="open">
                 <summary class="ts-quick-connect-summary">
@@ -180,7 +215,7 @@
                     <span class="ts-hint">Free reads preserve your allowance. Only metered usage can reduce a bill.</span>
                 </div>
             </details>
-            <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
+            <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(StorageLimit(account), Bytes)" Ratio="@Ratio(account.StorageBytes, StorageLimit(account))" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
             <div class="grid-2 ts-usage-grid">
                 <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
                 <UsageMeter Label="Database operations this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || OperationLimit(account) <= 0 ? null : Compact(OperationLimit(account)))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, OperationLimit(account)))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} database operations")" />
@@ -396,6 +431,8 @@
 
     private static readonly string BudgetBusy = DashboardBusy.Signal(BillingRoutes.Key, "budget");
 
+    private static readonly string StorageBusy = DashboardBusy.Signal(BillingRoutes.Key, "storage");
+
     private static string Dollars(int cents) => "$" + (cents / 100m).ToString("F2", CultureInfo.InvariantCulture);
 
     private static readonly string PortalBusy = DashboardBusy.Signal(BillingRoutes.Key, "portal");
@@ -453,9 +490,9 @@
     private string OverMessage(AccountUsage account)
     {
         var parts = new List<string>(3);
-        if (AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes))
+        if (AtOrOver(account.StorageBytes, StorageLimit(account)))
         {
-            parts.Add($"Storage is at {Bytes(account.StorageBytes)} of {Bytes(account.Limits.MaxStorageBytes)}. Free up space to resume writes.");
+            parts.Add($"Storage is at {Bytes(account.StorageBytes)} of {Bytes(StorageLimit(account))}. Your data is kept. Free up space to resume writes.");
         }
 
         if (account.ProjectsCount > account.Limits.MaxProjects && account.Limits.MaxProjects > 0)
@@ -470,6 +507,7 @@
 
         parts.Add(Model.Suspended ? "Resolve payment to restore higher limits."
             : CanExtendOperations(account) ? "Authorize a one-time cap for extra operations to resume now."
+            : CanExtendStorage(account) ? "Authorize extra storage to resume writes now."
             : OperationsBlocked(account) && account.EffectivePlanSlug == "pro" ? "No more extra operations are available this month."
             : account.EffectivePlanSlug == "hobby" && OperationsBlocked(account) ? "Upgrade to Pro to keep serving requests this month."
             : account.EffectivePlanSlug == "enterprise" ? "Contact support to discuss a higher limit."
@@ -480,9 +518,9 @@
     private string NearMessage(AccountUsage account)
     {
         var parts = new List<string>(2);
-        if (Near(account.StorageBytes, account.Limits.MaxStorageBytes))
+        if (Near(account.StorageBytes, StorageLimit(account)))
         {
-            parts.Add($"Storage is at {PercentText(account.StorageBytes, account.Limits.MaxStorageBytes)} of {Bytes(account.Limits.MaxStorageBytes)}. Writes that need more space stop at the limit.");
+            parts.Add($"Storage is at {PercentText(account.StorageBytes, StorageLimit(account))} of {Bytes(StorageLimit(account))}. Writes that need more space stop at the limit.");
         }
 
         if (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)))
@@ -496,8 +534,15 @@
     private static bool CanExtendOperations(AccountUsage account) =>
         account is { EffectivePlanSlug: "pro", RequestBudget: { CapCents: 0, Stopped: false } } && OperationsBlocked(account);
 
+    private static bool CanExtendStorage(AccountUsage account) =>
+        account is { EffectivePlanSlug: "pro", StorageBudget: { } storage } && storage.ExtraGiB < storage.MaxExtraGiB
+        && AtOrOver(account.StorageBytes, StorageLimit(account));
+
+    private static long StorageLimit(AccountUsage account) =>
+        account.StorageBudget?.StorageLimitBytes ?? account.Limits.MaxStorageBytes;
+
     private static bool IsOver(AccountUsage account) =>
-        AtOrOver(account.StorageBytes, account.Limits.MaxStorageBytes)
+        AtOrOver(account.StorageBytes, StorageLimit(account))
         || (account.Limits.MaxProjects > 0 && account.ProjectsCount > account.Limits.MaxProjects)
         || OperationsBlocked(account);
 
@@ -511,7 +556,7 @@
         OperationsMetered(account) && account.MonthlyRequests >= OperationLimit(account);
 
     private static bool HasNearLimit(AccountUsage account) =>
-        Near(account.StorageBytes, account.Limits.MaxStorageBytes)
+        Near(account.StorageBytes, StorageLimit(account))
         || (OperationsMetered(account) && Near(account.MonthlyRequests, OperationLimit(account)));
 
     private string SharedMessage(ProjectUsage usage) =>

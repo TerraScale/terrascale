@@ -24,7 +24,7 @@ type ConsumeOptions struct {
 }
 
 type consumer struct {
-	q       *Queue
+	q       *NativeQueue
 	handler QueueHandler
 	batch   int
 	slots   chan struct{}
@@ -36,7 +36,7 @@ type consumer struct {
 	wg      sync.WaitGroup
 }
 
-func (q *Queue) Consume(ctx context.Context, handler QueueHandler, opts *ConsumeOptions) error {
+func (q *NativeQueue) Consume(ctx context.Context, handler QueueHandler, opts *ConsumeOptions) error {
 	if q.err != nil {
 		return q.err
 	}

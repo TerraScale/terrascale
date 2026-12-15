@@ -183,9 +183,13 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     await postStripe(http, subscriptionEvent("customer.subscription.created", paidOwner.id, customer, sub, "active", 0, serverLimits.stripeHobbyPriceId), "activate Hobby");
     equal(expectJson(await http.get("/billing/subscription", { token: paidOwner.token }), 200, "Hobby")["planSlug"], "hobby", "Hobby price mapping");
     equal(plans.map(item => obj(item, "plan")["perMillionRequestsCents"] ?? null), [null, null, 75, 65], "operation pricing");
+    equal(plans.map(item => [obj(item, "plan")["perExtraGiBMonthCents"] ?? null, obj(item, "plan")["maxAuthorizedStorageBytes"] ?? null]),
+      [[null, null], [null, null], [100, 500 * 1_073_741_824], [null, null]], "only Pro sells opt-in extra storage up to 500 GiB");
     equal(plans.map(item => obj(item, "plan")["usageBilling"] ?? null), [null, null, "preview", "preview"], "only Pro and Enterprise support usage invoices");
     const hobbyUsage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Hobby usage");
     equal(hobbyUsage["requestBudget"] ?? null, null, "Hobby cannot buy extra requests");
+    equal(hobbyUsage["storageBudget"] ?? null, null, "Hobby cannot buy extra storage");
+    expectStatus(await http.post("/billing/storage-budget", { planSlug: "pro", rateCentsPerGiBMonth: 100, extraGiB: 1 }, { token: paidOwner.token }), 400, "Hobby cannot authorize Pro storage");
     expectStatus(await http.post("/billing/request-budget", { period: hobbyUsage["period"], planSlug: "pro", rateCentsPerMillion: 75, capCents: 100 }, { token: paidOwner.token }), 400, "Hobby cannot authorize Pro rates");
     const verified = linkToken(await waitForMail(ctx.mailDir, paidOwner.email, "Verify", new Set<string>()), "/verify-email");
     const session = { token: paidOwner.token };
@@ -203,10 +207,30 @@ export async function filesBillingPhase(ctx: Context, step: Step): Promise<void>
     const consent = { period: pro["period"], planSlug: "pro", rateCentsPerMillion: 75, capCents: 75 };
     expectStatus(await http.post("/billing/request-budget", { ...consent, rateCentsPerMillion: 65 }, session), 400, "Pro cannot claim Enterprise rates");
     equal(expectJson(await http.post("/billing/request-budget", consent, session), 200, "opt in")["requestLimit"], 101_000_000, "75 cents buys one million extra requests");
+    const storageQuote = obj(pro["storageBudget"], "Pro storage budget");
+    equal([storageQuote["rateCentsPerGiBMonth"], storageQuote["extraGiB"], storageQuote["maxExtraGiB"], storageQuote["storageLimitBytes"]],
+      [100, 0, 450, 50 * 1_073_741_824], "Pro defaults to no extra storage, even with an operation cap");
+    const storageConsent = { planSlug: "pro", rateCentsPerGiBMonth: 100, extraGiB: 10 };
+    expectStatus(await http.post("/billing/storage-budget", { ...storageConsent, rateCentsPerGiBMonth: 80 }, session), 400, "Pro cannot claim Enterprise storage rates");
+    expectStatus(await http.post("/billing/storage-budget", { ...storageConsent, extraGiB: 451 }, session), 400, "Pro storage stops at 500 GiB in total");
+    const storageGrant = expectJson(await http.post("/billing/storage-budget", storageConsent, session), 200, "storage opt in");
+    equal([storageGrant["extraGiB"], storageGrant["storageLimitBytes"], storageGrant["maxMonthlyCents"]], [10, 60 * 1_073_741_824, 1000], "10 extra GiB allows 60 GiB for at most $10 a month");
+    equal(obj(expectJson(await http.get("/billing/usage", session), 200, "Pro usage with storage")["storageBudget"], "storage budget")["extraGiB"], 10, "storage authorization persists");
+    equal(expectJson(await http.post("/billing/storage-budget", { ...storageConsent, extraGiB: 0 }, session), 200, "storage stop")["storageLimitBytes"], 50 * 1_073_741_824, "stopping restores the included limit");
     equal(expectJson(await http.post("/billing/request-budget", { ...consent, capCents: 0 }, session), 200, "stop")["stopped"], true, "one-time cap stopped");
+    expectJson(await http.post("/billing/storage-budget", storageConsent, session), 200, "storage opt in before a plan change");
     await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 2, serverLimits.stripeEnterprisePriceId), "activate Enterprise");
     const usage = expectJson(await http.get("/billing/usage", { token: paidOwner.token }), 200, "Enterprise usage");
+    equal(usage["storageBudget"] ?? null, null, "Enterprise has no Pro storage authorization");
     equal([usage["effectivePlanSlug"], usage["estimatedMonthlyCostCents"]], ["enterprise", 99900], "Enterprise base before usage");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 3), "return to Pro");
+    equal(obj(expectJson(await http.get("/billing/usage", session), 200, "Pro again")["storageBudget"], "storage after plan change")["extraGiB"], 0, "a plan change ends extra storage until the owner opts in again");
+    expectJson(await http.post("/billing/storage-budget", storageConsent, session), 200, "storage opt in after returning to Pro");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 6), "Pro renewal");
+    equal(obj(expectJson(await http.get("/billing/usage", session), 200, "Pro renewed")["storageBudget"], "storage after renewal")["extraGiB"], 10, "staying on Pro keeps extra storage");
+    await postStripe(http, subscriptionEvent("customer.subscription.updated", paidOwner.id, customer, sub, "active", 5, serverLimits.stripeEnterprisePriceId), "late Enterprise delivery");
+    const late = expectJson(await http.get("/billing/usage", session), 200, "Pro after a late plan change");
+    equal([late["effectivePlanSlug"], obj(late["storageBudget"], "storage after late plan change")["extraGiB"]], ["pro", 0], "a plan change delivered out of order still ends extra storage");
     const forged = checkoutPayload(user.id, "paid");
     const badSig = await http.send("POST", "/billing/webhook", {
       body: forged,

@@ -2,6 +2,19 @@ namespace TerraScale.Docs.Pages.ViewModels;
 
 internal static class AppsSnippets
 {
+    public const string ManageDomain = """
+        ./ts domain add "$APP_HOST" --app practice-club --path /team
+        ./ts domain list
+        ./ts domain verify "$ROUTE_ID"
+        """;
+
+    public const string ManageService = """
+        ./ts container list
+        ./ts container deploy worker --image "$WORKER_IMAGE" --expected-version "$VERSION"
+        ./ts container status worker
+        ./ts container usage
+        """;
+
     public const string Routes = """
         [
           { "host": "club.example", "projectId": "01J8H71RSDFQBR6N2TSVVJGM95", "app": "site" },

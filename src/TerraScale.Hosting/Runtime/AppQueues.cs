@@ -13,7 +13,7 @@ public static class AppQueues
         value is { Length: >= 1 and <= 96 } && !value.AsSpan().ContainsAnyExcept(NameChars);
 
     public static bool IsValid(IReadOnlyList<string>? queues, AppDatabase? database) =>
-        queues is null || database is { ReadOnly: false } && IsList(queues);
+        queues is null || database is { ReadOnly: false } && !AppPersonalDatabase.IsSelector(database.Name) && IsList(queues);
 
     public static bool IsList(IReadOnlyList<string> queues)
     {

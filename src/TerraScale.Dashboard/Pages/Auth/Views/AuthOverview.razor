@@ -16,7 +16,14 @@
             <span>Customize login page</span>
         </a>
     </header>
-    @if (Model.AppsError is { } appsError)
+    @if (Model.AppsError is { Code: "hosting_disabled" })
+    {
+        @if (!Model.IsPlatform)
+        {
+            <EmptyState Title="App hosting is unavailable" Message="Hosted apps serve these sign-in pages once app hosting is available. The sign-in methods and branding set here still apply, and you can preview an app locally with ts dev." Icon="Globe" Compact="true" />
+        }
+    }
+    else if (Model.AppsError is { } appsError)
     {
         <ErrorBanner Error="@appsError" RetryUrl="@Model.Link(Model.Section.Key)" />
     }

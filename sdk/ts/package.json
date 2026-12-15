@@ -51,6 +51,11 @@
       "import": "./dist/jobs.js",
       "default": "./dist/jobs.js"
     },
+    "./queues": {
+      "types": "./dist/queues.d.ts",
+      "import": "./dist/queues.js",
+      "default": "./dist/queues.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

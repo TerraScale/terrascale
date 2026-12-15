@@ -195,8 +195,8 @@
                                 </KeyValueMetaRow>
                             </ChildContent>
                             <MetaContent>
-                                <div class="row-between">
-                                    <div class="row">
+                                <div class="ts-card-actions">
+                                    <div class="ts-card-actions-nav" role="group" aria-label="@($"Open {project.Name}")">
                                         <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
                                            href="@(DashboardTabs.PageUrl("databases", project.Id) + (needsDatabase ? "#databases-create" : string.Empty))"
                                            data-on:click="@DashboardNav.Page">
@@ -205,8 +205,11 @@
                                         </a>
                                         @if (metrics is { DatabaseCount: > 0 })
                                         {
-                                            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("explorer", project.Id)" data-on:click="@DashboardNav.Page">
-                                                @UiIcons.Svg("Search", 14) Documents
+                                            <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
+                                               href="@DashboardTabs.PageUrl("explorer", project.Id)"
+                                               data-on:click="@DashboardNav.Page">
+                                                @UiIcons.Svg("Search", 14)
+                                                <span>Documents</span>
                                             </a>
                                         }
                                         @if (ProjectsModel.CanManageKeys(project))
@@ -227,7 +230,7 @@
                                     </div>
                                     @if (ProjectsModel.CanEditProject(project))
                                     {
-                                        <div class="row">
+                                        <div class="ts-card-actions-manage" role="group" aria-label="@($"Manage {project.Name}")">
                                             <button type="button"
                                                     class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm"
                                                     data-slideover-open="@($"project-rename-{project.Id}")"

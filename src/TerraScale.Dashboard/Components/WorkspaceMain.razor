@@ -60,7 +60,7 @@ else
 }
 
 @code {
-    private RenderFragment Body => @<div id="ts-workspace-body" class="workspace-body" hidden="@BodyOnly" data-effect="@(BodyOnly ? RevealBody : null)" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
+    private RenderFragment Body => @<div id="ts-workspace-body" class="workspace-body" hidden="@BodyOnly" data-effect="@(BodyOnly ? RevealBody : null)" data-attr:inert="@DashboardNav.Inert" data-attr:aria-busy="@($"${DashboardTabs.LoadingSignal} ? 'true' : 'false'")">
         <div class="@($"ts-page-container {PageWidthClass}")">
             <div id="ts-alerts" class="workspace-alerts">
                 <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
@@ -76,7 +76,7 @@ else
                 }
                 <PastDueBanner Visible="@(Summary is { IsPastDue: true } && Tab.Key != "billing")" PlanName="@(Summary?.PlanName ?? string.Empty)" BillingUrl="@DashboardTabs.PageUrl("billing", ActiveProjectId)" />
             </div>
-            <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
+            <LiveRegion Id="@DashboardTabs.TargetId" StreamUrl="@(NeedsProject ? null : StreamUrl)" LoadingSignal="@DashboardTabs.LoadingSignal" RefineSignal="@DashboardTabs.RefineSignal" FailedSignal="@DashboardTabs.FailedSignal" Once="@(!Tab.Live)">
                 @if (NeedsProject)
                 {
                     @if (ProjectsError is null)
@@ -149,7 +149,7 @@ else
     public static readonly string RevealExpression = Reveal(DashboardTabs.LeavingMainId);
 
     private static string Reveal(string leaving) =>
-        $"${DashboardTabs.LoadingSignal} || !el.hidden || (document.getElementById({DashboardJson.JsString(leaving)})?.remove(), el.hidden = false, location.hash || window.scrollTo(0, 0))";
+        $"${DashboardTabs.LoadingSignal} || !el.hidden || (document.getElementById({DashboardJson.JsString(leaving)})?.remove(), el.hidden = false, location.hash || ${DashboardTabs.RefineSignal} || window.scrollTo(0, 0), {DashboardNav.RestoreFocus})";
 
     public static readonly string StageScript = Stage(DashboardTabs.MainId, DashboardTabs.LeavingMainId);
 

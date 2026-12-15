@@ -26,6 +26,14 @@
     text-decoration: none;
   }
 
+  .ts-btn-label,
+  .ts-btn-busy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: inherit;
+  }
+
   .ts-btn:focus-visible,
   .btn:focus-visible {
     outline: 2px solid var(--ts-accent);
@@ -407,7 +415,9 @@
     display: flex;
     flex: none;
     flex-wrap: wrap;
+    align-self: center;
     align-items: center;
+    justify-content: center;
     gap: var(--ts-s-2);
   }
 
@@ -922,6 +932,12 @@
   .ts-subtab:hover,
   .tab:hover {
     color: var(--ts-ink);
+  }
+
+  .ts-subtab[aria-disabled="true"],
+  .ts-subtab[aria-disabled="true"]:hover {
+    color: var(--ts-subtle);
+    cursor: not-allowed;
   }
 
   .ts-subtab.is-active,
@@ -2844,7 +2860,7 @@
     z-index: 4;
     bottom: calc(50% + 18px);
     left: 50%;
-    transform: translateX(-50%);
+    transform: translate(calc(-50% + var(--tip-shift-x, 0px)), var(--tip-shift-y, 0px));
     padding: 6px 10px;
     border: 1px solid var(--ts-line-strong);
     border-radius: var(--ts-r-md);
@@ -2855,6 +2871,13 @@
     white-space: nowrap;
     pointer-events: none;
     box-shadow: var(--ts-shadow-overlay);
+  }
+
+  .ts-region-tooltip.is-wrapped {
+    width: max-content;
+    white-space: normal;
+    text-align: center;
+    text-wrap: balance;
   }
 
   .ts-region-pin[value="fra"] .ts-region-tooltip {
@@ -4071,6 +4094,21 @@
   .live-region-loading > .live-region-body {
     opacity: 0.55;
     pointer-events: none;
+    transition-delay: 120ms;
+  }
+
+  .live-region-refining > .live-region-body {
+    opacity: 1;
+    pointer-events: auto;
+    transition-delay: 0s;
+  }
+
+  [data-refine-scope] > * {
+    transition: opacity 120ms var(--ts-ease);
+  }
+
+  .live-region-refining [data-refine-scope] > :not(:has([data-range-option])) {
+    opacity: 0.55;
     transition-delay: 120ms;
   }
 

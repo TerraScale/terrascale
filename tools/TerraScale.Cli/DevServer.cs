@@ -51,6 +51,7 @@ internal static class DevServer
         var apps = app.Services.GetRequiredService<AppService>();
         var web = app.Services.GetRequiredService<AppWeb>();
         var assets = app.Services.GetRequiredService<DashboardAssets>();
+        await Program.WarnSdkAsync(directory, ct);
         var initial = await ReloadAsync(apps, key, directory, ct);
         if (initial == Reload.Failed && (!watch || !await AvailableAsync(apps, key, ct)))
         {
@@ -110,7 +111,7 @@ internal static class DevServer
     private static async Task<Reload> ReloadAsync(AppService apps, AppKey key, string directory, CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
-        var built = await AppBuild.PublishAsync(directory, rebuild: false, ct);
+        var built = await AppBuild.PublishAsync(directory, rebuild: false, sharedCompiler: true, ct);
         var compiled = Stopwatch.GetElapsedTime(started);
         return built switch
         {

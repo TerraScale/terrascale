@@ -57,6 +57,10 @@ public sealed partial class BillingStore
                     {
                         ClearRequestQuotas();
                     }
+                    else if (string.Equals(collection, StorageBudgets, StringComparison.Ordinal))
+                    {
+                        ClearStorageQuotas();
+                    }
                     else if (string.Equals(collection, SubscriptionsCol, StringComparison.Ordinal)
                         || string.Equals(collection, BillingEventsCol, StringComparison.Ordinal))
                     {

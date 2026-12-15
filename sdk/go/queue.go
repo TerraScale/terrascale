@@ -4,361 +4,317 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 )
 
+type QueueOptions struct {
+	Collection        string
+	Tenant            string
+	VisibilityTimeout time.Duration
+	MaxAttempts       int
+	RetryBaseDelay    *time.Duration
+	RetryMaxDelay     time.Duration
+	ScanLimit         int
+	KeepCompletedKeys *bool
+	ConsumerID        string
+	Now               func() time.Time
+}
+
+type EnqueueOptions struct {
+	IdempotencyKey string
+	Delay          time.Duration
+	MaxAttempts    int
+}
+
+type QueueEnqueued struct {
+	ID        string
+	Key       string
+	VisibleAt time.Time
+	Duplicate bool
+	State     QueueMessageState
+	Attempts  int
+}
+
+type QueueStoreReady struct {
+	Collection string
+	Created    bool
+}
+
+type QueueClient struct {
+	db    *Database
+	opts  QueueOptions
+	store *Collection[queueFields]
+	docs  *Collection[Document]
+}
+
+type Queue[T any] struct {
+	client *QueueClient
+	name   string
+}
+
 const (
-	CodeLeaseLost          = "lease_lost"
-	MaxQueueBatchMessages  = 250
-	MaxQueueReceiveLimit   = 100
-	MaxQueueBodyBytes      = 256 * 1024
-	MaxQueueWait           = 30 * time.Second
-	MaxQueueVisibility     = time.Hour
-	MaxQueueAttempts       = 100
-	MaxResourceNameLength  = 96
-	DefaultQueueVisibility = 30 * time.Second
+	maxQueueScanRounds     = 4
+	maxQueueEnqueueRetries = 3
+	maxQueueScanLimit      = 100
 )
 
-type QueueStats struct {
-	Name              string `json:"name"`
-	Ready             int64  `json:"ready"`
-	Delayed           int64  `json:"delayed"`
-	InFlight          int64  `json:"inFlight"`
-	Dead              int64  `json:"dead"`
-	OldestAt          string `json:"oldestAt,omitempty"`
-	MaxAttempts       int    `json:"maxAttempts"`
-	VisibilitySeconds int    `json:"visibilitySeconds"`
-	Enqueued          int64  `json:"enqueued"`
-	Acknowledged      int64  `json:"acknowledged"`
-}
-
-type QueueConfig struct {
-	MaxAttempts *int
-	Visibility  time.Duration
-}
-
-type SendOptions struct {
-	Delay           time.Duration
-	DeliverAt       *time.Time
-	DeduplicationID string
-	Group           string
-}
-
-type QueueMessage struct {
-	Body any
-	SendOptions
-}
-
-type SentMessage struct {
-	ID        string `json:"id"`
-	Duplicate bool   `json:"duplicate"`
-}
-
-type ReceiveOptions struct {
-	Limit      *int
-	Wait       time.Duration
-	Visibility time.Duration
-}
-
-type QueueDelivery struct {
-	ID         string          `json:"id"`
-	Body       json.RawMessage `json:"body"`
-	Group      string          `json:"group,omitempty"`
-	Attempt    int             `json:"attempt"`
-	EnqueuedAt string          `json:"enqueuedAt"`
-	Lease      string          `json:"lease"`
-	ExpiresAt  string          `json:"expiresAt"`
-}
-
-func (d *QueueDelivery) Decode(out any) error {
-	if err := unmarshalExact(d.Body, out); err != nil {
-		return parseError("Failed to decode queue message body: "+err.Error(), 0, err)
+func defaultConsumerID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "go"
 	}
-	return nil
+	return host + "-" + strconv.Itoa(os.Getpid())
 }
 
-type DeadMessage struct {
-	ID         string          `json:"id"`
-	Body       json.RawMessage `json:"body"`
-	Group      string          `json:"group,omitempty"`
-	Attempt    int             `json:"attempt"`
-	EnqueuedAt string          `json:"enqueuedAt"`
-}
-
-func (d *DeadMessage) Decode(out any) error {
-	if err := unmarshalExact(d.Body, out); err != nil {
-		return parseError("Failed to decode queue message body: "+err.Error(), 0, err)
+func (db *Database) Queues(opts *QueueOptions) (*QueueClient, error) {
+	var o QueueOptions
+	if opts != nil {
+		o = *opts
 	}
-	return nil
-}
-
-type LeaseResult struct {
-	ID        string `json:"id"`
-	ExpiresAt string `json:"expiresAt,omitempty"`
-}
-
-type ReplayResult struct {
-	ID string `json:"id"`
-}
-
-type Queue struct {
-	db   *Database
-	name string
-	err  error
-}
-
-type queueSendWire struct {
-	Body            json.RawMessage `json:"body"`
-	DelayMs         *int64          `json:"delayMs,omitempty"`
-	DeliverAt       string          `json:"deliverAt,omitempty"`
-	DeduplicationID string          `json:"deduplicationId,omitempty"`
-	Group           string          `json:"group,omitempty"`
-}
-
-type queueConfigWire struct {
-	MaxAttempts       *int `json:"maxAttempts,omitempty"`
-	VisibilitySeconds *int `json:"visibilitySeconds,omitempty"`
-}
-
-type queueReceiveWire struct {
-	Limit             *int   `json:"limit,omitempty"`
-	WaitMs            *int64 `json:"waitMs,omitempty"`
-	VisibilitySeconds *int   `json:"visibilitySeconds,omitempty"`
-}
-
-type queueLeaseWire struct {
-	ID                string `json:"id"`
-	Lease             string `json:"lease"`
-	DelayMs           *int64 `json:"delayMs,omitempty"`
-	VisibilitySeconds *int   `json:"visibilitySeconds,omitempty"`
-}
-
-func checkResourceName(kind, name string) error {
-	if name == "" || len(name) > MaxResourceNameLength {
-		return validationError(kind + " names must be 1 to " + strconv.Itoa(MaxResourceNameLength) + " characters.")
+	if o.Collection == "" {
+		o.Collection = DefaultQueueCollection
 	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '_', c == ':', c == '-':
-		default:
-			return validationError(kind + " name " + strconv.Quote(name) + " may only contain letters, digits, '_', ':' and '-'.")
-		}
+	if o.VisibilityTimeout == 0 {
+		o.VisibilityTimeout = 30 * time.Second
 	}
-	return nil
-}
-
-func (db *Database) Queue(name string) *Queue {
-	return &Queue{db: db, name: name, err: checkResourceName("Queue", name)}
-}
-
-func (db *Database) ListQueues(ctx context.Context) ([]QueueStats, error) {
-	path, err := db.path("queues")
-	if err != nil {
+	if o.MaxAttempts == 0 {
+		o.MaxAttempts = 5
+	}
+	if o.RetryBaseDelay == nil {
+		o.RetryBaseDelay = Ptr(time.Second)
+	} else {
+		o.RetryBaseDelay = Ptr(*o.RetryBaseDelay)
+	}
+	if o.RetryMaxDelay == 0 {
+		o.RetryMaxDelay = 5 * time.Minute
+	}
+	if o.ScanLimit == 0 {
+		o.ScanLimit = 16
+	}
+	if o.KeepCompletedKeys == nil {
+		o.KeepCompletedKeys = Bool(true)
+	} else {
+		o.KeepCompletedKeys = Bool(*o.KeepCompletedKeys)
+	}
+	if o.ConsumerID == "" {
+		o.ConsumerID = defaultConsumerID()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if err := validateQueueOptions(o); err != nil {
 		return nil, err
 	}
-	items, _, err := fetchArrayField[QueueStats](ctx, db.t, &call{method: http.MethodGet, path: path}, "queues", "a")
-	return items, err
+	return &QueueClient{db: db, opts: o, store: CollectionOf[queueFields](db, o.Collection), docs: db.Collection(o.Collection)}, nil
 }
 
-func (q *Queue) Name() string {
+func validateQueueOptions(o QueueOptions) error {
+	switch {
+	case !IsValidQueueTenant(o.Tenant):
+		return validationError("Tenant must be at most 128 characters of letters, digits, '_', '-', '.' or ':'.")
+	case o.MaxAttempts < 1:
+		return validationError("MaxAttempts must be at least 1.")
+	case o.ScanLimit < 1 || o.ScanLimit > maxQueueScanLimit:
+		return validationError("ScanLimit must be between 1 and 100.")
+	case o.VisibilityTimeout < time.Second:
+		return validationError("VisibilityTimeout must be at least one second.")
+	case *o.RetryBaseDelay < 0:
+		return validationError("RetryBaseDelay must be zero or more.")
+	case o.RetryMaxDelay < *o.RetryBaseDelay:
+		return validationError("RetryMaxDelay must be at least RetryBaseDelay.")
+	}
+	return nil
+}
+
+func (q *QueueClient) Database() *Database {
+	return q.db
+}
+
+func (q *QueueClient) Options() QueueOptions {
+	o := q.opts
+	o.RetryBaseDelay = Ptr(*q.opts.RetryBaseDelay)
+	o.KeepCompletedKeys = Bool(*q.opts.KeepCompletedKeys)
+	return o
+}
+
+func (q *QueueClient) Tenant() string {
+	return q.opts.Tenant
+}
+
+func (q *QueueClient) Store() *Collection[Document] {
+	return q.docs
+}
+
+func (q *QueueClient) ForTenant(tenant string) (*QueueClient, error) {
+	o := q.Options()
+	o.Tenant = tenant
+	return q.db.Queues(&o)
+}
+
+func QueueOf[T any](client *QueueClient, name string) (*Queue[T], error) {
+	if !IsValidQueueName(name) {
+		return nil, validationError("Queue name must be 1 to 128 characters of letters, digits, '_', '-', '.' or ':'.")
+	}
+	return &Queue[T]{client: client, name: name}, nil
+}
+
+func (q *QueueClient) Ensure(ctx context.Context) (*QueueStoreReady, error) {
+	store := q.docs
+	created, err := store.Create(ctx)
+	if err != nil && ErrorCode(err) != CodeCollectionExists {
+		return nil, err
+	}
+	def := created
+	if def == nil {
+		if def, err = store.Describe(ctx); err != nil {
+			return nil, err
+		}
+	}
+	ready := &QueueStoreReady{Collection: q.opts.Collection, Created: created != nil}
+	for _, idx := range def.Indexes {
+		if idx.Name == QueueScanIndex {
+			return ready, nil
+		}
+	}
+	if _, err := store.CreateIndex(ctx, QueueScanIndex, QueueScanIndexFields(), false); err != nil {
+		return nil, err
+	}
+	return ready, nil
+}
+
+func (q *Queue[T]) Name() string {
 	return q.name
 }
 
-func (q *Queue) path(action string) (string, error) {
-	if q.err != nil {
-		return "", q.err
-	}
-	return q.db.path("queues", q.name, action)
+func (q *Queue[T]) Tenant() string {
+	return q.client.opts.Tenant
 }
 
-func (q *Queue) Configure(ctx context.Context, cfg QueueConfig) (*QueueStats, error) {
-	path, err := q.path("configure")
-	if err != nil {
-		return nil, err
-	}
-	body := queueConfigWire{MaxAttempts: cfg.MaxAttempts}
-	if cfg.MaxAttempts != nil && (*cfg.MaxAttempts < 1 || *cfg.MaxAttempts > MaxQueueAttempts) {
-		return nil, validationError("maxAttempts must be between 1 and " + strconv.Itoa(MaxQueueAttempts) + ".")
-	}
-	if cfg.Visibility != 0 {
-		seconds, err := visibilitySeconds(cfg.Visibility)
-		if err != nil {
-			return nil, err
-		}
-		body.VisibilitySeconds = &seconds
-	}
-	return fetchJSON[QueueStats](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body})
+func (q *Queue[T]) Client() *QueueClient {
+	return q.client
 }
 
-func (q *Queue) Send(ctx context.Context, body any, opts *SendOptions) (*SentMessage, error) {
-	path, err := q.path("send")
-	if err != nil {
-		return nil, err
-	}
-	msg := QueueMessage{Body: body}
+func (q *Queue[T]) nowMs() int64 {
+	return q.client.opts.Now().UnixMilli()
+}
+
+func (q *Queue[T]) Enqueue(ctx context.Context, payload T, opts *EnqueueOptions) (*QueueEnqueued, error) {
+	var o EnqueueOptions
 	if opts != nil {
-		msg.SendOptions = *opts
+		o = *opts
 	}
-	wire, err := encodeQueueMessage(msg)
+	hasKey := o.IdempotencyKey != ""
+	if hasKey && !IsValidQueueKey(o.IdempotencyKey) {
+		return nil, validationError("Idempotency key must be 1 to 512 characters without newlines.")
+	}
+	if o.Delay < 0 {
+		return nil, validationError("Delay must be zero or more.")
+	}
+	maxAttempts := o.MaxAttempts
+	if maxAttempts == 0 {
+		maxAttempts = q.client.opts.MaxAttempts
+	}
+	if maxAttempts < 1 {
+		return nil, validationError("MaxAttempts must be at least 1.")
+	}
+	encoded, err := marshalJSON(payload)
 	if err != nil {
-		return nil, err
+		return nil, invalidDocumentError("Queue payload could not be encoded as JSON: " + err.Error())
 	}
-	return fetchJSON[SentMessage](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: wire})
-}
-
-func (q *Queue) SendBatch(ctx context.Context, messages []QueueMessage) ([]SentMessage, error) {
-	path, err := q.path("batch")
-	if err != nil {
-		return nil, err
+	id := ""
+	if hasKey {
+		id = QueueDocumentID(q.Tenant(), q.name, o.IdempotencyKey)
 	}
-	if len(messages) == 0 || len(messages) > MaxQueueBatchMessages {
-		return nil, validationError("A queue batch must contain 1 to " + strconv.Itoa(MaxQueueBatchMessages) + " messages.")
-	}
-	wires := make([]*queueSendWire, len(messages))
-	for i, msg := range messages {
-		wire, err := encodeQueueMessage(msg)
-		if err != nil {
+	var lastErr error
+	for range maxQueueEnqueueRetries {
+		now := q.nowMs()
+		visibleAt := now + queueDelayMillis(o.Delay)
+		record := newQueueRecord(id, q.Tenant(), q.name, o.IdempotencyKey, hasKey, json.RawMessage(encoded), maxAttempts, now, visibleAt)
+		doc, err := q.client.docs.Insert(ctx, record)
+		if err == nil {
+			return &QueueEnqueued{ID: doc.ID, Key: o.IdempotencyKey, VisibleAt: time.UnixMilli(visibleAt).UTC(), State: QueueReady}, nil
+		}
+		if !hasKey || !isQueueDuplicate(err) {
 			return nil, err
 		}
-		wires[i] = wire
-	}
-	body := struct {
-		Messages []*queueSendWire `json:"messages"`
-	}{Messages: wires}
-	items, _, err := fetchArrayField[SentMessage](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body}, "messages", "a")
-	return items, err
-}
-
-func (q *Queue) Receive(ctx context.Context, opts *ReceiveOptions) ([]QueueDelivery, error) {
-	path, err := q.path("receive")
-	if err != nil {
-		return nil, err
-	}
-	var body queueReceiveWire
-	var grace time.Duration
-	if opts != nil {
-		if opts.Limit != nil {
-			if *opts.Limit < 1 || *opts.Limit > MaxQueueReceiveLimit {
-				return nil, validationError("limit must be between 1 and " + strconv.Itoa(MaxQueueReceiveLimit) + ".")
-			}
-			body.Limit = opts.Limit
+		dup, err := q.readDuplicate(ctx, id, o.IdempotencyKey)
+		if err == nil {
+			return dup, nil
 		}
-		if opts.Wait < 0 || opts.Wait > MaxQueueWait {
-			return nil, validationError("wait must be between 0 and 30s.")
-		}
-		if opts.Wait > 0 {
-			ms := opts.Wait.Milliseconds()
-			body.WaitMs = &ms
-			grace = opts.Wait
-		}
-		if opts.Visibility != 0 {
-			seconds, err := visibilitySeconds(opts.Visibility)
-			if err != nil {
-				return nil, err
-			}
-			body.VisibilitySeconds = &seconds
-		}
-	}
-	items, _, err := fetchArrayField[QueueDelivery](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body, grace: grace}, "messages", "a")
-	return items, err
-}
-
-func (q *Queue) Ack(ctx context.Context, id, lease string) (*LeaseResult, error) {
-	return q.lease(ctx, "ack", queueLeaseWire{ID: id, Lease: lease})
-}
-
-func (q *Queue) Retry(ctx context.Context, id, lease string, delay time.Duration) (*LeaseResult, error) {
-	wire := queueLeaseWire{ID: id, Lease: lease}
-	if delay < 0 {
-		return nil, validationError("Retry delay must not be negative.")
-	}
-	if delay > 0 {
-		ms := ceilMillis(delay)
-		wire.DelayMs = &ms
-	}
-	return q.lease(ctx, "retry", wire)
-}
-
-func (q *Queue) Extend(ctx context.Context, id, lease string, visibility time.Duration) (*LeaseResult, error) {
-	wire := queueLeaseWire{ID: id, Lease: lease}
-	if visibility != 0 {
-		seconds, err := visibilitySeconds(visibility)
-		if err != nil {
+		if ErrorCode(err) != CodeDocumentNotFound {
 			return nil, err
 		}
-		wire.VisibilitySeconds = &seconds
+		lastErr = err
 	}
-	return q.lease(ctx, "extend", wire)
+	return nil, lastErr
 }
 
-func (q *Queue) Dead(ctx context.Context) ([]DeadMessage, error) {
-	path, err := q.path("dead")
+func (q *Queue[T]) readDuplicate(ctx context.Context, id, key string) (*QueueEnqueued, error) {
+	doc, err := q.client.store.Get(ctx, id, nil)
 	if err != nil {
 		return nil, err
 	}
-	items, _, err := fetchArrayField[DeadMessage](ctx, q.db.t, &call{method: http.MethodGet, path: path}, "messages", "a")
-	return items, err
+	r, ok := readQueueRecord(*doc)
+	if !ok || !q.inScope(r) || !r.hasKey || r.key != key {
+		return nil, NewSdkError(KindHTTP, CodeConflict, "Document '"+id+"' exists but is not a message of queue '"+q.name+"' for this key.", http.StatusConflict, nil)
+	}
+	return &QueueEnqueued{ID: id, Key: key, VisibleAt: time.UnixMilli(r.visibleAtMs).UTC(), Duplicate: true, State: parseQueueState(r.state), Attempts: r.attempts}, nil
 }
 
-func (q *Queue) Replay(ctx context.Context, id string) (*ReplayResult, error) {
-	path, err := q.path("replay")
-	if err != nil {
-		return nil, err
+func (q *Queue[T]) Count(ctx context.Context, state QueueMessageState) (int64, error) {
+	if _, err := queueStateName(state); err != nil {
+		return 0, err
 	}
-	if id == "" {
-		return nil, validationError("Message id is required.")
-	}
-	body := struct {
-		ID string `json:"id"`
-	}{ID: id}
-	return fetchJSON[ReplayResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &body})
+	return q.client.store.Count(ctx, Ptr(And(q.scopeFilter(), Eq(queueFieldState, string(state)))))
 }
 
-func (q *Queue) lease(ctx context.Context, action string, wire queueLeaseWire) (*LeaseResult, error) {
-	path, err := q.path(action)
-	if err != nil {
-		return nil, err
-	}
-	if wire.ID == "" || wire.Lease == "" {
-		return nil, validationError("Message id and lease are required.")
-	}
-	return fetchJSON[LeaseResult](ctx, q.db.t, &call{method: http.MethodPost, path: path, json: &wire})
+func (q *Queue[T]) scopeFilter() FilterNode {
+	return And(Eq(queueFieldTenant, q.Tenant()), Eq(queueFieldQueue, q.name))
 }
 
-func visibilitySeconds(d time.Duration) (int, error) {
-	if d < time.Second || d > MaxQueueVisibility {
-		return 0, validationError("Visibility must be between 1s and 1h.")
-	}
-	return int((d + time.Second - 1) / time.Second), nil
+func (q *Queue[T]) inScope(r queueRecord) bool {
+	return r.tenant == q.Tenant() && r.queue == q.name
 }
 
-func ceilMillis(d time.Duration) int64 {
-	return int64((d + time.Millisecond - 1) / time.Millisecond)
+func queueStateName(state QueueMessageState) (string, error) {
+	switch state {
+	case QueueReady, QueueLeased, QueueDone, QueueDead:
+		return string(state), nil
+	}
+	return "", validationError("Unknown queue message state '" + string(state) + "'.")
 }
 
-func encodeQueueMessage(msg QueueMessage) (*queueSendWire, error) {
-	raw, err := marshalJSON(msg.Body)
-	if err != nil {
-		return nil, invalidDocumentError("Queue message body could not be encoded as JSON: " + err.Error())
+func parseQueueState(state string) QueueMessageState {
+	switch QueueMessageState(state) {
+	case QueueLeased, QueueDone, QueueDead:
+		return QueueMessageState(state)
 	}
-	if len(raw) > MaxQueueBodyBytes {
-		return nil, validationError("Queue message bodies must be at most 256 KiB.")
+	return QueueReady
+}
+
+func isQueueDuplicate(err error) bool {
+	sdkErr, ok := AsSdkError(err)
+	if !ok {
+		return false
 	}
-	wire := &queueSendWire{Body: raw, DeduplicationID: msg.DeduplicationID, Group: msg.Group}
-	if msg.Delay < 0 {
-		return nil, validationError("Queue message delay must not be negative.")
+	return sdkErr.Status == http.StatusConflict || sdkErr.Code == CodeUniqueViolation || sdkErr.Code == CodeConflict
+}
+
+func IsQueueStale(err error) bool {
+	sdkErr, ok := AsSdkError(err)
+	if !ok || sdkErr.Kind != KindHTTP {
+		return false
 	}
-	if msg.Delay > 0 && msg.DeliverAt != nil {
-		return nil, validationError("Set either a delay or deliverAt, not both.")
+	return sdkErr.Code == CodePreconditionFailed || sdkErr.Code == CodeDocumentNotFound ||
+		sdkErr.Status == http.StatusNotFound || sdkErr.Status == http.StatusPreconditionFailed
+}
+
+func queueDelayMillis(d time.Duration) int64 {
+	ms := d.Milliseconds()
+	if d%time.Millisecond > 0 {
+		ms++
 	}
-	if msg.Delay > 0 {
-		ms := ceilMillis(msg.Delay)
-		wire.DelayMs = &ms
-	}
-	if msg.DeliverAt != nil {
-		wire.DeliverAt = FormatTime(*msg.DeliverAt)
-	}
-	return wire, nil
+	return ms
 }

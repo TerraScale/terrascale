@@ -41,6 +41,8 @@ public static class TeamRoutes
         ("Storage & backups", ["bucket.created", "bucket.deleted", "backup.created", "backup.downloaded", "backup.restored", "backup.deleted"]),
         ("Webhooks", ["webhook.created", "webhook.deleted", "webhook.secret_rotated", "webhook.updated", "webhook.disabled_on_member_removal", "webhook.disabled_on_verification"]),
         ("Apps", ["app.deployed", "app.invoked", "app.rolled_back", "app.deleted"]),
+        ("App domains", ["app_domain.created", "app_domain.verified", "app_domain.deleted"]),
+        ("Containers", ["container.deploy_requested", "container.rollback_requested"]),
     ];
 
     public static readonly IReadOnlyList<string> AuditActionOptions =

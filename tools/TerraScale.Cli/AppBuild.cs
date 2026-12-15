@@ -12,7 +12,7 @@ internal static class AppBuild
         "DOTNET_PROCESSOR_COUNT", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64",
     ];
 
-    public static async ValueTask<AppBuildResult> PublishAsync(string directory, bool rebuild, CancellationToken ct)
+    public static async ValueTask<AppBuildResult> PublishAsync(string directory, bool rebuild, bool sharedCompiler, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         try
@@ -40,7 +40,7 @@ internal static class AppBuild
             var output = Directory.CreateDirectory(Path.Combine(root, "obj", "terrascale", Path.GetRandomFileName()));
             try
             {
-                using var process = new Process { StartInfo = PublishCommand(root, projects[0], output.FullName) };
+                using var process = new Process { StartInfo = PublishCommand(root, projects[0], output.FullName, sharedCompiler) };
                 await RunPublishAsync(process, ct);
                 if (process.ExitCode != 0)
                 {
@@ -156,11 +156,11 @@ internal static class AppBuild
         }
     }
 
-    private static ProcessStartInfo PublishCommand(string root, string project, string output)
+    private static ProcessStartInfo PublishCommand(string root, string project, string output, bool sharedCompiler)
     {
         var start = Command(root);
         foreach (var argument in (string[])["publish", project, "--configuration", "Release", "--output", output,
-            "--nologo", "--verbosity", "quiet", "--disable-build-servers"])
+            "--nologo", "--verbosity", "quiet", sharedCompiler ? "-nodeReuse:false" : "--disable-build-servers"])
         {
             start.ArgumentList.Add(argument);
         }

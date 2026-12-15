@@ -19,11 +19,14 @@ internal sealed partial class AppRoutes : BackgroundService
     private readonly string _domain;
     private readonly TimeProvider _time;
     private readonly ILogger<AppRoutes> _logger;
+    private readonly AppDomainRoutes? _domains;
     private Snapshot _current;
     private DateTime _modified;
 
-    public AppRoutes(string file, string platform, string domain, TimeProvider time, ILogger<AppRoutes> logger)
+    public AppRoutes(string file, string platform, string domain, TimeProvider time, ILogger<AppRoutes> logger,
+        AppDomainRoutes? domains = null)
     {
+        _domains = domains;
         _file = file;
         _platform = platform.TrimEnd('.').ToLowerInvariant();
         _domain = domain;
@@ -38,7 +41,23 @@ internal sealed partial class AppRoutes : BackgroundService
 
     internal Mount? Resolve(string host, string path, out bool knownHost)
     {
+        var mount = Match(Volatile.Read(ref _current).Hosts, host, path, out knownHost);
+        return knownHost || _domains is null ? mount : _domains.Resolve(host, path, out knownHost);
+    }
+
+    internal bool OperatorManages(string host)
+    {
         var hosts = Volatile.Read(ref _current).Hosts;
+        var dot = host.IndexOf('.');
+        return hosts.ContainsKey(host) || dot > 0 && hosts.ContainsKey("*" + host[dot..]);
+    }
+
+    internal bool IsReservedZone(string zone) =>
+        InZone(zone, "localhost") || InZone(zone, _platform) || InZone(_platform, zone)
+        || InZone(zone, _domain) || InZone(_domain, zone);
+
+    internal static Mount? Match(FrozenDictionary<string, FrozenDictionary<string, Mount>> hosts, string host, string path, out bool knownHost)
+    {
         var dot = host.IndexOf('.');
         if (!hosts.TryGetValue(host, out var paths)
             && (dot <= 0 || !hosts.TryGetValue("*" + host[dot..], out paths) || !AppOrigins.IsValidDomain(host)))
@@ -115,9 +134,7 @@ internal sealed partial class AppRoutes : BackgroundService
             }
             var host = binding.Host.ToLowerInvariant();
             var zone = host.StartsWith("*.", StringComparison.Ordinal) ? host[2..] : host;
-            if (!AppOrigins.IsValidDomain(zone) || zone.EndsWith('.') || InZone(zone, "localhost")
-                || InZone(zone, _platform) || InZone(_platform, zone)
-                || InZone(zone, _domain) || InZone(_domain, zone))
+            if (!AppOrigins.IsValidDomain(zone) || zone.EndsWith('.') || IsReservedZone(zone))
             {
                 throw new InvalidDataException("Use a separate DNS domain for hosted application routes.");
             }

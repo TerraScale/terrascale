@@ -58,6 +58,11 @@ public static class AuditActions
     public const string AppInvoked = "app.invoked";
     public const string AppRolledBack = "app.rolled_back";
     public const string AppDeleted = "app.deleted";
+    public const string AppDomainCreated = "app_domain.created";
+    public const string AppDomainVerified = "app_domain.verified";
+    public const string AppDomainDeleted = "app_domain.deleted";
+    public const string ContainerDeployRequested = "container.deploy_requested";
+    public const string ContainerRollbackRequested = "container.rollback_requested";
     public const string DatabaseCreated = "database.created";
     public const string DatabaseDeleted = "database.deleted";
     public const string DatabaseEvicted = "database.evicted";
@@ -101,6 +106,8 @@ public static class AuditTargets
     public const string Feature = "feature";
     public const string AuthPage = "auth_page";
     public const string App = "app";
+    public const string AppDomain = "app_domain";
+    public const string Container = "container";
     public const string Database = "database";
     public const string Backup = "backup";
     public const string Webhook = "webhook";

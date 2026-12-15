@@ -146,11 +146,12 @@ h1 .line+.line>span{animation-delay:140ms}
 #send svg{color:var(--sky)}
 #send:disabled{color:var(--muted)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.head{align-items:start;margin-bottom:56px}
-.head h2,.two>div:first-child{grid-column:span 5}
-.head p,.two>div+div{grid-column:7/-1}
-.head p code,.two p code{white-space:nowrap}
-.head p{font-size:18px;max-width:52ch;letter-spacing:-.012em}
+.head{grid-template-columns:minmax(0,1fr);gap:20px;align-items:start;margin-bottom:56px}
+.head h2{max-width:24ch}
+.two>div:first-child{grid-column:span 5}
+.two>div+div{grid-column:7/-1}
+.two p code{white-space:nowrap}
+.head p{font-size:18px;max-width:64ch;letter-spacing:-.012em}
 .two>div:first-child>p{margin-top:24px;max-width:40ch;font-size:18px}
 .notes{margin-top:48px}
 .notes li{padding:22px 0;border-bottom:1px solid var(--line)}
@@ -188,9 +189,9 @@ pre i{color:var(--slate);font-style:normal}
 .perm-methods svg{width:14px;height:14px;flex:none}
 .perm-methods small{color:var(--muted);font:12px var(--mono)}
 .perm-wire{position:relative;flex:1 1 20px;min-width:14px;height:1px;background:linear-gradient(90deg,var(--edge),rgb(56 189 248 / .5));overflow:hidden}
-.perm-wire:after{content:"";position:absolute;top:0;left:0;width:18px;height:1px;background:var(--sky);animation:wire 2.6s var(--e-io) infinite}
+.perm-wire:after{content:"";position:absolute;top:0;left:0;width:100%;height:1px;background:linear-gradient(90deg,transparent calc(100% - 18px),var(--sky) 0);transform:translateX(-100%);animation:wire 2.6s var(--e-io) infinite}
 .perm-wire+.perm-step+.perm-wire:after{animation-delay:1.3s}
-@keyframes wire{from{transform:translateX(-20px)}to{transform:translateX(120px)}}
+@keyframes wire{from{transform:translateX(-100%)}to{transform:translateX(18px)}}
 .perm-step{font-family:var(--mono);color:var(--muted)}
 .perm-session{font-family:var(--mono);color:var(--ink);border-color:rgb(56 189 248 / .45);background:rgb(56 189 248 / .08)}
 .perm-session i{width:6px;height:6px;border-radius:50%;background:var(--sky);box-shadow:0 0 0 3px rgb(56 189 248 / .16)}
@@ -265,8 +266,8 @@ pre i{color:var(--slate);font-style:normal}
   .access{grid-column:8/-1;justify-self:end;width:100%}
   .atlas{position:relative;top:auto;grid-row:2;grid-column:1/-1;width:100%;height:auto;aspect-ratio:1.6;left:auto;transform:none}
   #stations{display:none}
-  .head,.two,.auth-grid{grid-template-columns:minmax(0,1fr);gap:32px}
-  .head h2,.head p,.two>div:first-child,.two>div+div{grid-column:auto}
+  .two,.auth-grid{grid-template-columns:minmax(0,1fr);gap:32px}
+  .two>div:first-child,.two>div+div{grid-column:auto}
   .head{margin-bottom:40px;gap:18px}
   .head p,.two>div:first-child>p{font-size:17px;max-width:56ch}
   .notes{margin-top:24px}

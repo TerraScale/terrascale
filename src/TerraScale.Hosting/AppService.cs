@@ -71,7 +71,7 @@ public sealed partial class AppService(
             return HostingError.Invalid("Read-only access requires a project database.");
         }
         var queues = AppQueues.Normalize(request.Queues);
-        if (queues is not null && (request.Database is null || request.ReadOnly))
+        if (queues is not null && (request.Database is null || AppPersonalDatabase.IsSelector(request.Database) || request.ReadOnly))
         {
             return HostingError.Invalid("Queue workers need read and write access to a project database.");
         }
@@ -180,7 +180,7 @@ public sealed partial class AppService(
             return Describe(current);
         }
         var isNew = release is null;
-        if (await CheckReleaseAsync(key, version, component, database, ct) is HostingError invalid)
+        if (isNew && await CheckReleaseAsync(key, version, component, database, ct) is HostingError invalid)
         {
             return invalid;
         }

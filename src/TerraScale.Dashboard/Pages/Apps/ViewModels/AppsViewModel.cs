@@ -70,7 +70,7 @@ internal static class AppsViewModel
         if (name.Length is < 1 or > 32 || !char.IsAsciiLetterLower(name[0]) || name[^1] == '-'
             || name.Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
         {
-            return new ConsoleInvalid("Check the app name", "Use 1–32 lowercase letters, digits or hyphens. Begin with a letter and end with a letter or digit.");
+            return new ConsoleInvalid("Check the app name", AppsTabModel.NameRule);
         }
         if (form["mode"] is not ("create" or "update") || create != (expected.Length == 0))
         {
@@ -89,6 +89,10 @@ internal static class AppsViewModel
         if (file is null || file.Length is < 8 or > DeployAppRequest.MaxComponentBytes)
         {
             return new ConsoleInvalid("Choose an app bundle", "Select a .wasm file of up to 4 MiB produced by ts build.");
+        }
+        if (file.Length == 8)
+        {
+            return new ConsoleInvalid("Invalid app bundle", "This file has a Wasm header but no code. Run ts build and choose the generated .wasm file.");
         }
         var bytes = new byte[file.Length];
         await using (var stream = file.OpenReadStream())

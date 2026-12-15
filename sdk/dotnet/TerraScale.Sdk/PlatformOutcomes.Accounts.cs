@@ -114,3 +114,8 @@ public readonly union SetRequestBudgetOutcome(RequestBudget, ApiFailure) : ISdkO
 {
     static SetRequestBudgetOutcome ISdkOutcome<SetRequestBudgetOutcome>.FromFailure(ApiFailure failure) => failure;
 }
+
+public readonly union SetStorageBudgetOutcome(StorageBudget, ApiFailure) : ISdkOutcome<SetStorageBudgetOutcome>
+{
+    static SetStorageBudgetOutcome ISdkOutcome<SetStorageBudgetOutcome>.FromFailure(ApiFailure failure) => failure;
+}

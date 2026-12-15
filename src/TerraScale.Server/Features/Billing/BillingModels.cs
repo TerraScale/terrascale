@@ -37,6 +37,14 @@ public sealed record PlanInfo(
     public int? PerMillionRequestsCents => Slug switch { "pro" => 75, "enterprise" => 65, _ => null };
 
     public int? PerGiBMonthCents => Slug == "enterprise" ? 80 : null;
+
+    public int? PerExtraGiBMonthCents => Slug == "pro" ? ProExtraGiBMonthCents : null;
+
+    public long? MaxAuthorizedStorageBytes => Slug == "pro" ? ProMaxAuthorizedStorageBytes : null;
+
+    internal const int ProExtraGiBMonthCents = 100;
+
+    internal const long ProMaxAuthorizedStorageBytes = 500L * 1_073_741_824L;
 }
 
 public sealed record PlanListResponse(IReadOnlyList<PlanInfo> Items);
@@ -51,7 +59,10 @@ public sealed record SubscriptionInfo(
     string? StripeSubscriptionId,
     DateTimeOffset? CurrentPeriodEnd,
     bool CancelAtPeriodEnd,
-    PlanLimits Limits);
+    PlanLimits Limits)
+{
+    public IReadOnlyList<long> StorageBreaks { get; init; } = [];
+}
 
 public sealed record SubscriptionResponse(
     string Id,
@@ -140,6 +151,7 @@ public sealed record AccountUsageResponse(
     public long? EstimatedMonthlyCostCents { get; init; }
     public RequestBudget? RequestBudget { get; init; }
     public int? RequestAlertPercent { get; init; }
+    public StorageBudget? StorageBudget { get; init; }
 }
 
 public sealed record RequestBudget(
@@ -151,6 +163,20 @@ public sealed record RequestBudget(
     bool Stopped);
 
 public sealed record SetRequestBudget(string Period, string PlanSlug, int RateCentsPerMillion, int CapCents);
+
+public sealed record StorageBudget(
+    int RateCentsPerGiBMonth,
+    int ExtraGiB,
+    int MinExtraGiB,
+    int MaxExtraGiB,
+    long IncludedBytes,
+    long StorageLimitBytes,
+    long BillableBytes,
+    long BilledByteHours,
+    int EstimatedExtraCents,
+    int MaxMonthlyCents);
+
+public sealed record SetStorageBudget(string PlanSlug, int RateCentsPerGiBMonth, int ExtraGiB);
 
 public sealed record InvoiceReview(string InvoiceId, bool LiveMode, long Total, long AmountPaid, string? Currency);
 

@@ -975,7 +975,9 @@ textarea.ts-input {
 }
 
 .ts-release[data-state="rejected"] .ts-release-updated,
-.ts-release:not([data-state="rejected"]) .ts-release-rejected {
+.ts-release:not([data-state="rejected"]) .ts-release-rejected,
+.ts-release[data-state="conflict"] .ts-release-release,
+.ts-release:not([data-state="conflict"]) .ts-release-conflict {
   display: none;
 }
 

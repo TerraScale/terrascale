@@ -75,13 +75,31 @@ public sealed partial class BillingStore
                 metered = account.Effective.MonthlyPriceCents + accrued.Cents;
             }
         }
+        var grant = await ReadStorageGrantAsync(userId, account.Effective, account.Subscription, cancellationToken);
+        if (grant is not StorageGrant storage)
+        {
+            return grant is BillingStorageError grantError ? grantError : new BillingStorageError("Storage authorization unavailable.");
+        }
+
+        var billedHours = new StorageHours(0, 0);
+        if (storage.Rate > 0)
+        {
+            var billed = await ProStorageHoursAsync(account.Subscription.StripeSubscriptionId!, period, cancellationToken);
+            if (billed is not StorageHours hours)
+            {
+                return billed is BillingStorageError billedError ? billedError : new BillingStorageError("Storage meter unavailable.");
+            }
+
+            billedHours = hours;
+        }
+
         return await ListCustomerProjectIdsAsync(userId, cancellationToken) switch
         {
             string[] ids => await BuildProjectUsagesAsync(ids, account, period, cancellationToken) switch
             {
                 List<ProjectUsageResponse> items => await ReadBudgetAsync(userId, period, account.Effective, account.Subscription, cancellationToken) switch
                 {
-                    BudgetState state => AccountTotals(userId, account, period, items, state, metered),
+                    BudgetState state => AccountTotals(userId, account, period, items, state, metered, storage, billedHours, month),
                     BillingStorageError failure => failure,
                 },
                 BillingStorageError error => error,
@@ -91,9 +109,14 @@ public sealed partial class BillingStore
     }
 
     private AccountUsageResponse AccountTotals(
-        string userId, AccountPlan account, string period, List<ProjectUsageResponse> items, BudgetState state, long? metered)
+        string userId, AccountPlan account, string period, List<ProjectUsageResponse> items, BudgetState state, long? metered,
+        StorageGrant storage, StorageHours billedHours, DateTimeOffset month)
     {
         var requests = items.Sum(static item => item.MonthlyRequests);
+        var stored = items.Sum(static item => item.StorageBytes);
+        var reserved = ReservedBytes(userId);
+        var storageCharge = StorageExactCents(billedHours.RatedByteHours, month);
+        var pro = state.Cap > 0 || storage.ExtraGiB > 0 || storageCharge > 0;
         return new AccountUsageResponse(
             userId,
             period,
@@ -108,7 +131,7 @@ public sealed partial class BillingStore
             items.Sum(static item => item.ObjectBytes),
             items.Sum(static item => item.DatabaseBytes),
             items.Sum(static item => item.BackupBytes),
-            items.Sum(static item => item.StorageBytes) + ReservedBytes(userId),
+            stored + reserved,
             requests,
             account.Effective.Limits,
             items)
@@ -120,8 +143,10 @@ public sealed partial class BillingStore
             MonthlyBytesOut = items.Sum(static item => item.MonthlyBytesOut),
             RequestAlertPercent = AlertPercent(account.Effective, requests),
             RequestBudget = state.Estimate(requests),
-            EstimatedMonthlyCostCents = state.Cap > 0
-                ? account.Effective.MonthlyPriceCents + state.Charge(requests)
+            StorageBudget = storage.Rate > 0 ? BuildStorageBudget(account.Effective, storage, stored, reserved, billedHours, month) : null,
+            EstimatedMonthlyCostCents = pro
+                ? account.Effective.MonthlyPriceCents
+                    + (long)decimal.Round(state.Exact(requests) + storageCharge, 0, MidpointRounding.AwayFromZero)
                 : metered ?? EstimateMonthlyCost(account.Effective, items),
         };
     }

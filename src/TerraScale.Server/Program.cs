@@ -1,4 +1,6 @@
 using NATS.Client.Core;
+using TerraScale.Server.Features.ContainerDeployments;
+using TerraScale.Server.Features.Containers;
 using TerraScale.Server.Features.Hosting;
 using TerraScale.Endpoints;
 using TerraScale.Endpoints.Razor;
@@ -61,6 +63,7 @@ builder.Services
     .AddTerraScaleAuth(config)
     .AddTerraScaleBilling()
     .AddHostedApps(config)
+    .AddContainerDeployments()
     .AddTerraScaleObjectStorage()
     .AddTerraScalePlatformEvents()
     .AddTerraScaleBackups()
@@ -71,6 +74,7 @@ builder.Services
     .AddTerraScaleAnalytics()
     .AddTerraScaleRealtime()
     .AddTerraScaleLive()
+    .AddTerraScaleContainerUsage()
     .AddTerraScaleMail()
     .AddTerraScaleServerDashboard(config, security);
 

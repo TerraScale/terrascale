@@ -49,8 +49,12 @@ internal static class AppHostRegistration
 
         if (!string.IsNullOrEmpty(file))
         {
+            services.AddCloudflareCustomHostnames(config);
+            services.AddSingleton<HostedCertificates>();
+            services.AddSingleton(static sp => sp.GetRequiredService<HostedCertificates>().Create());
+            services.AddAppDomains();
             services.AddSingleton(sp => new AppRoutes(file, publicHost, domain,
-                sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<AppRoutes>>()));
+                sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<AppRoutes>>(), sp.GetRequiredService<AppDomainRoutes>()));
             services.AddHostedService(sp => sp.GetRequiredService<AppRoutes>());
             services.AddSingleton<AppRouteCurrent>(sp =>
             {
@@ -78,6 +82,9 @@ internal static class AppHostRegistration
                 SystemStorageError => HostingError.Storage(),
             };
         });
+        services.AddSingleton<AppPersonalDatabases>();
+        services.AddSingleton<CheckPersonalAppDatabase>(static provider => provider.GetRequiredService<AppPersonalDatabases>().CheckAsync);
+        services.AddSingleton<ResolvePersonalAppDatabase>(static provider => provider.GetRequiredService<AppPersonalDatabases>().ResolveAsync);
         services.AddSingleton<AppRegistrationJob>(static provider => provider.GetRequiredService<PersonalTenants>().RegistrationJobAsync);
         services.AddSingleton<AppUserSignedIn>(static provider => provider.GetRequiredService<PersonalTenants>().HostedUserSignedIn);
         services.AddSingleton<ProjectAppFiles>();

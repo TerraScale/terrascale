@@ -19,10 +19,12 @@ public sealed partial class BillingStore
     {
         public long Limit => Cap > 0 && Stopped is null ? Start + (long)Cap * 1_000_000 / Rate : Included;
 
-        private long Excess(long total) => Cap == 0 ? 0 : Math.Clamp(
+        public long Excess(long total) => Cap == 0 ? 0 : Math.Clamp(
             (Stopped ?? total) - Start, 0, (long)Cap * 1_000_000 / Rate);
 
-        public int Charge(long total) => (int)decimal.Round(Excess(total) * (decimal)Rate / 1_000_000m, 0, MidpointRounding.AwayFromZero);
+        public decimal Exact(long total) => Excess(total) * (decimal)Rate / 1_000_000m;
+
+        public int Charge(long total) => (int)decimal.Round(Exact(total), 0, MidpointRounding.AwayFromZero);
 
         public RequestBudget? Estimate(long total) =>
             Rate == 0 ? null : new RequestBudget(Rate, Cap, Limit, Excess(total), Charge(total), Stopped.HasValue);

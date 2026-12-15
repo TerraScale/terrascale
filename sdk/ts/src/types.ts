@@ -420,6 +420,8 @@ export interface BillingPlan {
   readonly usageBilling?: 'stripe' | 'preview' | 'off' | null;
   readonly perMillionRequestsCents?: number | null;
   readonly perGiBMonthCents?: number | null;
+  readonly perExtraGiBMonthCents?: number | null;
+  readonly maxAuthorizedStorageBytes?: number | null;
   readonly id: string;
   readonly slug: string;
   readonly name: string;

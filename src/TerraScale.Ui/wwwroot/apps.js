@@ -1,9 +1,47 @@
 const drafts = new Map();
 const inflight = new Map();
 const failed = new WeakSet();
+const conflicts = new Map();
 let focus = null;
 
-const actionForm = (el) => el instanceof HTMLFormElement && el.id && /^(?:\/[^/?#\\]+)*\/_actions\//.test(el.getAttribute("action") ?? "") ? el : null;
+const actionPath = /^(?:\/[^/?#\\]+)*\/_actions\//;
+
+const normalize = (value) => {
+  try {
+    const url = new URL(value, document.baseURI);
+    if (url.origin !== location.origin || !actionPath.test(url.pathname)) {
+      return null;
+    }
+    url.search = new URLSearchParams(url.search).toString();
+    url.hash = "";
+    return url.href;
+  } catch {
+    return null;
+  }
+};
+
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (input, init) => {
+  const response = await nativeFetch(input, init);
+  if (response.status === 409) {
+    const key = normalize(input instanceof Request ? input.url : String(input));
+    if (key) {
+      conflicts.set(key, response.headers.get("X-App-Conflict") === "data" ? "data" : "release");
+    }
+  }
+  return response;
+};
+
+const conflictOf = (form) => {
+  const key = normalize(form.getAttribute("action") ?? "");
+  const kind = key ? conflicts.get(key) : undefined;
+  if (key) {
+    conflicts.delete(key);
+  }
+  return kind ?? "release";
+};
+
+const actionForm = (el) => el instanceof HTMLFormElement && el.id && actionPath.test(el.getAttribute("action") ?? "") ? el : null;
 
 const tracked = (field) => field instanceof Element && field.matches("input[name], select[name], textarea[name]")
   && !field.matches("[type=password], [type=hidden], [type=file], [type=submit], [type=button], [type=reset], [type=image]");
@@ -118,9 +156,17 @@ const restore = () => {
 
 const notice = (state) => {
   const banner = document.getElementById("ts-release");
-  if (banner) {
+  if (banner && !(state === "conflict" && !banner.hidden && banner.dataset.state !== "conflict")) {
     banner.dataset.state = state;
     banner.hidden = false;
+  }
+};
+
+const settle = () => {
+  const banner = document.getElementById("ts-release");
+  if (banner?.dataset.state === "conflict") {
+    banner.hidden = true;
+    banner.dataset.state = "updated";
   }
 };
 
@@ -136,13 +182,20 @@ const fetched = (event) => {
   } else if (detail.type === "error") {
     failed.add(form);
     if (detail.argsRaw?.status === "409") {
-      notice("rejected");
+      const kind = conflictOf(form);
+      if (kind === "release") {
+        rejected = true;
+      }
+      notice(kind === "data" ? "conflict" : "rejected");
     }
   } else if (detail.type === "finished") {
     const edited = inflight.get(form.id);
     inflight.delete(form.id);
-    if (!failed.has(form) && !edited) {
-      drafts.delete(form.id);
+    if (!failed.has(form)) {
+      settle();
+      if (!edited) {
+        drafts.delete(form.id);
+      }
     }
     failed.delete(form);
     restore();
@@ -175,7 +228,17 @@ new MutationObserver(restore).observe(document.documentElement, {
 
 let rejected = false;
 let edited = false;
+let touched = false;
 let navigated = false;
+
+const island = () => document.getElementById("ts-island");
+
+const reported = (root) => {
+  const state = root?.getAttribute("data-save-state");
+  return state === "saved" || state === "dirty" ? state : null;
+};
+
+const inIsland = (target) => target instanceof Node && island()?.contains(target) === true;
 
 const changed = (field) => {
   if (field.matches("[type=checkbox], [type=radio]")) {
@@ -205,11 +268,15 @@ const dirty = () => {
       return true;
     }
   }
-  const island = document.getElementById("ts-island");
-  if (island && (island.hasAttribute("data-unsaved") || island.hasAttribute("data-dirty"))) {
+  const root = island();
+  if (root && (root.hasAttribute("data-unsaved") || root.hasAttribute("data-dirty"))) {
     return true;
   }
-  return [...document.querySelectorAll("input, select, textarea")].some(changed);
+  const state = reported(root);
+  if (state === "dirty" || (state === null && touched)) {
+    return true;
+  }
+  return [...document.querySelectorAll("input, select, textarea")].some((field) => !(state && root.contains(field)) && changed(field));
 };
 
 const latest = (banner) => {
@@ -242,7 +309,9 @@ const touch = (event) => {
   if (!(target instanceof Node)) {
     return;
   }
-  if (document.getElementById("ts-island")?.contains(target) || !(target instanceof Element && target.matches("input, select, textarea") && actionForm(target.form))) {
+  if (inIsland(target)) {
+    touched = true;
+  } else if (!(target instanceof Element && target.matches("input, select, textarea") && actionForm(target.form))) {
     edited = true;
   }
 };
@@ -252,20 +321,15 @@ for (const type of ["input", "change", "paste", "drop"]) {
 }
 for (const type of ["keydown", "pointerdown"]) {
   document.addEventListener(type, (event) => {
-    if (document.getElementById("ts-island")?.contains(event.target)) {
-      edited = true;
+    if (inIsland(event.target)) {
+      touched = true;
     }
   }, true);
 }
-document.addEventListener("datastar-fetch", (event) => {
-  if (event.detail?.type === "error" && event.detail.argsRaw?.status === "409" && actionForm(event.detail.el)) {
-    rejected = true;
-  }
-});
 new MutationObserver(() => queueMicrotask(refresh)).observe(document.documentElement, {
   subtree: true,
   childList: true,
   attributes: true,
-  attributeFilter: ["hidden", "data-state", "href"],
+  attributeFilter: ["hidden", "data-state", "href", "data-save-state", "data-unsaved", "data-dirty"],
 });
 refresh();

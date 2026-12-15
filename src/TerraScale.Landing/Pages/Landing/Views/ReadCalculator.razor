@@ -28,7 +28,7 @@
             <i aria-hidden="true"></i>
             @foreach (var plan in Plans)
             {
-                <button type="button" role="radio" aria-checked="false" data-pick="@plan.Slug" data-base="@plan.MonthlyPriceCents" data-bytes="@plan.Limits.MaxStorageBytes" data-included="@plan.Limits.MaxMonthlyRequests" data-rate="@plan.PerMillionRequestsCents" data-storage="@plan.PerGiBMonthCents">@plan.Name</button>
+                <button type="button" role="radio" aria-checked="false" data-pick="@plan.Slug" data-base="@plan.MonthlyPriceCents" data-bytes="@plan.Limits.MaxStorageBytes" data-included="@plan.Limits.MaxMonthlyRequests" data-rate="@plan.PerMillionRequestsCents" data-storage="@plan.PerGiBMonthCents" data-extra="@plan.PerExtraGiBMonthCents" data-max="@plan.MaxAuthorizedStorageBytes">@plan.Name</button>
             }
         </div>
         <div class="pl-bill">
@@ -71,7 +71,7 @@
             <div class="pl-bar"><b></b></div>
         </div>
         <noscript><p class="pl-fine">Enable JavaScript to change the example and estimate your monthly bill.</p></noscript>
-        <p class="pl-fine">Before tax. Check project and region limits separately. This estimate never changes your plan or spending cap.</p>
+        <p class="pl-fine">Before tax. Check project and region limits separately. This estimate never changes your plan, spending cap or storage limit.</p>
     </div>
 </div>
 
@@ -90,7 +90,7 @@
         new("locations", "CDN locations per query", "1", "1", "1000", "1", "How many CDN locations serve each query. Visitors far apart usually reach different locations, and each location fills its own cache."),
         new("fills", "Fills per query per location", "1", "0", "1000000000000", "1", "How often each location reaches the database for a query this month. Start at 1 and add 1 for each refill after a write, expiry or eviction. Use 0 if the cache is already warm."),
         new("other", "Other database operations", "0", "0", "1000000000000", "1", "Writes, reads that acquire a read token, bookmark reads and anything else that skips the cache. For a bulk write affecting 100 documents, enter 100. For transactions, count each committed item. Leave out non-database tasks."),
-        new("storage", "Storage in GiB", "1", "0", "1000000", "0.01", "Average data stored across the month. Each plan includes a fixed amount of storage. Enterprise bills every GiB-month."),
+        new("storage", "Storage in GiB", "1", "0", "1000000", "0.01", "Average data stored across the month. Free and Hobby include a fixed amount. Pro bills opt-in extra storage above its included amount. Enterprise bills every GiB-month."),
     ];
 
     private static readonly LegendRow[] Legend =

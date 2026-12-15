@@ -50,12 +50,12 @@ public sealed partial class AppDocumentStore
         return Size(merged) - Size(previous);
     }
 
-    private ValueTask<AppLocationResult> WritableAsync(AppKey key, AppDatabase? database, CancellationToken ct) =>
+    private ValueTask<AppLocationResult> WritableAsync(AppKey key, AppDatabase? database, string userId, CancellationToken ct) =>
         database is null || database.ReadOnly
             ? ValueTask.FromResult<AppLocationResult>(ReadOnly)
-            : ResolveAsync(key, database.Name, ct);
+            : LocateAsync(key, database, userId, true, ct);
 
-    internal async ValueTask<HostingResult> WriteAsync(AppKey key, AppDatabase? database, AppWrite write, CancellationToken ct)
+    internal async ValueTask<HostingResult> WriteAsync(AppKey key, AppDatabase? database, string userId, AppWrite write, CancellationToken ct)
     {
         if (database is null || database.ReadOnly)
         {
@@ -69,15 +69,14 @@ public sealed partial class AppDocumentStore
         {
             return TooLargeWrite;
         }
-        return await WritableAsync(key, database, ct) switch
+        return await WritableAsync(key, database, userId, ct) switch
         {
-            AppDatabaseLocation location when location.Id == database.Id => await MutateAsync(key, location.EngineKey, write, ct),
-            AppDatabaseLocation => Unavailable,
+            AppDatabaseLocation location => await MutateAsync(key, location.EngineKey, write, ct),
             HostingError error => error,
         };
     }
 
-    internal async ValueTask<HostingResult> WriteManyAsync(AppKey key, AppDatabase? database, IReadOnlyList<AppWrite> writes, CancellationToken ct)
+    internal async ValueTask<HostingResult> WriteManyAsync(AppKey key, AppDatabase? database, string userId, IReadOnlyList<AppWrite> writes, CancellationToken ct)
     {
         if (database is null || database.ReadOnly)
         {
@@ -95,12 +94,11 @@ public sealed partial class AppDocumentStore
         }
         if (writes.Count == 1)
         {
-            return await WriteAsync(key, database, writes[0], ct);
+            return await WriteAsync(key, database, userId, writes[0], ct);
         }
-        return await WritableAsync(key, database, ct) switch
+        return await WritableAsync(key, database, userId, ct) switch
         {
-            AppDatabaseLocation location when location.Id == database.Id => await CommitManyAsync(key, location.EngineKey, writes, sizes, ct),
-            AppDatabaseLocation => Unavailable,
+            AppDatabaseLocation location => await CommitManyAsync(key, location.EngineKey, writes, sizes, ct),
             HostingError error => error,
         };
     }
@@ -138,7 +136,7 @@ public sealed partial class AppDocumentStore
             await engine.ExecuteTransactionConditionalAsync(db, new TransactionRequest(operations), writes.Select(x => x.Expected).ToArray(), token) switch
             {
                 TransactionResponse => new HostingSuccess(),
-                DocumentNotFound or PreconditionFailed or UniqueConstraintFailure or ForeignKeyFailure => HostingError.Conflict(),
+                DocumentNotFound or PreconditionFailed or UniqueConstraintFailure or ForeignKeyFailure => HostingError.DataConflict(),
                 CollectionNotFound => Missing,
                 EngineValidationFailure => Mismatch,
                 StorageFailure => HostingError.Storage(),
@@ -151,7 +149,7 @@ public sealed partial class AppDocumentStore
         await engine.GetDocumentAsync(db, write.Collection, write.Id, cancellationToken: ct) switch
         {
             StoredDocument previous when Version(previous) == write.Expected => previous,
-            StoredDocument or DocumentNotFound => HostingError.Conflict(),
+            StoredDocument or DocumentNotFound => HostingError.DataConflict(),
             CollectionNotFound => Missing,
             EngineValidationFailure or StorageFailure => HostingError.Storage(),
         };
@@ -185,7 +183,7 @@ public sealed partial class AppDocumentStore
             return await engine.DeleteDocumentConditionalAsync(db, table, write.Id, write.Expected, ct) switch
             {
                 DocumentDeleted => new HostingSuccess(),
-                PreconditionFailed or DocumentNotFound or ForeignKeyFailure => HostingError.Conflict(),
+                PreconditionFailed or DocumentNotFound or ForeignKeyFailure => HostingError.DataConflict(),
                 CollectionNotFound => Missing,
                 EngineValidationFailure => HostingError.Invalid("Invalid document version."),
                 StorageFailure => HostingError.Storage(),
@@ -212,7 +210,7 @@ public sealed partial class AppDocumentStore
             await engine.InsertDocumentAsync(db, table, data, write.Id, token) switch
             {
                 StoredDocument => new HostingSuccess(),
-                DocumentNotFound or UniqueConstraintFailure or ForeignKeyFailure => HostingError.Conflict(),
+                DocumentNotFound or UniqueConstraintFailure or ForeignKeyFailure => HostingError.DataConflict(),
                 CollectionNotFound => Missing,
                 EngineValidationFailure => Mismatch,
                 StorageFailure => HostingError.Storage(),
@@ -223,7 +221,7 @@ public sealed partial class AppDocumentStore
         await engine.UpdateDocumentConditionalAsync(db, write.Collection, write.Id, data, write.Op == "update", write.Expected, ct) switch
         {
             StoredDocument => new HostingSuccess(),
-            DocumentNotFound or PreconditionFailed or UniqueConstraintFailure or ForeignKeyFailure => HostingError.Conflict(),
+            DocumentNotFound or PreconditionFailed or UniqueConstraintFailure or ForeignKeyFailure => HostingError.DataConflict(),
             CollectionNotFound => Missing,
             EngineValidationFailure => Mismatch,
             StorageFailure => HostingError.Storage(),

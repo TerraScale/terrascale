@@ -1,7 +1,7 @@
 @using TerraScale.Dashboard.Pages.Analytics.Models
 @inject DashboardAssets StaticAssets
 
-<div class="ts-db-overview" id="database-overview" data-database="@Detail.Name" data-range="@Detail.Range">
+<div class="ts-db-overview" id="database-overview" data-database="@Detail.Name" data-range="@Detail.Range" data-refine-scope>
     <div class="ts-row-between">
         <div class="ts-stack-xs">
             <h3 class="card-title">Activity</h3>
@@ -14,7 +14,7 @@
                    aria-current="@(range == Detail.Range ? "page" : null)"
                    data-range-option="@range"
                    href="@DatabasesRoutes.RangeUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId)"
-                   data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId))">@range</a>
+                   data-on:click="@DashboardNav.InTab(DatabasesRoutes.RangeFragmentUrl(Model.ProjectId, Detail.Name, range, Model.SelectedTenantId), refine: true)">@range</a>
             }
         </RangeSegmentedControl>
     </div>

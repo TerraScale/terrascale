@@ -47,11 +47,69 @@
     }
     tip.textContent = text;
     tip.hidden = false;
+    placeTooltip(pin, tip);
+  }
+
+  function tooltipBounds(pin) {
+    const map = pin.closest('.ts-region-map');
+    const viewport = { left: 0, top: 0, right: document.documentElement.clientWidth, bottom: document.documentElement.clientHeight };
+    if (!map) return viewport;
+    const rect = map.getBoundingClientRect();
+    const style = getComputedStyle(map);
+    const inset = 6;
+    return {
+      left: Math.max(viewport.left, rect.left + parseFloat(style.borderLeftWidth) + inset),
+      top: Math.max(viewport.top, rect.top + parseFloat(style.borderTopWidth) + inset),
+      right: Math.min(viewport.right, rect.right - parseFloat(style.borderRightWidth) - inset),
+      bottom: Math.min(viewport.bottom, rect.bottom - parseFloat(style.borderBottomWidth) - inset)
+    };
+  }
+
+  function placeTooltip(pin, tip) {
+    tip.style.removeProperty('--tip-shift-x');
+    tip.style.removeProperty('--tip-shift-y');
+    tip.classList.remove('is-wrapped');
+    tip.style.removeProperty('max-width');
+    const bounds = tooltipBounds(pin);
+    const available = Math.max(0, Math.floor(bounds.right - bounds.left));
+    if (tip.getBoundingClientRect().width > available) {
+      tip.style.maxWidth = available + 'px';
+      tip.classList.add('is-wrapped');
+    }
+    const rect = tip.getBoundingClientRect();
+    let x = 0;
+    let y = 0;
+    if (rect.left < bounds.left) x = bounds.left - rect.left;
+    else if (rect.right > bounds.right) x = bounds.right - rect.right;
+    if (rect.top < bounds.top) y = bounds.top - rect.top;
+    else if (rect.bottom > bounds.bottom) y = bounds.bottom - rect.bottom;
+    if (x) tip.style.setProperty('--tip-shift-x', Math.round(x) + 'px');
+    if (y) tip.style.setProperty('--tip-shift-y', Math.round(y) + 'px');
+  }
+
+  function visibleTooltip(pin) {
+    const tip = pin?.querySelector('.ts-region-tooltip');
+    return tip && !tip.hidden ? tip : null;
   }
 
   function hideTooltip(pin) {
     const tip = pin?.querySelector('.ts-region-tooltip');
     if (tip) tip.hidden = true;
+  }
+
+  function pickerScope(map) {
+    const target = map.dataset.regionPicker;
+    const byId = target ? document.getElementById(target) : null;
+    if (byId && byId !== map) return byId;
+    return map.parentElement?.closest('#databases-create-regions, [data-region-picker], fieldset, form') || null;
+  }
+
+  function mapForInput(input) {
+    const scope = input.closest('#databases-create-regions, [data-region-picker], fieldset, form');
+    if (!scope) return null;
+    const inner = scope.querySelector('.ts-region-map');
+    if (inner) return inner;
+    return scope.id ? document.querySelector('.ts-region-map[data-region-picker="' + CSS.escape(scope.id) + '"]') : null;
   }
 
   function syncCardState(input) {
@@ -60,25 +118,30 @@
       card.classList.toggle('is-selected', input.checked);
       card.classList.toggle('active', input.checked);
     }
-    const scope = input.closest('fieldset, form, [data-region-picker], #databases-create-regions');
-    const map = scope?.querySelector('.ts-region-map');
+    const map = mapForInput(input);
     if (!map) return;
     const code = input.value.toLowerCase();
-    const pin = Array.from(map.querySelectorAll('.ts-region-pin'))
-      .find(item => (item.value || '').toLowerCase() === code);
+    let pin = null;
+    map.querySelectorAll('button.ts-region-pin, button.ts-region-name').forEach(item => {
+      if ((item.value || '').toLowerCase() !== code) return;
+      item.classList.toggle('is-selected', input.checked);
+      item.setAttribute('aria-pressed', String(input.checked));
+      if (item.classList.contains('ts-region-pin')) {
+        item.classList.toggle('active', input.checked);
+        item.classList.toggle('is-active', input.checked);
+        pin = item;
+      }
+    });
     if (!pin) return;
-    pin.classList.toggle('active', input.checked);
-    pin.classList.toggle('is-selected', input.checked);
-    pin.setAttribute('aria-pressed', String(input.checked));
     highlight(map, pin, false);
     focusArcs(map, input.checked ? code : '');
   }
 
   function findRegionInput(map, code) {
-    const scope = map.closest('#databases-create-regions, [data-region-picker], fieldset, form');
+    const scope = pickerScope(map);
     if (!scope) return null;
     return Array.from(scope.querySelectorAll('input[name="regions"], input[data-region-input]'))
-      .find(item => item.value.toLowerCase() === code);
+      .find(item => item.value.toLowerCase() === code) || null;
   }
 
   document.addEventListener('click', event => {
@@ -163,6 +226,9 @@
     const pin = event.target?.closest?.('.ts-region-pin');
     if (!pin) return;
     if (event.key === 'Escape') {
+      if (!visibleTooltip(pin)) return;
+      event.preventDefault();
+      event.stopPropagation();
       hideTooltip(pin);
       return;
     }
@@ -179,6 +245,10 @@
     else if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = pins.length - 1;
     pins[next].focus();
+  });
+
+  addEventListener('resize', () => {
+    document.querySelectorAll('.ts-region-pin > .ts-region-tooltip:not([hidden])').forEach(tip => placeTooltip(tip.parentElement, tip));
   });
 
   document.addEventListener('DOMContentLoaded', () => {
