@@ -27,11 +27,13 @@
         <div id="files-browser" class="files-browser">
             <aside class="files-buckets" aria-label="Buckets">
                 <div class="files-bucket-heading" id="files-create">
-                    <h2>Buckets</h2>
-                    @if (BucketQuota is { } quota)
-                    {
-                        <span class="muted tabular-nums files-bucket-quota" title="Buckets used of your plan limit">@quota</span>
-                    }
+                    <div class="files-bucket-title">
+                        <h2>Buckets</h2>
+                        @if (BucketQuota is { } quota)
+                        {
+                            <span class="muted tabular-nums files-bucket-quota" title="Buckets used of your plan limit">@quota</span>
+                        }
+                    </div>
                     @CreateBucket
                 </div>
                 <nav id="buckets-list" aria-label="Project buckets">

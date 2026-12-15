@@ -485,7 +485,7 @@
   .ts-db-frame-head { display: flex; flex-direction: column; gap: var(--ts-s-2); }
   .ts-db-frame-head .ts-breadcrumb a { color: var(--ts-muted); }
   .ts-db-frame-head .ts-breadcrumb a:hover { color: var(--ts-ink); }
-  .ts-db-frame-title { flex-wrap: wrap; gap: var(--ts-s-3); }
+  .ts-db-frame-title { flex-wrap: wrap; align-items: flex-start; gap: var(--ts-s-3); }
   .ts-db-tabs { overflow-x: auto; scrollbar-width: none; }
   #explorer-toolbar .row { flex-wrap: wrap; }
   #explorer-toolbar .row > .ts-input { width: auto; flex: 1 1 110px; min-width: 0; }
@@ -686,7 +686,7 @@
   .files-bucket-quota, .files-meta {
     color: var(--ts-muted); font-size: var(--ts-t-label); font-weight: 400;
   }
-  .files-bucket-heading h2 { margin-right: auto; }
+  .files-bucket-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .files-bucket-quota { white-space: nowrap; }
   .files-create-trigger { padding-inline: 9px; }
   #buckets-list {
@@ -839,7 +839,7 @@
   .files-panel .ts-slideover-form:has([data-replace-slot]:not([hidden])) .ts-slideover-footer button[type="submit"] { display: none; }
   @container files (width < 900px) {
     .files-browser { display: flex; flex-direction: column; gap: 16px; align-items: stretch; }
-    .files-bucket-heading h2, .files-bucket-quota, #buckets-list, .files-create-trigger { display: none; }
+    .files-bucket-title, #buckets-list, .files-create-trigger { display: none; }
     .files-buckets, .files-bucket-heading { display: contents; }
     .files-header .files-new { display: inline-flex; }
   }
