@@ -109,7 +109,7 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       equal(home.headers["x-app-version"], first, "starter home release");
       const page = home.body;
       ok(page.includes(`/_assets/${first}/netwasm.browser.mjs`), "home loads its own release entry");
-      ok(/script-src [^;]*blob:/.test(home.headers["content-security-policy"] ?? ""), "browser entry can load its adapter");
+      ok(/script-src [^;]*blob:/.test(str(home.headers["content-security-policy"], "home policy")), "browser entry can load its adapter");
       for (const route of ["/_auth/login", "/_pay", "/api/results", `/_assets/${first}/netwasm.browser.mjs`]) {
         const other = await send("GET", route);
         const policy = str(other.headers["content-security-policy"], route);
