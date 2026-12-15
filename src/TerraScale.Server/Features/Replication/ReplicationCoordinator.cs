@@ -100,7 +100,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
         _unfinished = new UnfinishedCopies(config.StateDirectory, timeProvider.GetUtcNow());
         OpLogHolds = new OpLogHolds(config.StateDirectory, timeProvider);
         AccountForLedger();
-        _index.OnBehindCleared(databaseKey => _failing.TryRemove(databaseKey, out _));
+        _index.OnBehindCleared(ClearFailing);
         _index.OnOriginsWanted(RequestOrigins);
         _active.Touch(SystemStore.SystemDb);
         _subscriptions =

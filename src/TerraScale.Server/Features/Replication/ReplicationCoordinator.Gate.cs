@@ -27,6 +27,7 @@ public sealed partial class ReplicationCoordinator
     private readonly SemaphoreSlim _backgroundSlots = new(MaxBackgroundCatchUps, MaxBackgroundCatchUps);
     private readonly ConcurrentDictionary<string, Task<ReadGateOutcome>> _catchUps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, FailingCatchUp> _failing = new(StringComparer.Ordinal);
+    private readonly Lock _failingLock = new();
     private long _backupsSkipped;
 
     public ReadGateOutcome CheckReadGate(string databaseKey)
@@ -331,22 +332,44 @@ public sealed partial class ReplicationCoordinator
 
     private void RecordCatchUp(string databaseKey, bool caughtUp)
     {
-        var now = _timeProvider.GetTimestamp();
         if (caughtUp)
         {
-            _failing.TryRemove(databaseKey, out _);
+            ClearFailing(databaseKey);
             return;
         }
 
+        var now = _timeProvider.GetTimestamp();
         var retry = now + (long)(CatchUpRetryDelay.TotalSeconds * _timeProvider.TimestampFrequency);
-        var failing = _failing.AddOrUpdate(
-            databaseKey,
-            static (_, state) => new FailingCatchUp(state.Now, state.Retry),
-            static (_, current, state) => current with { NextRetry = state.Retry },
-            (Now: now, Retry: retry));
-        if (failing.FirstFailure == now)
+        var behind = 0;
+        var firstFailure = false;
+        lock (_failingLock)
         {
-            LogCatchUpFailing(_logger, databaseKey, _index.Peek(databaseKey).Behind.Length);
+            behind = _index.Peek(databaseKey).Behind.Length;
+            if (behind == 0)
+            {
+                _failing.TryRemove(databaseKey, out _);
+                return;
+            }
+
+            var failing = _failing.AddOrUpdate(
+                databaseKey,
+                static (_, state) => new FailingCatchUp(state.Now, state.Retry),
+                static (_, current, state) => current with { NextRetry = state.Retry },
+                (Now: now, Retry: retry));
+            firstFailure = failing.FirstFailure == now;
+        }
+
+        if (firstFailure)
+        {
+            LogCatchUpFailing(_logger, databaseKey, behind);
+        }
+    }
+
+    private void ClearFailing(string databaseKey)
+    {
+        lock (_failingLock)
+        {
+            _failing.TryRemove(databaseKey, out _);
         }
     }
 
