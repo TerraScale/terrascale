@@ -36,7 +36,7 @@
     <ProjectReference Include="..\TerraScale.Sdk.Generators\TerraScale.Sdk.Generators.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\TerraScale.Sdk.Generators\bin\$(Configuration)\netstandard2.0\TerraScale.Sdk.Generators.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    <None Include="..\TerraScale.Sdk.Generators\bin\$(Configuration)\netstandard2.0\TerraScale.Sdk.Generators.dll" Pack="true" PackagePath="tools/generator" Visible="false" />
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="Hosted/**" />

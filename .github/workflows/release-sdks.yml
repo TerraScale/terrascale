@@ -173,7 +173,7 @@ jobs:
           done
           core="$NUGET_OUT/TerraScale.Sdk.Core.$NUGET_VERSION"
           kit="$NUGET_OUT/TerraScale.Apps.UIKit.$NUGET_VERSION.nupkg"
-          for entry in lib/net10.0/TerraScale.Sdk.Core.dll lib/net11.0/TerraScale.Sdk.Core.dll analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.Core.targets buildTransitive/Hosted/TypedDocuments.cs; do
+          for entry in lib/net10.0/TerraScale.Sdk.Core.dll lib/net11.0/TerraScale.Sdk.Core.dll tools/generator/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.Core.targets buildTransitive/Hosted/TypedDocuments.cs; do
             unzip -tq "$core.nupkg" "$entry"
           done
           unzip -tq "$core.snupkg" lib/net11.0/TerraScale.Sdk.Core.pdb
@@ -197,10 +197,7 @@ jobs:
               exit 1
             fi
           done
-          if grep -qF 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll' <<< "$listing"; then
-            echo "::error title=NuGet pack::Only Core should ship the document generator."
-            exit 1
-          fi
+          unzip -tq "$nupkg" analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll buildTransitive/TerraScale.Sdk.props
           unzip -p "$nupkg" TerraScale.Sdk.nuspec | grep -F 'dependency id="TerraScale.Sdk.Core"'
           symbols="$(unzip -l "$snupkg")"
           if ! grep -qF 'lib/net11.0/TerraScale.Sdk.pdb' <<< "$symbols"; then

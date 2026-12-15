@@ -61,9 +61,10 @@
 <p>Pair <code>Form</code> with <code>Input</code>, <code>Select</code> or <code>TextArea</code>. In the handler, check <code>request.Method</code>, <code>request.Action</code> and the user's permissions, then read <code>request.Field("name")</code>. Validate every value on the server, including hidden fields. Use <code>Response.Download("practice.csv", csv)</code> to return a text export.</p>
 
 <DocsHeadingAnchor Level="3" Id="ui-browser-assets" Text="Browser code and assets" />
-<p>To run browser code next to a page, such as a NetWasm browser build or a chart script, put the files in <code>dist/browser</code>. <code>ts build</code>, <code>ts dev</code> and <code>ts deploy</code> bundle them into the release:</p>
+<p>To run browser code next to a page, such as a chart script, put the files in <code>dist/browser</code>. <code>ts build</code>, <code>ts dev</code> and <code>ts deploy</code> bundle them into the release:</p>
 <CodeSnippet Title="Browser assets in the app folder" Language="Text" Code="@AppsSnippets.BrowserAssets" Id="apps-browser-assets" ShowLanguage="false" />
 <p>The host serves each file at <code>/_assets/{version}/{path}</code>, pinned to the release that rendered the page and cached as immutable, so an open page keeps loading matching code after a new deploy. When <code>netwasm.browser.mjs</code> is present, successful pages load it as a module next to an empty <code>#ts-island</code> element that live updates leave alone. Set <code>data-unsaved</code> on that element while it holds unsaved work.</p>
+<p>Use same-origin modules. The browser policy blocks modules imported from <code>blob:</code> URLs, including the NetWasm 0.16.1 browser adapter. The server component runs independently.</p>
 <p>Only <code>.mjs</code>, <code>.js</code>, <code>.wasm</code>, <code>.css</code>, <code>.json</code>, <code>.tz-info</code> and <code>.type-symbols</code> files are bundled; hidden files, links and other types are skipped. Names use letters, digits, dots, hyphens and underscores, and names that suggest settings or secrets are rejected. Never put credentials in browser assets: anyone can download them.</p>
 
 <DocsHeadingAnchor Level="3" Id="ui-shared-uploads" Text="Shared uploads" />
@@ -113,6 +114,7 @@
 
 <DocsHeadingAnchor Level="3" Id="database-typed" Text="Typed documents (opt-in)" />
 <p>The guest uses JSON strings by default. To read and write C# records instead, add the portable <code>TerraScale.Sdk.Core</code> package to the app. It is not published yet, so pack it from the repository root:</p>
+<p>Generated codecs use <code>TerraScaleJsonTime</code> for <code>DateTime</code> and <code>DateTimeOffset</code> in WebAssembly. Use an explicit UTC offset in your documents. A timestamp without an offset is read as UTC in a hosted app.</p>
 <CodeSnippet Title="Pack and add TerraScale.Sdk.Core" Language="Shell" Code="@AppsSnippets.TypedProject" Id="apps-typed-project" />
 <p>Then opt in from <code>practice-club.csproj</code>. The property adds typed helpers to the build; apps without it compile exactly as before.</p>
 <CodeSnippet Title="practice-club.csproj" Language="XML" Code="@AppsSnippets.TypedProperty" Id="apps-typed-property" />

@@ -1,4 +1,7 @@
 <Project>
+  <ItemGroup Condition="'$(TerraScaleSdkIncludesGenerator)' != 'true'">
+    <Analyzer Include="$(MSBuildThisFileDirectory)../tools/generator/TerraScale.Sdk.Generators.dll" />
+  </ItemGroup>
   <ItemGroup Condition="'$(TerraScaleAppDocuments)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)Hosted/*.cs" Link="TerraScale/Hosted/%(Filename)%(Extension)" Visible="false" />
   </ItemGroup>

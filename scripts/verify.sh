@@ -323,12 +323,13 @@ check_dotnet_sdk_package() (
     done < <(grep -o '<dependency id="TerraScale\.[^"]*"' <<< "$nuspec" | sed 's/<dependency id="\(.*\)"/\1/' | sort -u)
     case "$id" in
       TerraScale.Sdk|TerraScale.Sdk.Core)
-        if [[ "$id" == TerraScale.Sdk ]] && grep -q '<dependency id="TerraScale.Sdk.Core"' <<< "$nuspec"; then
-          continue
+        local generator=analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll
+        if [[ "$id" == TerraScale.Sdk.Core ]]; then
+          generator=tools/generator/TerraScale.Sdk.Generators.dll
         fi
-        if ! grep -qF 'analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll' <<< "$listing"; then
+        if ! grep -qF "$generator" <<< "$listing"; then
           printf '%s\n' "$listing" >&2
-          echo "verify: $id .nupkg is missing analyzers/dotnet/cs/TerraScale.Sdk.Generators.dll" >&2
+          echo "verify: $id .nupkg is missing $generator" >&2
           exit 1
         fi
         ;;

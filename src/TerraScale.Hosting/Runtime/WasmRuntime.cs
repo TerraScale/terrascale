@@ -118,6 +118,7 @@ public sealed class CompiledApp : IDisposable
                     }
                 });
             }
+            var randomLimitExceeded = false;
             using (var root = linker.Root())
             using (var random = root.AddInstance("wasi:random/random@0.3.2"))
             {
@@ -130,11 +131,13 @@ public sealed class CompiledApp : IDisposable
                         results[0] = ComponentValue.U64(BitConverter.ToUInt64(bytes));
                     }
                 });
-                random.DefineFunction("get-random-bytes", static (arguments, results) =>
+                random.DefineFunction("get-random-bytes", (arguments, results) =>
                 {
                     if (results.Length == 1)
                     {
-                        var length = arguments.Length == 1 ? (int)Math.Min(arguments[0].AsU64(), MaxRandomBytes) : 0;
+                        var requested = arguments.Length == 1 ? arguments[0].AsU64() : 0;
+                        randomLimitExceeded |= requested > MaxRandomBytes;
+                        var length = randomLimitExceeded ? 0 : (int)requested;
                         var bytes = RandomNumberGenerator.GetBytes(length);
                         var items = new ComponentValue[length];
                         for (var i = 0; i < length; i++)
@@ -155,7 +158,7 @@ public sealed class CompiledApp : IDisposable
             }
 
             var result = function.Call(ComponentValue.String(input.GetRawText()));
-            if (result is not { Kind: ComponentValueKind.String })
+            if (randomLimitExceeded || result is not { Kind: ComponentValueKind.String })
             {
                 return HostingError.Failed();
             }
