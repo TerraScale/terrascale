@@ -240,16 +240,13 @@ public sealed partial class ChannelHub : BackgroundService
         DisposeRelay(stopped);
     }
 
-    internal bool BroadcastFast(
+    internal static bool BroadcastLocal(
         ChannelTopic topic,
         ChannelConnection sender,
         ref byte[]? slab,
         ref int slabOffset,
         List<ChannelConnection>? wakeList,
-        byte[]? sourceBuffer,
-        int payloadOffset,
-        in ParsedFrame parsed,
-        out ValueTask relayWrite)
+        in ParsedFrame parsed)
     {
         topic.IncrementPublished();
         var targets = topic.Subscribers;
@@ -260,15 +257,6 @@ public sealed partial class ChannelHub : BackgroundService
             hitHighWater = wakeList is not null
                 ? FanoutDeferred(targets, in frame, sender, wakeList)
                 : Fanout(targets, in frame, sender);
-        }
-
-        if (_relayNats is not null)
-        {
-            relayWrite = PublishBroadcastRelay(topic.Subject, sourceBuffer, payloadOffset, in parsed);
-        }
-        else
-        {
-            relayWrite = ValueTask.CompletedTask;
         }
 
         return hitHighWater;

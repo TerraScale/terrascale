@@ -259,7 +259,7 @@ public sealed partial class ChannelConnection : IDisposable
                             fragLen = 0;
                             fragAscii = true;
                             RefillTokens();
-                            Handle(fragBuf, 0, totalLen, deferWakes: false, knownValidUtf8: validAscii, out var relayWrite);
+                            Handle(fragBuf, 0, totalLen, knownValidUtf8: validAscii, out var relayWrite);
                             if (!relayWrite.IsCompletedSuccessfully) { await _hub.AwaitRelayWriteAsync(relayWrite).ConfigureAwait(false); }
                             ArrayPool<byte>.Shared.Return(fragBuf);
                             fragBuf = null;
@@ -286,27 +286,14 @@ public sealed partial class ChannelConnection : IDisposable
     {
         yieldNow = false;
         relayWrite = ValueTask.CompletedTask;
-        var max = (ulong)_config.MaxFrameBytes;
         while (pos < buffered && Volatile.Read(ref _close) is null)
         {
-            var rem = buffered - pos;
-            if (!ChannelWebSocketWire.TryParseHeader(rxBuf.AsSpan(pos, rem), out var h)) { return false; }
-            if (!h.Fin || h.Rsv != 0 || !h.Masked || h.Opcode != 0x1
-                || h.PayloadLength > max
-                || (h.HeaderLength == 8 && h.PayloadLength < 126)
-                || (h.HeaderLength == 14 && h.PayloadLength <= ushort.MaxValue))
-            {
-                return false;
-            }
-
-            var plen = (int)h.PayloadLength;
-            var frameBytes = h.HeaderLength + plen;
-            if (rem < frameBytes) { return false; }
+            if (!TryReadTextHeader(rxBuf.AsSpan(pos, buffered - pos), out var h)) { return false; }
+            var length = (int)h.PayloadLength;
             var payloadOffset = pos + h.HeaderLength;
-            var isAscii = ChannelWebSocketWire.UnmaskInPlace(rxBuf.AsSpan(payloadOffset, plen), h.MaskKey);
-            pos += frameBytes;
-            var hasMore = pos < buffered;
-            var shouldYield = Handle(rxBuf, payloadOffset, plen, deferWakes: hasMore, knownValidUtf8: isAscii, out var pendingRelay);
+            var isAscii = ChannelWebSocketWire.UnmaskInPlace(rxBuf.AsSpan(payloadOffset, length), h.MaskKey);
+            pos = payloadOffset + length;
+            var shouldYield = HandleStream(rxBuf, payloadOffset, length, isAscii, buffered, ref pos, out var pendingRelay);
             if (!pendingRelay.IsCompletedSuccessfully)
             {
                 if (_wakeList.Count > 0) { FlushWakes(); }
@@ -315,7 +302,7 @@ public sealed partial class ChannelConnection : IDisposable
                 return true;
             }
 
-            if (!hasMore || shouldYield)
+            if (pos == buffered || shouldYield)
             {
                 if (_wakeList.Count > 0) { FlushWakes(); }
                 batchCount = 0;
@@ -334,6 +321,14 @@ public sealed partial class ChannelConnection : IDisposable
 
         return false;
     }
+
+    private bool TryReadTextHeader(ReadOnlySpan<byte> source, out WsFrameHeader header) =>
+        ChannelWebSocketWire.TryParseHeader(source, out header)
+        && header.Fin && header.Rsv == 0 && header.Masked && header.Opcode == 0x1
+        && header.PayloadLength <= (ulong)_config.MaxFrameBytes
+        && (header.HeaderLength != 8 || header.PayloadLength >= 126)
+        && (header.HeaderLength != 14 || header.PayloadLength > ushort.MaxValue)
+        && (int)header.PayloadLength <= source.Length - header.HeaderLength;
 
     private static byte[] GrowReadBuffer(byte[] current, int buffered)
     {
@@ -357,7 +352,7 @@ public sealed partial class ChannelConnection : IDisposable
                 {
                     if (!Accept(first.MessageType)) { return; }
                     RefillTokens();
-                    Handle(chunk, 0, first.Count, deferWakes: false, knownValidUtf8: true, out var relayWrite);
+                    Handle(chunk, 0, first.Count, knownValidUtf8: true, out var relayWrite);
                     if (!relayWrite.IsCompletedSuccessfully) { await _hub.AwaitRelayWriteAsync(relayWrite).ConfigureAwait(false); }
                     continue;
                 }
@@ -387,7 +382,7 @@ public sealed partial class ChannelConnection : IDisposable
 
             if (!Accept(first.MessageType)) { return false; }
             RefillTokens();
-            Handle(buffer, 0, length, deferWakes: false, knownValidUtf8: true, out var relayWrite);
+            Handle(buffer, 0, length, knownValidUtf8: true, out var relayWrite);
             if (!relayWrite.IsCompletedSuccessfully) { await _hub.AwaitRelayWriteAsync(relayWrite).ConfigureAwait(false); }
             return true;
         }
@@ -436,8 +431,15 @@ public sealed partial class ChannelConnection : IDisposable
     private static readonly ChannelCloseReason InvalidText =
         new(WebSocketCloseStatus.InvalidPayloadData, "invalid_utf8", "Text frames must contain valid UTF-8.");
 
-    private bool Handle(byte[] buffer, int payloadOffset, int payloadLength, bool deferWakes, bool knownValidUtf8, out ValueTask relayWrite)
+    private void Handle(byte[] buffer, int payloadOffset, int payloadLength, bool knownValidUtf8, out ValueTask relayWrite)
     {
+        var cursor = 0;
+        HandleStream(buffer, payloadOffset, payloadLength, knownValidUtf8, 0, ref cursor, out relayWrite);
+    }
+
+    private bool HandleStream(byte[] buffer, int payloadOffset, int payloadLength, bool knownValidUtf8, int end, ref int cursor, out ValueTask relayWrite)
+    {
+        var deferWakes = cursor < end;
         relayWrite = ValueTask.CompletedTask;
         var payload = buffer.AsSpan(payloadOffset, payloadLength);
         if (!knownValidUtf8 && !Utf8.IsValid(payload)) { Terminate(InvalidText); return false; }
@@ -454,7 +456,15 @@ public sealed partial class ChannelConnection : IDisposable
                 return false;
             }
 
-            return _hub.BroadcastFast(topic, this, ref _txSlab, ref _txSlabOffset, deferWakes ? _wakeList : null, buffer, payloadOffset, in parsed, out relayWrite);
+            if (deferWakes && _tokens >= 1 && parsed.EventSafeAscii && _hub.CanPublishDirect
+                && TryGroupBroadcasts(topic, buffer, payloadOffset, in parsed, end, ref cursor, out relayWrite, out var yieldNow))
+            {
+                return yieldNow;
+            }
+
+            var highWater = BroadcastLocal(topic, in parsed, deferWakes);
+            relayWrite = _hub.PublishBroadcast(topic.Subject, buffer, payloadOffset, in parsed);
+            return highWater;
         }
 
         var channel = GetChannelString(in parsed);

@@ -500,6 +500,9 @@ internal static class ChannelFrameCodec
         return new OutboundFrame(buf, off, total, hlen);
     }
 
+    internal static int RelayRecordOverhead(int prefixLength) =>
+        prefixLength + Math.Max(EndStrObj.Length, DataSep.Length + 1) + 1;
+
     public static void WriteRelayBroadcast(IBufferWriter<byte> writer, byte[] relayPrefix, ReadOnlySpan<byte> encodedEvent, ReadOnlySpan<byte> rawData, bool hasData)
     {
         var total = relayPrefix.Length + encodedEvent.Length + (hasData ? DataSep.Length + rawData.Length + 1 : 2);

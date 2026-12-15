@@ -290,6 +290,18 @@ public sealed partial class ChannelHub
         ChannelRelaySubscription? burstSub = null,
         bool allowFastCanonical = false)
     {
+        if (!payload.IsEmpty && payload[0] == RelayBroadcastBatch.Separator)
+        {
+            DispatchBatch(topic, generation, payload, ref slab, ref slabOffset, wakeList, allowFastCanonical);
+            return;
+        }
+        HandleRelayFrame(topic, generation, payload, ref slab, ref slabOffset, wakeList, burstSub, allowFastCanonical);
+    }
+
+    private void HandleRelayFrame(
+        ChannelTopic topic, int generation, ReadOnlySpan<byte> payload, ref byte[]? slab, ref int slabOffset,
+        List<ChannelConnection>? wakeList, ChannelRelaySubscription? burstSub, bool allowFastCanonical)
+    {
         if (payload.Length >= _relaySelfPrefix.Length && payload.Slice(0, _relaySelfPrefix.Length).SequenceEqual(_relaySelfPrefix)) { return; }
         if (allowFastCanonical && ChannelFrameCodec.TryParseCanonicalRelayBroadcast(payload, _nodeIdUtf8, out var isSelf, out var fastEvent, out var fastData, out var fastHasData))
         {
@@ -455,12 +467,10 @@ public sealed partial class ChannelHub
         return changed;
     }
 
-    private ValueTask PublishBroadcastRelay(string subject, byte[]? sourceBuffer, int payloadOffset, in ParsedFrame parsed)
+    internal ValueTask PublishBroadcast(string subject, byte[] sourceBuffer, int payloadOffset, in ParsedFrame parsed)
     {
-        if (_relayNats is NatsConnection nc
-            && sourceBuffer is not null
-            && Volatile.Read(ref _relayPending) == 0
-            && nc.ConnectionState == NatsConnectionState.Open)
+        if (_relayNats is null) { return ValueTask.CompletedTask; }
+        if (CanPublishDirect)
         {
             var encodedEvent = parsed.EventSafeAscii ? null : JsonEncodedText.Encode(parsed.EventString!).EncodedUtf8Bytes.ToArray();
             var payload = new RelayBroadcastPayload(
@@ -472,34 +482,14 @@ public sealed partial class ChannelHub
                 parsed.HasData ? payloadOffset + parsed.DataOffset : 0,
                 parsed.HasData ? parsed.DataLength : 0,
                 parsed.HasData);
-            try
-            {
-                return nc.PublishAsync(
-                    subject,
-                    payload,
-                    headers: null,
-                    replyTo: null,
-                    serializer: RelayBroadcastSerializer.Instance,
-                    opts: null,
-                    cancellationToken: _stopping.Token);
-            }
-            catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
-            {
-                return ValueTask.CompletedTask;
-            }
-            catch (Exception ex)
-            {
-                Interlocked.Increment(ref _relayDropped);
-                LogRelayFailed(_logger, "publish", ex);
-                return ValueTask.CompletedTask;
-            }
+            return PublishDirect(subject, payload, RelayBroadcastSerializer.Instance, 1);
         }
 
         PublishRaw(subject, ChannelFrameCodec.EncodeRelayBroadcast(_relayBroadcastPrefix, parsed.EventUtf8, parsed.EventSafeAscii, parsed.EventString, parsed.DataUtf8, parsed.HasData));
         return ValueTask.CompletedTask;
     }
 
-    internal async ValueTask AwaitRelayWriteAsync(ValueTask write)
+    internal async ValueTask AwaitRelayWriteAsync(ValueTask write, int messages = 1)
     {
         try
         {
@@ -510,7 +500,7 @@ public sealed partial class ChannelHub
         }
         catch (Exception ex)
         {
-            Interlocked.Increment(ref _relayDropped);
+            Interlocked.Add(ref _relayDropped, messages);
             LogRelayFailed(_logger, "publish", ex);
         }
     }

@@ -309,6 +309,10 @@ func runTSPubSubThroughput(client *tsClient, cfg BenchConfig, pf *PayloadFactory
 		Operations:   cfg.CountPubSubThr,
 		PayloadBytes: pf.SampleBytes(),
 	}
+	if cfg.SDKBatchSize > 0 {
+		return runSDKThroughput(res, cfg, pf)
+	}
+
 	ctx := context.Background()
 	channel := fmt.Sprintf("bench_%s_psthr", cfg.RunID)
 

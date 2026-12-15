@@ -70,6 +70,7 @@ type BenchConfig struct {
 	CountPubSubLat    int
 	WarmupPubSubThr   int
 	CountPubSubThr    int
+	SDKBatchSize      int
 	NatsURL           string
 	NatsReplicas      int
 	VerifyDispatch    bool

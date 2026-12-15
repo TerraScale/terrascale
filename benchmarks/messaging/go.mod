@@ -3,6 +3,7 @@ module terrascale/benchmarks/messaging
 go 1.26.0
 
 require (
+	github.com/TerraScale/terrascale/sdk/go v0.0.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/nats-io/nats.go v1.54.0
 )
@@ -14,3 +15,5 @@ require (
 	golang.org/x/crypto v0.57.0
 	golang.org/x/sys v0.48.0
 )
+
+replace github.com/TerraScale/terrascale/sdk/go => ../../sdk/go

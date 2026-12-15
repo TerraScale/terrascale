@@ -48,6 +48,7 @@ type ReportEnvironment struct {
 	Scope           string `json:"scope,omitempty"`
 	TSSubBaseURL    string `json:"tsSubscriberBaseUrl,omitempty"`
 	ChannelLimits   string `json:"tsChannelLimits,omitempty"`
+	SDKBatchSize    int    `json:"tsSdkBatchSize,omitempty"`
 	BrokerCPUs      string `json:"brokerCpus,omitempty"`
 }
 
@@ -134,6 +135,7 @@ func main() {
 	flag.IntVar(&cfg.WarmupPubSubLat, "warmup-pubsub-lat", 200, "warmup messages for pubsub-latency")
 	flag.IntVar(&cfg.CountPubSubLat, "count-pubsub-lat", 2000, "measured messages for pubsub-latency")
 	flag.IntVar(&cfg.WarmupPubSubThr, "warmup-pubsub-thr", 1000, "warmup messages for pubsub-throughput")
+	flag.IntVar(&cfg.SDKBatchSize, "ts-sdk-batch-size", 0, "use the TerraScale Go SDK for pubsub-throughput with this many events per BroadcastBatch call (0 keeps the standard WebSocket client)")
 	flag.IntVar(&cfg.CountPubSubThr, "count-pubsub-thr", 50000, "measured messages for pubsub-throughput")
 	flag.StringVar(&cfg.NatsURL, "nats-url", "", "external NATS URL (env: NATS_URL, otherwise starts a local server)")
 	flag.IntVar(&cfg.NatsReplicas, "nats-replicas", 1, "copies of each benchmark stream and durable consumer (1 or 3, requires a cluster for 3)")
@@ -223,6 +225,10 @@ func main() {
 		os.Exit(2)
 	}
 
+	if cfg.SDKBatchSize < 0 || cfg.SDKBatchSize > cfg.CountPubSubThr || (cfg.SDKBatchSize > 0 && (!runTS || !cfg.Scenarios["pubsub-throughput"])) {
+		fmt.Fprintln(os.Stderr, "error: --ts-sdk-batch-size needs the TerraScale pubsub-throughput scenario and a size between 1 and --count-pubsub-thr, or 0 to disable")
+		os.Exit(2)
+	}
 	if cfg.NatsReplicas != 1 && cfg.NatsReplicas != 3 {
 		fmt.Fprintln(os.Stderr, "error: --nats-replicas must be 1 or 3")
 		os.Exit(2)
@@ -288,6 +294,7 @@ func main() {
 		Concurrency:     cfg.Concurrency,
 		BatchConc:       cfg.BatchConcurrency,
 		ChannelLimits:   channelLimits,
+		SDKBatchSize:    cfg.SDKBatchSize,
 		BrokerCPUs:      brokerCPUs,
 	}
 
@@ -308,6 +315,9 @@ func main() {
 		cfg.Leaders = new(leaderPlacement)
 	}
 	env.Method += " durable-e2e-roundtrip times send, receive and double ack per message on both targets and reports per-phase percentiles; a TerraScale send returns after the local commit, so its JetStream dispatch time lands in the receive phase."
+	if cfg.SDKBatchSize > 0 {
+		env.Method += fmt.Sprintf(" TerraScale pubsub-throughput uses the Go SDK at both ends. Each BroadcastBatch call writes up to %d individually masked WebSocket frames. The timed interval includes SDK encoding, transfer and payload verification. Native NATS uses one Publish per event.", cfg.SDKBatchSize)
+	}
 	var results []ScenarioResult
 
 	if runTS && cfg.MatchLeaders {
