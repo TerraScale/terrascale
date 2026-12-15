@@ -1,0 +1,475 @@
+using System.Buffers;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using SQLitePCL;
+using TerraScale.Engine.Replication;
+using TerraScale.Engine.Storage;
+
+namespace TerraScale.Engine;
+
+internal readonly partial struct QueueStore
+{
+    internal void Apply(Delta delta)
+    {
+        var s = delta.Settings;
+        Span<byte> queueBuf = stackalloc byte[96];
+        var queueUtf8 = EncodeAscii(s.Name, queueBuf);
+        var meta = new QueueMeta(s.Version, s.Attempts, s.Visibility, s.Enqueued, s.Acknowledged);
+        UpsertQueueMeta(queueUtf8, in meta);
+        var changes = delta.Changes;
+        if (changes.Count == 0) { return; }
+
+        var allInsert = changes.Count <= SendQueueCommand.MaxCommitMessages;
+        var simpleUniform = true;
+        var hasAnyToken = false;
+        for (var i = 0; i < changes.Count; i++)
+        {
+            var item = changes[i];
+            if (item.Remove || !item.Insert)
+            {
+                allInsert = false;
+                if (item.Insert && item.Token is not null) { hasAnyToken = true; }
+            }
+            else
+            {
+                if (item.Lane is not null || item.Due != delta.Timestamp) { simpleUniform = false; }
+                if (item.Token is not null) { hasAnyToken = true; }
+            }
+        }
+
+        if (allInsert)
+        {
+            var buffer = RentSendBuffer();
+            try
+            {
+                for (var i = 0; i < changes.Count; i++)
+                {
+                    var item = changes[i];
+                    var body = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? b : EngineJson.NullElement;
+                    buffer[i] = new SendEntry(item.Id, item.Due, body, item.Lane, item.Token, JsonMarshal.GetRawUtf8Value(body).Length);
+                }
+                var entries = buffer.AsSpan(0, changes.Count);
+                InsertSendEntries(queueUtf8, delta.Timestamp, entries, simpleUniform);
+                if (hasAnyToken) { InsertSendKeys(queueUtf8, delta.Timestamp, entries); }
+            }
+            finally { ReturnSendBuffer(buffer, changes.Count); }
+            MaybePruneKeys(delta.Timestamp, hasAnyToken);
+            return;
+        }
+
+        EnsureReplicaIdIndex();
+        ApplyMixedChanges(queueUtf8, delta.Timestamp, changes, hasAnyToken);
+    }
+
+    private void ApplyMixedChanges(ReadOnlySpan<byte> queueUtf8, long timestamp, IReadOnlyList<Change> changes, bool hasAnyToken)
+    {
+        StmtLease removeLease = default, insertLease = default, updateLease = default, keyLease = default;
+        bool removeRented = false, insertRented = false, updateRented = false, keyRented = false;
+        bool removeHealthy = false, insertHealthy = false, updateHealthy = false, keyHealthy = false;
+        bool removeReset = false, insertReset = false, updateReset = false, keyReset = false;
+        var expires = timestamp + DedupWindowMs;
+        Span<byte> idBuf = stackalloc byte[64];
+
+        try
+        {
+            for (var i = 0; i < changes.Count; i++)
+            {
+                var item = changes[i];
+                var hasAsciiId = TryEncodeAscii(item.Id, idBuf, out var idUtf8);
+                if (item.Remove)
+                {
+                    if (!removeRented) { Borrow(DeleteJobSql, out removeLease); removeRented = true; BindUtf8Static(removeLease.Stmt!, removeLease.StmtPtr, 1, queueUtf8); }
+                    removeHealthy = removeReset = false;
+                    if (hasAsciiId) { BindUtf8Static(removeLease.Stmt!, removeLease.StmtPtr, 2, idUtf8); } else { BindText(removeLease.Stmt!, removeLease.StmtPtr, 2, item.Id); }
+                    StepDoneAndReset(removeLease.Stmt!, removeLease.StmtPtr, ref removeHealthy, ref removeReset);
+                }
+                else if (item.Insert)
+                {
+                    if (!insertRented)
+                    {
+                        Borrow(InsertGeneralSqls[^1], out insertLease);
+                        insertRented = true;
+                        BindUtf8Static(insertLease.Stmt!, insertLease.StmtPtr, 1, queueUtf8);
+                        BindInt64(insertLease.Stmt!, insertLease.StmtPtr, 2, timestamp);
+                    }
+                    insertHealthy = insertReset = false;
+                    var iStmt = insertLease.Stmt!;
+                    var iPtr = insertLease.StmtPtr;
+                    if (hasAsciiId) { BindUtf8Static(iStmt, iPtr, 3, idUtf8); } else { BindText(iStmt, iPtr, 3, item.Id); }
+                    var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
+                    BindUtf8(iStmt, iPtr, 4, bodyUtf8);
+                    BindInt64(iStmt, iPtr, 5, item.Due);
+                    if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
+                    StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
+                    if (bodyUtf8.Length > ClearBindingsThresholdBytes) { BindNull(iStmt, iPtr, 4); }
+                    if (item.Token is not null)
+                    {
+                        if (!keyRented)
+                        {
+                            Borrow(UpsertKeySql, out keyLease);
+                            keyRented = true;
+                            BindUtf8Static(keyLease.Stmt!, keyLease.StmtPtr, 1, queueUtf8);
+                            BindInt64(keyLease.Stmt!, keyLease.StmtPtr, 4, expires);
+                        }
+                        keyHealthy = keyReset = false;
+                        BindText(keyLease.Stmt!, keyLease.StmtPtr, 2, item.Token);
+                        if (hasAsciiId) { BindUtf8Static(keyLease.Stmt!, keyLease.StmtPtr, 3, idUtf8); } else { BindText(keyLease.Stmt!, keyLease.StmtPtr, 3, item.Id); }
+                        StepDoneAndReset(keyLease.Stmt!, keyLease.StmtPtr, ref keyHealthy, ref keyReset);
+                    }
+                }
+                else if (item.Attempt == 0 && item.Lease is null && !item.Dead)
+                {
+                    ReplaySingleJobById(queueUtf8, item.Id, item.Due);
+                }
+                else
+                {
+                    if (!updateRented) { Borrow(UpdateJobSql, out updateLease); updateRented = true; BindUtf8Static(updateLease.Stmt!, updateLease.StmtPtr, 1, queueUtf8); }
+                    updateHealthy = updateReset = false;
+                    var uStmt = updateLease.Stmt!;
+                    var uPtr = updateLease.StmtPtr;
+                    BindInt64(uStmt, uPtr, 2, item.Due);
+                    BindInt64(uStmt, uPtr, 3, item.Attempt);
+                    if (item.Lease is not null) { BindText(uStmt, uPtr, 4, item.Lease); } else { BindNull(uStmt, uPtr, 4); }
+                    BindInt64(uStmt, uPtr, 5, item.Dead ? 1L : 0L);
+                    if (hasAsciiId) { BindUtf8Static(uStmt, uPtr, 6, idUtf8); } else { BindText(uStmt, uPtr, 6, item.Id); }
+                    StepDoneAndReset(uStmt, uPtr, ref updateHealthy, ref updateReset);
+                }
+            }
+        }
+        finally
+        {
+            if (removeRented) { removeLease.Return(removeHealthy, alreadyReset: removeReset); }
+            if (insertRented) { insertLease.Return(insertHealthy, alreadyReset: insertReset); }
+            if (updateRented) { updateLease.Return(updateHealthy, alreadyReset: updateReset); }
+            if (keyRented) { keyLease.Return(keyHealthy, alreadyReset: keyReset); }
+        }
+
+        MaybePruneKeys(timestamp, hasAnyToken);
+    }
+
+    private QueueOutcome Send(SendQueueCommand cmd, List<PendingOp>? pending, out bool mutated)
+    {
+        mutated = false;
+        var messages = cmd.Messages;
+        if (messages is not { Count: > 0 and <= SendQueueCommand.MaxCommitMessages }) { return Invalid("Invalid number of messages in the queue commit."); }
+        var count = messages.Count;
+        Span<byte> queueBuf = stackalloc byte[96];
+        var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
+
+        if (count == 1)
+        {
+            var single = messages[0];
+            if (single is null || single.Body.ValueKind == JsonValueKind.Undefined || single.DelayMs is < 0
+                || (single.DeliverAt.HasValue && single.DelayMs.HasValue) || single.Group is { Length: 0 or > 128 }
+                || single.DeduplicationId is { Length: 0 or > 128 })
+            {
+                return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt.");
+            }
+            var bodyUtf8 = JsonMarshal.GetRawUtf8Value(single.Body);
+            if (bodyUtf8.Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
+            if (single.DeduplicationId is null)
+            {
+                return SendSingleNoDedup(queueUtf8, single, bodyUtf8, pending, out mutated);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var item = messages[i];
+                if (item is null || item.Body.ValueKind == JsonValueKind.Undefined || item.DelayMs is < 0
+                    || (item.DeliverAt.HasValue && item.DelayMs.HasValue) || item.Group is { Length: 0 or > 128 }
+                    || item.DeduplicationId is { Length: 0 or > 128 })
+                {
+                    return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt.");
+                }
+                if (JsonMarshal.GetRawUtf8Value(item.Body).Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
+            }
+        }
+
+        var recordOps = pending is not null;
+        var receipts = new QueueReceipt[count];
+        var buffer = RentSendBuffer();
+        Dictionary<string, string>? seen = null;
+        StmtLease findKeyLease = default;
+        bool findKeyRented = false, findKeyHealthy = false, findKeyReset = false;
+        int batchCount = 0, maxUsed = 0, size = 0;
+        bool chunkHasLane = false, chunkHasDelay = false, chunkHasToken = false;
+
+        try
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var item = messages[i];
+                var bytes = JsonMarshal.GetRawUtf8Value(item.Body).Length;
+                var token = item.DeduplicationId;
+                if (token is not null)
+                {
+                    seen ??= new(StringComparer.Ordinal);
+                    if (!seen.TryGetValue(token, out var existing))
+                    {
+                        if (!findKeyRented)
+                        {
+                            Borrow(FindKeySql, out findKeyLease);
+                            findKeyRented = true;
+                            BindUtf8Static(findKeyLease.Stmt!, findKeyLease.StmtPtr, 1, queueUtf8);
+                            BindInt64(findKeyLease.Stmt!, findKeyLease.StmtPtr, 3, _now);
+                        }
+                        findKeyHealthy = findKeyReset = false;
+                        var fStmt = findKeyLease.Stmt!;
+                        var fPtr = findKeyLease.StmtPtr;
+                        BindText(fStmt, fPtr, 2, token);
+                        var fRc = StepStmt(fStmt, fPtr);
+                        if (fRc == raw.SQLITE_ROW) { existing = ColString(fStmt, fPtr, 0); }
+                        else if (fRc != raw.SQLITE_DONE) { ThrowSqliteError(fRc); }
+                        var fReset = Reset(fStmt, fPtr);
+                        if (fReset != raw.SQLITE_OK) { ThrowSqliteError(fReset); }
+                        findKeyHealthy = findKeyReset = true;
+                        if (existing is not null) { seen[token] = existing; }
+                    }
+                    if (existing is not null)
+                    {
+                        receipts[i] = new QueueReceipt(existing, true);
+                        continue;
+                    }
+                }
+
+                if (recordOps && (batchCount == MaxBatchMessages || (size + bytes > MaxBodyBytes && batchCount > 0)))
+                {
+                    CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
+                    mutated = true;
+                    batchCount = size = 0;
+                    chunkHasLane = chunkHasDelay = chunkHasToken = false;
+                }
+
+                size += bytes;
+                var id = FastUlid.NewString(_now);
+                if (token is not null) { seen![token] = id; chunkHasToken = true; }
+                var due = item.DeliverAt is { } deliverAt
+                    ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
+                    : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
+                if (due != _now) { chunkHasDelay = true; }
+                if (item.Group is not null) { chunkHasLane = true; }
+
+                buffer[batchCount++] = new SendEntry(id, due, item.Body, item.Group, token, bytes);
+                if (batchCount > maxUsed) { maxUsed = batchCount; }
+                receipts[i] = new QueueReceipt(id, false);
+            }
+
+            if (batchCount > 0)
+            {
+                CommitSend(queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
+                mutated = true;
+            }
+        }
+        finally
+        {
+            if (findKeyRented) { findKeyLease.Return(findKeyHealthy, alreadyReset: findKeyReset); }
+            ReturnSendBuffer(buffer, maxUsed);
+        }
+
+        return new QueueSent(receipts);
+    }
+
+    private QueueSent SendSingleNoDedup(ReadOnlySpan<byte> queueUtf8, QueueSend item, ReadOnlySpan<byte> bodyUtf8, List<PendingOp>? pending, out bool mutated)
+    {
+        var id = FastUlid.NewString(_now);
+        var due = item.DeliverAt is { } deliverAt
+            ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
+            : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
+        var simple = item.Group is null && due == _now;
+        var meta = BumpQueueEnqueued(queueUtf8, 1, needMeta: pending is not null);
+        InsertSingleJob(queueUtf8, _now, id, bodyUtf8, due, item.Group, simple);
+        MaybePruneKeys(_now, insertedKeys: false);
+        mutated = true;
+        if (pending is not null)
+        {
+            var payloadUtf8 = simple
+                ? SerializeSingleSendDeltaFast(in meta, queueUtf8, _now, id, bodyUtf8)
+                : SerializeSingleSendDeltaGeneral(in meta, queueUtf8, _now, id, due, bodyUtf8, item.Group, token: null);
+            pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
+        }
+        return new QueueSent([new QueueReceipt(id, false)]);
+    }
+
+    private void CommitSend(ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp>? pending)
+    {
+        var meta = BumpQueueEnqueued(queueUtf8, entries.Length, needMeta: pending is not null);
+        InsertSendEntries(queueUtf8, _now, entries, simpleUniform);
+        if (hasAnyToken) { InsertSendKeys(queueUtf8, _now, entries); }
+        MaybePruneKeys(_now, hasAnyToken);
+        if (pending is not null)
+        {
+            var payloadUtf8 = simpleUniform && !hasAnyToken
+                ? SerializeSendDeltaFast(in meta, queueUtf8, _now, entries, totalBodyBytes)
+                : SerializeSendDeltaWriter(in meta, queueUtf8, _now, entries);
+            pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
+        }
+    }
+
+    private unsafe void InsertSingleJob(ReadOnlySpan<byte> queueUtf8, long timestamp, string id, ReadOnlySpan<byte> bodyUtf8, long due, string? lane, bool simple)
+    {
+        Borrow(simple ? InsertSimpleSqls[^1] : InsertGeneralSqls[^1], out var lease);
+        var healthy = false;
+        var wasReset = false;
+        Span<byte> idBuf = stackalloc byte[64];
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, timestamp);
+            if (TryEncodeAscii(id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 3, idUtf8); } else { BindText(stmt, pStmt, 3, id); }
+            if (!simple)
+            {
+                BindInt64(stmt, pStmt, 5, due);
+                if (lane is not null) { BindText(stmt, pStmt, 6, lane); } else { BindNull(stmt, pStmt, 6); }
+            }
+            fixed (byte* _ = bodyUtf8)
+            {
+                BindUtf8Static(stmt, pStmt, 4, bodyUtf8);
+                StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+            }
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private void InsertSendEntries(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform)
+    {
+        var offset = 0;
+        var remaining = entries.Length;
+        Span<byte> idBuf = stackalloc byte[64];
+        var scratch = GetBindScratch();
+        for (var c = 0; c < ChunkSizes.Length && remaining > 0; c++)
+        {
+            var chunkSize = ChunkSizes[c];
+            if (remaining < chunkSize) { continue; }
+            var repeats = remaining / chunkSize;
+            Borrow(simpleUniform ? InsertSimpleSqls[c] : InsertGeneralSqls[c], out var lease);
+            var healthy = false;
+            var wasReset = false;
+            var maxChunkBytes = 0;
+            var usedTransient = false;
+            try
+            {
+                var stmt = lease.Stmt!;
+                var pStmt = lease.StmtPtr;
+                BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+                BindInt64(stmt, pStmt, 2, timestamp);
+                for (var r = 0; r < repeats; r++)
+                {
+                    healthy = wasReset = false;
+                    var p = 3;
+                    var chunkBytes = 0;
+                    if (pStmt != 0)
+                    {
+                        var scratchPos = 0;
+                        for (var i = 0; i < chunkSize; i++)
+                        {
+                            ref readonly var entry = ref entries[offset + i];
+                            if (scratchPos + entry.Id.Length <= scratch.Length
+                                && Ascii.FromUtf16(entry.Id, scratch.AsSpan(scratchPos, entry.Id.Length), out var idLen) == OperationStatus.Done)
+                            {
+                                _ = NativeSqlite.BindUtf8Static(pStmt, p, scratch.AsSpan(scratchPos, idLen));
+                                scratchPos += idLen;
+                            }
+                            else
+                            {
+                                _ = NativeSqlite.BindUtf8(pStmt, p, EncodeAscii(entry.Id, idBuf));
+                                usedTransient = true;
+                            }
+
+                            var bodyUtf8 = JsonMarshal.GetRawUtf8Value(entry.Body);
+                            if (scratchPos + bodyUtf8.Length <= scratch.Length)
+                            {
+                                bodyUtf8.CopyTo(scratch.AsSpan(scratchPos));
+                                _ = NativeSqlite.BindUtf8Static(pStmt, p + 1, scratch.AsSpan(scratchPos, bodyUtf8.Length));
+                                scratchPos += bodyUtf8.Length;
+                            }
+                            else
+                            {
+                                _ = NativeSqlite.BindUtf8(pStmt, p + 1, bodyUtf8);
+                                usedTransient = true;
+                            }
+
+                            chunkBytes += entry.BodyBytes;
+                            if (simpleUniform) { p += 2; }
+                            else
+                            {
+                                _ = NativeSqlite.BindInt64(pStmt, p + 2, entry.Due);
+                                if (entry.Lane is not null)
+                                {
+                                    var maxLaneBytes = Encoding.UTF8.GetMaxByteCount(entry.Lane.Length);
+                                    if (scratchPos + maxLaneBytes <= scratch.Length)
+                                    {
+                                        var laneLen = Encoding.UTF8.GetBytes(entry.Lane, scratch.AsSpan(scratchPos));
+                                        _ = NativeSqlite.BindUtf8Static(pStmt, p + 3, scratch.AsSpan(scratchPos, laneLen));
+                                        scratchPos += laneLen;
+                                    }
+                                    else
+                                    {
+                                        _ = NativeSqlite.BindText(pStmt, p + 3, entry.Lane);
+                                        usedTransient = true;
+                                    }
+                                }
+                                else { _ = NativeSqlite.BindNull(pStmt, p + 3); }
+                                p += 4;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        usedTransient = true;
+                        for (var i = 0; i < chunkSize; i++)
+                        {
+                            ref readonly var entry = ref entries[offset + i];
+                            BindUtf8(stmt, pStmt, p, EncodeAscii(entry.Id, idBuf));
+                            BindUtf8(stmt, pStmt, p + 1, JsonMarshal.GetRawUtf8Value(entry.Body));
+                            chunkBytes += entry.BodyBytes;
+                            if (simpleUniform) { p += 2; }
+                            else
+                            {
+                                BindInt64(stmt, pStmt, p + 2, entry.Due);
+                                if (entry.Lane is not null) { BindText(stmt, pStmt, p + 3, entry.Lane); } else { BindNull(stmt, pStmt, p + 3); }
+                                p += 4;
+                            }
+                        }
+                    }
+                    if (chunkBytes > maxChunkBytes) { maxChunkBytes = chunkBytes; }
+                    StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+                    offset += chunkSize;
+                }
+                if (usedTransient && maxChunkBytes > ClearBindingsThresholdBytes) { _ = ClearBindings(stmt, pStmt); }
+            }
+            finally { lease.Return(healthy, alreadyReset: wasReset); }
+            remaining -= repeats * chunkSize;
+        }
+    }
+
+    private void InsertSendKeys(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries)
+    {
+        Borrow(UpsertKeySql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        var expires = timestamp + DedupWindowMs;
+        Span<byte> idBuf = stackalloc byte[64];
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 4, expires);
+            for (var i = 0; i < entries.Length; i++)
+            {
+                ref readonly var entry = ref entries[i];
+                if (entry.Token is null) { continue; }
+                healthy = wasReset = false;
+                BindText(stmt, pStmt, 2, entry.Token);
+                if (TryEncodeAscii(entry.Id, idBuf, out var idUtf8)) { BindUtf8Static(stmt, pStmt, 3, idUtf8); } else { BindText(stmt, pStmt, 3, entry.Id); }
+                StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+            }
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+}

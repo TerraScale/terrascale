@@ -146,6 +146,7 @@
 
 <DocsHeadingAnchor Level="2" Id="deploy" Text="Build and deploy" />
 <DocsHeadingAnchor Level="3" Id="queue-workers" Text="Run a queue worker" />
+<p>Hosted workers consume native queues. Send jobs with the <DocsLink Href="/docs/realtime#queue-routes">queue API</DocsLink> or a transaction with an <code>Enqueue</code> operation. Jobs created with <code>Queues.Prepare</code> stay in the document collection for a separate .NET worker.</p>
 <p>Run <code>ts deploy --database club --queues emails,reminders</code> to bind up to eight <DocsLink Href="/docs/realtime#queues">queues</DocsLink> to a release with a writable database. The active release receives an internal POST at <code>/_queues/{queue}</code>. Check <code>Request.Message</code> before handling a web request. It contains the queue, message ID, JSON body, group, attempt number and enqueue time.</p>
 <p>The worker acknowledges a delivery after a response below 400 and a successful commit. Failures retry with backoff. Use the message ID to avoid repeating a side effect after a lease expires. Rolling back restores that release’s queue bindings.</p>
 

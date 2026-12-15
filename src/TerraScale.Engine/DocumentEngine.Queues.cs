@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SQLitePCL;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
@@ -8,10 +10,230 @@ namespace TerraScale.Engine;
 
 public sealed partial class DocumentEngine
 {
-    public async ValueTask<QueueOutcome> QueueAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken = default)
+    private const string QueueOpCollection = "ts_queues";
+    private static ReadOnlySpan<byte> QueueCollectionUtf8 => "ts_queues"u8;
+
+    [ThreadStatic]
+    private static List<PendingOp>? _queuePendingScratch;
+
+    private static List<PendingOp> RentQueuePendingOps()
     {
-        if (IsPlatformDatabaseKey(databaseKey)) { return new QueueFailure(403, "protected_database", "Queues require an application database."); }
+        var list = _queuePendingScratch;
+        if (list is not null) { _queuePendingScratch = null; list.Clear(); return list; }
+        return new List<PendingOp>(4);
+    }
+
+    private static void ReturnQueuePendingOps(List<PendingOp> list)
+    {
+        list.Clear();
+        _queuePendingScratch = list;
+    }
+
+    private static bool IsReadOnlyQueueCommand(QueueCommand command) => command switch
+    {
+        ListQueues or DeadQueueCommand => true,
+        ReceiveQueueCommand { WaitOnly: true } => true,
+        ReceiveQueueCommand or ConfigureQueueCommand or SendQueueCommand or SettleQueueCommand or ReplayQueueCommand => false,
+    };
+
+    public ValueTask<QueueOutcome> QueueAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken = default)
+    {
+        if (IsPlatformDatabaseKey(databaseKey)) { return ValueTask.FromResult<QueueOutcome>(new QueueFailure(403, "protected_database", "Queues require an application database.")); }
+        if (cancellationToken.IsCancellationRequested) { return ValueTask.FromCanceled<QueueOutcome>(cancellationToken); }
+        if (IsReadOnlyQueueCommand(command) && TryRunReadOnlyQueueFast(databaseKey, command, cancellationToken, out var readOutcome))
+        {
+            return ValueTask.FromResult(readOutcome);
+        }
+        if (TryRunQueueFast(databaseKey, command, cancellationToken, out var fastOutcome))
+        {
+            return ValueTask.FromResult(fastOutcome);
+        }
+        return QueueSlowAsync(databaseKey, command, cancellationToken);
+    }
+
+    private bool TryRunReadOnlyQueueFast(string databaseKey, QueueCommand command, CancellationToken cancellationToken, out QueueOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+        if (!slot.TryAcquireRawSlot()) { slot.ExitReader(); outcome = default; return false; }
+        if (!slot.TryPopRawLive(out var entry) && !SqliteAdapter.TryOpenHotRawLive(slot.Path, slot.SchemaVersion, out entry))
+        {
+            slot.ReleaseRawSlot();
+            slot.ExitReader();
+            outcome = default;
+            return false;
+        }
+
+        using var rawLease = new FastRawLease(slot, entry);
+        var deadline = BeginFastDeadline(rawLease.Handle, rawLease.State, SqliteAdapter.ReadCommandTimeout, cancellationToken);
+        var txStarted = false;
+        try
+        {
+            if (command is DeadQueueCommand)
+            {
+                if (!TryBeginDeferredRaw(rawLease.Handle, rawLease.State, out var txFail)) { outcome = txFail; return true; }
+                txStarted = true;
+            }
+            var store = new QueueStore(rawLease.Handle, rawLease.State, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+            outcome = store.RunReadOnly(command);
+            return true;
+        }
+        catch (SqliteException ex)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var primary = ex.SqliteErrorCode & 0xFF;
+            outcome = primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? StorageFailure.Busy(ex.Message) : new StorageFailure(ex.Message);
+            return true;
+        }
+        catch (JsonException)
+        {
+            outcome = new QueueFailure(400, "validation_error", "The queue message cannot be represented as JSON.");
+            return true;
+        }
+        finally
+        {
+            if (txStarted) { SqliteRaw.RollbackQuietlyRaw(rawLease.Handle, rawLease.State); }
+            if (deadline) { EndFastDeadline(rawLease.State); }
+        }
+    }
+
+    private bool TryRunQueueFast(string databaseKey, QueueCommand command, CancellationToken cancellationToken, out QueueOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+
+        var pinnedGate = slot.PinnedGate;
+        KeyedGatePool.FastGateLease fallbackGate = default;
+        if (!(pinnedGate is not null ? _gates.TryEnterPinned(pinnedGate) : _gates.TryAcquireFast(databaseKey, out fallbackGate)))
+        {
+            slot.ExitReader();
+            outcome = default;
+            return false;
+        }
+
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
+        try
+        {
+            try { succeeded = TryExecuteQueueWithSlot(slot, databaseKey, command, ref deferredCommits, cancellationToken, out outcome); }
+            finally { ReleaseHotGate(slot, pinnedGate, ref fallbackGate); }
+        }
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
+    }
+
+    private bool TryRunQueueGatedRaw(string databaseKey, QueueCommand command, GateLease gate, CancellationToken cancellationToken, out QueueOutcome outcome)
+    {
+        var slot = _hot.TryEnterReader(databaseKey);
+        if (slot is null) { outcome = default; return false; }
+
+        var deferredCommits = default(DeferredCommitBuffer);
+        var succeeded = false;
+        outcome = default;
+        try
+        {
+            try { succeeded = TryExecuteQueueWithSlot(slot, databaseKey, command, ref deferredCommits, cancellationToken, out outcome); }
+            finally { slot.ExitReader(); if (succeeded) { gate.Dispose(); } }
+        }
+        finally { FlushDeferredLocalCommits(databaseKey, ref deferredCommits); }
+        return succeeded;
+    }
+
+    private bool TryExecuteQueueWithSlot(
+        DbLeaseSlot slot, string databaseKey, QueueCommand command,
+        ref DeferredCommitBuffer deferredCommits, CancellationToken cancellationToken, out QueueOutcome outcome)
+    {
+        var opLogEnabled = IsDatabaseOpLogPersistenceEnabled(databaseKey);
+        var hasEpoch = TryGetCachedLocalEpoch(slot, databaseKey, QueueOpCollection, out var cachedEpoch);
+        if ((!hasEpoch && opLogEnabled) || !TryRentDedicatedRawWriter(slot, out var writer))
+        {
+            outcome = default;
+            return false;
+        }
+
+        using (writer)
+        {
+            var db = writer.Handle;
+            var state = writer.State;
+            if (!SqliteRaw.TryBeginImmediateRaw(db, state, out var refused)) { outcome = refused; return true; }
+
+            var utcNow = timeProvider.GetUtcNow();
+            var nowMs = utcNow.ToUnixTimeMilliseconds();
+            var store = new QueueStore(db, state, nowMs);
+            var recordOps = opLogEnabled || HasLocalCommitListeners;
+            var pending = recordOps ? RentQueuePendingOps() : null;
+            var committed = false;
+
+            try
+            {
+                var result = ExecuteQueueStore(in store, command, pending, out var mutated);
+                if (result is StorageFailure or QueueFailure || !mutated)
+                {
+                    outcome = result;
+                    return true;
+                }
+
+                if (!recordOps || pending!.Count == 0)
+                {
+                    if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+                    {
+                        outcome = new StorageFailure(
+                            $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+                        return true;
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var directCommit = SqliteRaw.CommitRaw(db, state);
+                    if (directCommit is int)
+                    {
+                        committed = true;
+                        store.MarkCommitted();
+                        BumpDatabaseWriteEpoch(databaseKey);
+                        outcome = result;
+                        return true;
+                    }
+
+                    outcome = MapQueueCommitFailure(directCommit);
+                    return true;
+                }
+
+                Span<byte> nowBuf = stackalloc byte[28];
+                var nowUtf8 = nowBuf[..StoredDocumentJsonConverter.WriteUtcTimestampIsoZ(utcNow, nowBuf)];
+                var epoch = hasEpoch ? cachedEpoch : CollectionEpoch.None;
+                var commit = pending.Count == 1
+                    ? CommitSingleWriteRaw(db, state, slot, databaseKey, in CollectionsMarshal.AsSpan(pending)[0], epoch, nowMs, nowUtf8, QueueCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken)
+                    : CommitBatchWriteRaw(db, state, slot, databaseKey, pending, epoch, null, nowMs, nowUtf8, QueueCollectionUtf8, ref deferredCommits, out _, out _, cancellationToken);
+                if (commit is int)
+                {
+                    committed = true;
+                    store.MarkCommitted();
+                    outcome = result;
+                    return true;
+                }
+
+                outcome = MapQueueCommitFailure(commit);
+                return true;
+            }
+            finally
+            {
+                if (pending is not null) { ReturnQueuePendingOps(pending); }
+                if (!committed)
+                {
+                    SqliteRaw.RollbackQuietlyRaw(db, state);
+                    store.MarkRolledBack();
+                }
+            }
+        }
+    }
+
+    private async ValueTask<QueueOutcome> QueueSlowAsync(string databaseKey, QueueCommand command, CancellationToken cancellationToken)
+    {
         await using var gate = await _gates.AcquireAsync(databaseKey, cancellationToken).ConfigureAwait(false);
+        if (!cancellationToken.IsCancellationRequested && TryRunQueueGatedRaw(databaseKey, command, gate, cancellationToken, out var rawOutcome))
+        {
+            return rawOutcome;
+        }
         var opened = await OpenHotLockedAsync(databaseKey, cancellationToken).ConfigureAwait(false);
         return opened switch
         {
@@ -28,40 +250,67 @@ public sealed partial class DocumentEngine
             var conn = scope.Connection;
             if (!SqliteAdapter.TryBeginImmediate(conn, out var opened, out var failure)) { return failure; }
             await using var tx = opened;
-            List<PendingOp> pending = [];
-            var result = ExecuteQueue(conn, tx, command, pending);
-            if (result is StorageFailure or QueueFailure || pending.Count == 0)
+            var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
+            List<PendingOp>? pending = recordOps ? [] : null;
+            var result = ExecuteQueue(conn, tx, command, pending, out var mutated);
+            if (result is StorageFailure or QueueFailure || !mutated)
             {
                 await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
                 return result;
             }
-            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, pending, cancellationToken).ConfigureAwait(false);
-            return commit switch
+            if (!recordOps || pending!.Count == 0)
             {
-                int => result,
-                SqliteUniqueViolation u => new StorageFailure(u.Detail),
-                SqliteForeignKeyViolation f => new StorageFailure(f.Detail),
-                SqliteConstraintViolation c => new StorageFailure(c.Detail),
-                SqliteBusy b => StorageFailure.Busy(b.Detail),
-                SqliteStorageFailure s => new StorageFailure(s.Detail),
-            };
+                if (!_pendingRemoteDeletes.IsEmpty && _pendingRemoteDeletes.TryGetValue(databaseKey, out var deletedAt))
+                {
+                    await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
+                    return new StorageFailure(
+                        $"Database '{databaseKey}' was deleted on another node (HLC {deletedAt}); the delete is still being applied here, so new writes are refused.");
+                }
+                var directCommit = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
+                if (directCommit is int)
+                {
+                    BumpDatabaseWriteEpoch(databaseKey);
+                    return result;
+                }
+                return MapQueueCommitFailure(directCommit);
+            }
+            var commit = await CommitWithOpLogAsync(conn, tx, databaseKey, pending, cancellationToken).ConfigureAwait(false);
+            return commit is int ? result : MapQueueCommitFailure(commit);
         }
     }
 
-    private QueueOutcome ExecuteQueue(SqliteConnection conn, SqliteTransaction tx, QueueCommand command, List<PendingOp> pending)
+    private static QueueOutcome MapQueueCommitFailure(SqliteWriteOutcome commit) => commit switch
     {
+        SqliteUniqueViolation u => new StorageFailure(u.Detail),
+        SqliteForeignKeyViolation f => new StorageFailure(f.Detail),
+        SqliteConstraintViolation c => new StorageFailure(c.Detail),
+        SqliteBusy b => StorageFailure.Busy(b.Detail),
+        SqliteStorageFailure s => new StorageFailure(s.Detail),
+        _ => new StorageFailure("Queue commit failed."),
+    };
+
+    private static QueueOutcome ExecuteQueueStore(in QueueStore store, QueueCommand command, List<PendingOp>? pending, out bool mutated)
+    {
+        mutated = false;
         try
         {
-            return new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds()).Run(command, pending);
+            return store.Run(command, pending, out mutated);
         }
         catch (SqliteException ex)
         {
-            return new StorageFailure(ex.Message);
+            var primary = ex.SqliteErrorCode & 0xFF;
+            return primary is raw.SQLITE_BUSY or raw.SQLITE_LOCKED ? StorageFailure.Busy(ex.Message) : new StorageFailure(ex.Message);
         }
         catch (JsonException)
         {
             return new QueueFailure(400, "validation_error", "The queue message cannot be represented as JSON.");
         }
+    }
+
+    private QueueOutcome ExecuteQueue(SqliteConnection conn, SqliteTransaction tx, QueueCommand command, List<PendingOp>? pending, out bool mutated)
+    {
+        var store = new QueueStore(conn, tx, timeProvider.GetUtcNow().ToUnixTimeMilliseconds());
+        return ExecuteQueueStore(in store, command, pending, out mutated);
     }
 
     private TransactionOutcome? EnqueueInTransaction(SqliteConnection conn, SqliteTransaction tx, string databaseKey,
@@ -75,7 +324,8 @@ public sealed partial class DocumentEngine
         try { message = data.Deserialize<QueueSend>(EngineJson.Options); }
         catch (JsonException) { return new EngineValidationFailure("Invalid Enqueue data."); }
         if (message is null) { return new EngineValidationFailure("Missing Enqueue data."); }
-        var outcome = ExecuteQueue(conn, tx, new SendQueueCommand(op.Collection, [message]), pending);
+        var recordOps = IsDatabaseOpLogPersistenceEnabled(databaseKey) || HasLocalCommitListeners;
+        var outcome = ExecuteQueue(conn, tx, new SendQueueCommand(op.Collection, [message]), recordOps ? pending : null, out _);
         if (outcome is QueueFailure failure) { return new EngineValidationFailure(failure.Message); }
         if (outcome is StorageFailure storage) { return storage; }
         if (outcome is not QueueSent sent) { return new StorageFailure("Missing queue receipt."); }

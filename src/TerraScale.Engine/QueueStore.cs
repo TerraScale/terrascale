@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -11,13 +10,14 @@ using TerraScale.Engine.Storage;
 
 namespace TerraScale.Engine;
 
-internal sealed partial class QueueStore
+internal readonly partial struct QueueStore
 {
     private const int MaxBodyBytes = 262_144;
     private const int MaxBatchMessages = 250;
     private const long DedupWindowMs = 86_400_000L;
     private const long PruneCheckIntervalMs = 60_000L;
     private const int ClearBindingsThresholdBytes = 65_536;
+    private const int BindScratchSize = 262_144;
 
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS _ts_queues (
@@ -26,9 +26,10 @@ internal sealed partial class QueueStore
         ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS _ts_jobs (
             seq INTEGER PRIMARY KEY, queue TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, created INTEGER NOT NULL,
-            due INTEGER NOT NULL, lane TEXT, attempt INTEGER NOT NULL, lease TEXT, dead INTEGER NOT NULL, UNIQUE(queue,id)
+            due INTEGER NOT NULL, lane TEXT, attempt INTEGER NOT NULL, lease TEXT, dead INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS _ts_jobs_due ON _ts_jobs(queue,dead,due);
+        CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_active ON _ts_jobs(queue,id) WHERE lease IS NOT NULL OR dead=1;
         CREATE INDEX IF NOT EXISTS _ts_jobs_lane ON _ts_jobs(queue,lane,seq) WHERE dead=0 AND lane IS NOT NULL;
         CREATE TABLE IF NOT EXISTS _ts_job_keys (
             queue TEXT NOT NULL, token TEXT NOT NULL, id TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(queue,token)
@@ -43,13 +44,20 @@ internal sealed partial class QueueStore
         """;
 
     private const string SchemaCheckSql = "SELECT 1 FROM sqlite_schema WHERE name='_ts_queues' AND type='table'";
+    private const string JobIdIndexCheckSql = "SELECT 1 FROM sqlite_schema WHERE tbl_name='_ts_jobs' AND type='index' AND (name='_ts_jobs_id' OR name LIKE 'sqlite_autoindex__ts_jobs_%')";
+    private const string ReplicaIdIndexSql = "CREATE UNIQUE INDEX IF NOT EXISTS _ts_jobs_id ON _ts_jobs(queue,id);";
     private const string LoadSql = "SELECT version,attempts,visibility,enqueued,acknowledged FROM _ts_queues WHERE name=?1";
     private const string UpsertQueueSql = "INSERT OR REPLACE INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged) VALUES(?1,?2,?3,?4,?5,?6)";
     private const string BumpQueueEnqueuedSql = "INSERT INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged) VALUES(?1,1,5,30,?2,0) ON CONFLICT(name) DO UPDATE SET version=version+1,enqueued=enqueued+excluded.enqueued RETURNING version,attempts,visibility,enqueued,acknowledged";
+    private const string BumpQueueEnqueuedNoRetSql = "INSERT INTO _ts_queues(name,version,attempts,visibility,enqueued,acknowledged) VALUES(?1,1,5,30,?2,0) ON CONFLICT(name) DO UPDATE SET version=version+1,enqueued=enqueued+excluded.enqueued";
     private const string BumpQueueAckSql = "UPDATE _ts_queues SET version=version+1,acknowledged=acknowledged+1 WHERE name=?1 RETURNING version,attempts,visibility,enqueued,acknowledged";
+    private const string BumpQueueAckNoRetSql = "UPDATE _ts_queues SET version=version+1,acknowledged=acknowledged+1 WHERE name=?1";
     private const string BumpQueueVersionSql = "UPDATE _ts_queues SET version=version+1 WHERE name=?1 RETURNING version,attempts,visibility,enqueued,acknowledged";
+    private const string BumpQueueVersionNoRetSql = "UPDATE _ts_queues SET version=version+1 WHERE name=?1";
     private const string UpdateJobSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=?4,dead=?5 WHERE queue=?1 AND id=?6";
+    private const string UpdateJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=?3,lease=?4,dead=?5 WHERE seq=?1";
     private const string ReplayJobSql = "UPDATE _ts_jobs SET due=?2,attempt=0,lease=NULL,dead=0,seq=(SELECT MAX(seq)+1 FROM _ts_jobs) WHERE queue=?1 AND id=?3";
+    private const string ReplayJobBySeqSql = "UPDATE _ts_jobs SET due=?2,attempt=0,lease=NULL,dead=0,seq=(SELECT MAX(seq)+1 FROM _ts_jobs) WHERE seq=?1";
     private const string DeleteJobSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2";
     private const string FindKeySql = "SELECT id FROM _ts_job_keys WHERE queue=?1 AND token=?2 AND expires>?3";
     private const string UpsertKeySql = "INSERT OR REPLACE INTO _ts_job_keys(queue,token,id,expires) VALUES(?1,?2,?3,?4)";
@@ -87,10 +95,16 @@ internal sealed partial class QueueStore
     [ThreadStatic]
     private static SendEntry[]? _sendBuffer;
 
-    private readonly SqliteTransaction _transaction;
-    private readonly long _now;
+    [ThreadStatic]
+    private static byte[]? _bindScratch;
+
     private readonly sqlite3 _db;
     private readonly RawHandleState? _rawState;
+    private readonly HandleState _handleState;
+    private readonly SqliteTransaction? _transaction;
+    private readonly long _now;
+    private readonly bool _exclusive;
+    private readonly bool _fastStep;
 
     internal QueueStore(SqliteConnection connection, SqliteTransaction transaction, long now)
     {
@@ -98,6 +112,20 @@ internal sealed partial class QueueStore
         _now = now;
         _db = SqliteRaw.GetHandle(connection);
         _rawState = SqliteAdapter.GetPooledHandleState(_db);
+        _handleState = HandleStates.GetOrCreateValue(_db);
+        _exclusive = _rawState is { IsExclusiveHot: true };
+        _fastStep = _rawState is { IsExclusiveHot: true, HasProgressHandler: false };
+    }
+
+    internal QueueStore(sqlite3 db, RawHandleState? rawState, long now)
+    {
+        _transaction = null;
+        _now = now;
+        _db = db;
+        _rawState = rawState;
+        _handleState = HandleStates.GetOrCreateValue(db);
+        _exclusive = rawState is { IsExclusiveHot: true };
+        _fastStep = rawState is { IsExclusiveHot: true, HasProgressHandler: false };
     }
 
     internal sealed record Settings(string Name, long Version = 0, int Attempts = 5, int Visibility = 30, long Enqueued = 0, long Acknowledged = 0);
@@ -105,13 +133,59 @@ internal sealed partial class QueueStore
         JsonElement? Body = null, string? Lane = null, string? Token = null, bool Remove = false, bool Insert = false);
     internal sealed record Delta(Settings Settings, long Timestamp, IReadOnlyList<Change> Changes);
 
+    private readonly record struct QueueMeta(long Version, int Attempts, int Visibility, long Enqueued, long Acknowledged);
     private readonly record struct SendEntry(string Id, long Due, JsonElement Body, string? Lane, string? Token, int BodyBytes);
 
     private sealed class HandleState
     {
         public bool Verified;
         public WeakReference<SqliteTransaction>? CreatedInTx;
+        public bool CreatedInRawTx;
+        public bool HasIdIndex;
+        public WeakReference<SqliteTransaction>? CreatedIdIndexInTx;
         public long NextPruneCheckMs;
+    }
+
+    private struct StmtLease
+    {
+        private readonly RawHandleState? _exclusiveState;
+        private readonly string? _sql;
+        private CachedStatementLease _cached;
+        public readonly sqlite3_stmt? Stmt;
+        public readonly nint StmtPtr;
+
+        public StmtLease(RawHandleState state, string sql, sqlite3_stmt stmt, nint ptr)
+        {
+            _exclusiveState = state;
+            _sql = sql;
+            _cached = default;
+            Stmt = stmt;
+            StmtPtr = ptr;
+        }
+
+        public StmtLease(CachedStatementLease cached)
+        {
+            _exclusiveState = null;
+            _sql = null;
+            _cached = cached;
+            Stmt = cached.Stmt;
+            StmtPtr = cached.StmtPtr;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Return(bool healthy, bool alreadyReset)
+        {
+            if (_exclusiveState is not null)
+            {
+                if (healthy && alreadyReset) { return; }
+                if (!healthy || (StmtPtr != 0 ? NativeSqlite.Reset(StmtPtr) : raw.sqlite3_reset(Stmt!)) != raw.SQLITE_OK)
+                {
+                    SqliteRaw.EvictExclusiveStatement(_exclusiveState, _sql!);
+                }
+                return;
+            }
+            _cached.Return(healthy, alreadyReset: alreadyReset);
+        }
     }
 
     public static bool ValidName(string? name) =>
@@ -151,15 +225,32 @@ internal sealed partial class QueueStore
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ReadOnlySpan<byte> EncodeAscii(string text, Span<byte> buffer) =>
-        text.Length <= buffer.Length && Ascii.FromUtf16(text, buffer, out var written) == OperationStatus.Done
-            ? buffer[..written]
-            : Encoding.UTF8.GetBytes(text);
+    private static bool TryEncodeAscii(string text, Span<byte> buffer, out ReadOnlySpan<byte> utf8)
+    {
+        if (text.Length <= buffer.Length && Ascii.FromUtf16(text, buffer, out var written) == OperationStatus.Done)
+        {
+            utf8 = buffer[..written];
+            return true;
+        }
+        utf8 = default;
+        return false;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void Rent(string sql, out CachedStatementLease lease)
+    private static ReadOnlySpan<byte> EncodeAscii(string text, Span<byte> buffer) =>
+        TryEncodeAscii(text, buffer, out var utf8) ? utf8 : Encoding.UTF8.GetBytes(text);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void Borrow(string sql, out StmtLease lease)
     {
-        if (SqliteRaw.RentStatement(_db, _rawState, sql, out lease, skipClearBindings: true) is { } err) { ThrowPrepareError(err); }
+        if (_exclusive)
+        {
+            if (SqliteRaw.BorrowExclusiveStatement(_db, _rawState!, sql, out var stmt, out var ptr, skipClearBindings: true) is { } err) { ThrowPrepareError(err); }
+            lease = new StmtLease(_rawState!, sql, stmt, ptr);
+            return;
+        }
+        if (SqliteRaw.RentStatement(_db, _rawState, sql, out var cached, skipClearBindings: true) is { } rentErr) { ThrowPrepareError(rentErr); }
+        lease = new StmtLease(cached);
     }
 
     [DoesNotReturn]
@@ -173,10 +264,11 @@ internal sealed partial class QueueStore
     private void ThrowSqliteError(int rc) =>
         throw new SqliteException(raw.sqlite3_errmsg(_db).utf8_to_string(), rc, raw.sqlite3_extended_errcode(_db));
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static int Step(sqlite3_stmt stmt, nint pStmt) => pStmt != 0 ? NativeSqlite.Step(pStmt) : raw.sqlite3_step(stmt);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] private int StepStmt(sqlite3_stmt stmt, nint pStmt) => pStmt != 0 ? (_fastStep ? NativeSqlite.StepFast(pStmt) : NativeSqlite.Step(pStmt)) : raw.sqlite3_step(stmt);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static int Reset(sqlite3_stmt stmt, nint pStmt) => pStmt != 0 ? NativeSqlite.Reset(pStmt) : raw.sqlite3_reset(stmt);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static int ClearBindings(sqlite3_stmt stmt, nint pStmt) => pStmt != 0 ? NativeSqlite.ClearBindings(pStmt) : raw.sqlite3_clear_bindings(stmt);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void BindUtf8(sqlite3_stmt stmt, nint pStmt, int idx, ReadOnlySpan<byte> utf8) { if (pStmt != 0) { _ = NativeSqlite.BindUtf8(pStmt, idx, utf8); } else { SqliteRaw.BindUtf8(stmt, idx, utf8); } }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void BindUtf8Static(sqlite3_stmt stmt, nint pStmt, int idx, ReadOnlySpan<byte> utf8) { if (pStmt != 0) { _ = NativeSqlite.BindUtf8Static(pStmt, idx, utf8); } else { SqliteRaw.BindUtf8(stmt, idx, utf8); } }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void BindText(sqlite3_stmt stmt, nint pStmt, int idx, string value) { if (pStmt != 0) { _ = NativeSqlite.BindText(pStmt, idx, value); } else { _ = raw.sqlite3_bind_text(stmt, idx, value); } }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void BindInt64(sqlite3_stmt stmt, nint pStmt, int idx, long value) { if (pStmt != 0) { _ = NativeSqlite.BindInt64(pStmt, idx, value); } else { _ = raw.sqlite3_bind_int64(stmt, idx, value); } }
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static void BindNull(sqlite3_stmt stmt, nint pStmt, int idx) { if (pStmt != 0) { _ = NativeSqlite.BindNull(pStmt, idx); } else { _ = raw.sqlite3_bind_null(stmt, idx); } }
@@ -185,9 +277,10 @@ internal sealed partial class QueueStore
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static ReadOnlySpan<byte> ColTextSpan(sqlite3_stmt stmt, nint pStmt, int col) => pStmt != 0 ? NativeSqlite.ColumnTextSpan(pStmt, col) : raw.sqlite3_column_blob(stmt, col);
     [MethodImpl(MethodImplOptions.AggressiveInlining)] private static string ColString(sqlite3_stmt stmt, nint pStmt, int col) => pStmt != 0 ? Encoding.UTF8.GetString(NativeSqlite.ColumnTextSpan(pStmt, col)) : raw.sqlite3_column_text(stmt, col).utf8_to_string();
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void StepDoneAndReset(sqlite3_stmt stmt, nint pStmt, ref bool healthy, ref bool wasReset)
     {
-        var rc = Step(stmt, pStmt);
+        var rc = StepStmt(stmt, pStmt);
         if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
         var resetRc = Reset(stmt, pStmt);
         if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -195,32 +288,71 @@ internal sealed partial class QueueStore
         wasReset = true;
     }
 
+    internal void MarkCommitted()
+    {
+        if (_handleState.CreatedInRawTx)
+        {
+            _handleState.Verified = true;
+            _handleState.CreatedInRawTx = false;
+        }
+    }
+
+    internal void MarkRolledBack()
+    {
+        _handleState.CreatedInRawTx = false;
+    }
+
     internal void EnsureSchema()
     {
-        var state = HandleStates.GetOrCreateValue(_db);
-        if (state.Verified) { return; }
-        if (state.CreatedInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return; }
-        if (HasQueueSchema())
+        if (_handleState.Verified) { return; }
+        if (_transaction is not null && _handleState.CreatedInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return; }
+        if (_transaction is null && _handleState.CreatedInRawTx) { return; }
+        if (CheckSchemaQuery(SchemaCheckSql))
         {
-            state.Verified = true;
-            state.CreatedInTx = null;
+            _handleState.Verified = true;
+            _handleState.CreatedInTx = null;
+            _handleState.CreatedInRawTx = false;
             return;
         }
         var rc = raw.sqlite3_exec(_db, Schema);
         if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
-        state.CreatedInTx = new WeakReference<SqliteTransaction>(_transaction);
+        if (_transaction is not null) { _handleState.CreatedInTx = new WeakReference<SqliteTransaction>(_transaction); }
+        else { _handleState.CreatedInRawTx = true; }
     }
 
-    private bool HasQueueSchema()
+    private bool HasSchemaReadOnly()
     {
-        Rent(SchemaCheckSql, out var lease);
+        if (_handleState.Verified) { return true; }
+        if (!CheckSchemaQuery(SchemaCheckSql)) { return false; }
+        _handleState.Verified = true;
+        return true;
+    }
+
+    private void EnsureReplicaIdIndex()
+    {
+        if (_handleState.HasIdIndex) { return; }
+        if (_transaction is not null && _handleState.CreatedIdIndexInTx is { } txRef && txRef.TryGetTarget(out var createdTx) && ReferenceEquals(createdTx, _transaction)) { return; }
+        if (CheckSchemaQuery(JobIdIndexCheckSql))
+        {
+            _handleState.HasIdIndex = true;
+            _handleState.CreatedIdIndexInTx = null;
+            return;
+        }
+        var rc = raw.sqlite3_exec(_db, ReplicaIdIndexSql);
+        if (rc != raw.SQLITE_OK) { ThrowSqliteError(rc); }
+        if (_transaction is not null) { _handleState.CreatedIdIndexInTx = new WeakReference<SqliteTransaction>(_transaction); }
+    }
+
+    private bool CheckSchemaQuery(string sql)
+    {
+        Borrow(sql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
-            var rc = Step(stmt, pStmt);
+            var rc = StepStmt(stmt, pStmt);
             if (rc != raw.SQLITE_ROW && rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
             var found = rc == raw.SQLITE_ROW;
             var resetRc = Reset(stmt, pStmt);
@@ -234,25 +366,26 @@ internal sealed partial class QueueStore
     internal Settings Load(string name)
     {
         Span<byte> queueBuf = stackalloc byte[96];
-        return Load(name, EncodeAscii(name, queueBuf));
+        var m = LoadMeta(EncodeAscii(name, queueBuf));
+        return new Settings(name, m.Version, m.Attempts, m.Visibility, m.Enqueued, m.Acknowledged);
     }
 
-    private Settings Load(string name, ReadOnlySpan<byte> queueUtf8)
+    private QueueMeta LoadMeta(ReadOnlySpan<byte> queueUtf8)
     {
-        Rent(LoadSql, out var lease);
+        Borrow(LoadSql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
-            BindUtf8(stmt, pStmt, 1, queueUtf8);
-            var rc = Step(stmt, pStmt);
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            var rc = StepStmt(stmt, pStmt);
             if (rc != raw.SQLITE_ROW && rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
             var result = rc == raw.SQLITE_ROW
-                ? new Settings(name, ColInt64(stmt, pStmt, 0), (int)ColInt64(stmt, pStmt, 1),
+                ? new QueueMeta(ColInt64(stmt, pStmt, 0), (int)ColInt64(stmt, pStmt, 1),
                     (int)ColInt64(stmt, pStmt, 2), ColInt64(stmt, pStmt, 3), ColInt64(stmt, pStmt, 4))
-                : new Settings(name);
+                : new QueueMeta(0, 5, 30, 0, 0);
             var resetRc = Reset(stmt, pStmt);
             if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
             healthy = wasReset = true;
@@ -261,64 +394,84 @@ internal sealed partial class QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private void UpsertQueueMeta(ReadOnlySpan<byte> queueUtf8, Settings s)
+    private void UpsertQueueMeta(ReadOnlySpan<byte> queueUtf8, in QueueMeta m)
     {
-        Rent(UpsertQueueSql, out var lease);
+        Borrow(UpsertQueueSql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
-            BindUtf8(stmt, pStmt, 1, queueUtf8);
-            BindInt64(stmt, pStmt, 2, s.Version);
-            BindInt64(stmt, pStmt, 3, s.Attempts);
-            BindInt64(stmt, pStmt, 4, s.Visibility);
-            BindInt64(stmt, pStmt, 5, s.Enqueued);
-            BindInt64(stmt, pStmt, 6, s.Acknowledged);
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            BindInt64(stmt, pStmt, 2, m.Version);
+            BindInt64(stmt, pStmt, 3, m.Attempts);
+            BindInt64(stmt, pStmt, 4, m.Visibility);
+            BindInt64(stmt, pStmt, 5, m.Enqueued);
+            BindInt64(stmt, pStmt, 6, m.Acknowledged);
             StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private Settings BumpQueueEnqueued(string name, ReadOnlySpan<byte> queueUtf8, int count)
+    private QueueMeta BumpQueueEnqueued(ReadOnlySpan<byte> queueUtf8, int count, bool needMeta)
     {
-        Rent(BumpQueueEnqueuedSql, out var lease);
+        Borrow(needMeta ? BumpQueueEnqueuedSql : BumpQueueEnqueuedNoRetSql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
-            BindUtf8(stmt, pStmt, 1, queueUtf8);
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
             BindInt64(stmt, pStmt, 2, count);
-            return ReadReturningSettings(name, stmt, pStmt, ref healthy, ref wasReset);
+            if (!needMeta)
+            {
+                StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+                return default;
+            }
+            return ReadReturningMeta(stmt, pStmt, ref healthy, ref wasReset);
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private Settings BumpQueue(string sql, string name, ReadOnlySpan<byte> queueUtf8)
+    private QueueMeta BumpQueueRet(string sql, ReadOnlySpan<byte> queueUtf8)
     {
-        Rent(sql, out var lease);
+        Borrow(sql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
-            BindUtf8(stmt, pStmt, 1, queueUtf8);
-            return ReadReturningSettings(name, stmt, pStmt, ref healthy, ref wasReset);
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            return ReadReturningMeta(stmt, pStmt, ref healthy, ref wasReset);
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private Settings ReadReturningSettings(string name, sqlite3_stmt stmt, nint pStmt, ref bool healthy, ref bool wasReset)
+    private void BumpQueueNoRet(string sql, ReadOnlySpan<byte> queueUtf8)
     {
-        var rc = Step(stmt, pStmt);
+        Borrow(sql, out var lease);
+        var healthy = false;
+        var wasReset = false;
+        try
+        {
+            var stmt = lease.Stmt!;
+            var pStmt = lease.StmtPtr;
+            BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
+        }
+        finally { lease.Return(healthy, alreadyReset: wasReset); }
+    }
+
+    private QueueMeta ReadReturningMeta(sqlite3_stmt stmt, nint pStmt, ref bool healthy, ref bool wasReset)
+    {
+        var rc = StepStmt(stmt, pStmt);
         if (rc != raw.SQLITE_ROW) { ThrowSqliteError(rc == raw.SQLITE_DONE ? raw.SQLITE_ERROR : rc); }
-        var result = new Settings(name, ColInt64(stmt, pStmt, 0), (int)ColInt64(stmt, pStmt, 1),
+        var result = new QueueMeta(ColInt64(stmt, pStmt, 0), (int)ColInt64(stmt, pStmt, 1),
             (int)ColInt64(stmt, pStmt, 2), ColInt64(stmt, pStmt, 3), ColInt64(stmt, pStmt, 4));
-        var doneRc = Step(stmt, pStmt);
+        var doneRc = StepStmt(stmt, pStmt);
         if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
         var resetRc = Reset(stmt, pStmt);
         if (resetRc != raw.SQLITE_OK) { ThrowSqliteError(resetRc); }
@@ -330,7 +483,7 @@ internal sealed partial class QueueStore
     {
         var buffer = _sendBuffer;
         if (buffer is not null) { _sendBuffer = null; return buffer; }
-        return new SendEntry[MaxBatchMessages];
+        return new SendEntry[SendQueueCommand.MaxCommitMessages];
     }
 
     private static void ReturnSendBuffer(SendEntry[] buffer, int clearCount)
@@ -339,162 +492,28 @@ internal sealed partial class QueueStore
         _sendBuffer = buffer;
     }
 
-    internal void Apply(Delta delta)
-    {
-        var s = delta.Settings;
-        Span<byte> queueBuf = stackalloc byte[96];
-        var queueUtf8 = EncodeAscii(s.Name, queueBuf);
-        UpsertQueueMeta(queueUtf8, s);
-        var changes = delta.Changes;
-        if (changes.Count == 0) { return; }
-
-        var allInsert = changes.Count <= MaxBatchMessages;
-        var simpleUniform = true;
-        var hasAnyToken = false;
-        for (var i = 0; i < changes.Count; i++)
-        {
-            var item = changes[i];
-            if (item.Remove || !item.Insert)
-            {
-                allInsert = false;
-                if (item.Insert && item.Token is not null) { hasAnyToken = true; }
-            }
-            else
-            {
-                if (item.Lane is not null || item.Due != delta.Timestamp) { simpleUniform = false; }
-                if (item.Token is not null) { hasAnyToken = true; }
-            }
-        }
-
-        if (allInsert)
-        {
-            var buffer = RentSendBuffer();
-            try
-            {
-                for (var i = 0; i < changes.Count; i++)
-                {
-                    var item = changes[i];
-                    var body = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? b : EngineJson.NullElement;
-                    buffer[i] = new SendEntry(item.Id, item.Due, body, item.Lane, item.Token, JsonMarshal.GetRawUtf8Value(body).Length);
-                }
-                var entries = buffer.AsSpan(0, changes.Count);
-                InsertSendEntries(queueUtf8, delta.Timestamp, entries, simpleUniform);
-                if (hasAnyToken) { InsertSendKeys(queueUtf8, delta.Timestamp, entries); }
-            }
-            finally { ReturnSendBuffer(buffer, changes.Count); }
-            MaybePruneKeys(delta.Timestamp, hasAnyToken);
-            return;
-        }
-
-        ApplyMixedChanges(queueUtf8, delta.Timestamp, changes, hasAnyToken);
-    }
-
-    private void ApplyMixedChanges(ReadOnlySpan<byte> queueUtf8, long timestamp, IReadOnlyList<Change> changes, bool hasAnyToken)
-    {
-        CachedStatementLease removeLease = default, insertLease = default, updateLease = default, keyLease = default;
-        bool removeRented = false, insertRented = false, updateRented = false, keyRented = false;
-        bool removeHealthy = false, insertHealthy = false, updateHealthy = false, keyHealthy = false;
-        bool removeReset = false, insertReset = false, updateReset = false, keyReset = false;
-        var expires = timestamp + DedupWindowMs;
-        Span<byte> idBuf = stackalloc byte[64];
-
-        try
-        {
-            for (var i = 0; i < changes.Count; i++)
-            {
-                var item = changes[i];
-                var idUtf8 = EncodeAscii(item.Id, idBuf);
-                if (item.Remove)
-                {
-                    if (!removeRented) { Rent(DeleteJobSql, out removeLease); removeRented = true; BindUtf8(removeLease.Stmt!, removeLease.StmtPtr, 1, queueUtf8); }
-                    removeHealthy = removeReset = false;
-                    BindUtf8(removeLease.Stmt!, removeLease.StmtPtr, 2, idUtf8);
-                    StepDoneAndReset(removeLease.Stmt!, removeLease.StmtPtr, ref removeHealthy, ref removeReset);
-                }
-                else if (item.Insert)
-                {
-                    if (!insertRented)
-                    {
-                        Rent(InsertGeneralSqls[^1], out insertLease);
-                        insertRented = true;
-                        BindUtf8(insertLease.Stmt!, insertLease.StmtPtr, 1, queueUtf8);
-                        BindInt64(insertLease.Stmt!, insertLease.StmtPtr, 2, timestamp);
-                    }
-                    insertHealthy = insertReset = false;
-                    var iStmt = insertLease.Stmt!;
-                    var iPtr = insertLease.StmtPtr;
-                    BindUtf8(iStmt, iPtr, 3, idUtf8);
-                    var bodyUtf8 = item.Body is { ValueKind: not JsonValueKind.Undefined } b ? JsonMarshal.GetRawUtf8Value(b) : "null"u8;
-                    BindUtf8(iStmt, iPtr, 4, bodyUtf8);
-                    BindInt64(iStmt, iPtr, 5, item.Due);
-                    if (item.Lane is not null) { BindText(iStmt, iPtr, 6, item.Lane); } else { BindNull(iStmt, iPtr, 6); }
-                    StepDoneAndReset(iStmt, iPtr, ref insertHealthy, ref insertReset);
-                    if (bodyUtf8.Length > ClearBindingsThresholdBytes) { _ = ClearBindings(iStmt, iPtr); }
-                    if (item.Token is not null)
-                    {
-                        if (!keyRented)
-                        {
-                            Rent(UpsertKeySql, out keyLease);
-                            keyRented = true;
-                            BindUtf8(keyLease.Stmt!, keyLease.StmtPtr, 1, queueUtf8);
-                            BindInt64(keyLease.Stmt!, keyLease.StmtPtr, 4, expires);
-                        }
-                        keyHealthy = keyReset = false;
-                        BindText(keyLease.Stmt!, keyLease.StmtPtr, 2, item.Token);
-                        BindUtf8(keyLease.Stmt!, keyLease.StmtPtr, 3, idUtf8);
-                        StepDoneAndReset(keyLease.Stmt!, keyLease.StmtPtr, ref keyHealthy, ref keyReset);
-                    }
-                }
-                else if (item.Attempt == 0 && item.Lease is null && !item.Dead)
-                {
-                    ReplaySingleJob(queueUtf8, item.Id, item.Due);
-                }
-                else
-                {
-                    if (!updateRented) { Rent(UpdateJobSql, out updateLease); updateRented = true; BindUtf8(updateLease.Stmt!, updateLease.StmtPtr, 1, queueUtf8); }
-                    updateHealthy = updateReset = false;
-                    var uStmt = updateLease.Stmt!;
-                    var uPtr = updateLease.StmtPtr;
-                    BindInt64(uStmt, uPtr, 2, item.Due);
-                    BindInt64(uStmt, uPtr, 3, item.Attempt);
-                    if (item.Lease is not null) { BindText(uStmt, uPtr, 4, item.Lease); } else { BindNull(uStmt, uPtr, 4); }
-                    BindInt64(uStmt, uPtr, 5, item.Dead ? 1L : 0L);
-                    BindUtf8(uStmt, uPtr, 6, idUtf8);
-                    StepDoneAndReset(uStmt, uPtr, ref updateHealthy, ref updateReset);
-                }
-            }
-        }
-        finally
-        {
-            if (removeRented) { removeLease.Return(removeHealthy, alreadyReset: removeReset); }
-            if (insertRented) { insertLease.Return(insertHealthy, alreadyReset: insertReset); }
-            if (updateRented) { updateLease.Return(updateHealthy, alreadyReset: updateReset); }
-            if (keyRented) { keyLease.Return(keyHealthy, alreadyReset: keyReset); }
-        }
-
-        MaybePruneKeys(timestamp, hasAnyToken);
-    }
+    private static byte[] GetBindScratch() =>
+        _bindScratch ??= GC.AllocateUninitializedArray<byte>(BindScratchSize, pinned: true);
 
     private void MaybePruneKeys(long timestamp, bool insertedKeys)
     {
-        var state = HandleStates.GetOrCreateValue(_db);
         if (insertedKeys)
         {
             var newExpiry = timestamp + DedupWindowMs;
-            if (state.NextPruneCheckMs > newExpiry) { state.NextPruneCheckMs = newExpiry; }
+            if (_handleState.NextPruneCheckMs > newExpiry) { _handleState.NextPruneCheckMs = newExpiry; }
         }
-        if (timestamp < state.NextPruneCheckMs) { return; }
+        if (timestamp < _handleState.NextPruneCheckMs) { return; }
 
         var minExpiry = ReadMinKeyExpiry();
-        if (minExpiry is null) { state.NextPruneCheckMs = timestamp + PruneCheckIntervalMs; return; }
+        if (minExpiry is null) { _handleState.NextPruneCheckMs = timestamp + PruneCheckIntervalMs; return; }
         if (minExpiry.Value > timestamp)
         {
             var cap = timestamp + PruneCheckIntervalMs;
-            state.NextPruneCheckMs = minExpiry.Value < cap ? minExpiry.Value : cap;
+            _handleState.NextPruneCheckMs = minExpiry.Value < cap ? minExpiry.Value : cap;
             return;
         }
 
-        Rent(PruneKeysSql, out var lease);
+        Borrow(PruneKeysSql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
@@ -505,25 +524,25 @@ internal sealed partial class QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
 
         var nextMin = ReadMinKeyExpiry();
-        if (nextMin is null) { state.NextPruneCheckMs = timestamp + PruneCheckIntervalMs; }
-        else if (nextMin.Value <= timestamp) { state.NextPruneCheckMs = timestamp; }
+        if (nextMin is null) { _handleState.NextPruneCheckMs = timestamp + PruneCheckIntervalMs; }
+        else if (nextMin.Value <= timestamp) { _handleState.NextPruneCheckMs = timestamp; }
         else
         {
             var cap = timestamp + PruneCheckIntervalMs;
-            state.NextPruneCheckMs = nextMin.Value < cap ? nextMin.Value : cap;
+            _handleState.NextPruneCheckMs = nextMin.Value < cap ? nextMin.Value : cap;
         }
     }
 
     private long? ReadMinKeyExpiry()
     {
-        Rent(MinKeyExpirySql, out var lease);
+        Borrow(MinKeyExpirySql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
         {
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
-            var rc = Step(stmt, pStmt);
+            var rc = StepStmt(stmt, pStmt);
             long? result = null;
             if (rc == raw.SQLITE_ROW) { if (ColType(stmt, pStmt, 0) != raw.SQLITE_NULL) { result = ColInt64(stmt, pStmt, 0); } }
             else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }
@@ -535,8 +554,29 @@ internal sealed partial class QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    internal QueueOutcome Run(QueueCommand command, List<PendingOp> pending)
+    internal QueueOutcome RunReadOnly(QueueCommand command)
     {
+        switch (command)
+        {
+            case ListQueues:
+                return HasSchemaReadOnly() ? Stats(null) : new QueueList([]);
+            case DeadQueueCommand d:
+                if (!ValidName(d.Queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
+                return HasSchemaReadOnly() ? Dead(d.Queue) : new QueueDead([]);
+            case ReceiveQueueCommand r when r.WaitOnly:
+                if (!ValidName(r.Queue)) { return Invalid("Use a queue name of 1–96 letters, digits, underscores, colons or hyphens."); }
+                if (r.Limit is < 1 or > 100 || r.VisibilitySeconds is < 1 or > 3600) { return Invalid("Use a limit of 1–100 and visibility of 1–3600 seconds."); }
+                if (!HasSchemaReadOnly()) { return new QueueReceived([]); }
+                Span<byte> queueBuf = stackalloc byte[96];
+                return new QueueReceived([], ReadNextDue(EncodeAscii(r.Queue, queueBuf)));
+            default:
+                return Invalid("Command is not read-only.");
+        }
+    }
+
+    internal QueueOutcome Run(QueueCommand command, List<PendingOp>? pending, out bool mutated)
+    {
+        mutated = false;
         var name = command switch
         {
             ListQueues => null,
@@ -552,214 +592,12 @@ internal sealed partial class QueueStore
         return command switch
         {
             ListQueues => Stats(null),
-            ConfigureQueueCommand c => Configure(c, pending),
-            SendQueueCommand s => Send(s, pending),
-            ReceiveQueueCommand r => Receive(r, pending),
-            SettleQueueCommand s => Settle(s, pending),
+            ConfigureQueueCommand c => Configure(c, pending, out mutated),
+            SendQueueCommand s => Send(s, pending, out mutated),
+            ReceiveQueueCommand r => Receive(r, pending, out mutated),
+            SettleQueueCommand s => Settle(s, pending, out mutated),
             DeadQueueCommand d => Dead(d.Queue),
-            ReplayQueueCommand r => Replay(r, pending),
+            ReplayQueueCommand r => Replay(r, pending, out mutated),
         };
-    }
-
-    private QueueOutcome Send(SendQueueCommand cmd, List<PendingOp> pending)
-    {
-        var messages = cmd.Messages;
-        if (messages is not { Count: > 0 and <= SendQueueCommand.MaxCommitMessages }) { return Invalid("Invalid number of messages in the queue commit."); }
-        var count = messages.Count;
-        for (var i = 0; i < count; i++)
-        {
-            var item = messages[i];
-            if (item is null || item.Body.ValueKind == JsonValueKind.Undefined || item.DelayMs is < 0
-                || (item.DeliverAt.HasValue && item.DelayMs.HasValue) || item.Group is { Length: 0 or > 128 }
-                || item.DeduplicationId is { Length: 0 or > 128 })
-            {
-                return Invalid("Supply a body, optional group and deduplication ID of 1–128 characters, and either delayMs or deliverAt.");
-            }
-            if (JsonMarshal.GetRawUtf8Value(item.Body).Length > MaxBodyBytes) { return Invalid("Message bodies cannot exceed 256 KiB."); }
-        }
-
-        Span<byte> queueBuf = stackalloc byte[96];
-        var queueUtf8 = EncodeAscii(cmd.Queue, queueBuf);
-        List<QueueReceipt> receipts = new(count);
-        var buffer = RentSendBuffer();
-        Dictionary<string, string>? seen = null;
-        CachedStatementLease findKeyLease = default;
-        bool findKeyRented = false, findKeyHealthy = false, findKeyReset = false;
-        int batchCount = 0, maxUsed = 0, size = 0;
-        bool chunkHasLane = false, chunkHasDelay = false, chunkHasToken = false;
-
-        try
-        {
-            for (var i = 0; i < count; i++)
-            {
-                var item = messages[i];
-                var bytes = JsonMarshal.GetRawUtf8Value(item.Body).Length;
-                var token = item.DeduplicationId;
-                if (token is not null)
-                {
-                    seen ??= new(StringComparer.Ordinal);
-                    if (!seen.TryGetValue(token, out var existing))
-                    {
-                        if (!findKeyRented)
-                        {
-                            Rent(FindKeySql, out findKeyLease);
-                            findKeyRented = true;
-                            BindUtf8(findKeyLease.Stmt!, findKeyLease.StmtPtr, 1, queueUtf8);
-                            BindInt64(findKeyLease.Stmt!, findKeyLease.StmtPtr, 3, _now);
-                        }
-                        findKeyHealthy = findKeyReset = false;
-                        var fStmt = findKeyLease.Stmt!;
-                        var fPtr = findKeyLease.StmtPtr;
-                        BindText(fStmt, fPtr, 2, token);
-                        var fRc = Step(fStmt, fPtr);
-                        if (fRc == raw.SQLITE_ROW) { existing = ColString(fStmt, fPtr, 0); }
-                        else if (fRc != raw.SQLITE_DONE) { ThrowSqliteError(fRc); }
-                        var fReset = Reset(fStmt, fPtr);
-                        if (fReset != raw.SQLITE_OK) { ThrowSqliteError(fReset); }
-                        findKeyHealthy = findKeyReset = true;
-                        if (existing is not null) { seen[token] = existing; }
-                    }
-                    if (existing is not null)
-                    {
-                        receipts.Add(new QueueReceipt(existing, true));
-                        continue;
-                    }
-                }
-
-                if (batchCount == MaxBatchMessages || (size + bytes > MaxBodyBytes && batchCount > 0))
-                {
-                    CommitSend(cmd.Queue, queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
-                    batchCount = size = 0;
-                    chunkHasLane = chunkHasDelay = chunkHasToken = false;
-                }
-
-                size += bytes;
-                var id = FastUlid.NewString(_now);
-                if (token is not null) { seen![token] = id; chunkHasToken = true; }
-                var due = item.DeliverAt is { } deliverAt
-                    ? Math.Max(_now, deliverAt.ToUnixTimeMilliseconds())
-                    : item.DelayMs is > 0 ? _now + item.DelayMs.Value : _now;
-                if (due != _now) { chunkHasDelay = true; }
-                if (item.Group is not null) { chunkHasLane = true; }
-
-                buffer[batchCount++] = new SendEntry(id, due, item.Body, item.Group, token, bytes);
-                if (batchCount > maxUsed) { maxUsed = batchCount; }
-                receipts.Add(new QueueReceipt(id, false));
-            }
-
-            if (batchCount > 0)
-            {
-                CommitSend(cmd.Queue, queueUtf8, buffer.AsSpan(0, batchCount), size, !chunkHasLane && !chunkHasDelay, chunkHasToken, pending);
-            }
-        }
-        finally
-        {
-            if (findKeyRented) { findKeyLease.Return(findKeyHealthy, alreadyReset: findKeyReset); }
-            ReturnSendBuffer(buffer, maxUsed);
-        }
-
-        return new QueueSent(receipts);
-    }
-
-    private void CommitSend(string name, ReadOnlySpan<byte> queueUtf8, ReadOnlySpan<SendEntry> entries, int totalBodyBytes, bool simpleUniform, bool hasAnyToken, List<PendingOp> pending)
-    {
-        var next = BumpQueueEnqueued(name, queueUtf8, entries.Length);
-        InsertSendEntries(queueUtf8, _now, entries, simpleUniform);
-        if (hasAnyToken) { InsertSendKeys(queueUtf8, _now, entries); }
-        MaybePruneKeys(_now, hasAnyToken);
-        var payloadUtf8 = simpleUniform && !hasAnyToken
-            ? SerializeSendDeltaFast(next, queueUtf8, _now, entries, totalBodyBytes)
-            : SerializeSendDeltaWriter(next, queueUtf8, _now, entries);
-        pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0, payloadUtf8));
-    }
-
-    private void InsertSendEntries(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries, bool simpleUniform)
-    {
-        var offset = 0;
-        var remaining = entries.Length;
-        Span<byte> idBuf = stackalloc byte[64];
-        for (var c = 0; c < ChunkSizes.Length && remaining > 0; c++)
-        {
-            var chunkSize = ChunkSizes[c];
-            if (remaining < chunkSize) { continue; }
-            var repeats = remaining / chunkSize;
-            Rent(simpleUniform ? InsertSimpleSqls[c] : InsertGeneralSqls[c], out var lease);
-            var healthy = false;
-            var wasReset = false;
-            var maxChunkBytes = 0;
-            try
-            {
-                var stmt = lease.Stmt!;
-                var pStmt = lease.StmtPtr;
-                BindUtf8(stmt, pStmt, 1, queueUtf8);
-                BindInt64(stmt, pStmt, 2, timestamp);
-                for (var r = 0; r < repeats; r++)
-                {
-                    healthy = wasReset = false;
-                    var p = 3;
-                    var chunkBytes = 0;
-                    if (pStmt != 0 && simpleUniform)
-                    {
-                        for (var i = 0; i < chunkSize; i++)
-                        {
-                            ref readonly var entry = ref entries[offset + i];
-                            _ = NativeSqlite.BindUtf8(pStmt, p, EncodeAscii(entry.Id, idBuf));
-                            _ = NativeSqlite.BindUtf8(pStmt, p + 1, JsonMarshal.GetRawUtf8Value(entry.Body));
-                            chunkBytes += entry.BodyBytes;
-                            p += 2;
-                        }
-                    }
-                    else
-                    {
-                        for (var i = 0; i < chunkSize; i++)
-                        {
-                            ref readonly var entry = ref entries[offset + i];
-                            BindUtf8(stmt, pStmt, p, EncodeAscii(entry.Id, idBuf));
-                            BindUtf8(stmt, pStmt, p + 1, JsonMarshal.GetRawUtf8Value(entry.Body));
-                            chunkBytes += entry.BodyBytes;
-                            if (simpleUniform) { p += 2; }
-                            else
-                            {
-                                BindInt64(stmt, pStmt, p + 2, entry.Due);
-                                if (entry.Lane is not null) { BindText(stmt, pStmt, p + 3, entry.Lane); } else { BindNull(stmt, pStmt, p + 3); }
-                                p += 4;
-                            }
-                        }
-                    }
-                    if (chunkBytes > maxChunkBytes) { maxChunkBytes = chunkBytes; }
-                    StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
-                    offset += chunkSize;
-                }
-                if (maxChunkBytes > ClearBindingsThresholdBytes) { _ = ClearBindings(stmt, pStmt); }
-            }
-            finally { lease.Return(healthy, alreadyReset: wasReset); }
-            remaining -= repeats * chunkSize;
-        }
-    }
-
-    private void InsertSendKeys(ReadOnlySpan<byte> queueUtf8, long timestamp, ReadOnlySpan<SendEntry> entries)
-    {
-        Rent(UpsertKeySql, out var lease);
-        var healthy = false;
-        var wasReset = false;
-        var expires = timestamp + DedupWindowMs;
-        Span<byte> idBuf = stackalloc byte[64];
-        try
-        {
-            var stmt = lease.Stmt!;
-            var pStmt = lease.StmtPtr;
-            BindUtf8(stmt, pStmt, 1, queueUtf8);
-            BindInt64(stmt, pStmt, 4, expires);
-            for (var i = 0; i < entries.Length; i++)
-            {
-                ref readonly var entry = ref entries[i];
-                if (entry.Token is null) { continue; }
-                healthy = wasReset = false;
-                BindText(stmt, pStmt, 2, entry.Token);
-                BindUtf8(stmt, pStmt, 3, EncodeAscii(entry.Id, idBuf));
-                StepDoneAndReset(stmt, pStmt, ref healthy, ref wasReset);
-            }
-        }
-        finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 }

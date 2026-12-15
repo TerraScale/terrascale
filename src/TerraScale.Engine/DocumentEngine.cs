@@ -643,7 +643,7 @@ public sealed partial class DocumentEngine(string dataDirectory, TimeProvider ti
                 if (EnqueueInTransaction(conn, tx, databaseKey, op, results, pendingOps) is { } error)
                 {
                     await SqliteAdapter.RollbackQuietlyAsync(tx).ConfigureAwait(false);
-                    return error;
+                    return Widen(error);
                 }
                 continue;
             }

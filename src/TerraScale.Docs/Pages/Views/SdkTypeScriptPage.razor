@@ -515,6 +515,7 @@
 
 <DocsHeadingAnchor Level="2" Id="realtime" Text="Realtime" />
 <p>The SDK source includes <DocsLink Href="/docs/realtime#queues">queues</DocsLink> and <DocsLink Href="/docs/realtime#channels">channels</DocsLink>. For release 0.1.0 use the HTTP and WebSocket examples in those guides. With a client built from source, send the job first and publish a best-effort update after the send succeeds.</p>
+<p><code>db.queue(name)</code> sends work to the same native queue as the HTTP API and hosted workers. <code>createJobQueue</code> from <code>@@terrascale/sdk/jobs</code> stores jobs separately for a <DocsLink Href="/docs/apps#scheduled-jobs">backend worker</DocsLink>.</p>
 <CodeSnippet Language="TypeScript" Title="Queue a job and broadcast an update" Code="@MessagingSnippets.TypeScript" Id="sdk-typescript-messaging" />
 <p>For raw insert, update and delete feeds, <code>subscribe()</code> opens a <DocsLink Href="/docs/realtime#raw-change-streams">raw change stream</DocsLink> at three scopes with automatic <code>Last-Event-ID</code> resume:</p>
 <ApiParameterTable Caption="Change stream scopes" Headers="@StreamScopeHeaders">

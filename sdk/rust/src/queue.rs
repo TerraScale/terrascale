@@ -7,7 +7,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::database::Database;
 use crate::error::{SdkError, SdkResult};
 use crate::transport::{Call, RequestOptions};
-use crate::ulid::format_iso_millis;
 
 pub const LEASE_LOST: &str = "lease_lost";
 pub const MAX_QUEUE_BATCH_MESSAGES: usize = 250;
@@ -221,6 +220,30 @@ pub(crate) fn visibility_seconds(duration: Duration) -> SdkResult<u64> {
     Ok(if duration.subsec_nanos() == 0 { seconds } else { seconds.saturating_add(1) })
 }
 
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, u32::try_from(month).unwrap_or(1), u32::try_from(day).unwrap_or(1))
+}
+
+fn format_iso_millis(total: i64) -> String {
+    let days = total.div_euclid(86_400_000);
+    let rest = total.rem_euclid(86_400_000);
+    let (year, month, day) = civil_from_days(days);
+    let hours = rest / 3_600_000;
+    let minutes = rest / 60_000 % 60;
+    let seconds = rest / 1000 % 60;
+    let ms = rest % 1000;
+    format!("{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{seconds:02}.{ms:03}Z")
+}
+
 pub(crate) fn encode_message<B: Serialize + ?Sized>(body: &B, options: &SendOptions) -> SdkResult<SendWire> {
     let raw = serde_json::value::to_raw_value(body)
         .map_err(|e| SdkError::invalid_document(format!("Queue message body could not be encoded as JSON: {e}")))?;
@@ -238,7 +261,9 @@ pub(crate) fn encode_message<B: Serialize + ?Sized>(body: &B, options: &SendOpti
                 .duration_since(UNIX_EPOCH)
                 .map_err(|_| SdkError::validation_error("deliverAt must not be before 1970."))?
                 .as_millis();
-            Some(format_iso_millis(u64::try_from(millis).unwrap_or(u64::MAX)))
+            let millis = i64::try_from(millis).ok().filter(|&ms| ms <= 253_402_300_799_999)
+                .ok_or_else(|| SdkError::validation_error("deliverAt must be before year 10000."))?;
+            Some(format_iso_millis(millis))
         }
     };
     Ok(SendWire {
