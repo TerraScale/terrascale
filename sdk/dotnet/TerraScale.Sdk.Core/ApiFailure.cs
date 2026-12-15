@@ -142,6 +142,7 @@ public static class ApiErrorCodes
     public const string EvictionConflict = "eviction_conflict";
     public const string DatabaseEmpty = "database_empty";
     public const string TieringDisabled = "tiering_disabled";
+    internal const string HostingDisabled = "hosting_disabled";
     public const string FeatureUnavailable = "feature_unavailable";
     public const string StorageUnavailable = "storage_unavailable";
     public const string WebhookNotFound = "webhook_not_found";
@@ -419,6 +420,7 @@ public static class ApiFailureExtensions
         or ApiErrorCodes.FeatureUnavailable
         or ApiErrorCodes.BillingNotConfigured
         or ApiErrorCodes.ProviderNotConfigured
+        or ApiErrorCodes.HostingDisabled
         or ApiErrorCodes.TieringDisabled;
 
     internal static ApiFailure FromStatus(

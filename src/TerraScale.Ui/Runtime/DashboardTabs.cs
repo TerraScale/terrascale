@@ -36,6 +36,7 @@ public static class DashboardTabs
     public const string LinkSelector = "#ts-tab-link";
     public const string NavigateRoute = "/app/_/navigate";
     public const string NavigateQuery = "to";
+    public const string ShellQuery = "shell";
     public const string NavigationQuery = "nav";
     public const string ProjectQuery = "projectId";
     public const string WorkspaceSection = "Workspace";
@@ -123,6 +124,7 @@ public static class DashboardTabs
         ProjectQuery,
         NavigationQuery,
         NavigateQuery,
+        ShellQuery,
         RenderedQuery,
         DatastarQuery,
         DashboardSdkFactory.BookmarkQuery,

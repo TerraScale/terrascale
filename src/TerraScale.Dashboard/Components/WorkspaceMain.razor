@@ -1,54 +1,66 @@
-<main id="@DashboardTabs.MainId" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression" hidden="@Pending" data-effect="@(Pending ? RevealExpression : null)">
-    <header class="workspace-header" id="ts-header">
-        <div class="ts-topbar-left">
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-mobile-nav-btn sidebar-toggle" aria-controls="ts-sidebar" aria-expanded="false" aria-label="Toggle navigation menu" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
-                @UiIcons.Svg("Menu", 18)
-            </button>
-            <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-collapse-btn" data-sidebar-toggle aria-controls="ts-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
-                <span class="ts-collapse-icon-open" aria-hidden="true">@UiIcons.Svg("PanelLeftClose", 16)</span>
-                <span class="ts-collapse-icon-closed" aria-hidden="true">@UiIcons.Svg("PanelLeft", 16)</span>
-            </button>
-            <div class="ts-topbar-breadcrumb" aria-label="Current context">
-                <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
-                <span class="ts-topbar-sep" aria-hidden="true">/</span>
-                <span class="workspace-title truncate">@Tab.Label</span>
-                <span class="ts-route-spinner" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></span>
-            </div>
-        </div>
-        <div class="ts-topbar-right workspace-actions">
-            <button id="ts-search-toggle" type="button" class="ts-search-trigger" data-cmdk-open aria-label="Open command palette" aria-haspopup="dialog" aria-controls="ts-cmdk" title="Search pages and actions (Ctrl+K or ⌘K)" aria-keyshortcuts="Meta+K Control+K">
-                @UiIcons.Svg("Search", 14)
-                <span class="ts-search-trigger-label">Search…</span>
-                <kbd class="ts-kbd">⌘K</kbd>
-            </button>
-            <details class="ts-quick-create">
-                <summary class="ts-quick-create-btn" aria-label="Quick create" title="Quick create">
-                    <span class="ts-quick-create-plus" aria-hidden="true">@UiIcons.Svg("Plus", 14)</span>
-                    <span class="ts-quick-create-label">New</span>
-                    <span class="ts-quick-create-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 13)</span>
-                </summary>
-                <div class="ts-quick-create-menu">
-                    @{ var activeProject = ActiveProject; }
-                    <div class="ts-menu-heading">@(activeProject is { IsPlatform: false } ? $"Create in {activeProject.Name}" : "Quick create")</div>
-                    @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject)))
-                    {
-                        @if (action.Tab == "projects" && activeProject?.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member)
-                        {
-                            <hr class="ts-menu-sep" />
-                        }
-                        <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span></a>
-                    }
+@if (BodyOnly)
+{
+    @Body
+}
+else
+{
+    <main id="@DashboardTabs.MainId" data-shell="@ShellVersion" class="workspace" tabindex="-1" data-tab="@Tab.Key" data-project="@(ActiveProjectId ?? string.Empty)" data-attr:inert="@InertExpression" hidden="@Pending" data-effect="@(Pending ? RevealExpression : null)">
+        <header class="workspace-header" id="ts-header">
+            <div class="ts-topbar-left">
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-mobile-nav-btn sidebar-toggle" aria-controls="ts-sidebar" aria-expanded="false" aria-label="Toggle navigation menu" data-attr:aria-expanded="@($"${DashboardTabs.NavSignal} ? 'true' : 'false'")" data-on:click="@($"${DashboardTabs.NavSignal} = !${DashboardTabs.NavSignal}")">
+                    @UiIcons.Svg("Menu", 18)
+                </button>
+                <button type="button" class="ts-btn ts-btn-ghost ts-btn-icon ts-collapse-btn" data-sidebar-toggle aria-controls="ts-sidebar" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+                    <span class="ts-collapse-icon-open" aria-hidden="true">@UiIcons.Svg("PanelLeftClose", 16)</span>
+                    <span class="ts-collapse-icon-closed" aria-hidden="true">@UiIcons.Svg("PanelLeft", 16)</span>
+                </button>
+                <div class="ts-topbar-breadcrumb" aria-label="Current context">
+                    <ProjectPicker Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" />
+                    <span class="ts-topbar-sep" aria-hidden="true">/</span>
+                    <span class="workspace-title truncate">@Tab.Label</span>
+                    <span class="ts-route-spinner" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></span>
                 </div>
-            </details>
-            <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
-            <ThemeToggle Variant="icon" Compact="true" />
-            @if (User is { } user)
-            {
-                <UserMenu User="@user" Summary="@Summary" ActiveProjectId="@ActiveProjectId" PlatformOwner="@PlatformOwner" Placement="@UserMenu.TopbarPlacement" />
-            }
-        </div>
-    </header>
-    <div class="workspace-body" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
+            </div>
+            <div class="ts-topbar-right workspace-actions">
+                <button id="ts-search-toggle" type="button" class="ts-search-trigger" data-cmdk-open aria-label="Open command palette" aria-haspopup="dialog" aria-controls="ts-cmdk" title="Search pages and actions (Ctrl+K or ⌘K)" aria-keyshortcuts="Meta+K Control+K">
+                    @UiIcons.Svg("Search", 14)
+                    <span class="ts-search-trigger-label">Search…</span>
+                    <kbd class="ts-kbd">⌘K</kbd>
+                </button>
+                <details class="ts-quick-create">
+                    <summary class="ts-quick-create-btn" aria-label="Quick create" title="Quick create">
+                        <span class="ts-quick-create-plus" aria-hidden="true">@UiIcons.Svg("Plus", 14)</span>
+                        <span class="ts-quick-create-label">New</span>
+                        <span class="ts-quick-create-chevron" aria-hidden="true">@UiIcons.Svg("ChevronDown", 13)</span>
+                    </summary>
+                    <div class="ts-quick-create-menu">
+                        @{ var activeProject = ActiveProject; }
+                        <div class="ts-menu-heading">@(activeProject is { IsPlatform: false } ? $"Create in {activeProject.Name}" : "Quick create")</div>
+                        @foreach (var action in CreateActions.Where(action => action.AvailableTo(activeProject)))
+                        {
+                            @if (action.Tab == "projects" && activeProject?.Role is ProjectRoles.Owner or ProjectRoles.Admin or ProjectRoles.Member)
+                            {
+                                <hr class="ts-menu-sep" />
+                            }
+                            <a class="ts-menu-item" href="@action.Url(ActiveProjectId)" data-attr:href="@action.NavHref" data-on:click="@DashboardNav.Page">@UiIcons.Svg(action.Icon, 15) <span>@action.Label</span></a>
+                        }
+                    </div>
+                </details>
+                <PlanBadge Summary="@Summary" ActiveProjectId="@ActiveProjectId" />
+                <ThemeToggle Variant="icon" Compact="true" />
+                @if (User is { } user)
+                {
+                    <UserMenu User="@user" Summary="@Summary" ActiveProjectId="@ActiveProjectId" PlatformOwner="@PlatformOwner" Placement="@UserMenu.TopbarPlacement" />
+                }
+            </div>
+        </header>
+        @Body
+        <CommandPalette Items="@CommandItems" />
+    </main>
+}
+
+@code {
+    private RenderFragment Body => @<div id="ts-workspace-body" class="workspace-body" hidden="@BodyOnly" data-effect="@(BodyOnly ? RevealBody : null)" data-attr:inert="@($"${DashboardTabs.LoadingSignal}")">
         <div class="@($"ts-page-container {PageWidthClass}")">
             <div id="ts-alerts" class="workspace-alerts">
                 <ErrorBanner Error="@ProjectsError" RetryUrl="@DashboardTabs.PageUrl(Tab.Key, ActiveProjectId)" />
@@ -92,11 +104,8 @@
                 }
             </LiveRegion>
         </div>
-    </div>
-    <CommandPalette Items="@CommandItems" />
-</main>
+    </div>;
 
-@code {
     internal sealed record CreateAction(string Tab, string Anchor, string Icon, string Label, string Keywords, string? Section = null)
     {
         public bool AvailableTo(ProjectInfo? project) =>
@@ -129,16 +138,39 @@
 
     public static readonly string InertExpression = $"${DashboardConfirm.OpenSignal} || ${DashboardTabs.DialogSignal}";
 
-    public static readonly string RevealExpression =
-        $"${DashboardTabs.LoadingSignal} || !el.hidden || (document.getElementById({DashboardJson.JsString(DashboardTabs.LeavingMainId)})?.remove(), el.hidden = false, location.hash || window.scrollTo(0, 0))";
+    public const string LeavingBodySelector = "#ts-body-leaving";
 
-    public static readonly string StageScript =
-        $"(() => {{ const current = document.getElementById({DashboardJson.JsString(DashboardTabs.MainId)}), leaving = document.getElementById({DashboardJson.JsString(DashboardTabs.LeavingMainId)}); "
+    private static readonly string RevealBody = Reveal("ts-body-leaving");
+
+    public static readonly string RevealExpression = Reveal(DashboardTabs.LeavingMainId);
+
+    private static string Reveal(string leaving) =>
+        $"${DashboardTabs.LoadingSignal} || !el.hidden || (document.getElementById({DashboardJson.JsString(leaving)})?.remove(), el.hidden = false, location.hash || window.scrollTo(0, 0))";
+
+    public static readonly string StageScript = Stage(DashboardTabs.MainId, DashboardTabs.LeavingMainId);
+
+    public static string StageBody(DashboardTab tab)
+    {
+        ArgumentNullException.ThrowIfNull(tab);
+        return $"(() => {{ const main = document.getElementById('ts-main'); main.dataset.tab = {DashboardJson.JsString(tab.Key)}; "
+            + $"main.querySelector('.workspace-title').textContent = {DashboardJson.JsString(tab.Label)}; "
+            + "main.querySelectorAll('header details[open]').forEach(menu => menu.open = false); })();"
+            + Stage("ts-workspace-body", "ts-body-leaving");
+    }
+
+    private static string Stage(string id, string leaving) =>
+        $"(() => {{ const current = document.getElementById({DashboardJson.JsString(id)}), leaving = document.getElementById({DashboardJson.JsString(leaving)}); "
         + "if (current && current.hidden && leaving) { current.remove(); return; } "
-        + "leaving?.remove(); if (!current) return; "
+        + "if (!current) return; leaving?.remove(); "
         + "current.querySelectorAll('.live-region-link, .live-region-poll').forEach(node => node.remove()); "
         + "current.querySelectorAll('[id]').forEach(node => node.removeAttribute('id')); "
-        + $"current.id = {DashboardJson.JsString(DashboardTabs.LeavingMainId)}; }})();";
+        + $"current.id = {DashboardJson.JsString(leaving)}; }})();";
+
+    [Parameter]
+    public bool BodyOnly { get; set; }
+
+    [Parameter]
+    public string? ShellVersion { get; set; }
 
     [Parameter]
     public DashboardUser? User { get; set; }
@@ -224,7 +256,8 @@
                     Description: $"{project.Role} · {project.Id}",
                     Icon: "FolderKanban",
                     Keywords: $"project switch {project.Id} {project.Role}",
-                    OnClick: DashboardNav.Page));
+                    OnClick: DashboardNav.Page,
+                    HrefExpression: $"'/app/' + ${DashboardTabs.TabSignal} + '?projectId=' + encodeURIComponent({DashboardJson.JsString(project.Id)})"));
             }
 
             var activeProject = ActiveProject;

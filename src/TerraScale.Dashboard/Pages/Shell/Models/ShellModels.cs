@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Shell.Models;
@@ -14,6 +16,19 @@ public sealed record ShellState(
     ProjectInfo? ActiveProject)
 {
     public bool PlatformOwner { get; init; }
+
+    internal string VersionFor(DashboardUser user)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            user.Info,
+            Projects,
+            ProjectId = ActiveProject?.Id,
+            Summary,
+            PlatformOwner,
+        }, DashboardJson.Options);
+        return Convert.ToHexString(SHA256.HashData(data).AsSpan(0, 16));
+    }
 }
 
 public sealed record ShellNavigationModel(

@@ -49,11 +49,11 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         return RunAsync(writer, scope.ProjectId, scope.User.Info.Id, documents, render, filter, false, null, cancellationToken);
     }
 
-    public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render)
+    public DatastarResponse Periodic(TimeSpan interval, DashboardLiveRender render, string? rendered = null)
     {
         ArgumentNullException.ThrowIfNull(render);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
-        return DatastarResults.Stream((writer, cancellationToken) => RunPeriodicAsync(writer, interval, render, cancellationToken));
+        return DatastarResults.Stream((writer, cancellationToken) => RunPeriodicAsync(writer, interval, render, rendered, cancellationToken));
     }
 
     private async ValueTask RunAsync(
@@ -190,12 +190,16 @@ public sealed class DashboardLiveFeed(DashboardLiveShare share, TimeProvider tim
         DatastarWriter writer,
         TimeSpan interval,
         DashboardLiveRender render,
+        string? rendered,
         CancellationToken cancellationToken)
     {
         try
         {
             await MarkLiveAsync(writer, cancellationToken);
-            await render(writer, null, cancellationToken);
+            if (!share.RenderedRecently(rendered, interval, out _))
+            {
+                await render(writer, null, cancellationToken);
+            }
             await MarkRenderedAsync(writer, cancellationToken);
             using var timer = new PeriodicTimer(interval, timeProvider);
             while (await timer.WaitForNextTickAsync(cancellationToken))

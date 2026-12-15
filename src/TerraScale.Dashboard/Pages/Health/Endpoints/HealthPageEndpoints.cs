@@ -34,8 +34,11 @@ public sealed class HealthTabEndpoint(DashboardTabScopes scopes, TimeProvider cl
 }
 
 public sealed class HealthStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, TimeProvider clock)
-    : EndpointWithoutRequest<DatastarResponse>
+    : EndpointWithoutRequest<DatastarResponse>, IWorkspaceFrame
 {
+    ValueTask IWorkspaceFrame.RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
+        HealthRenderer.RenderAsync(clock, writer, scope, cancellationToken);
+
     public override void Configure()
     {
         Get("/app/_/stream/health");
@@ -46,5 +49,8 @@ public sealed class HealthStreamEndpoint(DashboardTabScopes scopes, DashboardLiv
 
     public override ValueTask<DatastarResponse> HandleAsync(CancellationToken cancellationToken) =>
         scopes.RespondStreamAsync(HttpContext, HealthRoutes.Key, scope =>
-            ValueTask.FromResult(live.Periodic(HealthRoutes.Interval, (writer, _, ct) => HealthRenderer.RenderAsync(clock, writer, scope, ct))), cancellationToken);
+            ValueTask.FromResult(live.Periodic(
+                HealthRoutes.Interval,
+                (writer, _, ct) => HealthRenderer.RenderAsync(clock, writer, scope, ct),
+                DashboardUrls.Query(HttpContext, DashboardLiveFeed.RenderedQuery))), cancellationToken);
 }

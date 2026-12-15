@@ -109,15 +109,21 @@ public sealed partial class DashboardLiveShare(IDashboardLiveSource source, Time
     public bool RenderedSince(string? mark, DashboardLiveLease lease)
     {
         ArgumentNullException.ThrowIfNull(lease);
+        return RenderedRecently(mark, Handoff, out var renderedAt) && lease.Topic.QuietSince(renderedAt);
+    }
+
+    internal bool RenderedRecently(string? mark, TimeSpan interval, out long renderedAt)
+    {
+        renderedAt = 0;
         if (mark is not { Length: > 0 } || mark.Split('.') is not [var instance, var stamp]
             || !string.Equals(instance, _instance, StringComparison.Ordinal)
-            || !long.TryParse(stamp, NumberStyles.None, CultureInfo.InvariantCulture, out var renderedAt))
+            || !long.TryParse(stamp, NumberStyles.None, CultureInfo.InvariantCulture, out renderedAt))
         {
             return false;
         }
 
         var age = timeProvider.GetElapsedTime(renderedAt);
-        return age >= TimeSpan.Zero && age <= Handoff && lease.Topic.QuietSince(renderedAt);
+        return age >= TimeSpan.Zero && age <= interval;
     }
 
     internal void Release(DashboardLiveLease lease)

@@ -68,7 +68,7 @@
             </div>
         </aside>
         <div class="ts-route-progress" aria-hidden="true" data-class:is-loading="@($"${DashboardTabs.LoadingSignal}")"></div>
-        <WorkspaceMain User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" />
+        <WorkspaceMain ShellVersion="@ShellVersion" User="@User" Tab="@Tab" Projects="@Projects" ActiveProjectId="@ActiveProjectId" ProjectsError="@ProjectsError" Summary="@Summary" PlatformOwner="@PlatformOwner" StreamUrl="@StreamUrl" />
     </div>
     <Toast />
     <ConfirmModal />
@@ -94,6 +94,9 @@
 
     [Parameter, EditorRequired]
     public DashboardUser User { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string ShellVersion { get; set; } = string.Empty;
 
     [Parameter, EditorRequired]
     public DashboardTab Tab { get; set; } = DashboardTabs.Default;

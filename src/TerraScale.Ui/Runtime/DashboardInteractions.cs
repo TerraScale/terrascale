@@ -43,7 +43,7 @@ public static class DashboardNav
     public static string IsTab(string tabKey) => $"${DashboardTabs.TabSignal} === {DashboardJson.JsString(tabKey)}";
 
     private static string NavigateTo(string targetExpression) =>
-        $"@get({DashboardJson.JsString($"{DashboardTabs.NavigateRoute}?{DashboardTabs.NavigateQuery}=")} + encodeURIComponent({targetExpression}), {{requestCancellation: {Controller}, retryMaxCount: 2}})";
+        $"@get({DashboardJson.JsString($"{DashboardTabs.NavigateRoute}?{DashboardTabs.NavigateQuery}=")} + encodeURIComponent({targetExpression}) + '&{DashboardTabs.ShellQuery}=' + (document.querySelector('#ts-main:not([hidden])')?.dataset.shell || ''), {{requestCancellation: {Controller}, retryMaxCount: 2}})";
 }
 
 public static class DashboardConfirm

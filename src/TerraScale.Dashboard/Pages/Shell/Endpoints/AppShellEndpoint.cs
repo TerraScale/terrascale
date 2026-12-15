@@ -70,6 +70,7 @@ public sealed class AppShellEndpoint(DashboardSession session, DashboardSdkFacto
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);
         return RazorResults.Page<AppShell>(DashboardResponses.Parameters(
             (nameof(AppShell.User), user),
+            (nameof(AppShell.ShellVersion), state.VersionFor(user)),
             (nameof(AppShell.Tab), tab),
             (nameof(AppShell.Projects), state.Projects),
             (nameof(AppShell.ActiveProjectId), state.ActiveProject?.Id),
