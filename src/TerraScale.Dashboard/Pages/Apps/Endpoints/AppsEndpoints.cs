@@ -21,7 +21,7 @@ public sealed class AppsTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed
             return;
         }
 
-        var model = await AppsViewModel.LoadAsync(scope.Client, projectId, cancellationToken);
+        var model = await AppsViewModel.LoadAsync(scope.Client, projectId, scope.InitialProject, cancellationToken);
         await DashboardResponses.PatchTabAsync<AppsTab>(writer, DashboardResponses.Parameters((nameof(AppsTab.Model), model)), cancellationToken);
     }
 }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -11,11 +12,13 @@ internal sealed class DashboardBookmarks(
     string? initial,
     string? initialScope) : DelegatingHandler(inner)
 {
+    private const int ScopeLength = 32;
+    private static readonly SearchValues<char> ScopeDigits = SearchValues.Create("0123456789ABCDEF");
     private readonly Lock _gate = new();
     private string? _bookmark = initial;
     private string? _scope = initialScope;
 
-    internal static (string? Bookmark, string? Scope) Read(HttpContext context, TimeProvider clock)
+    internal static (string? Bookmark, string? Scope) Read(HttpContext context)
     {
         if (context.Request.Query[DashboardSdkFactory.BookmarkQuery].FirstOrDefault() is { Length: > 0 } query)
         {
@@ -23,25 +26,14 @@ internal sealed class DashboardBookmarks(
         }
 
         var cookie = DashboardCookies.Read(context, DashboardCookies.Bookmark);
-        if (cookie is null)
+        if (cookie is null || cookie.Length <= ScopeLength || cookie[ScopeLength] != '|'
+            || cookie.AsSpan(0, ScopeLength).ContainsAnyExcept(ScopeDigits))
         {
             return default;
         }
 
-        var separator = cookie.IndexOf('|', StringComparison.Ordinal);
-        var raw = cookie[(separator + 1)..];
-        if (!IsValid(raw) || !CausalBookmark.TryParse(raw, out var parsed))
-        {
-            return default;
-        }
-
-        if (separator == -1)
-        {
-            var oldest = clock.GetUtcNow().Subtract(TimeSpan.FromMinutes(2)).ToUnixTimeMilliseconds();
-            return (parsed.Hlc >> 16) >= oldest ? (raw, null) : default;
-        }
-
-        return (raw, cookie[..separator]);
+        var raw = cookie[(ScopeLength + 1)..];
+        return IsValid(raw) && CausalBookmark.TryParse(raw, out _) ? (raw, cookie[..ScopeLength]) : default;
     }
 
     internal void Persist(HttpContext context, string? original, string? latest)
@@ -66,11 +58,16 @@ internal sealed class DashboardBookmarks(
         if (request.Headers.TryGetValues(CausalBookmark.HeaderName, out var values))
         {
             var current = values.FirstOrDefault();
+            var scope = Scope(path);
             lock (_gate)
             {
-                if (_scope is not null && current == _bookmark && Scope(path) != _scope)
+                if (_scope is not null && (_scope != scope || current != _bookmark))
                 {
                     request.Headers.Remove(CausalBookmark.HeaderName);
+                    if (scope == _scope)
+                    {
+                        request.Headers.TryAddWithoutValidation(CausalBookmark.HeaderName, _bookmark);
+                    }
                 }
             }
         }
@@ -92,7 +89,7 @@ internal sealed class DashboardBookmarks(
         return response;
     }
 
-    private string Scope(PathString path) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target(path))).AsSpan(0, 16));
+    private string Scope(PathString path) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target(path))).AsSpan(0, ScopeLength / 2));
 
     private static bool IsValid(string value) =>
         value.Length is > 0 and <= 512 && value.All(static c => c is > ' ' and < (char)127);

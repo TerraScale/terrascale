@@ -16,7 +16,7 @@ internal static class ProjectsRenderer
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
-        var model = await viewModel.LoadAsync(scope.Client, scope.ProjectId, trigger, actionError, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, trigger, actionError, cancellationToken);
         await scope.PatchTabAsync<ProjectsTab>(
             writer,
             DashboardResponses.Parameters((nameof(ProjectsTab.Model), model)),

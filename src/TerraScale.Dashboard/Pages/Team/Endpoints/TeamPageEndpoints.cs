@@ -22,7 +22,7 @@ internal static class TeamRenderer
             return;
         }
 
-        var model = await viewModel.LoadAsync(scope.Client, projectId, scope.User.Id, TeamRoutes.ActionOf(view), TeamRoutes.CursorOf(view), trigger, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, projectId, TeamRoutes.ActionOf(view), TeamRoutes.CursorOf(view), trigger, cancellationToken);
         var section = view["section"] switch
         {
             "invites" => "invites",

@@ -9,25 +9,20 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
     private const int MaxMetricsProjects = 12;
 
     public async ValueTask<ProjectsModel> LoadAsync(
-        TerraScaleClient sdk,
-        string? requestedProjectId,
+        DashboardTabScope scope,
         DashboardLiveEvent? trigger,
         DashboardError? actionError,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(sdk);
+        ArgumentNullException.ThrowIfNull(scope);
         var now = timeProvider.GetUtcNow();
-        var projectsTask = PagedListing.ProjectsAsync(sdk, cancellationToken);
-        var summaryTask = sdk.Auth.GetSummaryAsync(cancellationToken);
-        await Task.WhenAll(projectsTask, summaryTask);
-        var (projects, error) = ShellViewModel.ProjectsOf(await projectsTask);
-        var summary = ShellViewModel.SummaryOf(await summaryTask);
-        var activeProjectId = ActiveOf(projects, requestedProjectId);
-        var (metrics, truncated) = await LoadMetricsAsync(sdk, projects, activeProjectId, cancellationToken);
-        return new ProjectsModel(projects, activeProjectId, error ?? actionError, now, trigger)
+        var state = scope.InitialShell ?? await ShellViewModel.LoadAsync(scope.Client, scope.ProjectId ?? string.Empty, null, cancellationToken);
+        var activeProjectId = ActiveOf(state.Projects, scope.ProjectId);
+        var (metrics, truncated) = await LoadMetricsAsync(scope.Client, state.Projects, activeProjectId, cancellationToken);
+        return new ProjectsModel(state.Projects, activeProjectId, state.ProjectsError ?? actionError, now, trigger)
         {
             Metrics = metrics,
-            Summary = summary,
+            Summary = state.Summary,
             MetricsTruncated = truncated,
         };
     }

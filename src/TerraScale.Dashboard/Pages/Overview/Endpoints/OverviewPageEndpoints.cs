@@ -19,7 +19,13 @@ public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLive
             return;
         }
 
-        var requested = DashboardUrls.Query(HttpContext, DashboardTabScopes.ProjectQuery).Length > 0;
+        if (scope.InitialProject is { } active)
+        {
+            await PatchOverviewAsync(writer, scope.Client, active, cancellationToken);
+            return;
+        }
+
+        var requested = view[DashboardTabScopes.ProjectQuery].Length > 0;
         await (await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
             ProjectInfo project => PatchOverviewAsync(writer, scope.Client, project, cancellationToken),

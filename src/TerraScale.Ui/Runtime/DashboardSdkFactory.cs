@@ -1,6 +1,6 @@
 namespace TerraScale.Ui.Runtime;
 
-public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, DashboardOptions options, DashboardBookmarkTarget target, TimeProvider clock)
+public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, DashboardOptions options, DashboardBookmarkTarget target)
 {
     public const string HttpClientName = "TerraScale.Dashboard";
     public const string UploadHttpClientName = "TerraScale.Dashboard.Upload";
@@ -77,7 +77,7 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
             headers[ForwardedForHeader] = address.ToString();
         }
 
-        var (bookmark, scope) = DashboardBookmarks.Read(context, clock);
+        var (bookmark, scope) = DashboardBookmarks.Read(context);
         var bookmarks = new DashboardBookmarks(handlers.CreateHandler(httpClientName), target, bookmark, scope);
         var http = new HttpClient(bookmarks)
         {

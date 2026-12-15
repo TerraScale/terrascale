@@ -7,6 +7,8 @@ public sealed record DashboardTabScope(DashboardUser User, TerraScaleClient Clie
 {
     public ProjectInfo? InitialProject { get; init; }
 
+    internal Pages.Shell.Models.ShellState? InitialShell { get; init; }
+
     public string RequireProjectId => ProjectId ?? string.Empty;
 
     private string TabSelector =>
