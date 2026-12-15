@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using NATS.Client.Core;
@@ -13,19 +15,32 @@ internal readonly record struct RelayOutbound(string Subject, byte[] Payload);
 
 internal sealed class ChannelTopic(ChannelScope scope, string name, string subject)
 {
+    private ChannelConnection[] _subscribers = [];
+    private long _published;
+    private int _relayGeneration;
+    private bool _removed;
+
     public ChannelScope Scope { get; } = scope;
 
     public string Name { get; } = name;
 
     public string Subject { get; } = subject;
 
-    public ChannelConnection[] Subscribers { get; set; } = [];
+    public byte[] NameUtf8 { get; } = Encoding.UTF8.GetBytes(name);
+
+    public byte[] BroadcastPrefix { get; } = Encoding.UTF8.GetBytes($"{{\"op\":\"broadcast\",\"channel\":\"{name}\",\"event\":\"");
+
+    public OutboundFrame SubscribedFrame { get; } = OutboundFrame.CreatePreFramed(Encoding.UTF8.GetBytes($"{{\"op\":\"subscribed\",\"channel\":\"{name}\"}}"));
+
+    public ChannelConnection[] Subscribers { get => Volatile.Read(ref _subscribers); set => Volatile.Write(ref _subscribers, value); }
 
     public Dictionary<string, JsonElement> Local { get; } = new(StringComparer.Ordinal);
 
     public Dictionary<string, RemoteMember> Remote { get; } = new(StringComparer.Ordinal);
 
-    public long Published { get; set; }
+    public long Published => Interlocked.Read(ref _published);
+
+    public void IncrementPublished() => Interlocked.Increment(ref _published);
 
     public long IdleSince { get; set; }
 
@@ -33,9 +48,9 @@ internal sealed class ChannelTopic(ChannelScope scope, string name, string subje
 
     public bool RelayStarting { get; set; }
 
-    public int RelayGeneration { get; set; }
+    public int RelayGeneration { get => Volatile.Read(ref _relayGeneration); set => Volatile.Write(ref _relayGeneration, value); }
 
-    public bool Removed { get; set; }
+    public bool Removed { get => Volatile.Read(ref _removed); set => Volatile.Write(ref _removed, value); }
 }
 
 public sealed partial class ChannelHub : BackgroundService
@@ -51,6 +66,8 @@ public sealed partial class ChannelHub : BackgroundService
     private readonly Dictionary<string, int> _scopeCounts = new(StringComparer.Ordinal);
     private readonly Channel<RelayOutbound> _relay;
     private readonly CancellationTokenSource _stopping = new();
+    private readonly byte[] _nodeIdUtf8;
+    private readonly byte[] _relayBroadcastPrefix;
     private int _connections;
     private long _relayDropped;
 
@@ -63,6 +80,8 @@ public sealed partial class ChannelHub : BackgroundService
         _time = time;
         _logger = logger;
         _nats = nats;
+        _nodeIdUtf8 = Encoding.UTF8.GetBytes(NodeId);
+        _relayBroadcastPrefix = Encoding.UTF8.GetBytes($"{{\"node\":\"{NodeId}\",\"kind\":\"broadcast\",\"event\":\"");
         _relay = Channel.CreateBounded<RelayOutbound>(new BoundedChannelOptions(config.RelayQueueMessages)
         {
             SingleReader = true,
@@ -122,7 +141,7 @@ public sealed partial class ChannelHub : BackgroundService
         return stats;
     }
 
-    internal ChannelRefused? Subscribe(ChannelConnection connection, string name)
+    internal ChannelRefused? Subscribe(ChannelConnection connection, string name, out ChannelTopic? subscribed)
     {
         var start = -1;
         ChannelTopic? topic;
@@ -130,10 +149,11 @@ public sealed partial class ChannelHub : BackgroundService
         {
             if (!TryGetOrCreate(connection.Scope, name, out topic, out var refused))
             {
+                subscribed = null;
                 return refused;
             }
 
-            connection.TryEnqueue(Serialize(new ChannelServerFrame(ChannelOps.Subscribed, name)));
+            connection.TryEnqueue(topic.SubscribedFrame);
             if (Array.IndexOf(topic.Subscribers, connection) < 0)
             {
                 topic.Subscribers = [.. topic.Subscribers, connection];
@@ -146,6 +166,7 @@ public sealed partial class ChannelHub : BackgroundService
             }
         }
 
+        subscribed = topic;
         if (start >= 0)
         {
             _ = RunRelayAsync(topic, start);
@@ -158,7 +179,7 @@ public sealed partial class ChannelHub : BackgroundService
     {
         INatsSub<byte[]>? stopped = null;
         ChannelConnection[] targets = [];
-        byte[]? presence = null;
+        OutboundFrame? presence = null;
         string? subject = null;
         lock (_lock)
         {
@@ -181,9 +202,9 @@ public sealed partial class ChannelHub : BackgroundService
             }
         }
 
-        if (presence is not null)
+        if (presence is { } frame)
         {
-            Fanout(targets, presence, null);
+            Fanout(targets, in frame, null);
         }
 
         if (subject is not null)
@@ -194,30 +215,69 @@ public sealed partial class ChannelHub : BackgroundService
         DisposeRelay(stopped);
     }
 
+    internal bool BroadcastFast(
+        ChannelTopic topic,
+        ChannelConnection sender,
+        ref byte[]? slab,
+        ref int slabOffset,
+        List<ChannelConnection>? wakeList,
+        ReadOnlySpan<byte> eventUtf8,
+        bool eventSafeAscii,
+        string? eventString,
+        ReadOnlySpan<byte> rawData,
+        bool hasData)
+    {
+        topic.IncrementPublished();
+        var targets = topic.Subscribers;
+        var hitHighWater = false;
+        if (targets.Length > 1 || (targets.Length == 1 && !ReferenceEquals(targets[0], sender)))
+        {
+            var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, eventUtf8, eventSafeAscii, eventString, rawData, hasData);
+            hitHighWater = wakeList is not null
+                ? FanoutDeferred(targets, in frame, sender, wakeList)
+                : Fanout(targets, in frame, sender);
+        }
+
+        if (_nats is not null)
+        {
+            PublishRaw(topic.Subject, ChannelFrameCodec.EncodeRelayBroadcast(_relayBroadcastPrefix, eventUtf8, eventSafeAscii, eventString, rawData, hasData, sender.IdUtf8));
+        }
+
+        return hitHighWater;
+    }
+
     internal bool Broadcast(ChannelScope scope, string name, string eventName, JsonElement? data, ChannelConnection? sender)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        if (data is { ValueKind: JsonValueKind.Undefined })
-        {
-            data = null;
-        }
-
-        var frame = Serialize(new ChannelServerFrame(ChannelOps.Broadcast, name, eventName, data));
+        var hasData = data is { ValueKind: not (JsonValueKind.Undefined or JsonValueKind.Null) };
+        var rawData = hasData ? JsonMarshal.GetRawUtf8Value(data!.Value) : default;
         ChannelConnection[] targets = [];
+        byte[]? prefix = null;
+        string? subject = null;
         lock (_lock)
         {
             if (TryGetOrCreate(scope, name, out var topic, out _))
             {
-                topic.Published++;
+                topic.IncrementPublished();
                 targets = topic.Subscribers;
+                prefix = topic.BroadcastPrefix;
+                subject = topic.Subject;
             }
         }
 
-        Fanout(targets, frame, sender);
+        if (targets.Length > 0 && prefix is not null)
+        {
+            byte[]? slab = null;
+            var offset = 0;
+            var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref offset, prefix, default, false, eventName, rawData, hasData, useSlab: false);
+            Fanout(targets, in frame, sender);
+        }
+
         if (_nats is not null)
         {
-            Publish(scope.Subject(_config.SubjectPrefix, name), new ChannelRelayMessage(NodeId, ChannelRelayKinds.Broadcast, eventName, data, sender?.Id));
+            PublishRaw(subject ?? scope.Subject(_config.SubjectPrefix, name), ChannelFrameCodec.EncodeRelayBroadcast(_relayBroadcastPrefix, default, false, eventName, rawData, hasData, sender?.IdUtf8));
         }
+
         return true;
     }
 
@@ -227,7 +287,7 @@ public sealed partial class ChannelHub : BackgroundService
     internal ChannelRefused? Track(ChannelConnection connection, string name, JsonElement data)
     {
         ChannelConnection[] targets;
-        byte[] presence;
+        OutboundFrame presence;
         string subject;
         lock (_lock)
         {
@@ -247,7 +307,7 @@ public sealed partial class ChannelHub : BackgroundService
             subject = topic.Subject;
         }
 
-        Fanout(targets, presence, null);
+        Fanout(targets, in presence, null);
         Publish(subject, new ChannelRelayMessage(NodeId, ChannelRelayKinds.Track, Data: data, Id: connection.Id, TtlSeconds: TtlSeconds));
         return null;
     }
@@ -255,7 +315,7 @@ public sealed partial class ChannelHub : BackgroundService
     internal void Untrack(ChannelConnection connection, string name)
     {
         ChannelConnection[] targets;
-        byte[] presence;
+        OutboundFrame presence;
         string subject;
         lock (_lock)
         {
@@ -269,7 +329,7 @@ public sealed partial class ChannelHub : BackgroundService
             subject = topic.Subject;
         }
 
-        Fanout(targets, presence, null);
+        Fanout(targets, in presence, null);
         Publish(subject, new ChannelRelayMessage(NodeId, ChannelRelayKinds.Untrack, Id: connection.Id));
     }
 
@@ -339,7 +399,7 @@ public sealed partial class ChannelHub : BackgroundService
     {
         var now = _time.GetTimestamp();
         var retention = (long)(_config.IdleChannelRetention.TotalSeconds * _time.TimestampFrequency);
-        List<(ChannelConnection[] Targets, byte[] Frame)> pushes = [];
+        List<(ChannelConnection[] Targets, OutboundFrame Frame)> pushes = [];
         List<(string Subject, ChannelRelayMessage Message)> states = [];
         List<(ChannelTopic Topic, int Generation)> restarts = [];
         lock (_lock)
@@ -379,7 +439,7 @@ public sealed partial class ChannelHub : BackgroundService
 
         foreach (var (targets, frame) in pushes)
         {
-            Fanout(targets, frame, null);
+            Fanout(targets, in frame, null);
         }
 
         foreach (var (subject, message) in states)
@@ -469,7 +529,7 @@ public sealed partial class ChannelHub : BackgroundService
 
     private static int MemberCount(ChannelTopic topic) => topic.Local.Count + topic.Remote.Count;
 
-    private static byte[] PresenceFrame(ChannelTopic topic)
+    private static OutboundFrame PresenceFrame(ChannelTopic topic)
     {
         var members = new List<ChannelPresenceMember>(MemberCount(topic));
         foreach (var (id, data) in topic.Local)
@@ -487,7 +547,7 @@ public sealed partial class ChannelHub : BackgroundService
 
         members.Sort(static (left, right) => string.CompareOrdinal(left.Id, right.Id));
         var presence = JsonSerializer.SerializeToElement(members, ServerJson.Options);
-        return Serialize(new ChannelServerFrame(ChannelOps.Presence, topic.Name, Data: presence));
+        return OutboundFrame.CreatePreFramed(Serialize(new ChannelServerFrame(ChannelOps.Presence, topic.Name, Data: presence)));
     }
 
     private ChannelRelayMessage StateMessage(ChannelTopic topic)
@@ -503,15 +563,34 @@ public sealed partial class ChannelHub : BackgroundService
 
     private int TtlSeconds => (int)Math.Ceiling(_config.PresenceTtl.TotalSeconds);
 
-    private static void Fanout(ChannelConnection[] targets, byte[] frame, ChannelConnection? except)
+    private static bool Fanout(ChannelConnection[] targets, in OutboundFrame frame, ChannelConnection? except)
     {
-        foreach (var target in targets)
+        var hitHighWater = false;
+        for (var i = 0; i < targets.Length; i++)
         {
-            if (!ReferenceEquals(target, except))
+            var target = targets[i];
+            if (!ReferenceEquals(target, except) && target.TryEnqueue(in frame, out var hw) && hw)
             {
-                target.TryEnqueue(frame);
+                hitHighWater = true;
             }
         }
+
+        return hitHighWater;
+    }
+
+    private static bool FanoutDeferred(ChannelConnection[] targets, in OutboundFrame frame, ChannelConnection? except, List<ChannelConnection> wakeList)
+    {
+        var hitHighWater = false;
+        for (var i = 0; i < targets.Length; i++)
+        {
+            var target = targets[i];
+            if (!ReferenceEquals(target, except) && target.TryEnqueueDeferred(in frame, wakeList, out var hw) && hw)
+            {
+                hitHighWater = true;
+            }
+        }
+
+        return hitHighWater;
     }
 
     private static string TopicKey(ChannelScope scope, string name) => string.Concat(scope.Key, TopicSeparator, name);

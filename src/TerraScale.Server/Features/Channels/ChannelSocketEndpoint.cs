@@ -1,4 +1,5 @@
 using System.Net.WebSockets;
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Databases;
 using TerraScale.Server.Features.Realtime;
@@ -83,14 +84,30 @@ public sealed class ChannelSocketEndpoint(
         {
             try
             {
-                using var socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+                if (HttpProtocol.IsHttp11(context.Request.Protocol)
+                    && context.Features.Get<IHttpUpgradeFeature>() is { IsUpgradableRequest: true } upgrade
+                    && ChannelWebSocketWire.TryCreateAcceptKey(context.Request.Headers.SecWebSocketKey, out var acceptKey))
                 {
-                    KeepAliveInterval = hub.Config.KeepAliveInterval,
-                    KeepAliveTimeout = hub.Config.KeepAliveTimeout,
-                });
-                using var connection = new ChannelConnection(socket, hub, ChannelEndpointSupport.Scope(database), ct => ReauthorizeAsync(context, ct), time, logger);
-                holder.Attach(connection);
-                await connection.RunAsync(context.RequestAborted);
+                    context.Response.StatusCode = StatusCodes.Status101SwitchingProtocols;
+                    context.Response.Headers.Connection = "Upgrade";
+                    context.Response.Headers.Upgrade = "websocket";
+                    context.Response.Headers.SecWebSocketAccept = acceptKey;
+                    await using var stream = await upgrade.UpgradeAsync();
+                    using var connection = new ChannelConnection(stream, context.Abort, hub, ChannelEndpointSupport.Scope(database), ct => ReauthorizeAsync(context, ct), time, logger);
+                    holder.Attach(connection);
+                    await connection.RunAsync(context.RequestAborted);
+                }
+                else
+                {
+                    using var socket = await context.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+                    {
+                        KeepAliveInterval = hub.Config.KeepAliveInterval,
+                        KeepAliveTimeout = hub.Config.KeepAliveTimeout,
+                    });
+                    using var connection = new ChannelConnection(socket, hub, ChannelEndpointSupport.Scope(database), ct => ReauthorizeAsync(context, ct), time, logger);
+                    holder.Attach(connection);
+                    await connection.RunAsync(context.RequestAborted);
+                }
             }
             finally
             {

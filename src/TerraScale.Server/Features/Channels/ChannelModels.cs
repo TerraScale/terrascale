@@ -60,10 +60,12 @@ public static class ChannelRelayKinds
 
 public sealed record ChannelScope(string ProjectId, string DatabaseId)
 {
+    private readonly string _subjectTokens = string.Concat(".", ChannelNames.SubjectToken(ProjectId), ".", ChannelNames.SubjectToken(DatabaseId), ".");
+
     public string Key { get; } = string.Concat(ProjectId, "\u001f", DatabaseId);
 
     public string Subject(string prefix, string channel) =>
-        string.Concat(prefix, ".", ChannelNames.SubjectToken(ProjectId), ".", ChannelNames.SubjectToken(DatabaseId), ".", channel);
+        string.Concat(prefix, _subjectTokens, channel);
 }
 
 public static class ChannelNames

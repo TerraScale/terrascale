@@ -92,12 +92,24 @@ public sealed partial class ChannelHub
             }
 
             Publish(topic.Subject, new ChannelRelayMessage(NodeId, ChannelRelayKinds.Sync));
-            await foreach (var message in sub.Msgs.ReadAllAsync(_stopping.Token).ConfigureAwait(false))
+            var reader = sub.Msgs;
+            byte[]? relaySlab = null;
+            var relaySlabOffset = 0;
+            List<ChannelConnection> wakeList = [];
+            var batchLimit = Math.Clamp(_config.SendQueueFrames / 4, 1, 64);
+            while (await reader.WaitToReadAsync(_stopping.Token).ConfigureAwait(false))
             {
-                if (message.Data is { Length: > 0 } payload)
+                var count = 0;
+                try
                 {
-                    HandleRelay(topic, generation, payload);
+                    while (reader.TryRead(out var message))
+                    {
+                        if (message.Data is not { Length: > 0 } payload) { continue; }
+                        HandleRelay(topic, generation, payload, ref relaySlab, ref relaySlabOffset, wakeList);
+                        if (++count >= batchLimit) { FlushRelayWakes(wakeList); count = 0; }
+                    }
                 }
+                finally { FlushRelayWakes(wakeList); }
             }
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
@@ -125,76 +137,60 @@ public sealed partial class ChannelHub
 
     internal void HandleRelay(ChannelTopic topic, int generation, byte[] payload)
     {
-        ChannelRelayMessage? message;
-        try
+        byte[]? slab = null;
+        var offset = 0;
+        HandleRelay(topic, generation, payload, ref slab, ref offset, null);
+    }
+
+    private void HandleRelay(ChannelTopic topic, int generation, byte[] payload, ref byte[]? slab, ref int slabOffset, List<ChannelConnection>? wakeList)
+    {
+        if (!ChannelFrameCodec.TryParse(payload, relay: true, out var parsed, _nodeIdUtf8, relayFastStop: true)) { return; }
+        if (parsed.HasSlot1 && (parsed.Slot1String is null
+            ? (parsed.Slot1Utf8.Length == 0 || parsed.Slot1Utf8.SequenceEqual(_nodeIdUtf8))
+            : (parsed.Slot1String.Length == 0 || string.Equals(parsed.Slot1String, NodeId, StringComparison.Ordinal)))) { return; }
+        if (parsed.HasSlot1 && parsed.HasSlot2 && (parsed.Slot2String is null
+            ? parsed.Slot2Utf8.SequenceEqual("broadcast"u8)
+            : string.Equals(parsed.Slot2String, ChannelRelayKinds.Broadcast, StringComparison.Ordinal)))
         {
-            message = JsonSerializer.Deserialize<ChannelRelayMessage>(payload, ServerJson.Options);
-        }
-        catch (JsonException)
-        {
-            return;
-        }
-
-        if (message is null || string.Equals(message.Node, NodeId, StringComparison.Ordinal) || message.Node is not { Length: > 0 })
-        {
-            return;
-        }
-
-        if (message.Kind == ChannelRelayKinds.Broadcast)
-        {
-            if (!ChannelNames.IsValidEvent(message.Event))
-            {
-                return;
-            }
-
-            ChannelConnection[] receivers;
-            lock (_lock)
-            {
-                if (topic.Removed || topic.RelayGeneration != generation)
-                {
-                    return;
-                }
-
-                receivers = topic.Subscribers;
-            }
-
+            if (!parsed.HasEvent || !(parsed.EventSafeAscii ? parsed.EventUtf8.Length is > 0 and <= ChannelNames.MaxEventLength : ChannelNames.IsValidEvent(parsed.EventString))
+                || topic.Removed || topic.RelayGeneration != generation) { return; }
+            var receivers = topic.Subscribers;
             if (receivers.Length > 0)
             {
-                Fanout(receivers, Serialize(new ChannelServerFrame(ChannelOps.Broadcast, topic.Name, message.Event, message.Data)), null);
+                var frame = ChannelFrameCodec.WriteBroadcastFrame(ref slab, ref slabOffset, topic.BroadcastPrefix, parsed.EventUtf8, parsed.EventSafeAscii, parsed.EventString, parsed.DataUtf8, parsed.HasData, useSlab: wakeList is not null);
+                if (wakeList is not null) { FanoutDeferred(receivers, in frame, null, wakeList); }
+                else { Fanout(receivers, in frame, null); }
             }
 
+            return;
+        }
+
+        ChannelRelayMessage? message;
+        try { message = JsonSerializer.Deserialize<ChannelRelayMessage>(payload, ServerJson.Options); }
+        catch (JsonException) { return; }
+        if (message is null || string.Equals(message.Node, NodeId, StringComparison.Ordinal) || message.Node is not { Length: > 0 }) { return; }
+        if (message.Kind == ChannelRelayKinds.Broadcast)
+        {
+            if (!ChannelNames.IsValidEvent(message.Event) || topic.Removed || topic.RelayGeneration != generation) { return; }
+            var receivers = topic.Subscribers;
+            if (receivers.Length > 0) { var frame = OutboundFrame.CreatePreFramed(Serialize(new ChannelServerFrame(ChannelOps.Broadcast, topic.Name, message.Event, message.Data))); Fanout(receivers, in frame, null); }
             return;
         }
 
         if (message.Kind == ChannelRelayKinds.Sync)
         {
             ChannelRelayMessage? state = null;
-            lock (_lock)
-            {
-                if (!topic.Removed && topic.Local.Count > 0)
-                {
-                    state = StateMessage(topic);
-                }
-            }
-
-            if (state is not null)
-            {
-                Publish(topic.Subject, state);
-            }
-
+            lock (_lock) { if (!topic.Removed && topic.Local.Count > 0) { state = StateMessage(topic); } }
+            if (state is not null) { Publish(topic.Subject, state); }
             return;
         }
 
         var expiresAt = _time.GetTimestamp() + (long)(Math.Clamp(message.TtlSeconds ?? TtlSeconds, 1, MaxTtlSeconds) * _time.TimestampFrequency);
         ChannelConnection[] targets;
-        byte[] frame;
+        OutboundFrame presenceFrame;
         lock (_lock)
         {
-            if (topic.Removed || topic.RelayGeneration != generation)
-            {
-                return;
-            }
-
+            if (topic.Removed || topic.RelayGeneration != generation) { return; }
             var changed = message.Kind switch
             {
                 ChannelRelayKinds.Track => ApplyTrack(topic, message, expiresAt),
@@ -202,16 +198,18 @@ public sealed partial class ChannelHub
                 ChannelRelayKinds.State => ApplyState(topic, message, expiresAt),
                 _ => false,
             };
-            if (!changed || topic.Subscribers.Length == 0)
-            {
-                return;
-            }
-
+            if (!changed || topic.Subscribers.Length == 0) { return; }
             targets = topic.Subscribers;
-            frame = PresenceFrame(topic);
+            presenceFrame = PresenceFrame(topic);
         }
 
-        Fanout(targets, frame, null);
+        Fanout(targets, in presenceFrame, null);
+    }
+
+    private static void FlushRelayWakes(List<ChannelConnection> wakeList)
+    {
+        for (var i = 0; i < wakeList.Count; i++) { wakeList[i].FlushSignal(); }
+        wakeList.Clear();
     }
 
     private bool ApplyTrack(ChannelTopic topic, ChannelRelayMessage message, long expiresAt)
@@ -295,7 +293,16 @@ public sealed partial class ChannelHub
             return;
         }
 
-        var payload = JsonSerializer.SerializeToUtf8Bytes(message, ServerJson.Options);
+        PublishRaw(subject, JsonSerializer.SerializeToUtf8Bytes(message, ServerJson.Options));
+    }
+
+    private void PublishRaw(string subject, byte[] payload)
+    {
+        if (_nats is null)
+        {
+            return;
+        }
+
         if (!_relay.Writer.TryWrite(new RelayOutbound(subject, payload)))
         {
             Interlocked.Increment(ref _relayDropped);
