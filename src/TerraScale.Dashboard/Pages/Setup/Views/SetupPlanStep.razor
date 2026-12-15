@@ -1,0 +1,167 @@
+<div class="ts-setup-body" id="setup-plan">
+    @if (Model.AwaitingPayment)
+    {
+        <div class="ts-callout ts-callout-info" id="setup-checkout-pending" data-on-interval__duration.4s="@ConsoleActions.Get(Model.PollUrl)">
+            <span class="ts-callout-icon ts-setup-spin" aria-hidden="true">@UiIcons.Svg("RefreshCw", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">Confirming your @Model.SelectedPlanName payment with Stripe</strong>
+                <p class="ts-callout-text">This page updates on its own when Stripe confirms the subscription, usually within a minute. Until then your account keeps @Model.EffectivePlanName limits. You can continue setup now.</p>
+            </div>
+            <div class="ts-callout-actions"><a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-checkout-continue">Continue setup @UiIcons.Svg("ArrowRight", 13)</a></div>
+        </div>
+    }
+    else if (Model.Checkout == SetupRoutes.CheckoutSuccess && Model.PaidVerified)
+    {
+        <div class="ts-callout ts-callout-ok" role="status" id="setup-checkout-confirmed">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("CheckCircle", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@Model.EffectivePlanName is active</strong>
+                <p class="ts-callout-text">Stripe confirmed your subscription. @Model.EffectivePlanName limits apply to the projects you own.</p>
+            </div>
+            <div class="ts-callout-actions"><a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@Model.UrlFor(SetupStep.Project)" data-on:click="@DashboardNav.Page" id="setup-checkout-next">Continue setup @UiIcons.Svg("ArrowRight", 13)</a></div>
+        </div>
+    }
+    else if (Model.Checkout == SetupRoutes.CheckoutCanceled && !Model.SubscriptionStalled)
+    {
+        <div class="ts-callout ts-callout-warn" role="status" id="setup-checkout-canceled">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">Checkout canceled</strong>
+                <p class="ts-callout-text">No charge was made and your plan is unchanged. Try checkout again or start on Free and upgrade later in Billing.</p>
+            </div>
+        </div>
+    }
+    @if (Model.SubscriptionStalled)
+    {
+        <div class="ts-callout ts-callout-warn" role="status" id="setup-payment-incomplete">
+            <span class="ts-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 18)</span>
+            <div class="ts-callout-body">
+                <strong class="ts-callout-title">@(Model.PaymentIncomplete ? "Payment not finished" : "Subscription needs attention")</strong>
+                <p class="ts-callout-text">@(Model.PaymentIncomplete ? "Stripe is waiting for your payment. Finish it from Billing." : "Stripe is holding your subscription until a payment succeeds. Resolve it in Billing.") Free limits apply until it is active. <a href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">Open Billing</a></p>
+            </div>
+        </div>
+    }
+    <ErrorBanner Error="@Model.PlansError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-plans-error" />
+    <ErrorBanner Error="@Model.SubscriptionError" RetryUrl="@Model.UrlFor(SetupStep.Plan)" Id="setup-subscription-error" />
+
+    @if (Model.SelfServeOptions.Count > 0)
+    {
+        <div class="ts-setup-plans" role="list" aria-label="Plans">
+            @foreach (var option in Model.SelfServeOptions)
+            {
+                var plan = option.Plan;
+                <article class="@($"ts-plan ts-setup-plan{(option.Selected ? " ts-plan-current" : string.Empty)}")" role="listitem" data-plan-slug="@plan.Slug" id="@($"setup-plan-{plan.Slug}")" aria-labelledby="@($"setup-plan-{plan.Slug}-name")">
+                    <div class="ts-row-between">
+                        <h2 class="card-title" id="@($"setup-plan-{plan.Slug}-name")">@plan.Name</h2>
+                        @if (option.Badge is { } badge)
+                        {
+                            <StatusPill Label="@badge" Tone="@option.BadgeTone" ShowDot="true" />
+                        }
+                    </div>
+                    <div class="ts-plan-price">
+                        <strong class="tabular-nums">@PriceFigure(plan.MonthlyPriceCents, plan.Currency)</strong>
+                        <span class="muted">/ month</span>
+                    </div>
+                    <ul class="ts-plan-features">
+                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@DashboardFormat.Compact(plan.Limits.MaxMonthlyRequests) database operations / month</li>
+                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxStorageBytes, DashboardFormat.Bytes) storage</li>
+                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Regions(plan)</li>
+                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@Projects(plan)</li>
+                        <li class="tabular-nums"><span class="muted" aria-hidden="true">@UiIcons.Svg("Check", 15)</span>@BillingRoutes.Limit(plan.Limits.MaxDatabasesPerProject, DashboardFormat.Count) databases per project</li>
+                    </ul>
+                    @if (option.Hint is { } hint)
+                    {
+                        <p class="ts-hint" id="@($"setup-plan-{plan.Slug}-hint")">
+                            @hint
+                            @if (option.HintUrl is { } hintUrl)
+                            {
+                                @(" ")<a href="@hintUrl" data-on:click="@DashboardNav.Page">@option.HintLink</a>
+                            }
+                        </p>
+                    }
+                    @switch (option.Action)
+                    {
+                        case SetupPlanAction.Start:
+                            <a class="@ButtonClass(true)" id="@($"setup-plan-{plan.Slug}-action")" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, plan.Slug)" data-on:click="@DashboardNav.Page">@option.ActionLabel @UiIcons.Svg("ArrowRight", 15)</a>
+                            break;
+                        case SetupPlanAction.Continue:
+                            <a class="@ButtonClass(true)" id="@($"setup-plan-{plan.Slug}-action")" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, plan.Slug)" data-on:click="@DashboardNav.Page">@option.ActionLabel @UiIcons.Svg("ArrowRight", 15)</a>
+                            break;
+                        case SetupPlanAction.Checkout:
+                            <form method="post" action="@CheckoutUrl" data-indicator="@Busy(plan.Slug)" data-on:submit__prevent="@ConsoleActions.Submit(CheckoutUrl)">
+                                <input type="hidden" name="planSlug" value="@plan.Slug" />
+                                <SubmitButton Id="@($"setup-plan-{plan.Slug}-action")" Busy="@Busy(plan.Slug)" Variant="secondary" Block="true" BusyLabel="Opening Stripe…" Icon="CreditCard">@(Model.AwaitingPayment && option.Selected ? "Reopen checkout" : option.ActionLabel)</SubmitButton>
+                            </form>
+                            break;
+                        case SetupPlanAction.Billing:
+                            <a class="@ButtonClass(false)" id="@($"setup-plan-{plan.Slug}-action")" href="@Model.BillingUrl" data-on:click="@DashboardNav.Page">@option.ActionLabel</a>
+                            break;
+                        case SetupPlanAction.Sales:
+                            <a class="@ButtonClass(false)" id="@($"setup-plan-{plan.Slug}-action")" href="@DashboardUrls.Support">@option.ActionLabel</a>
+                            break;
+                        case SetupPlanAction.Unavailable:
+                            <button type="button" class="@ButtonClass(false)" id="@($"setup-plan-{plan.Slug}-action")" disabled aria-describedby="@($"setup-plan-{plan.Slug}-hint")">@option.ActionLabel</button>
+                            break;
+                    }
+                </article>
+            }
+        </div>
+    }
+    else if (Model.PlansError is null)
+    {
+        <EmptyState Id="setup-plans-empty" Icon="CreditCard" Title="No plans available" Message="The plan catalog is empty right now. Start on Free and choose a plan later in Billing." Compact="true">
+            <a class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, SetupRoutes.FreeSlug)" data-on:click="@DashboardNav.Page">Continue on Free</a>
+        </EmptyState>
+    }
+    else
+    {
+        <div class="ts-setup-actions">
+            <a class="ts-btn ts-btn-secondary btn btn-secondary" href="@SetupRoutes.PageUrl(SetupStep.Project, Model.ProjectId, SetupRoutes.FreeSlug)" data-on:click="@DashboardNav.Page" id="setup-plan-fallback">Continue on Free</a>
+        </div>
+    }
+
+    @if (Model.EnterprisePlan is { } enterprise)
+    {
+        <div class="ts-setup-enterprise" id="setup-plan-enterprise" data-plan-slug="@enterprise.Slug">
+            <div class="ts-stack-xs">
+                <h2 class="card-title">@enterprise.Name</h2>
+                <p class="muted">Dedicated regions, SLA terms and custom limits arranged with our team. <span class="tabular-nums">@PriceFigure(enterprise.MonthlyPriceCents, enterprise.Currency) a month plus @DashboardFormat.UsageRates(enterprise).</span></p>
+            </div>
+            <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" href="@DashboardUrls.Support" id="setup-plan-enterprise-action">Contact sales @UiIcons.Svg("ArrowUpRight", 13)</a>
+        </div>
+    }
+    <p class="ts-hint">Your first project is a Personal Project on every plan. Change or cancel a subscription anytime in Billing. <a href="@DashboardUrls.FreeReads">How free reads work</a></p>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SetupModel Model { get; set; } = default!;
+
+    private string CheckoutUrl => SetupRoutes.ActionUrl("checkout", null);
+
+    private static string Busy(string slug) => DashboardBusy.Signal("setup", "checkout", slug);
+
+    private static string ButtonClass(bool primary) => primary
+        ? "ts-btn ts-btn-primary ts-btn-block btn btn-primary btn-block"
+        : "ts-btn ts-btn-secondary ts-btn-block btn btn-secondary btn-block";
+
+    private static string PriceFigure(long cents, string currency)
+    {
+        var symbol = string.Equals(currency, "usd", StringComparison.OrdinalIgnoreCase) ? "$" : $"{currency.ToUpperInvariant()} ";
+        return symbol + (cents / 100m).ToString(cents % 100 == 0 ? "0" : "0.00", CultureInfo.InvariantCulture);
+    }
+
+    private static string Regions(BillingPlan plan) => plan.Limits.MaxRegionsPerDatabase switch
+    {
+        1 => "One region per database",
+        { } max => $"Up to {DashboardFormat.Count(max)} regions per database",
+        null => "Multi-region databases",
+    };
+
+    private static string Projects(BillingPlan plan) => plan.Limits.MaxProjects switch
+    {
+        < 0 => "Personal Project + unlimited team projects",
+        <= 1 => "1 owner-only Personal Project",
+        var max => $"Personal Project + {DashboardFormat.Count(max - 1)} team projects",
+    };
+}

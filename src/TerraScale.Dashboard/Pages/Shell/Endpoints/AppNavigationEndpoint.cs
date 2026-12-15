@@ -3,6 +3,7 @@ using TerraScale.Dashboard.Components;
 using TerraScale.Dashboard.Pages.Billing.Models;
 using TerraScale.Dashboard.Pages.Explorer.Models;
 using TerraScale.Dashboard.Pages.Health.Models;
+using TerraScale.Dashboard.Pages.Setup.Models;
 using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Pages.Shell.ViewModels;
 using TerraScale.Dashboard.Runtime;
@@ -63,6 +64,11 @@ public sealed partial class AppNavigationEndpoint(
         if (target.ProjectId.Length > 0 && state.ActiveProject is null)
         {
             return DatastarResults.Redirect(target.Path);
+        }
+
+        if (SetupRoutes.StartsFirstRun(tab, target.ProjectId, state))
+        {
+            return DatastarResults.Redirect(SetupRoutes.PageUrl());
         }
 
         ShellRequest.RememberProject(HttpContext, state.ActiveProject);

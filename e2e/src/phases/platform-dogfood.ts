@@ -163,7 +163,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     const headers = { cookie: `ts_session=${token}`, "datastar-request": "true" };
     const home = await http.get("/app", { headers });
     expectStatus(home, 200, "owner console");
-    ok(home.text.includes(`data-project="${projectId}"`) && !home.text.includes("Create your first project"), "select the internal project on first load");
+    ok(home.text.includes(`data-project="${projectId}"`) && !home.text.includes('data-tab="setup"'), "select the internal project on first load");
     const tab = async (name: string, query = "") => {
       const response = await http.get(`/app/_/tabs/${name}?projectId=${projectId}${query}`, { headers });
       expectStatus(response, 200, name);
@@ -193,7 +193,7 @@ export async function platformDogfoodPhase(ctx: Context, step: Step): Promise<vo
     ok(!(await http.get("/app/billing", { headers: { cookie: outsiderCookie } })).text.includes("/app/signin"), "outsiders do not see Console sign-in");
     const headers = { cookie: outsiderCookie, "datastar-request": "true" };
     const home = await http.get("/app", { headers });
-    ok(home.text.includes("Create your first project") && !home.text.includes(projectId), "a new customer still sees onboarding");
+    ok(home.text.includes('data-tab="setup"') && home.text.includes("Choose a plan") && !home.text.includes(projectId), "a new customer still sees onboarding");
     expectStatus(await http.get(`/app/projects?projectId=${projectId}`, { headers }), 404, "outsider direct link");
     expectStatus(await http.get("/app/_/tabs/databases", { headers: { ...headers, cookie: outsiderCookie + "; ts_project=" + projectId } }), 404, "outsider remembered platform project");
     for (const path of ["tabs/auth", "tabs/databases", "tabs/explorer", "stream/databases", "explorer/export"]) {
