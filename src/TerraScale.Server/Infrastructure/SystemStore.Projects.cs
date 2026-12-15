@@ -378,7 +378,8 @@ public sealed partial class SystemStore
         string name,
         IReadOnlyList<string>? regions,
         bool createLocalFile,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool firstRun = false)
     {
         var trimmed = name.Trim();
         if (!Identifiers.IsValidName(trimmed))
@@ -398,12 +399,17 @@ public sealed partial class SystemStore
         {
             data[RegionsField] = regions;
         }
+        if (firstRun)
+        {
+            data[FirstDatabaseField] = projectId;
+        }
         var payload = BuildJson(data);
         using var lease = await _projectDatabaseGates.AcquireAsync(projectId, cancellationToken);
         var inserted = await engine.InsertDocumentAsync(SystemDb, DatabasesCol, payload, cancellationToken: cancellationToken);
         return inserted switch
         {
             StoredDocument doc => await CreateDatabaseFileAsync(ToDatabaseInfo(doc), createLocalFile, CancellationToken.None),
+            UniqueConstraintFailure when firstRun => new SystemConflict("The first database for this project already exists."),
             UniqueConstraintFailure => new SystemConflict($"Database '{trimmed}' already exists in project."),
             EngineValidationFailure v => new SystemValidation(v.Message),
             CollectionNotFound nf => new SystemStorageError(nf.Name),

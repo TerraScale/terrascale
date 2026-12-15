@@ -59,7 +59,6 @@ public sealed partial class SetupViewModel
             return new SetupInvalid("Check the project name", "Project names start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters).");
         }
 
-        using var lease = await SetupGate.EnterAsync(userId, cancellationToken);
         var (projects, error) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(client, cancellationToken));
         if (error is not null)
         {
@@ -71,10 +70,11 @@ public sealed partial class SetupViewModel
             return Continue(personal, input.Plan);
         }
 
-        return await client.Projects.CreateAsync(name, cancellationToken) switch
+        using var firstRun = FirstRun(client);
+        return await firstRun.Projects.CreateAsync(name, cancellationToken) switch
         {
             ProjectInfo project => Continue(project, input.Plan),
-            ApiFailure failure when IsDuplicate(failure) => await ExistingProjectAsync(client, userId, name, input.Plan, failure, cancellationToken),
+            ApiFailure failure when IsDuplicate(failure) => await ExistingProjectAsync(client, userId, input.Plan, failure, cancellationToken),
             ApiFailure failure => new SetupFailed(DashboardErrorMapper.Map(failure)),
         };
     }
@@ -82,18 +82,16 @@ public sealed partial class SetupViewModel
     private static async ValueTask<SetupCommandOutcome> ExistingProjectAsync(
         TerraScaleClient client,
         string userId,
-        string name,
         string? plan,
         ApiFailure original,
         CancellationToken cancellationToken)
     {
         var (projects, _) = ShellViewModel.ProjectsOf(await PagedListing.ProjectsAsync(client, cancellationToken));
-        var existing = projects.FirstOrDefault(project =>
-            !project.IsPlatform
-            && string.Equals(project.OwnerId, userId, StringComparison.Ordinal)
-            && string.Equals(project.Name, name, StringComparison.Ordinal));
-        return existing is not null ? Continue(existing, plan) : new SetupFailed(DashboardErrorMapper.Map(original));
+        return OwnedProject(projects, userId, null) is { } existing ? Continue(existing, plan) : new SetupFailed(DashboardErrorMapper.Map(original));
     }
+
+    private static TerraScaleClient FirstRun(TerraScaleClient client) =>
+        client.WithHeaders([new(FirstRunContract.Header, FirstRunContract.Enabled)]);
 
     private static SetupRedirected Continue(ProjectInfo project, string? plan) =>
         new(SetupRoutes.PageUrl(SetupStep.Database, project.Id, plan), project.Id);
@@ -118,7 +116,6 @@ public sealed partial class SetupViewModel
             return new SetupInvalid("Check the database name", "Database names start with a lowercase letter and use a-z, 0-9 or _ (up to 63 characters).");
         }
 
-        using var lease = await SetupGate.EnterAsync(userId, cancellationToken);
         var projectTask = client.Projects.GetProjectAsync(projectId, cancellationToken);
         var databasesTask = client.Projects.ListDatabasesAsync(projectId, cancellationToken);
         var discoveryTask = client.Discovery.GetDiscoveryAsync(cancellationToken);
@@ -174,12 +171,13 @@ public sealed partial class SetupViewModel
                 : $"Your current plan allows up to {max} regions per database.");
         }
 
-        return await client.Projects.CreateDatabaseAsync(projectId, name, regions.Length > 0 ? regions : null, cancellationToken) switch
+        using var firstRun = FirstRun(client);
+        return await firstRun.Projects.CreateDatabaseAsync(projectId, name, regions.Length > 0 ? regions : null, cancellationToken) switch
         {
             DatabaseInfo database => Review(projectId, database.Name, input.Plan),
             ApiFailure failure when IsDuplicate(failure) => await client.Projects.ListDatabasesAsync(projectId, cancellationToken) switch
             {
-                IReadOnlyList<DatabaseInfo> items when items.Any(item => string.Equals(item.Name, name, StringComparison.Ordinal)) => Review(projectId, name, input.Plan),
+                IReadOnlyList<DatabaseInfo> items when PickDatabase(items, name) is { } existing => Review(projectId, existing.Name, input.Plan),
                 IReadOnlyList<DatabaseInfo> or ApiFailure => new SetupFailed(DashboardErrorMapper.Map(failure)),
             },
             ApiFailure failure => new SetupFailed(DashboardErrorMapper.Map(failure)),

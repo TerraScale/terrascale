@@ -532,7 +532,10 @@ public sealed partial class SystemStore(
         new("tenant_template", FieldType.Text),
         new("tenant_version", FieldType.Whole),
         new("tenant_state", FieldType.Text),
+        new(FirstDatabaseField, FieldType.Text),
     ];
+
+    internal const string FirstDatabaseField = "first_of_project";
 
     private static CreateIndexRequest[] DatabaseIndexes =>
     [
@@ -544,6 +547,7 @@ public sealed partial class SystemStore(
         new("db_tenant_state", ["project_id", "tenant_state", "name"]),
         new("db_tenant_scope", ["project_id", "tenant_environment", "tenant_service", "name"]),
         new("db_tenant_logical_name", ["project_id", "tenant_name", "name"]),
+        new("db_first_run", [FirstDatabaseField], Unique: true),
     ];
 
     private async ValueTask EnsureDatabaseFieldsAsync(CancellationToken cancellationToken)

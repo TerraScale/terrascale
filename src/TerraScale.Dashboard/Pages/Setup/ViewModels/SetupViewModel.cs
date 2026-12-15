@@ -163,7 +163,7 @@ public sealed partial class SetupViewModel(DashboardOptions options)
     }
 
     internal static bool IsDuplicate(ApiFailure failure) =>
-        failure is Conflict { Code: ApiErrorCodes.Conflict or ApiErrorCodes.UniqueViolation };
+        failure is Conflict { Code: ApiErrorCodes.Conflict or ApiErrorCodes.UniqueViolation or FirstRunContract.ProjectExistsCode or FirstRunContract.DatabaseExistsCode };
 
     internal static SetupCommandOutcome CheckoutFailure(ApiFailure failure) =>
         BillingFailures.Checkout(DashboardErrorMapper.Map(failure)) switch
