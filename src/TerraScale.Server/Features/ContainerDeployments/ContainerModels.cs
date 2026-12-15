@@ -35,7 +35,8 @@ public sealed record ContainerService(
     long Version,
     ContainerRelease? Requested,
     ContainerRelease? Active,
-    string Rollout);
+    string Rollout,
+    IReadOnlyList<string>? Digests);
 
 public sealed record ContainerServiceDetail(
     string Service,
@@ -45,7 +46,8 @@ public sealed record ContainerServiceDetail(
     ContainerRelease? Requested,
     ContainerRelease? Active,
     string Rollout,
-    IReadOnlyList<ContainerRelease> Releases);
+    IReadOnlyList<ContainerRelease> Releases,
+    IReadOnlyList<string>? Digests);
 
 public sealed record ContainerServiceList(IReadOnlyList<ContainerService> Services);
 

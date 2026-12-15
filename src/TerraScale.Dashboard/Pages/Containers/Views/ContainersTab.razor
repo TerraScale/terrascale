@@ -101,7 +101,7 @@
                               StatusLabel="@statusLabel"
                               StatusTone="@statusTone">
                     <ActionsContent>
-                        @if (service.CanRequest)
+                        @if (service.CanDeploy)
                         {
                             <button type="button"
                                     class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
@@ -196,7 +196,7 @@
                                 </div>
                             }
 
-                            @if (service.CanRequest)
+                            @if (service.CanDeploy)
                             {
                                 <div id="@panelId"
                                      class="ts-stack"
@@ -221,16 +221,35 @@
                                         <input type="hidden" name="service" value="@service.Service" />
                                         <input type="hidden" name="repository" value="@service.Repository" />
                                         <input type="hidden" name="expectedVersion" value="@service.Version.ToString(CultureInfo.InvariantCulture)" />
-                                        <FormField Label="Image" For="@imageInputId" Required="true" Hint="@($"Pin the image by digest: {service.Repository}@sha256: followed by 64 lowercase hex characters. Tags are refused.")">
-                                            <input id="@imageInputId"
-                                                   class="ts-input input mono"
-                                                   name="image"
-                                                   required
-                                                   pattern="@ContainersTabModel.ImagePattern(service.Repository)"
-                                                   placeholder="@($"{service.Repository}@sha256:…")"
-                                                   autocomplete="off"
-                                                   spellcheck="false" />
-                                        </FormField>
+                                        @if (service.Digests is { } digests)
+                                        {
+                                            <FormField Label="Approved image" For="@imageInputId" Required="true" Hint="Only digests approved for this service can be deployed.">
+                                                <select id="@imageInputId" name="image" class="ts-select select mono" required>
+                                                    <option value="">Choose an image digest</option>
+                                                    @foreach (var digest in digests)
+                                                    {
+                                                        var image = $"{service.Repository}@{digest}";
+                                                        if (image != service.Active?.Image)
+                                                        {
+                                                            <option value="@image">@digest</option>
+                                                        }
+                                                    }
+                                                </select>
+                                            </FormField>
+                                        }
+                                        else
+                                        {
+                                            <FormField Label="Image" For="@imageInputId" Required="true" Hint="@($"Pin the image by digest: {service.Repository}@sha256: followed by 64 lowercase hex characters. Tags are refused.")">
+                                                <input id="@imageInputId"
+                                                       class="ts-input input mono"
+                                                       name="image"
+                                                       required
+                                                       pattern="@ContainersTabModel.ImagePattern(service.Repository)"
+                                                       placeholder="@($"{service.Repository}@sha256:…")"
+                                                       autocomplete="off"
+                                                       spellcheck="false" />
+                                            </FormField>
+                                        }
                                         <div class="ts-row">
                                             <SubmitButton Busy="@deployBusy" Class="ts-btn ts-btn-primary btn btn-primary" BusyLabel="Requesting…">
                                                 @UiIcons.Svg("Upload", 15) Request release

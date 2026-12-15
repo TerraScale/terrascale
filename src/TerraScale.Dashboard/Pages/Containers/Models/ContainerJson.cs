@@ -79,7 +79,12 @@ internal static class ContainerJson
             OptionalRelease(item, "requested"),
             OptionalRelease(item, "active"),
             Text(item, "rollout"),
-            releases);
+            releases)
+        {
+            Digests = item.TryGetProperty("digests", out var digests) && digests.ValueKind != JsonValueKind.Null
+                ? digests.EnumerateArray().Select(static digest => digest.GetString() ?? throw new FormatException("digests")).ToArray()
+                : null,
+        };
 
     private static ContainerReleaseView? OptionalRelease(JsonElement item, string name) =>
         item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Object ? Release(value) : null;
