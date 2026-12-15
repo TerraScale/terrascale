@@ -172,7 +172,7 @@ public sealed partial class ReplicationCoordinator
             long effectiveCursor;
             await using (await _pullGates.AcquireAsync($"{peer.Node}\n{databaseKey}", cancellationToken))
             {
-                highWaterHint = Math.Max(remote.LastSeq, page.HighWaterSeq);
+                highWaterHint = remote.LastSeq > 0 ? remote.LastSeq : page.HighWaterSeq;
                 step = await ApplyPulledAsync(peer, databaseKey, since, page, cancellationToken);
                 var currentCursorOutcome = await _engine.GetPeerCursorAsync(databaseKey, peer.Node, cancellationToken);
                 var currentCursor = currentCursorOutcome switch
@@ -183,9 +183,14 @@ public sealed partial class ReplicationCoordinator
                 effectiveCursor = Math.Max(currentCursor, step.NextSince);
             }
 
-            if (!step.Continue)
+            if (!step.Succeeded)
             {
-                if (step.CaughtUp && effectiveCursor >= highWaterHint)
+                continue;
+            }
+
+            if (!step.Continue || (highWaterHint >= 0 && effectiveCursor >= highWaterHint))
+            {
+                if ((step.CaughtUp || highWaterHint >= 0) && effectiveCursor >= highWaterHint)
                 {
                     _index.NoteCursor(databaseKey, peer.Node, effectiveCursor);
                     _index.RemoveBehind(databaseKey, peer.Node);
@@ -250,12 +255,13 @@ public sealed partial class ReplicationCoordinator
             }
         }
 
+        var targetSeq = highWaterHint;
         for (var round = 0; round < MaxPullRoundsPerSync; round++)
         {
             var pulled = await _client.PullOpsAsync(peer, databaseKey, since, _config.PullBatchSize, cancellationToken);
-            if (pulled is ReplicationPullResponse page)
+            if (pulled is ReplicationPullResponse page && targetSeq < 0)
             {
-                highWaterHint = Math.Max(highWaterHint, page.HighWaterSeq);
+                targetSeq = page.HighWaterSeq;
             }
 
             var step = pulled switch
@@ -265,13 +271,24 @@ public sealed partial class ReplicationCoordinator
                 PeerRejected rejected => StopPulling(peer, since, rejected),
             };
 
+            if (!step.Succeeded)
+            {
+                return PullResult.Failed;
+            }
+
             if (!step.Continue)
             {
-                if (!step.CaughtUp || step.NextSince < highWaterHint)
+                if (!step.CaughtUp || (targetSeq >= 0 && step.NextSince < targetSeq))
                 {
                     return PullResult.Failed;
                 }
 
+                _index.NoteCursor(databaseKey, peer.Node, step.NextSince);
+                return new PullResult(true, step.OriginMaxHlc, step.Authoritative);
+            }
+
+            if (targetSeq >= 0 && step.NextSince >= targetSeq)
+            {
                 _index.NoteCursor(databaseKey, peer.Node, step.NextSince);
                 return new PullResult(true, step.OriginMaxHlc, step.Authoritative);
             }
@@ -448,9 +465,9 @@ public sealed partial class ReplicationCoordinator
         return -1;
     }
 
-    private readonly record struct PullStep(long NextSince, bool Continue, bool CaughtUp, long OriginMaxHlc, bool Authoritative)
+    private readonly record struct PullStep(long NextSince, bool Continue, bool CaughtUp, long OriginMaxHlc, bool Authoritative, bool Succeeded = true)
     {
-        public static PullStep Stopped(long since) => new(since, Continue: false, CaughtUp: false, -1, false);
+        public static PullStep Stopped(long since) => new(since, Continue: false, CaughtUp: false, -1, false, Succeeded: false);
     }
 
     private readonly record struct PullResult(bool CaughtUp, long OriginMaxHlc, bool Authoritative)

@@ -151,6 +151,8 @@ public sealed partial class DocumentEngine
 
         public long LastProcessedSourceSeq { get; private set; }
 
+        public long CommittedPeerCursor { get; set; }
+
         public int ProcessedCount { get; private set; }
 
         public StorageFailure? Failure { get; private set; }
@@ -174,6 +176,7 @@ public sealed partial class DocumentEngine
             LastOutcome = LastOutcome,
             ParkedCount = ParkedCount,
             StallReason = StallReason,
+            CommittedPeerCursor = CommittedPeerCursor,
         };
 
         public void Note(ApplyRemoteOpOutcome outcome) => LastOutcome = outcome;

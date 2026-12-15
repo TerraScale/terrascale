@@ -144,13 +144,13 @@ public sealed class GetDocumentEndpoint(
     {
         if (!db.EdgeCacheable)
         {
-            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
             return ValueTask.FromResult(ReadResponseCache.RawResult(hit));
         }
 
         if (hit.CacheTags is { } cachedTags)
         {
-            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
             return ValueTask.FromResult(ReadResponseCache.CacheableResult(hit, config, cachedTags));
         }
 
@@ -166,7 +166,7 @@ public sealed class GetDocumentEndpoint(
         CancellationToken cancellationToken)
     {
         var tags = await cache.TagsAsync(db, collection, cancellationToken, include: options.Include, id: id);
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
         if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
@@ -228,7 +228,7 @@ public sealed class GetDocumentEndpoint(
                     readCache.Set(in cacheKey, buf.WrittenSpan, written.ItemCount, writeEpoch);
                 }
 
-                HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: written.ItemCount));
+                ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: written.ItemCount);
                 return ValueTask.FromResult(DirectJson.RawUtf8(buf));
             }
 
@@ -269,7 +269,7 @@ public sealed class GetDocumentEndpoint(
             throw;
         }
 
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: count);
         if (tags is null)
         {
             if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)

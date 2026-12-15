@@ -25,8 +25,6 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     private sqlite3? _registeredDb;
     private int _watchdogIndex = -1;
     private CancellationToken _activeToken;
-    private CancellationTokenRegistration _cancelReg;
-    private bool _hasCancelReg;
 
     public int CacheSizeKb = cacheSizeKb;
     public bool IsPooled { get; } = isPooled;
@@ -49,17 +47,11 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
         _deadlineTripped = false; _activeToken = cancellationToken;
         if (Volatile.Read(ref _registeredDb) is null) { AttachWatchdogHandle(db); }
         Volatile.Write(ref _deadlineTimestamp, Math.Max(1L, Stopwatch.GetTimestamp() + budgetTicks));
-        if (cancellationToken.CanBeCanceled)
-        {
-            _cancelReg = cancellationToken.UnsafeRegister(static s => ((RawHandleState)s!).InterruptForCancel(), this);
-            _hasCancelReg = true;
-        }
     }
 
     public bool EndDeadline()
     {
         Volatile.Write(ref _deadlineTimestamp, 0);
-        if (_hasCancelReg) { _cancelReg.Dispose(); _hasCancelReg = false; }
         _activeToken = default; var tripped = _deadlineTripped; _deadlineTripped = false;
         return tripped;
     }
@@ -75,14 +67,6 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
         if (_deadlineTripped) { return true; }
         var deadline = Volatile.Read(ref _deadlineTimestamp);
         return deadline > 0 && Stopwatch.GetTimestamp() >= deadline;
-    }
-
-    internal void InterruptForCancel()
-    {
-        lock (NativeDeadlineWatchdog.Gate)
-        {
-            if (!_disposed && _registeredDb is { IsClosed: false, IsInvalid: false } db && Volatile.Read(ref _deadlineTimestamp) != 0) { TryInterrupt(db); }
-        }
     }
 
     internal bool CheckWatchdog(long nowTimestamp)
@@ -276,7 +260,6 @@ internal sealed class RawHandleState(int cacheSizeKb, bool isPooled, bool isExcl
     public void DisposeAllStatements()
     {
         NativeDeadlineWatchdog.Unregister(this);
-        if (_hasCancelReg) { _cancelReg.Dispose(); _hasCancelReg = false; }
         PinnedStmt s0, s1, s2, s3, s4, m0, m1, m2, m3;
         Dictionary<string, PinnedStmt>? cols;
         lock (_lock)

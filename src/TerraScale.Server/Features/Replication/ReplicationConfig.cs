@@ -61,7 +61,7 @@ public sealed record ReplicationConfig(
         var warnings = new List<string>();
         SweepTempDirectory(tempDirectory, warnings);
         var bookmarkWait = TimeSpan.FromMilliseconds(Math.Clamp(ReadPositiveLong("TS_REPLICATION_BOOKMARK_WAIT_MS", 3000), 50, 30_000));
-        var pullBatch = (int)Math.Clamp(ReadPositiveLong("TS_REPLICATION_PULL_BATCH_SIZE", 256), 1, MaxPullBatchSize);
+        var pullBatch = (int)Math.Clamp(ReadPositiveLong("TS_REPLICATION_PULL_BATCH_SIZE", MaxPullBatchSize), 1, MaxPullBatchSize);
         var bootstrapThreshold = ReadPositiveLong("TS_REPLICATION_SNAPSHOT_BOOTSTRAP_THRESHOLD", 500);
         var rpcTimeout = TimeSpan.FromMilliseconds(Math.Clamp(ReadPositiveLong("TS_REPLICATION_RPC_TIMEOUT_MS", 15_000), 500, 300_000));
 

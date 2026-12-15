@@ -27,7 +27,7 @@ public sealed class RequestMetricsMiddleware(
             return next(context);
         }
 
-        return InvokeMeteredAsync(context, route);
+        return InvokeMetered(context, route);
     }
 
     private static CountingResponseBodyFeature RentFeature(IHttpResponseBodyFeature original, HttpResponse response)
@@ -42,7 +42,7 @@ public sealed class RequestMetricsMiddleware(
         return feature;
     }
 
-    private async Task InvokeMeteredAsync(HttpContext context, ParsedDatabaseRouteFeature route)
+    private Task InvokeMetered(HttpContext context, ParsedDatabaseRouteFeature route)
     {
         var started = timeProvider.GetTimestamp();
         var request = context.Request;
@@ -65,11 +65,51 @@ public sealed class RequestMetricsMiddleware(
             }
         }
 
+        Task nextTask;
+        try
+        {
+            nextTask = next(context);
+        }
+        catch (BadHttpRequestException rejected)
+        {
+            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: false, rejected.StatusCode);
+            throw;
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: false, StatusCodes.Status499ClientClosedRequest);
+            throw;
+        }
+        catch
+        {
+            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: false, rejectedStatus: null);
+            throw;
+        }
+
+        if (nextTask.IsCompletedSuccessfully)
+        {
+            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed: true, rejectedStatus: null);
+            return Task.CompletedTask;
+        }
+
+        return AwaitMeteredAsync(context, route, started, request, requestCounter, originalBody, countingFeature, nextTask);
+    }
+
+    private async Task AwaitMeteredAsync(
+        HttpContext context,
+        ParsedDatabaseRouteFeature route,
+        long started,
+        HttpRequest request,
+        CountingStream? requestCounter,
+        IHttpResponseBodyFeature? originalBody,
+        CountingResponseBodyFeature? countingFeature,
+        Task nextTask)
+    {
         var completed = false;
         int? rejectedStatus = null;
         try
         {
-            await next(context);
+            await nextTask;
             completed = true;
         }
         catch (BadHttpRequestException rejected)
@@ -84,46 +124,73 @@ public sealed class RequestMetricsMiddleware(
         }
         finally
         {
-            var bytesOut = countingFeature?.BytesWritten ?? 0;
-            if (countingFeature is not null && originalBody is not null)
+            FinishMetered(context, route, started, request, requestCounter, originalBody, countingFeature, completed, rejectedStatus);
+        }
+    }
+
+    private void FinishMetered(
+        HttpContext context,
+        ParsedDatabaseRouteFeature route,
+        long started,
+        HttpRequest request,
+        CountingStream? requestCounter,
+        IHttpResponseBodyFeature? originalBody,
+        CountingResponseBodyFeature? countingFeature,
+        bool completed,
+        int? rejectedStatus)
+    {
+        var bytesOut = countingFeature?.BytesWritten ?? 0;
+        if (countingFeature is not null && originalBody is not null)
+        {
+            context.Features.Set(originalBody);
+            if (countingFeature.TryReset())
             {
-                context.Features.Set(originalBody);
-                if (countingFeature.TryReset())
-                {
-                    spareFeature = countingFeature;
-                }
+                spareFeature = countingFeature;
+            }
+        }
+
+        var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
+        if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status402PaymentRequired and not StatusCodes.Status403Forbidden
+            && AuthorizedProject(context, route) is { } projectId)
+        {
+            var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
+            if (bytesOut == 0)
+            {
+                bytesOut = context.Response.ContentLength ?? 0;
             }
 
-            var status = completed ? context.Response.StatusCode : rejectedStatus ?? StatusCodes.Status500InternalServerError;
-            if (status is not StatusCodes.Status401Unauthorized and not StatusCodes.Status402PaymentRequired and not StatusCodes.Status403Forbidden
-                && AuthorizedProject(context, route) is { } projectId)
+            var elapsed = timeProvider.GetElapsedTime(started);
+            long rowsRead;
+            long rowsWritten;
+            if (route.HasDocumentWork)
             {
-                var bytesIn = request.ContentLength ?? requestCounter?.BytesRead ?? 0;
-                if (bytesOut == 0)
-                {
-                    bytesOut = context.Response.ContentLength ?? 0;
-                }
-
-                var elapsed = timeProvider.GetElapsedTime(started);
+                rowsRead = route.RowsRead;
+                rowsWritten = route.RowsWritten;
+            }
+            else
+            {
                 var work = context.Features.Get<DocumentWork>();
-                var operations = route.IsBatchWrite ? work?.RowsWritten ?? 0 : 1;
-                aggregator.Record(
-                    projectId,
-                    AuthorizedDatabase(context, route),
-                    route.EndpointGroup,
-                    aggregator.Region,
-                    status,
-                    (long)elapsed.TotalMicroseconds,
-                    bytesIn,
-                    bytesOut,
-                    status is >= 200 and < 300 ? work?.RowsRead ?? 0 : 0,
-                    work?.RowsWritten ?? 0,
-                    operations);
+                rowsRead = work?.RowsRead ?? 0;
+                rowsWritten = work?.RowsWritten ?? 0;
             }
-            else if (!route.IsBatchWrite)
-            {
-                context.Features.Get<OperationAllowance>()?.Release(1);
-            }
+
+            var operations = route.IsBatchWrite ? rowsWritten : 1;
+            aggregator.Record(
+                projectId,
+                AuthorizedDatabase(context, route),
+                route.EndpointGroup,
+                aggregator.Region,
+                status,
+                (long)elapsed.TotalMicroseconds,
+                bytesIn,
+                bytesOut,
+                status is >= 200 and < 300 ? rowsRead : 0,
+                rowsWritten,
+                operations);
+        }
+        else if (!route.IsBatchWrite)
+        {
+            context.Features.Get<OperationAllowance>()?.Release(1);
         }
     }
 
@@ -160,7 +227,7 @@ public sealed class RequestMetricsMiddleware(
 
     private static string? AuthorizedProject(HttpContext context, ParsedDatabaseRouteFeature route)
     {
-        if (!context.Items.TryGetValue(RequestAuth.AnalyticsProjectItem, out var stamped) || stamped is not string projectId)
+        if (RequestAuth.GetAuthorizedProject(context, route) is not { } projectId)
         {
             return null;
         }
@@ -172,8 +239,7 @@ public sealed class RequestMetricsMiddleware(
 
     private static string? AuthorizedDatabase(HttpContext context, ParsedDatabaseRouteFeature route) =>
         route.HasMetricsDatabase
-        && context.Items.TryGetValue(RequestAuth.AnalyticsDatabaseItem, out var stamped)
-        && stamped is string authorized
+        && RequestAuth.GetAuthorizedDatabase(context, route) is { } authorized
         && authorized.AsSpan().Equals(route.DatabaseSpan, StringComparison.Ordinal)
             ? authorized
             : null;

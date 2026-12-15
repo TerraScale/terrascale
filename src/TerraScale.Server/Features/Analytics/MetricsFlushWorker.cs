@@ -18,6 +18,10 @@ public sealed partial class MetricsFlushWorker(
 
     private static readonly TimeSpan PruneInterval = TimeSpan.FromMinutes(10);
 
+    private static readonly TimeSpan BillableMicroFlushInterval = TimeSpan.FromMilliseconds(250);
+
+    private static readonly TimeSpan WalCheckpointInterval = TimeSpan.FromSeconds(30);
+
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(5);
 
     private readonly Dictionary<string, string> _alertProjects = new(StringComparer.Ordinal);
@@ -30,6 +34,8 @@ public sealed partial class MetricsFlushWorker(
     private long _flushes;
     private long _billedRequests;
     private long _billingFailures;
+    private long _lastWalCheckpointTick;
+    private bool _walDirty;
 
     public long Flushes => Interlocked.Read(ref _flushes);
 
@@ -61,17 +67,72 @@ public sealed partial class MetricsFlushWorker(
     private async ValueTask AfterFlushAsync(AnalyticsFlushed flushed, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _flushes);
+        if (flushed.Buckets > 0 || flushed.ProjectRequests.Count > 0)
+        {
+            _walDirty = true;
+        }
+
         await FoldLegacyUsageAsync(cancellationToken);
         await MeterBillingAsync(cancellationToken);
         await publisher.PublishAsync(cancellationToken);
         await CheckRequestAlertsAsync(cancellationToken);
         await PruneIfDueAsync(cancellationToken);
+        await CheckpointWalIfDueAsync(cancellationToken);
         var changed = new HashSet<string>(flushed.ProjectRequests.Keys, StringComparer.Ordinal);
         changed.UnionWith(aggregator.TakeRemoteRollups());
         if (changed.Count > 0)
         {
             aggregator.NotifyFlushed(changed);
         }
+    }
+
+    private async ValueTask FlushBillableMicroAsync(CancellationToken cancellationToken)
+    {
+        if (!_billingQueue || !aggregator.HasPendingBillable)
+        {
+            return;
+        }
+
+        await _flushGate.WaitAsync(cancellationToken);
+        try
+        {
+            var outcome = await store.FlushBillableAsync(cancellationToken);
+            switch (outcome)
+            {
+                case AnalyticsFlushed flushed when flushed.ProjectRequests.Count > 0:
+                    _walDirty = true;
+                    await MeterBillingAsync(cancellationToken);
+                    await CheckpointWalIfDueAsync(cancellationToken);
+                    break;
+                case AnalyticsFlushed:
+                    break;
+                case AnalyticsStorageFailure failure:
+                    await FlushFailed(failure);
+                    break;
+            }
+        }
+        finally
+        {
+            _flushGate.Release();
+        }
+    }
+
+    private async ValueTask CheckpointWalIfDueAsync(CancellationToken cancellationToken)
+    {
+        if (!_walDirty)
+        {
+            return;
+        }
+
+        var now = timeProvider.GetTimestamp();
+        if (_lastWalCheckpointTick != 0 && timeProvider.GetElapsedTime(_lastWalCheckpointTick, now) < WalCheckpointInterval)
+        {
+            return;
+        }
+
+        _lastWalCheckpointTick = now;
+        _walDirty = false;
+        await store.CheckpointWalPassiveAsync(cancellationToken);
     }
 
     private ValueTask FlushFailed(AnalyticsStorageFailure failure)
@@ -123,14 +184,27 @@ public sealed partial class MetricsFlushWorker(
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         LogStarted(logger, (int)config.FlushInterval.TotalSeconds, store.DatabasePath, billing is not null);
-        using var timer = new PeriodicTimer(config.FlushInterval, timeProvider);
+        var tickInterval = _billingQueue && config.FlushInterval > BillableMicroFlushInterval
+            ? BillableMicroFlushInterval
+            : config.FlushInterval;
+        var lastFullFlush = timeProvider.GetTimestamp();
+        using var timer = new PeriodicTimer(tickInterval, timeProvider);
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
             {
                 try
                 {
-                    await FlushNowAsync(stoppingToken);
+                    var now = timeProvider.GetTimestamp();
+                    if (timeProvider.GetElapsedTime(lastFullFlush, now) >= config.FlushInterval)
+                    {
+                        lastFullFlush = now;
+                        await FlushNowAsync(stoppingToken);
+                    }
+                    else
+                    {
+                        await FlushBillableMicroAsync(stoppingToken);
+                    }
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
                 {

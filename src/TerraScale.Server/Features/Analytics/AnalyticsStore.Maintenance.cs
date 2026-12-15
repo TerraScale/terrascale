@@ -1,6 +1,5 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
-using SQLitePCL;
 
 namespace TerraScale.Server.Features.Analytics;
 
@@ -149,40 +148,6 @@ public sealed partial class AnalyticsStore
             bytes_in = bytes_in + excluded.bytes_in,
             bytes_out = bytes_out + excluded.bytes_out;
         """;
-    private bool TryQueueUsage(string project, string period, OriginUsage usage)
-    {
-        _gate.Wait();
-        try
-        {
-            if (_connection?.Handle is not { } db)
-            {
-                return false;
-            }
-
-            var write = _queueWrite ??= Prepare(db, QueueSql);
-            Check(raw.sqlite3_bind_text(write, 1, project), db);
-            Check(raw.sqlite3_bind_text(write, 2, period), db);
-            Check(raw.sqlite3_bind_int64(write, 3, usage.Requests), db);
-            Check(raw.sqlite3_bind_int64(write, 4, usage.RowsRead), db);
-            Check(raw.sqlite3_bind_int64(write, 5, usage.RowsWritten), db);
-            Check(raw.sqlite3_bind_int64(write, 6, usage.Frames), db);
-            Check(raw.sqlite3_bind_int64(write, 7, usage.BytesIn), db);
-            Check(raw.sqlite3_bind_int64(write, 8, usage.BytesOut), db);
-            var rc = raw.sqlite3_step(write);
-            raw.sqlite3_reset(write);
-            return rc == raw.SQLITE_DONE;
-        }
-        catch (SqliteException)
-        {
-            _queueWrite?.Dispose();
-            _queueWrite = null;
-            return false;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
 
     private static async Task QueueBillingAsync(SqliteConnection conn, SqliteTransaction tx, IReadOnlyList<BillableDelta> billable, CancellationToken cancellationToken)
     {

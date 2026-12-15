@@ -16,6 +16,11 @@ internal sealed class ParsedDatabaseRouteFeature
     private string? _projectId;
     private string? _databaseName;
     private string? _engineKey;
+    private CallerIdentity _caller;
+    private bool _hasCaller;
+    private string? _accessProjectId;
+    private ProjectAccessOutcome _accessOutcome;
+    private bool _hasAccessOutcome;
 
     private ParsedDatabaseRouteFeature(
         string pathValue,
@@ -32,7 +37,9 @@ internal sealed class ParsedDatabaseRouteFeature
         bool isBatchWrite,
         bool isReadOnlyPostPath,
         bool isJsonDocumentEndpoint,
-        bool isCountEndpoint)
+        bool isCountEndpoint,
+        bool isDocumentCollectionRoute,
+        bool isDocumentItemRoute)
     {
         PathValue = pathValue;
         _projectIdRange = projectIdRange;
@@ -49,6 +56,8 @@ internal sealed class ParsedDatabaseRouteFeature
         IsReadOnlyPostPath = isReadOnlyPostPath;
         IsJsonDocumentEndpoint = isJsonDocumentEndpoint;
         IsCountEndpoint = isCountEndpoint;
+        IsDocumentCollectionRoute = isDocumentCollectionRoute;
+        IsDocumentItemRoute = isDocumentItemRoute;
     }
 
     public string PathValue { get; }
@@ -77,7 +86,85 @@ internal sealed class ParsedDatabaseRouteFeature
 
     public bool IsCountEndpoint { get; }
 
+    public bool IsDocumentCollectionRoute { get; }
+
+    public bool IsDocumentItemRoute { get; }
+
     public DatabaseInfo? ResolvedDatabase { get; set; }
+
+    public string? AuthorizedProjectId { get; set; }
+
+    public string? AuthorizedDatabase { get; set; }
+
+    public long RowsRead { get; set; }
+
+    public long RowsWritten { get; set; }
+
+    public bool HasDocumentWork { get; set; }
+
+    internal bool TryGetCaller(out CallerIdentity caller)
+    {
+        if (_hasCaller)
+        {
+            caller = _caller;
+            return true;
+        }
+
+        caller = default;
+        return false;
+    }
+
+    internal void SetCaller(CallerIdentity caller)
+    {
+        _caller = caller;
+        _hasCaller = true;
+    }
+
+    internal bool TryGetProjectAccess(string projectId, out ProjectAccessOutcome outcome)
+    {
+        if (_hasAccessOutcome && string.Equals(_accessProjectId, projectId, StringComparison.Ordinal))
+        {
+            outcome = _accessOutcome;
+            return true;
+        }
+
+        outcome = default;
+        return false;
+    }
+
+    internal void SetProjectAccess(string projectId, ProjectAccessOutcome outcome)
+    {
+        _accessProjectId = projectId;
+        _accessOutcome = outcome;
+        _hasAccessOutcome = true;
+    }
+
+    internal void ClearAuthCache()
+    {
+        _hasCaller = false;
+        _caller = default;
+        _hasAccessOutcome = false;
+        _accessProjectId = null;
+        _accessOutcome = default;
+    }
+
+    internal void SetDocumentWork(long rowsRead, long rowsWritten)
+    {
+        RowsRead = rowsRead;
+        RowsWritten = rowsWritten;
+        HasDocumentWork = true;
+    }
+
+    internal static void RecordDocumentWork(HttpContext context, long rowsRead = 0, long rowsWritten = 0)
+    {
+        if (context.Features.Get<ParsedDatabaseRouteFeature>() is { } route)
+        {
+            route.SetDocumentWork(rowsRead, rowsWritten);
+            return;
+        }
+
+        context.Features.Set(new DocumentWork(rowsRead, rowsWritten));
+    }
 
     public ReadOnlySpan<char> ProjectIdSpan => HasProjectId ? PathValue.AsSpan(1)[_projectIdRange] : ReadOnlySpan<char>.Empty;
 
@@ -247,7 +334,9 @@ internal sealed class ParsedDatabaseRouteFeature
                 isBatchWrite: IsBatchWriteResource(span, resource),
                 isReadOnlyPostPath: isReadOnlyPost,
                 isJsonDocumentEndpoint: hasDatabase && IsJsonDocumentResource(span, resource),
-                isCountEndpoint: isCount);
+                isCountEndpoint: isCount,
+                isDocumentCollectionRoute: hasDatabase && IsDocumentCollectionResource(span, resource),
+                isDocumentItemRoute: hasDatabase && IsDocumentItemResource(span, resource));
         }
 
         if (!ApiKeyScopePolicy.IsProjectInferredRoot(seg0))
@@ -272,7 +361,9 @@ internal sealed class ParsedDatabaseRouteFeature
             isBatchWrite: IsBatchWriteResource(span, segments),
             isReadOnlyPostPath: isReadOnlyPost,
             isJsonDocumentEndpoint: hasShortDatabase && IsJsonDocumentResource(span, segments),
-            isCountEndpoint: isCount);
+            isCountEndpoint: isCount,
+            isDocumentCollectionRoute: hasShortDatabase && IsDocumentCollectionResource(span, segments),
+            isDocumentItemRoute: hasShortDatabase && IsDocumentItemResource(span, segments));
     }
 
     private static ReadOnlySpan<char> LastSegment(ReadOnlySpan<char> span, ReadOnlySpan<Range> ranges, int count)
@@ -378,6 +469,18 @@ internal sealed class ParsedDatabaseRouteFeature
                 || action.Equals("vector-search", StringComparison.OrdinalIgnoreCase)
                 || action.Equals("count", StringComparison.OrdinalIgnoreCase));
     }
+
+    private static bool IsDocumentCollectionResource(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource) =>
+        resource.Length == 5
+        && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
+        && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)
+        && path[resource[4]].Equals("documents", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDocumentItemResource(ReadOnlySpan<char> path, ReadOnlySpan<Range> resource) =>
+        resource.Length == 6
+        && path[resource[0]].Equals("databases", StringComparison.OrdinalIgnoreCase)
+        && path[resource[2]].Equals("collections", StringComparison.OrdinalIgnoreCase)
+        && path[resource[4]].Equals("documents", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsKeySegment(ReadOnlySpan<char> segment) =>
         segment.Length is > 0 and <= 128

@@ -1,12 +1,43 @@
+using TerraScale.Engine.Replication;
+
 namespace TerraScale.Engine.Storage;
 
 public sealed partial class DbLeaseSlot
 {
     private const int MaxConfirmedRemoteBookmarks = 32;
 
+    private sealed record FormattedLocalBookmarkCache(string OriginNode, long Seq, long Hlc, string Formatted);
+
     private readonly Lock _remoteBookmarkLock = new();
     private (string OriginNode, long Hlc)[]? _confirmedRemoteBookmarks;
     private int _confirmedRemoteBookmarkCursor;
+    private FormattedLocalBookmarkCache? _formattedLocalBookmark;
+
+    internal string FormatLocalBookmark(string originNode, long seq, long hlc)
+    {
+        var cached = Volatile.Read(ref _formattedLocalBookmark);
+        if (cached is not null
+            && cached.Seq == seq
+            && cached.Hlc == hlc
+            && (ReferenceEquals(cached.OriginNode, originNode) || string.Equals(cached.OriginNode, originNode, StringComparison.Ordinal)))
+        {
+            return cached.Formatted;
+        }
+
+        var formatted = new CausalBookmark(originNode, seq, hlc).Format();
+        Volatile.Write(ref _formattedLocalBookmark, new FormattedLocalBookmarkCache(originNode, seq, hlc, formatted));
+        return formatted;
+    }
+
+    internal string? TryGetLatestFormattedLocalBookmark(string originNode)
+    {
+        if (!TryGetOriginWatermark(originNode, out var watermark) || watermark.MaxSeq <= 0)
+        {
+            return null;
+        }
+
+        return FormatLocalBookmark(originNode, watermark.MaxSeq, watermark.MaxHlc);
+    }
 
     internal bool HasConfirmedRemoteBookmark(string originNode, long hlc)
     {
@@ -65,6 +96,7 @@ public sealed partial class DbLeaseSlot
 
     internal void ClearConfirmedRemoteBookmarks()
     {
+        Volatile.Write(ref _formattedLocalBookmark, null);
         lock (_remoteBookmarkLock)
         {
             if (_confirmedRemoteBookmarks is { } entries)

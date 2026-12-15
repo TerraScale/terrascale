@@ -1,50 +1,118 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Projects.Members;
 
 namespace TerraScale.Server.Infrastructure;
 
-internal readonly record struct AuthTokenDigest(ulong A, ulong B, ulong C, ulong D)
+internal readonly record struct AuthTokenDigest(ulong Lo, ulong Hi)
 {
-    public static AuthTokenDigest Compute(ReadOnlySpan<char> token)
-    {
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        var maxBytes = Encoding.UTF8.GetMaxByteCount(token.Length);
-        if (maxBytes <= 512)
-        {
-            Span<byte> utf8 = stackalloc byte[maxBytes];
-            var written = Encoding.UTF8.GetBytes(token, utf8);
-            SHA256.HashData(utf8[..written], hash);
-            utf8[..written].Clear();
-        }
-        else
-        {
-            var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
-            try
-            {
-                var written = Encoding.UTF8.GetBytes(token, rented);
-                SHA256.HashData(rented.AsSpan(0, written), hash);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(rented.AsSpan(0, maxBytes));
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+    private static readonly ulong Key0;
+    private static readonly ulong Key1;
 
-        return new AuthTokenDigest(
-            BinaryPrimitives.ReadUInt64LittleEndian(hash[0..8]),
-            BinaryPrimitives.ReadUInt64LittleEndian(hash[8..16]),
-            BinaryPrimitives.ReadUInt64LittleEndian(hash[16..24]),
-            BinaryPrimitives.ReadUInt64LittleEndian(hash[24..32]));
+    static AuthTokenDigest()
+    {
+        Span<byte> seed = stackalloc byte[16];
+        RandomNumberGenerator.Fill(seed);
+        Key0 = BinaryPrimitives.ReadUInt64LittleEndian(seed[..8]);
+        Key1 = BinaryPrimitives.ReadUInt64LittleEndian(seed[8..16]);
     }
 
-    public override int GetHashCode() => HashCode.Combine(A, B, C, D);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static AuthTokenDigest Compute(ReadOnlySpan<char> token) =>
+        ComputeBytes(MemoryMarshal.AsBytes(token));
+
+    public static AuthTokenDigest ComputeBytes(ReadOnlySpan<byte> data)
+    {
+        var v0 = 0x736f6d6570736575UL ^ Key0;
+        var v1 = 0x646f72616e646f6dUL ^ Key1 ^ 0xeeUL;
+        var v2 = 0x6c7967656e657261UL ^ Key0;
+        var v3 = 0x7465646279746573UL ^ Key1;
+
+        var len = data.Length;
+        var blocks = len & ~7;
+        for (var i = 0; i < blocks; i += 8)
+        {
+            var m = BinaryPrimitives.ReadUInt64LittleEndian(data.Slice(i, 8));
+            v3 ^= m;
+            SipRound(ref v0, ref v1, ref v2, ref v3);
+            SipRound(ref v0, ref v1, ref v2, ref v3);
+            v0 ^= m;
+        }
+
+        var b = (ulong)(uint)len << 56;
+        var tail = data[blocks..];
+        switch (len & 7)
+        {
+            case 7:
+                b |= (ulong)tail[6] << 48;
+                goto case 6;
+            case 6:
+                b |= (ulong)tail[5] << 40;
+                goto case 5;
+            case 5:
+                b |= (ulong)tail[4] << 32;
+                goto case 4;
+            case 4:
+                b |= (ulong)tail[3] << 24;
+                goto case 3;
+            case 3:
+                b |= (ulong)tail[2] << 16;
+                goto case 2;
+            case 2:
+                b |= (ulong)tail[1] << 8;
+                goto case 1;
+            case 1:
+                b |= tail[0];
+                break;
+        }
+
+        v3 ^= b;
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        v0 ^= b;
+
+        v2 ^= 0xeeUL;
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        var lo = v0 ^ v1 ^ v2 ^ v3;
+
+        v1 ^= 0xddUL;
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        SipRound(ref v0, ref v1, ref v2, ref v3);
+        var hi = v0 ^ v1 ^ v2 ^ v3;
+
+        return new AuthTokenDigest(lo, hi);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void SipRound(ref ulong v0, ref ulong v1, ref ulong v2, ref ulong v3)
+    {
+        v0 += v1;
+        v1 = BitOperations.RotateLeft(v1, 13);
+        v1 ^= v0;
+        v0 = BitOperations.RotateLeft(v0, 32);
+        v2 += v3;
+        v3 = BitOperations.RotateLeft(v3, 16);
+        v3 ^= v2;
+        v0 += v3;
+        v3 = BitOperations.RotateLeft(v3, 21);
+        v3 ^= v0;
+        v2 += v1;
+        v1 = BitOperations.RotateLeft(v1, 17);
+        v1 ^= v2;
+        v2 = BitOperations.RotateLeft(v2, 32);
+    }
+
+    public override int GetHashCode() => unchecked((int)Lo ^ (int)(Lo >> 32));
 }
 
 public sealed record CachedApiKey(

@@ -76,6 +76,7 @@ public sealed partial class DocumentEngine
         var deferredCount = 0;
         var parkedCount = 0;
         long lastProcessedSeq = 0;
+        long committedPeerCursor = 0;
         ApplyRemoteOpOutcome? lastOutcome = null;
         string? stallReason = null;
         var appliedEntries = new List<OpLogEntry>(entries.Count);
@@ -94,6 +95,7 @@ public sealed partial class DocumentEngine
                     deferredCount += chunkResult.DeferredCount;
                     parkedCount += chunkResult.ParkedCount;
                     if (chunkResult.LastProcessedSourceSeq > 0) { lastProcessedSeq = chunkResult.LastProcessedSourceSeq; }
+                    if (chunkResult.CommittedPeerCursor > committedPeerCursor) { committedPeerCursor = chunkResult.CommittedPeerCursor; }
                     if (chunkResult.LastOutcome is not null) { lastOutcome = chunkResult.LastOutcome; }
                     if (chunkResult.StallReason is not null) { stallReason = chunkResult.StallReason; }
                     if (chunkResult.AppliedEntries.Count > 0) { appliedEntries.AddRange(chunkResult.AppliedEntries); }
@@ -101,7 +103,7 @@ public sealed partial class DocumentEngine
                     {
                         return new ApplyRemoteBatchResult(appliedCount, duplicateCount, supersededCount, deferredCount, lastProcessedSeq, appliedEntries)
                         {
-                            LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason,
+                            LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason, CommittedPeerCursor = committedPeerCursor,
                         };
                     }
                     break;
@@ -112,12 +114,13 @@ public sealed partial class DocumentEngine
                     deferredCount += partial.Applied.DeferredCount;
                     parkedCount += partial.Applied.ParkedCount;
                     if (partial.Applied.LastProcessedSourceSeq > 0) { lastProcessedSeq = partial.Applied.LastProcessedSourceSeq; }
+                    if (partial.Applied.CommittedPeerCursor > committedPeerCursor) { committedPeerCursor = partial.Applied.CommittedPeerCursor; }
                     if (partial.Applied.LastOutcome is not null) { lastOutcome = partial.Applied.LastOutcome; }
                     if (partial.Applied.StallReason is not null) { stallReason = partial.Applied.StallReason; }
                     if (partial.Applied.AppliedEntries.Count > 0) { appliedEntries.AddRange(partial.Applied.AppliedEntries); }
                     var partialAccumulated = new ApplyRemoteBatchResult(appliedCount, duplicateCount, supersededCount, deferredCount, lastProcessedSeq, appliedEntries)
                     {
-                        LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason,
+                        LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason, CommittedPeerCursor = committedPeerCursor,
                     };
                     return new ApplyRemoteBatchPartial(partialAccumulated, partial.Failure);
                 case StorageFailure failure:
@@ -125,7 +128,7 @@ public sealed partial class DocumentEngine
                     {
                         var soFar = new ApplyRemoteBatchResult(appliedCount, duplicateCount, supersededCount, deferredCount, lastProcessedSeq, appliedEntries)
                         {
-                            LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason,
+                            LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason, CommittedPeerCursor = committedPeerCursor,
                         };
                         return new ApplyRemoteBatchPartial(soFar, failure);
                     }
@@ -135,7 +138,7 @@ public sealed partial class DocumentEngine
 
         return new ApplyRemoteBatchResult(appliedCount, duplicateCount, supersededCount, deferredCount, lastProcessedSeq, appliedEntries)
         {
-            LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason,
+            LastOutcome = lastOutcome, ParkedCount = parkedCount, StallReason = stallReason, CommittedPeerCursor = committedPeerCursor,
         };
     }
 
@@ -237,6 +240,7 @@ public sealed partial class DocumentEngine
 
             if (RawFlushWatermarks(db, state, watermarks, now) is { } wErr) { return MapRawStepOutcome(wErr); }
 
+            long committedCursorSeq = 0;
             if (!string.IsNullOrEmpty(sourcePeerNode) && lastSourceSeq > 0)
             {
                 var cursorOutcome = cursorAdvance == PeerCursorAdvance.WhenContiguous
@@ -247,12 +251,17 @@ public sealed partial class DocumentEngine
                     return cursorOutcome switch { StorageFailure f => f, long => new RawBatchFallback() };
                 }
 
-                if (cursorSeq > 0 && RawUpsertPeerCursor(db, state, sourcePeerNode, cursorSeq, now) is { } cErr) { return MapRawStepOutcome(cErr); }
+                if (cursorSeq > 0)
+                {
+                    if (RawUpsertPeerCursor(db, state, sourcePeerNode, cursorSeq, now) is { } cErr) { return MapRawStepOutcome(cErr); }
+                    committedCursorSeq = cursorSeq;
+                }
             }
 
             var commitOutcome = SqliteRaw.CommitRaw(db, state);
             if (commitOutcome is not int) { return MapRawStepOutcome(commitOutcome); }
             committed = true;
+            if (committedCursorSeq > 0) { tally.CommittedPeerCursor = Math.Max(tally.CommittedPeerCursor, committedCursorSeq); }
             if (appliedAny) { BumpDatabaseWriteEpoch(databaseKey); }
         }
         finally
@@ -338,6 +347,7 @@ public sealed partial class DocumentEngine
             var wmFlush = await watermarks.FlushAsync(conn, tx, now, cancellationToken).ConfigureAwait(false);
             if (wmFlush is not int) { return await RollbackCleanAsync(tx, CleanWriteFailureOrFallback(wmFlush)).ConfigureAwait(false); }
 
+            long committedCursorSeq = 0;
             if (!string.IsNullOrEmpty(sourcePeerNode) && lastSourceSeq > 0)
             {
                 var cursorTarget = cursorAdvance == PeerCursorAdvance.WhenContiguous
@@ -353,11 +363,13 @@ public sealed partial class DocumentEngine
                 {
                     var cursorWrite = await OpLogWriter.UpsertPeerCursorAsync(conn, tx, sourcePeerNode, cursorSeq, now, cancellationToken).ConfigureAwait(false);
                     if (cursorWrite is not int) { return await RollbackCleanAsync(tx, CleanWriteFailureOrFallback(cursorWrite)).ConfigureAwait(false); }
+                    committedCursorSeq = cursorSeq;
                 }
             }
 
             var commitOutcome = await SqliteAdapter.CommitAsync(tx, cancellationToken).ConfigureAwait(false);
             if (commitOutcome is not int) { return await RollbackCleanAsync(tx, CleanWriteFailureOrFallback(commitOutcome)).ConfigureAwait(false); }
+            if (committedCursorSeq > 0) { tally.CommittedPeerCursor = Math.Max(tally.CommittedPeerCursor, committedCursorSeq); }
             BumpDatabaseWriteEpoch(databaseKey);
 
             var hotSlot = _hot.Peek(databaseKey);

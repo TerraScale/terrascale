@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Engine;
 using TerraScale.Server.Features.Projects.Members;
 
@@ -27,7 +28,15 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     public ValueTask<CallerIdentity> ResolveCallerAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        if (context.Items.TryGetValue(CallerItem, out var cached) && cached is CachedCaller hit)
+        var route = context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (route is not null)
+        {
+            if (route.TryGetCaller(out var routeCaller))
+            {
+                return ValueTask.FromResult(routeCaller);
+            }
+        }
+        else if (context.Items.TryGetValue(CallerItem, out var cached) && cached is CachedCaller hit)
         {
             return ValueTask.FromResult(hit.Identity);
         }
@@ -44,32 +53,50 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
         else
         {
             CallerIdentity missing = new UnauthorizedCaller("Missing authentication credentials.");
-            context.Items[CallerItem] = new CachedCaller(missing);
+            StoreCaller(context, route, missing);
             return ValueTask.FromResult(missing);
         }
 
         if (authTask.IsCompletedSuccessfully)
         {
             var caller = authTask.Result;
-            context.Items[CallerItem] = new CachedCaller(caller);
+            StoreCaller(context, route, caller);
             return ValueTask.FromResult(caller);
         }
 
-        return FinishResolveCallerAsync(context, authTask);
+        return FinishResolveCallerAsync(context, route, authTask);
     }
 
-    private static async ValueTask<CallerIdentity> FinishResolveCallerAsync(HttpContext context, ValueTask<CallerIdentity> pending)
+    private static async ValueTask<CallerIdentity> FinishResolveCallerAsync(
+        HttpContext context,
+        ParsedDatabaseRouteFeature? route,
+        ValueTask<CallerIdentity> pending)
     {
         var caller = await pending;
-        context.Items[CallerItem] = new CachedCaller(caller);
+        StoreCaller(context, route, caller);
         return caller;
+    }
+
+    private static void StoreCaller(HttpContext context, ParsedDatabaseRouteFeature? route, CallerIdentity caller)
+    {
+        if (route is not null)
+        {
+            route.SetCaller(caller);
+            return;
+        }
+
+        context.Items[CallerItem] = new CachedCaller(caller);
     }
 
     public static void InvalidateCallerCache(HttpContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        context.Items.Remove(CallerItem);
-        context.Items.Remove(AccessItem);
+        context.Features.Get<ParsedDatabaseRouteFeature>()?.ClearAuthCache();
+        if (context.Features.Get<IItemsFeature>()?.Items is { } items)
+        {
+            items.Remove(CallerItem);
+            items.Remove(AccessItem);
+        }
     }
 
     public ValueTask<ProjectAccessOutcome> AuthorizeProjectAsync(
@@ -181,13 +208,66 @@ public sealed partial class RequestAuth(SystemStore systemStore, ProjectTeamStor
     public static void MarkAuthorizedProject(HttpContext context, string projectId)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context.Features.Get<ParsedDatabaseRouteFeature>() is { } route)
+        {
+            route.AuthorizedProjectId = projectId;
+            return;
+        }
+
         context.Items[AnalyticsProjectItem] = projectId;
     }
 
     public static void MarkAuthorizedDatabase(HttpContext context, string database)
     {
         ArgumentNullException.ThrowIfNull(context);
+        if (context.Features.Get<ParsedDatabaseRouteFeature>() is { } route)
+        {
+            route.AuthorizedDatabase = database;
+            return;
+        }
+
         context.Items[AnalyticsDatabaseItem] = database;
+    }
+
+    internal static void ClearAuthorizedProject(HttpContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        if (context.Features.Get<ParsedDatabaseRouteFeature>() is { } route)
+        {
+            route.AuthorizedProjectId = null;
+        }
+
+        context.Features.Get<IItemsFeature>()?.Items.Remove(AnalyticsProjectItem);
+    }
+
+    internal static string? GetAuthorizedProject(HttpContext context, ParsedDatabaseRouteFeature? route = null)
+    {
+        route ??= context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (route?.AuthorizedProjectId is { } projectId)
+        {
+            return projectId;
+        }
+
+        return context.Features.Get<IItemsFeature>()?.Items is { } items
+            && items.TryGetValue(AnalyticsProjectItem, out var stamped)
+            && stamped is string itemProject
+                ? itemProject
+                : null;
+    }
+
+    internal static string? GetAuthorizedDatabase(HttpContext context, ParsedDatabaseRouteFeature? route = null)
+    {
+        route ??= context.Features.Get<ParsedDatabaseRouteFeature>();
+        if (route?.AuthorizedDatabase is { } database)
+        {
+            return database;
+        }
+
+        return context.Features.Get<IItemsFeature>()?.Items is { } items
+            && items.TryGetValue(AnalyticsDatabaseItem, out var stamped)
+            && stamped is string itemDatabase
+                ? itemDatabase
+                : null;
     }
 
     private static AuthorizedProjectAccess Stamp(HttpContext context, AuthorizedProjectAccess granted)

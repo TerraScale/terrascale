@@ -2,6 +2,7 @@ using System.Text.Json;
 using TerraScale.Endpoints;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
+using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Databases;
@@ -77,7 +78,13 @@ public sealed class UpsertDocumentEndpoint(DatabaseAccess dbAccess, DocumentEngi
 
     private IResult Upserted(AuthorizedDatabase db, string collection, StoredDocument doc)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsWritten: 1));
+        if (ReplicationCoordinator.IsReplicableDatabaseKey(db.EngineKey)
+            && engine.TryGetFormattedLocalBookmark(db.EngineKey) is { } bookmark)
+        {
+            HttpContext.Response.Headers[ReplicationBookmarkMiddleware.BookmarkHeader] = bookmark;
+        }
+
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsWritten: 1);
         purgeQueue.EnqueueDocument(db.Project.Id, db.Database.Name, collection, doc.Id);
         return DirectJson.Document(doc);
     }

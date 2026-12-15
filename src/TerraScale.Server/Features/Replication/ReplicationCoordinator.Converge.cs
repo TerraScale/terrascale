@@ -37,6 +37,7 @@ public sealed partial class ReplicationCoordinator
     private const int MaxPagesPerTick = 64;
 
     private readonly ConcurrentDictionary<string, PeerWalk> _walks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<(string DatabaseKey, string Node), (long LastSeq, long RestoreEpoch)> _knownRemoteProgress = new();
     private readonly Lock _settleLock = new();
     private readonly HashSet<(string Node, string Store)> _platformSettled = [];
     private readonly HashSet<string> _platformPulled = new(StringComparer.Ordinal);
@@ -370,7 +371,22 @@ public sealed partial class ReplicationCoordinator
             return;
         }
 
+        _knownRemoteProgress.AddOrUpdate(
+            (theirs.DatabaseKey, node),
+            static (_, next) => next,
+            static (_, current, next) => next.RestoreEpoch > current.RestoreEpoch
+                ? next
+                : next.RestoreEpoch == current.RestoreEpoch && next.LastSeq > current.LastSeq
+                    ? next
+                    : current,
+            (theirs.LastSeq, theirs.RestoreEpoch));
+
         var mine = _index.Get(theirs.DatabaseKey);
+        if (theirs.RestoreEpoch > (mine?.RestoreEpoch ?? 0))
+        {
+            NoteAuthoritativeRestoreEpoch(theirs.DatabaseKey, theirs.RestoreEpoch, node);
+        }
+
         if (InSyncWith(mine, node, theirs) || LacksOnlyOwnOperations(mine, node, theirs))
         {
             _index.RemoveBehind(theirs.DatabaseKey, node);
@@ -378,6 +394,28 @@ public sealed partial class ReplicationCoordinator
         else
         {
             _index.AddBehind(theirs.DatabaseKey, node);
+        }
+    }
+
+    private void ClearBehindIfCaughtUp(string databaseKey, string peerNode, long committedCursor)
+    {
+        if (_knownRemoteProgress.TryGetValue((databaseKey, peerNode), out var remote)
+            && committedCursor >= remote.LastSeq
+            && _index.Get(databaseKey) is { } mine
+            && mine.RestoreEpoch >= remote.RestoreEpoch)
+        {
+            _index.RemoveBehind(databaseKey, peerNode);
+        }
+    }
+
+    private void ForgetRemoteProgress(string databaseKey)
+    {
+        foreach (var key in _knownRemoteProgress.Keys)
+        {
+            if (string.Equals(key.DatabaseKey, databaseKey, StringComparison.Ordinal))
+            {
+                _knownRemoteProgress.TryRemove(key, out _);
+            }
         }
     }
 

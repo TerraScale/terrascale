@@ -30,7 +30,7 @@ public sealed partial class ReplicationCoordinator : IDisposable
 {
     private const int OutboundCapacity = 4096;
     private const int MaxCoalescedEntries = 1024;
-    private const int MaxPullRoundsPerSync = 64;
+    private const int MaxPullRoundsPerSync = 256;
     private const int MaxPeerParallelism = 8;
     private const int BlobHealEveryTicks = 15;
     private const int MaxPushSkips = 4096;
@@ -535,6 +535,12 @@ public sealed partial class ReplicationCoordinator : IDisposable
             }
 
             await _blobSync.ApplyDeletesAsync(pendingDeletes, appliedOpIds, cancellationToken);
+        }
+
+        if (!string.IsNullOrEmpty(sourcePeerNode) && result.CommittedPeerCursor > 0 && IsTenantKey(databaseKey))
+        {
+            _index.NoteCursor(databaseKey, sourcePeerNode, result.CommittedPeerCursor);
+            ClearBehindIfCaughtUp(databaseKey, sourcePeerNode, result.CommittedPeerCursor);
         }
 
         Pulse(databaseKey);

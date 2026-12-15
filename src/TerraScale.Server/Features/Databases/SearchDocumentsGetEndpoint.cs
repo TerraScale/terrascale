@@ -73,7 +73,7 @@ public sealed class SearchDocumentsGetEndpoint(
                         readCache.Set(in cacheKey, buf.WrittenSpan, written.ItemCount, writeEpoch);
                     }
 
-                    HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: written.ItemCount));
+                    ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: written.ItemCount);
                     ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
                     var uncached = DirectJson.RawUtf8(buf);
                     handedOff = true;
@@ -111,19 +111,19 @@ public sealed class SearchDocumentsGetEndpoint(
     {
         if (!db.EdgeCacheable)
         {
-            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
             return ReadResponseCache.RawResult(hit);
         }
 
         if (hit.CacheTags is { } cachedTags)
         {
-            HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+            ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
             return ReadResponseCache.CacheableResult(hit, config, cachedTags);
         }
 
         var tags = await cache.TagsAsync(db, collection, cancellationToken, request.Where, request.Include);
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: hit.ItemCount));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: hit.ItemCount);
         if (tags is null)
         {
             ReadCacheHeaders.ApplyNoStore(HttpContext.Response);
@@ -148,7 +148,7 @@ public sealed class SearchDocumentsGetEndpoint(
         PooledUtf8Buffer buf,
         ref bool handedOff)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: count));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: count);
         if (tags is null)
         {
             if (canCache && engine.IsLocalHot(db.EngineKey) && engine.GetDatabaseWriteEpoch(db.EngineKey) == writeEpoch)

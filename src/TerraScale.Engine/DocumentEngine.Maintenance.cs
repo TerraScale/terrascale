@@ -22,7 +22,9 @@ public readonly union IntegrityCheckOutcome(
 public sealed partial class DocumentEngine
 {
     private const long PassiveCheckpointWriteQuietMs = 2_000;
-    private const long PassiveCheckpointForceWalBytes = 16L * 1024 * 1024;
+    private const long PassiveCheckpointForceWalBytes = 64L * 1024 * 1024;
+    private const long BoundedTruncateQuietWalBytes = 32L * 1024 * 1024;
+    private const long BoundedTruncateHardWalBytes = 192L * 1024 * 1024;
 
     public async ValueTask<IntegrityCheckOutcome> CheckIntegrityAsync(string databaseKey, CancellationToken cancellationToken)
     {
@@ -77,17 +79,19 @@ public sealed partial class DocumentEngine
 
             var walPath = $"{slot.Path}-wal";
             var before = FileLength(walPath);
-            if (!truncate && ShouldDeferPassiveCheckpoint(slot, before, Environment.TickCount64))
+            var nowTick = Environment.TickCount64;
+            if (!truncate && ShouldDeferPassiveCheckpoint(slot, before, nowTick))
             {
                 slot.ExitReader();
                 continue;
             }
 
+            var boundedTruncate = !truncate && ShouldBoundedTruncate(slot, before, nowTick);
             checkpointedAny = true;
             var opened = await OpenTrackedAsync(slot, cancellationToken).ConfigureAwait(false);
             var outcome = opened switch
             {
-                SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, cancellationToken).ConfigureAwait(false),
+                SqliteConnection conn => await CheckpointConnectionAsync(conn, truncate, boundedTruncate, cancellationToken).ConfigureAwait(false),
                 SqliteBusy busy => busy,
                 SqliteStorageFailure failure => failure,
             };
@@ -149,11 +153,33 @@ public sealed partial class DocumentEngine
         return lastWriteTick != 0 && (nowTick - lastWriteTick) < PassiveCheckpointWriteQuietMs;
     }
 
-    private static async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(SqliteConnection conn, bool truncate, CancellationToken cancellationToken)
+    private static bool ShouldBoundedTruncate(DbLeaseSlot slot, long walBytes, long nowTick)
+    {
+        if (walBytes >= BoundedTruncateHardWalBytes)
+        {
+            return true;
+        }
+
+        if (walBytes < BoundedTruncateQuietWalBytes)
+        {
+            return false;
+        }
+
+        var lastWriteTick = slot.LastWriteTick;
+        return lastWriteTick == 0 || (nowTick - lastWriteTick) >= PassiveCheckpointWriteQuietMs;
+    }
+
+    private static async ValueTask<SqliteCheckpointOutcome> CheckpointConnectionAsync(
+        SqliteConnection conn,
+        bool truncate,
+        bool boundedTruncate,
+        CancellationToken cancellationToken)
     {
         await using (conn.ConfigureAwait(false))
         {
-            return await SqliteAdapter.CheckpointAsync(conn, truncate, cancellationToken).ConfigureAwait(false);
+            return boundedTruncate
+                ? await SqliteAdapter.CheckpointBoundedTruncateAsync(conn, cancellationToken).ConfigureAwait(false)
+                : await SqliteAdapter.CheckpointAsync(conn, truncate, cancellationToken).ConfigureAwait(false);
         }
     }
 

@@ -63,6 +63,7 @@ public sealed partial class ReplicationCoordinator
     {
         _active.Remove(databaseKey);
         ForgetPushCursors([databaseKey]);
+        ForgetRemoteProgress(databaseKey);
     }
 
     public async ValueTask<RestoreEpochViewOutcome> ReadRestoreEpochViewAsync(string databaseKey, CancellationToken cancellationToken)

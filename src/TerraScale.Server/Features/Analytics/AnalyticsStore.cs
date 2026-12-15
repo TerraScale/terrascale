@@ -25,7 +25,6 @@ public sealed partial class AnalyticsStore(
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private SqliteConnection? _connection;
-    private sqlite3_stmt? _queueWrite;
     private int _disposed;
     private int _billingQueue;
 
@@ -35,10 +34,53 @@ public sealed partial class AnalyticsStore(
 
     public bool EnableBillingQueue(bool enabled)
     {
-        aggregator.QueueUsage = enabled ? TryQueueUsage : null;
         Volatile.Write(ref _billingQueue, enabled ? 1 : 0);
         return enabled;
     }
+
+    public async ValueTask<AnalyticsFlushOutcome> FlushBillableAsync(CancellationToken cancellationToken)
+    {
+        if (!BillingQueueEnabled)
+        {
+            return new AnalyticsFlushed(0, 0, new Dictionary<string, long>(StringComparer.Ordinal));
+        }
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var billable = aggregator.DrainBillable();
+            if (billable.Count == 0)
+            {
+                return new AnalyticsFlushed(0, 0, new Dictionary<string, long>(StringComparer.Ordinal));
+            }
+
+            AnalyticsStorageFailure? failure;
+            try
+            {
+                failure = await WriteDeltasAsync([], billable, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                aggregator.RestoreBillable(billable);
+                throw;
+            }
+
+            if (failure is { } writeFailure)
+            {
+                aggregator.RestoreBillable(billable);
+                return writeFailure;
+            }
+
+            return Summarize([], billable);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public ValueTask CheckpointWalPassiveAsync(CancellationToken cancellationToken) =>
+        MaintainAsync(vacuum: false, cancellationToken);
 
     public async ValueTask<AnalyticsFlushOutcome> FlushAsync(CancellationToken cancellationToken)
     {
@@ -173,7 +215,6 @@ public sealed partial class AnalyticsStore(
         await _gate.WaitAsync();
         try
         {
-            aggregator.QueueUsage = null;
             await ResetConnectionAsync();
         }
         finally
@@ -197,9 +238,9 @@ public sealed partial class AnalyticsStore(
                 if (deltas.Count > 0)
                 {
                     WriteBuckets(conn.Handle!, deltas, ct);
+                    await MarkDirtyAsync(conn, tx, deltas, ct);
                 }
 
-                await MarkDirtyAsync(conn, tx, deltas, ct);
                 if (BillingQueueEnabled)
                 {
                     await QueueBillingAsync(conn, tx, billable, ct);
@@ -366,8 +407,6 @@ public sealed partial class AnalyticsStore(
 
     private async ValueTask ResetConnectionAsync()
     {
-        _queueWrite?.Dispose();
-        _queueWrite = null;
         if (_connection is { } conn)
         {
             _connection = null;
@@ -387,6 +426,7 @@ public sealed partial class AnalyticsStore(
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 5000;
+            PRAGMA wal_autocheckpoint = 0;
             {RollupTableSql(AnalyticsWindow.MinuteTable, histogram.ToString())}
             {RollupTableSql(AnalyticsWindow.HourTable, histogram.ToString())}
             DROP TABLE IF EXISTS storage_snapshots;

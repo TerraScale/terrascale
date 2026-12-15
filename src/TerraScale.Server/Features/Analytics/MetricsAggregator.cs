@@ -15,6 +15,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private bool _drainedStale;
     private readonly ConcurrentDictionary<BillableKey, BillableCounter> _billable = new();
     private List<BillableCounter> _pendingBilling = [];
+    private int _pendingBillingCount;
     private int _billingSweepMonth;
     private readonly ConcurrentDictionary<string, byte> _remoteRollups = new(StringComparer.Ordinal);
     private readonly Lock _listenerLock = new();
@@ -26,7 +27,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private long _cachedMinuteEpoch;
     private BillingMonth? _period;
 
-    internal Func<string, string, OriginUsage, bool>? QueueUsage { get; set; }
+    public bool HasPendingBillable => Volatile.Read(ref _pendingBillingCount) > 0;
 
     public int MaxInflightBuckets => config.MaxInflightBuckets;
 
@@ -78,12 +79,6 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     internal void Record(in MetricBucketKey key, long requests, int statusCode, long latencyUs, long bytesIn, long bytesOut, OriginUsage usage)
     {
-        if (usage.Requests > 0 && EndpointGroups.IsBillable(key.EndpointGroup)
-            && QueueUsage?.Invoke(key.ProjectId, PeriodOf(key.MinuteEpoch), usage) == true)
-        {
-            usage = default;
-        }
-
         var timed = key.EndpointGroup != EndpointGroups.Realtime;
         var elapsed = Math.Max(0, latencyUs);
         while (Resolve(key) is { } bucket)
@@ -248,6 +243,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             _billingSweepMonth = month;
             pending = _pendingBilling;
             _pendingBilling = [];
+            Volatile.Write(ref _pendingBillingCount, 0);
         }
 
         if (sweep)
@@ -293,7 +289,11 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         counter.Add(usage);
         if (Volatile.Read(ref counter.Queued) == 0 && Interlocked.Exchange(ref counter.Queued, 1) == 0)
         {
-            lock (_pendingGate) { _pendingBilling.Add(counter); }
+            lock (_pendingGate)
+            {
+                _pendingBilling.Add(counter);
+                Volatile.Write(ref _pendingBillingCount, _pendingBilling.Count);
+            }
         }
     }
 

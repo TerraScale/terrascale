@@ -25,6 +25,8 @@ internal static partial class SqliteAdapter
     private const int SqliteNotADatabaseCode = 26;
     private const string IntegrityOkResult = "ok";
     private const string TruncateBusyTimeoutPragma = "PRAGMA busy_timeout = 1000;";
+    private const string BoundedTruncateBusyTimeoutPragma = "PRAGMA busy_timeout = 50;";
+    private const string RestoreDefaultBusyTimeoutPragma = "PRAGMA busy_timeout = 5000;";
 
     public static async ValueTask<SqliteIntegrityOutcome> QuickCheckAsync(string path, CancellationToken cancellationToken)
     {
@@ -54,11 +56,19 @@ internal static partial class SqliteAdapter
     }
 
     public static ValueTask<SqliteCheckpointOutcome> CheckpointAsync(SqliteConnection connection, bool truncate, CancellationToken cancellationToken) =>
-        CheckpointCoreAsync(connection, truncate, TruncateBusyTimeoutPragma, cancellationToken);
+        CheckpointCoreAsync(connection, truncate, TruncateBusyTimeoutPragma, restoreDefaultBusyTimeout: false, cancellationToken);
+
+    public static ValueTask<SqliteCheckpointOutcome> CheckpointBoundedTruncateAsync(SqliteConnection connection, CancellationToken cancellationToken) =>
+        CheckpointCoreAsync(connection, truncate: true, BoundedTruncateBusyTimeoutPragma, restoreDefaultBusyTimeout: true, cancellationToken);
+
+    private static ValueTask<SqliteCheckpointOutcome> CheckpointCoreAsync(
+        SqliteConnection connection, bool truncate, string busyTimeoutPragma, CancellationToken cancellationToken) =>
+        CheckpointCoreAsync(connection, truncate, busyTimeoutPragma, restoreDefaultBusyTimeout: false, cancellationToken);
 
     private static async ValueTask<SqliteCheckpointOutcome> CheckpointCoreAsync(
-        SqliteConnection connection, bool truncate, string busyTimeoutPragma, CancellationToken cancellationToken)
+        SqliteConnection connection, bool truncate, string busyTimeoutPragma, bool restoreDefaultBusyTimeout, CancellationToken cancellationToken)
     {
+        var timeoutModified = false;
         try
         {
             if (truncate)
@@ -67,6 +77,7 @@ internal static partial class SqliteAdapter
                 using var timeout = connection.CreateCommand();
                 timeout.CommandText = busyTimeoutPragma;
                 await timeout.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                timeoutModified = true;
             }
 
             using var command = connection.CreateCommand();
@@ -89,6 +100,21 @@ internal static partial class SqliteAdapter
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
         {
             return new SqliteStorageFailure(ex.Message);
+        }
+        finally
+        {
+            if (timeoutModified && restoreDefaultBusyTimeout && connection.State == System.Data.ConnectionState.Open)
+            {
+                try
+                {
+                    using var restore = connection.CreateCommand();
+                    restore.CommandText = RestoreDefaultBusyTimeoutPragma;
+                    await restore.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                }
+            }
         }
     }
 

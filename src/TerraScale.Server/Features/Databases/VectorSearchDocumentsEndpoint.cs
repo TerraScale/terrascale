@@ -56,7 +56,7 @@ public sealed class VectorSearchDocumentsEndpoint(DatabaseAccess dbAccess, Docum
 
     private IResult Found(VectorSearchResult result)
     {
-        HttpContext.Features.Set(new Analytics.DocumentWork(RowsRead: result.RowsRead));
+        ParsedDatabaseRouteFeature.RecordDocumentWork(HttpContext, rowsRead: result.RowsRead);
         return Results.Json(result.Response, ServerJson.Options);
     }
 }

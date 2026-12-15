@@ -113,7 +113,7 @@ internal static class DirectJson
         return ReadPipeAsync(reader, context.Request.ContentLength, readTask, cancellationToken);
     }
 
-    private static bool IsUtf8JsonContentType(string? contentType) =>
+    internal static bool IsUtf8JsonContentType(string? contentType) =>
         contentType is not null
         && (contentType.Equals("application/json", StringComparison.OrdinalIgnoreCase)
             || contentType.Equals(ContentType, StringComparison.OrdinalIgnoreCase)

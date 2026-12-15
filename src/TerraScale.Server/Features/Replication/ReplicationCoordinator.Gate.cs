@@ -47,9 +47,18 @@ public sealed partial class ReplicationCoordinator
         }
 
         var view = _index.Peek(databaseKey);
-        return view.Behind.Length == 0 && HoldsCopy(view, databaseKey)
-            ? Verified(new GateOpen(databaseKey))
-            : new GateCatchingUp(databaseKey);
+        if (!HoldsCopy(view, databaseKey) || IsRestoreEpochBehind(databaseKey))
+        {
+            return new GateCatchingUp(databaseKey);
+        }
+
+        if (view.Behind.Length == 0)
+        {
+            return Verified(new GateOpen(databaseKey));
+        }
+
+        TriggerBackgroundCatchUp(databaseKey);
+        return new GateStale(databaseKey);
     }
 
     public async ValueTask<ReadGateOutcome> PassReadGateAsync(string databaseKey, CancellationToken cancellationToken)
@@ -87,6 +96,12 @@ public sealed partial class ReplicationCoordinator
 
         if (HoldsCopy(databaseKey))
         {
+            if (!IsRestoreEpochBehind(databaseKey))
+            {
+                TriggerBackgroundCatchUp(databaseKey);
+                return new GateStale(databaseKey);
+            }
+
             return await WaitCatchUpAsync(databaseKey, cancellationToken);
         }
 
@@ -196,12 +211,39 @@ public sealed partial class ReplicationCoordinator
             return OnlyUnreachable(view.Behind) ? new GateUnavailable(databaseKey) : new GateCatchingUp(databaseKey);
         }
 
-        if (expired || OnlyUnreachable(view.Behind))
+        if (!IsRestoreEpochBehind(databaseKey) || expired || OnlyUnreachable(view.Behind))
         {
             return new GateStale(databaseKey);
         }
 
         return new GateCatchingUp(databaseKey);
+    }
+
+    private bool IsRestoreEpochBehind(string databaseKey) =>
+        HasAwaitingAdoption(databaseKey) || HasAnyPendingTie(databaseKey);
+
+    private void TriggerBackgroundCatchUp(string databaseKey)
+    {
+        if (_catchUps.ContainsKey(databaseKey))
+        {
+            return;
+        }
+
+        var now = _timeProvider.GetTimestamp();
+        if (_failing.TryGetValue(databaseKey, out var failing) && now < failing.NextRetry)
+        {
+            return;
+        }
+
+        if (_backgroundSlots.Wait(0))
+        {
+            _ = SharedCatchUp(databaseKey).ContinueWith(
+                static (_, slots) => ((SemaphoreSlim)slots!).Release(),
+                _backgroundSlots,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 
     private bool OnlyUnreachable(string[] behind)
@@ -280,7 +322,11 @@ public sealed partial class ReplicationCoordinator
             return AfterFailure(databaseKey, failing, _timeProvider.GetTimestamp());
         }
 
-        return _index.Peek(databaseKey).Behind.Length == 0 ? new GateOpen(databaseKey) : new GateCatchingUp(databaseKey);
+        return _index.Peek(databaseKey).Behind.Length == 0
+            ? new GateOpen(databaseKey)
+            : !IsRestoreEpochBehind(databaseKey)
+                ? new GateStale(databaseKey)
+                : new GateCatchingUp(databaseKey);
     }
 
     private void RecordCatchUp(string databaseKey, bool caughtUp)

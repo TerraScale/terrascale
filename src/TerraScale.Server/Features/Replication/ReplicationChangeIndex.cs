@@ -158,7 +158,7 @@ public sealed partial class ReplicationChangeIndex : IDisposable
 
         lock (entry.Gate)
         {
-            if (!entry.Held || entry.Removed || (entry.Cursors is { } known && known.TryGetValue(node, out var current) && current == seq))
+            if (!entry.Held || entry.Removed || (entry.Cursors is { } known && known.TryGetValue(node, out var current) && current >= seq))
             {
                 return;
             }

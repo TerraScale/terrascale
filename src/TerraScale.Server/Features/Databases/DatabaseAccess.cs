@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using Microsoft.AspNetCore.Http.Features;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Infrastructure;
 
@@ -57,7 +58,8 @@ public sealed class DatabaseAccess(
             return true;
         }
 
-        if (context.Items.TryGetValue(ResolvedDatabaseItem, out var value)
+        if (context.Features.Get<IItemsFeature>()?.Items is { } items
+            && items.TryGetValue(ResolvedDatabaseItem, out var value)
             && value is DatabaseInfo found
             && string.Equals(found.ProjectId, projectId, StringComparison.Ordinal)
             && string.Equals(found.Name, databaseName, StringComparison.Ordinal))

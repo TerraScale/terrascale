@@ -102,6 +102,11 @@ public static class ServicesExtension
         {
             ArgumentNullException.ThrowIfNull(config);
             var telemetry = TelemetryConfig.FromEnvironment();
+            if (telemetry.TracesSampleRate <= 0)
+            {
+                AppContext.SetSwitch("Microsoft.AspNetCore.Hosting.SuppressActivityOpenTelemetryData", true);
+            }
+
             var proxies = trustedProxies ?? TrustedProxies.FromEnvironment();
             builder.Services.AddSingleton(telemetry);
             builder.Services.AddSingleton(proxies);
@@ -557,22 +562,20 @@ public static class ServicesExtension
             app.UseMiddleware<LiveWriterMiddleware>();
             app.UseMiddleware<FileRouteGate>();
             app.UseMiddleware<ThresholdCompressionMiddleware>();
-            app.Use(async (context, next) =>
+            var oidcKeys = app.Services.GetRequiredService<OidcKeyService>();
+            var appBuilder = (IApplicationBuilder)app;
+            appBuilder.Properties["__AuthenticationMiddlewareSet"] = true;
+            app.Use(next =>
             {
-                if (HttpMethods.IsPost(context.Request.Method) && context.Request.Path == "/oauth/consent")
-                {
-                    context.Response.Redirect("/oauth/authorize", permanent: false, preserveMethod: true);
-                    return;
-                }
-
-                if (context.Request.Path.StartsWithSegments("/oauth"))
-                {
-                    await context.RequestServices.GetRequiredService<OidcKeyService>().ReloadIfStaleAsync(context.RequestAborted);
-                }
-
-                await next(context);
+                var oauthBranch = appBuilder.New();
+                oauthBranch.Use(oauthNext => context => InvokeOAuthPrefixAsync(context, oidcKeys, oauthNext));
+                oauthBranch.UseAuthentication();
+                oauthBranch.Run(next);
+                var oauthPipeline = oauthBranch.Build();
+                return context => IsOAuthPath(context.Request.Path.Value)
+                    ? oauthPipeline(context)
+                    : next(context);
             });
-            app.UseAuthentication();
             return app;
         }
     }
@@ -703,8 +706,31 @@ public static class ServicesExtension
 
         logging.SetMinimumLevel(LogLevel.Information);
         logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
+        logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.None);
         logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
         logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Information);
+    }
+
+    private static bool IsOAuthPath(string? path) =>
+        path is { Length: >= 6 }
+        && path.StartsWith("/oauth", StringComparison.OrdinalIgnoreCase)
+        && (path.Length == 6 || path[6] == '/');
+
+    private static Task InvokeOAuthPrefixAsync(HttpContext context, OidcKeyService oidcKeys, RequestDelegate next)
+    {
+        if (HttpMethods.IsPost(context.Request.Method) && context.Request.Path == "/oauth/consent")
+        {
+            context.Response.Redirect("/oauth/authorize", permanent: false, preserveMethod: true);
+            return Task.CompletedTask;
+        }
+
+        return InvokeOAuthReloadAndNextAsync(context, oidcKeys, next);
+    }
+
+    private static async Task InvokeOAuthReloadAndNextAsync(HttpContext context, OidcKeyService oidcKeys, RequestDelegate next)
+    {
+        await oidcKeys.ReloadIfStaleAsync(context.RequestAborted);
+        await next(context);
     }
 
     private static void ConfigureInternalListener(KestrelServerOptions options, string bind, int port)

@@ -142,6 +142,11 @@ public sealed partial class DocumentEngine
             }
 
             var finalized = await FinalizeBatchAsync(conn, tally, sourcePeerNode, cursorSeq, cancellationToken).ConfigureAwait(false);
+            if (finalized is null && !string.IsNullOrEmpty(sourcePeerNode) && cursorSeq > 0)
+            {
+                tally.CommittedPeerCursor = Math.Max(tally.CommittedPeerCursor, cursorSeq);
+            }
+
             failure ??= finalized;
             RecordStaleIncarnations(databaseKey, tally, finalized);
             if (tally.ParkedCount > 0 || tally.DeadLetters.Count > 0 || tally.MoreDue)
