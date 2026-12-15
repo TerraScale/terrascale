@@ -171,7 +171,7 @@ func main() {
 	flag.VisitAll(func(f *flag.Flag) {
 		if n, ok := f.Value.(flag.Getter).Get().(int); ok {
 			minimum := 1
-			if strings.HasPrefix(f.Name, "warmup-") {
+			if strings.HasPrefix(f.Name, "warmup-") || f.Name == "ts-sdk-batch-size" {
 				minimum = 0
 			}
 			if n < minimum {
@@ -225,7 +225,7 @@ func main() {
 		os.Exit(2)
 	}
 
-	if cfg.SDKBatchSize < 0 || cfg.SDKBatchSize > cfg.CountPubSubThr || (cfg.SDKBatchSize > 0 && (!runTS || !cfg.Scenarios["pubsub-throughput"])) {
+	if cfg.SDKBatchSize > cfg.CountPubSubThr || (cfg.SDKBatchSize > 0 && (!runTS || !cfg.Scenarios["pubsub-throughput"])) {
 		fmt.Fprintln(os.Stderr, "error: --ts-sdk-batch-size needs the TerraScale pubsub-throughput scenario and a size between 1 and --count-pubsub-thr, or 0 to disable")
 		os.Exit(2)
 	}
