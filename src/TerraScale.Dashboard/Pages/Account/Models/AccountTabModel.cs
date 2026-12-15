@@ -124,9 +124,16 @@ public sealed record AccountTabModel(
     AccountStepUpModel DeleteStepUp,
     AccountStepUpModel ExportStepUp,
     DashboardError? Error,
-    DateTimeOffset RenderedAt)
+    DateTimeOffset RenderedAt,
+    bool EmailChangePending = false)
 {
-    public bool Passwordless => EmailChangeStepUp.Requirements is { PasswordRequired: false };
+    public bool? HasPassword => EmailChangeStepUp.Requirements is { PasswordRequired: true }
+        ? true
+        : EmailChangeStepUp.Requirements is { PasswordRequired: false } ? false : null;
+
+    public bool Passwordless => HasPassword is false;
+
+    public bool? PasswordRequired => HasPassword;
 
     public string ExportUrl => AccountRoutes.ActionUrl(AccountRoutes.ExportAction, ProjectId);
 

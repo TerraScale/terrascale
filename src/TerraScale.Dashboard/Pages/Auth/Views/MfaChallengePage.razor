@@ -11,7 +11,7 @@
         }
         else
         {
-            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMfa" data-signals="{_busy: false, _recovery: false}" data-effect="el.elements.code.inputMode = $_recovery ? 'text' : 'numeric'" data-on:submit="if ($_busy) { evt.preventDefault(); return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/\s+/g, ''); } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
+            <form class="ts-stack stack" method="post" action="@DashboardUrls.LoginMfa" data-signals="{_busy: false, _recovery: false}" data-effect="el.elements.code.inputMode = $_recovery ? 'text' : 'numeric'" data-on:submit="if ($_busy) { evt.preventDefault(); return; } const c = el.elements.code; if (c) { c.value = c.value.replace(/\s+/g, ''); } if (!el.reportValidity()) { evt.preventDefault(); return; } $_busy = true; el.submit()" data-on:pageshow__window="evt.persisted && ($_busy = false)">
                 <ErrorBanner Error="@Model.Error" FocusOnError="true" />
                 <input type="hidden" name="next" value="@Model.Next" />
                 <FormField For="mfa-code">

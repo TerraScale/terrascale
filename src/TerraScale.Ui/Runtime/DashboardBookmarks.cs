@@ -13,42 +13,68 @@ internal sealed class DashboardBookmarks(
     string? initialScope) : DelegatingHandler(inner)
 {
     private const int ScopeLength = 32;
+    private const long MinRealHlcMs = 1_000_000_000_000L;
     private static readonly SearchValues<char> ScopeDigits = SearchValues.Create("0123456789ABCDEF");
     private readonly Lock _gate = new();
+    private readonly bool _fromCookie = initialScope is not null;
     private string? _bookmark = initial;
     private string? _scope = initialScope;
 
-    internal static (string? Bookmark, string? Scope) Read(HttpContext context)
+    internal static (string? Bookmark, string? Scope, bool Stale) Read(HttpContext context, TimeProvider clock)
     {
         if (context.Request.Query[DashboardSdkFactory.BookmarkQuery].FirstOrDefault() is { Length: > 0 } query)
         {
-            return IsValid(query) ? (query, null) : default;
+            return IsValid(query) ? (query, null, false) : default;
         }
 
         var cookie = DashboardCookies.Read(context, DashboardCookies.Bookmark);
-        if (cookie is null || cookie.Length <= ScopeLength || cookie[ScopeLength] != '|'
-            || cookie.AsSpan(0, ScopeLength).ContainsAnyExcept(ScopeDigits))
+        if (cookie is null)
         {
             return default;
         }
 
-        var raw = cookie[(ScopeLength + 1)..];
-        return IsValid(raw) && CausalBookmark.TryParse(raw, out _) ? (raw, cookie[..ScopeLength]) : default;
-    }
-
-    internal void Persist(HttpContext context, string? original, string? latest)
-    {
-        if (latest is null || latest == original || !IsValid(latest))
+        if (cookie.Length <= ScopeLength || cookie[ScopeLength] != '|'
+            || cookie.AsSpan(0, ScopeLength).ContainsAnyExcept(ScopeDigits))
         {
-            return;
+            return (null, null, true);
         }
 
-        lock (_gate)
+        var raw = cookie[(ScopeLength + 1)..];
+        if (!IsValid(raw) || !CausalBookmark.TryParse(raw, out var parsed))
         {
-            if (_bookmark == latest && _scope is not null)
+            return (null, null, true);
+        }
+
+        var physicalMs = parsed.Hlc >> 16;
+        if (physicalMs >= MinRealHlcMs)
+        {
+            var ageMs = clock.GetUtcNow().ToUnixTimeMilliseconds() - physicalMs;
+            if (ageMs > (long)DashboardCookies.BookmarkLifetime.TotalMilliseconds)
             {
-                DashboardCookies.SetBookmark(context, $"{_scope}|{latest}");
+                return (null, null, true);
             }
+        }
+
+        return (raw, cookie[..ScopeLength], false);
+    }
+
+    internal void Persist(HttpContext context, string? original, string? latest, string? lastStatus, bool stale)
+    {
+        if (latest is not null && latest != original && IsValid(latest))
+        {
+            lock (_gate)
+            {
+                if (_bookmark == latest && _scope is not null)
+                {
+                    DashboardCookies.SetBookmark(context, $"{_scope}|{latest}");
+                    return;
+                }
+            }
+        }
+
+        if (stale || (original is not null && _fromCookie && string.Equals(lastStatus, "timeout", StringComparison.OrdinalIgnoreCase)))
+        {
+            DashboardCookies.ClearBookmark(context);
         }
     }
 

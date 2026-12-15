@@ -2,7 +2,7 @@
     <header class="ts-card-header">
         <div>
             <h2 class="card-title">Delivery log</h2>
-            <p class="card-sub">@($"Signed attempts newest first, up to {WebhooksRoutes.DeliveryLimit} per page. Updates live as deliveries land.")</p>
+            <p class="card-sub">@($"Signed attempts newest first, up to {WebhooksRoutes.DeliveryLimit} per page. Counts cover this page. Updates live as deliveries land.")</p>
         </div>
         @if (Model.Webhook is not null)
         {
@@ -88,6 +88,7 @@
             </Header>
             <Row Context="delivery">
                 <DeliveryLogRow Delivery="@delivery"
+                                WebhookEnabled="@Model.Webhook.Enabled"
                                 WebhookUrl="@Model.Webhook.Url"
                                 RedeliverUrl="@Model.RedeliverUrl"
                                 RedeliverBusy="@Model.Busy("redeliver", delivery.Id)"

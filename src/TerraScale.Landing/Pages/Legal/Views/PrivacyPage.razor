@@ -28,7 +28,7 @@
     <LegalSection Id="cookies" Number="2" Title="Cookies">
         <p>We use only essential cookies required for authentication and request integrity. We do not use advertising or third-party tracking cookies, so no cookie banner is needed.</p>
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap">
+            <div class="ts-table-wrap" role="region" tabindex="0" aria-label="Essential cookies used by TerraScale">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Essential cookies used by TerraScale</caption>
                     <thead>
@@ -70,7 +70,7 @@
     <LegalSection Id="sub-processors" Number="4" Title="Sub-processors">
         <p>We share personal data only with the providers we need to run the Service:</p>
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap">
+            <div class="ts-table-wrap" role="region" tabindex="0" aria-label="Sub-processors that process personal data on behalf of TerraScale">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Sub-processors that process personal data on behalf of TerraScale</caption>
                     <thead>
@@ -105,7 +105,7 @@
 
     <LegalSection Id="retention" Number="5" Title="Retention">
         <div class="ts-card ts-card-flush ts-legal-table-card">
-            <div class="ts-table-wrap">
+            <div class="ts-table-wrap" role="region" tabindex="0" aria-label="Data retention schedule">
                 <table class="ts-table ts-legal-table">
                     <caption class="sr-only">Data retention schedule</caption>
                     <thead>
@@ -150,7 +150,7 @@
         <ul>
             <li><strong>Correction:</strong> update your name and email from the <a href="/app/account">Account page</a>.</li>
             <li><strong>Deletion:</strong> delete your account from the <a href="/app/account">Account page</a>. This permanently removes your account, projects, databases, files, keys, and webhooks.</li>
-            <li><strong>Export and portability:</strong> download a JSON export of your account, sessions, projects, keys metadata, webhooks, subscription, and usage directly from the <a href="/app/account">Account page</a> or via <code>GET /auth/me/export</code>, and export project documents, backups, and files at any time through the API, SDKs, or console.</li>
+            <li><strong>Export and portability:</strong> download a JSON export of your account, sessions, projects, keys metadata, webhooks, subscription, and usage directly from the <a href="/app/account">Account page</a> or via <code>POST /auth/me/export</code>, and export project documents, backups, and files at any time through the API, SDKs, or console.</li>
         </ul>
         <div class="ts-callout ts-callout-info ts-legal-callout">
             <p class="ts-legal-callout-title">Response timelines and supervisory authorities</p>

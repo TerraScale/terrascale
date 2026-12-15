@@ -47,73 +47,65 @@ public sealed class MeSummaryEndpoint(
 
     private async ValueTask<IResult> LoadUserAsync(AuthenticatedUser caller, CancellationToken cancellationToken)
     {
-        var user = await authStore.GetUserByIdAsync(caller.UserId, cancellationToken);
-        return user switch
+        var userId = caller.UserId;
+        var userTask = authStore.GetUserByIdAsync(userId, cancellationToken).AsTask();
+        var mfaTask = mfaStore.IsEnabledAsync(userId, cancellationToken).AsTask();
+        var identitiesTask = authStore.ListSocialIdentitiesAsync(userId, cancellationToken).AsTask();
+        var subscriptionTask = billingStore.GetSubscriptionAsync(userId, cancellationToken).AsTask();
+        var ownedTask = systemStore.CountOwnedProjectsAsync(userId, cancellationToken).AsTask();
+        var membershipsTask = team.ListMembershipsForUserAsync(userId, cancellationToken).AsTask();
+        await Task.WhenAll(userTask, mfaTask, identitiesTask, subscriptionTask, ownedTask, membershipsTask);
+
+        var subscription = await subscriptionTask;
+        var owned = await ownedTask;
+        var memberships = await membershipsTask;
+        return await userTask switch
         {
-            UserInfo info => await LoadMfaAsync(info, cancellationToken),
+            UserInfo info => await mfaTask switch
+            {
+                SystemStorageError s => AccountAccess.StorageFailure(s),
+                bool mfaEnabled => await identitiesTask switch
+                {
+                    SystemStorageError s => AccountAccess.StorageFailure(s),
+                    IReadOnlyList<SocialIdentityInfo> items => subscription switch
+                    {
+                        BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
+                        SubscriptionInfo sub => owned switch
+                        {
+                            SystemStorageError s => AccountAccess.StorageFailure(s),
+                            int ownedProjects => BuildResult(
+                                new SummaryParts(
+                                    info,
+                                    mfaEnabled,
+                                    [.. items.Select(static item => item.Provider)],
+                                    new SummarySubscription(sub.PlanSlug, sub.PlanName, sub.Status, sub.CancelAtPeriodEnd, sub.CurrentPeriodEnd)),
+                                ownedProjects,
+                                memberships),
+                        },
+                        BillingNotFound => owned switch
+                        {
+                            SystemStorageError s => AccountAccess.StorageFailure(s),
+                            int ownedProjects => BuildResult(
+                                new SummaryParts(
+                                    info,
+                                    mfaEnabled,
+                                    [.. items.Select(static item => item.Provider)],
+                                    new SummarySubscription("free", "Free", "active", false, null)),
+                                ownedProjects,
+                                memberships),
+                        },
+                    },
+                },
+            },
             UserNotFound => AccountAccess.UserGone(),
             SystemStorageError s => AccountAccess.StorageFailure(s),
         };
     }
 
-    private async ValueTask<IResult> LoadMfaAsync(UserInfo user, CancellationToken cancellationToken)
-    {
-        var enabled = await mfaStore.IsEnabledAsync(user.Id, cancellationToken);
-        return enabled switch
+    private static IResult BuildResult(SummaryParts parts, int ownedProjects, UserMembershipsOutcome membershipsOutcome) =>
+        membershipsOutcome switch
         {
-            bool mfaEnabled => await LoadProvidersAsync(user, mfaEnabled, cancellationToken),
             SystemStorageError s => AccountAccess.StorageFailure(s),
-        };
-    }
-
-    private async ValueTask<IResult> LoadProvidersAsync(UserInfo user, bool mfaEnabled, CancellationToken cancellationToken)
-    {
-        var identities = await authStore.ListSocialIdentitiesAsync(user.Id, cancellationToken);
-        return identities switch
-        {
-            IReadOnlyList<SocialIdentityInfo> items => await LoadSubscriptionAsync(
-                user,
-                mfaEnabled,
-                [.. items.Select(static item => item.Provider)],
-                cancellationToken),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
-        };
-    }
-
-    private async ValueTask<IResult> LoadSubscriptionAsync(
-        UserInfo user,
-        bool mfaEnabled,
-        IReadOnlyList<string> providers,
-        CancellationToken cancellationToken)
-    {
-        var subscription = await billingStore.GetSubscriptionAsync(user.Id, cancellationToken);
-        return subscription switch
-        {
-            SubscriptionInfo info => await LoadProjectsAsync(
-                new SummaryParts(user, mfaEnabled, providers, new SummarySubscription(info.PlanSlug, info.PlanName, info.Status, info.CancelAtPeriodEnd, info.CurrentPeriodEnd)),
-                cancellationToken),
-            BillingNotFound => await LoadProjectsAsync(
-                new SummaryParts(user, mfaEnabled, providers, new SummarySubscription("free", "Free", "active", false, null)),
-                cancellationToken),
-            BillingStorageError s => PlanQuotaHttp.StorageFailure(s),
-        };
-    }
-
-    private async ValueTask<IResult> LoadProjectsAsync(SummaryParts parts, CancellationToken cancellationToken)
-    {
-        var owned = await systemStore.CountOwnedProjectsAsync(parts.User.Id, cancellationToken);
-        return owned switch
-        {
-            int count => await LoadSharedAsync(parts, count, cancellationToken),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
-        };
-    }
-
-    private async ValueTask<IResult> LoadSharedAsync(SummaryParts parts, int ownedProjects, CancellationToken cancellationToken)
-    {
-        var memberships = await team.ListMembershipsForUserAsync(parts.User.Id, cancellationToken);
-        return memberships switch
-        {
             IReadOnlyList<ProjectMembership> shared => Results.Json(
                 new AccountSummaryResponse(
                     parts.User,
@@ -127,7 +119,5 @@ public sealed class MeSummaryEndpoint(
                     ownedProjects,
                     shared.Count),
                 ServerJson.Options),
-            SystemStorageError s => AccountAccess.StorageFailure(s),
         };
-    }
 }

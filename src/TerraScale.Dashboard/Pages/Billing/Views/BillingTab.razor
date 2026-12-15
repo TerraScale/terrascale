@@ -183,7 +183,7 @@
             <UsageMeter Wide="true" Label="Storage across all owned projects" Value="@Bytes(account.StorageBytes)" Limit="@Limit(account.Limits.MaxStorageBytes, Bytes)" Ratio="@Ratio(account.StorageBytes, account.Limits.MaxStorageBytes)" Meta="@Split(account.ObjectBytes, account.DatabaseBytes, account.BackupBytes)" ExactTitle="@($"{account.StorageBytes:N0} bytes")" />
             <div class="grid-2 ts-usage-grid">
                 <UsageMeter Label="Projects owned" Value="@Count(account.ProjectsCount)" Limit="@Limit(account.Limits.MaxProjects, Count)" Ratio="@Ratio(account.ProjectsCount, account.Limits.MaxProjects)" Meta="@PercentOf(account.ProjectsCount, account.Limits.MaxProjects)" />
-                <UsageMeter Label="Database operations this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || account.Limits.MaxMonthlyRequests <= 0 ? null : Compact(account.Limits.MaxMonthlyRequests))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, account.Limits.MaxMonthlyRequests))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} database operations")" />
+                <UsageMeter Label="Database operations this month" Value="@Compact(account.MonthlyRequests)" Limit="@(account.EffectivePlanSlug == "scale" || OperationLimit(account) <= 0 ? null : Compact(OperationLimit(account)))" Ratio="@(account.EffectivePlanSlug == "scale" ? null : Ratio(account.MonthlyRequests, OperationLimit(account)))" Meta="@AccountRequestMeta(account)" ExactTitle="@($"{account.MonthlyRequests:N0} database operations")" />
             </div>
             <MetricSummaryBar AriaLabel="Account activity telemetry">
                 <div class="ts-metric-item">

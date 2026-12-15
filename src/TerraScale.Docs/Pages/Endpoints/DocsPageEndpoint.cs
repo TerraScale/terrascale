@@ -22,24 +22,43 @@ public sealed class DocsPageEndpoint(DashboardSession session, DashboardOptions 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var slug = DashboardUrls.Route(HttpContext, "slug");
+        HttpContext.Response.Headers.CacheControl = "no-cache";
+        return DocsCatalog.Find(slug) switch
+        {
+            DocsPageFound redirected when !string.Equals(redirected.Page.Slug, slug, StringComparison.Ordinal) => Results.Redirect(redirected.Page.Href, permanent: true),
+            DocsPageFound found => await RenderFoundAsync(found.Page, cancellationToken),
+            DocsPageMissing missing => await RenderMissingAsync(missing.Slug, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> RenderFoundAsync(DocsPageEntry page, CancellationToken cancellationToken)
+    {
+        var sessionTask = session.ResolveAsync(HttpContext, cancellationToken).AsTask();
+        var headingsTask = index.HeadingsAsync(page).AsTask();
+        await Task.WhenAll(sessionTask, headingsTask);
+        var signedIn = await sessionTask switch
+        {
+            DashboardUser => true,
+            DashboardAnonymous => false,
+            DashboardUnavailable => false,
+        };
+        return RenderFound(page, await headingsTask, signedIn);
+    }
+
+    private async ValueTask<IResult> RenderMissingAsync(string missingSlug, CancellationToken cancellationToken)
+    {
         var signedIn = await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser => true,
             DashboardAnonymous => false,
             DashboardUnavailable => false,
         };
-        HttpContext.Response.Headers.CacheControl = "no-cache";
-        return DocsCatalog.Find(slug) switch
-        {
-            DocsPageFound found when !string.Equals(found.Page.Slug, slug, StringComparison.Ordinal) => Results.Redirect(found.Page.Href, permanent: true),
-            DocsPageFound found => RenderFound(found.Page, await index.HeadingsAsync(found.Page), signedIn),
-            DocsPageMissing missing => RazorResults.Page<DocsShell>(
-                DashboardResponses.Parameters(
-                    (nameof(DocsShell.Options), options),
-                    (nameof(DocsShell.SignedIn), signedIn),
-                    (nameof(DocsShell.MissingSlug), missing.Slug)),
-                StatusCodes.Status404NotFound),
-        };
+        return RazorResults.Page<DocsShell>(
+            DashboardResponses.Parameters(
+                (nameof(DocsShell.Options), options),
+                (nameof(DocsShell.SignedIn), signedIn),
+                (nameof(DocsShell.MissingSlug), missingSlug)),
+            StatusCodes.Status404NotFound);
     }
 
     private RazorComponentResult<DocsShell> RenderFound(DocsPageEntry page, IReadOnlyList<DocsHeading> headings, bool signedIn)

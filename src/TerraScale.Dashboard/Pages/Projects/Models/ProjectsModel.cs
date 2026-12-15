@@ -43,6 +43,8 @@ public sealed record ProjectsModel(
 
     public string SeedBusy => DashboardBusy.Signal(ActionUrl("seed-starter"));
 
+    public string RenameBusy => DashboardBusy.Signal(ActionUrl("rename"));
+
     public int OwnedCount => Projects.Count(IsOwner);
 
     public int SharedCount => Projects.Count - OwnedCount;
@@ -88,7 +90,7 @@ public sealed record ProjectsModel(
             var regionCount = DistinctRegionCount;
             if (regionCount == 0)
             {
-                return MetricsTruncated ? "Sampled from first 12 projects" : "Across your workspace";
+                return MetricsTruncated ? "Sampled; some projects unavailable" : "Across your workspace";
             }
 
             var regionText = regionCount == 1 ? "1 region" : $"{DashboardFormat.Count(regionCount)} regions";

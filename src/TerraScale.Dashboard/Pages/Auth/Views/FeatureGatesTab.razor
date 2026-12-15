@@ -42,6 +42,8 @@
         }
         else
         {
+            @if (!Model.IsPlatform)
+            {
             <section class="ts-section-flat" aria-labelledby="feature-create-section">
                 <SettingsSectionRow Id="feature-create-section"
                                     Title="New feature gate"
@@ -65,6 +67,7 @@
                     </form>
                 </SettingsSectionRow>
             </section>
+            }
 
             <section class="ts-card ts-card-flush" aria-labelledby="feature-gates-list-heading">
                 <header class="ts-card-header">

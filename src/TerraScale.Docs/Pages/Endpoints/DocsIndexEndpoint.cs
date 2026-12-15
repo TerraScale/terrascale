@@ -19,20 +19,23 @@ public sealed class DocsIndexEndpoint(DashboardSession session, DashboardOptions
 
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
-        var signedIn = await session.ResolveAsync(HttpContext, cancellationToken) switch
+        var page = DocsCatalog.Overview;
+        var sessionTask = session.ResolveAsync(HttpContext, cancellationToken).AsTask();
+        var headingsTask = index.HeadingsAsync(page).AsTask();
+        await Task.WhenAll(sessionTask, headingsTask);
+        var signedIn = await sessionTask switch
         {
             DashboardUser => true,
             DashboardAnonymous => false,
             DashboardUnavailable => false,
         };
-        var page = DocsCatalog.Overview;
         var (previous, next) = DocsCatalog.Adjacent(page.Slug);
         HttpContext.Response.Headers.CacheControl = "no-cache";
         return RazorResults.Page<DocsShell>(DashboardResponses.Parameters(
             (nameof(DocsShell.Options), options),
             (nameof(DocsShell.SignedIn), signedIn),
             (nameof(DocsShell.Page), page),
-            (nameof(DocsShell.Headings), await index.HeadingsAsync(page)),
+            (nameof(DocsShell.Headings), await headingsTask),
             (nameof(DocsShell.Previous), previous),
             (nameof(DocsShell.Next), next)));
     }

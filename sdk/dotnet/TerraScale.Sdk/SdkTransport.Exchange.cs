@@ -397,6 +397,14 @@ internal sealed partial class SdkTransport
                 session.Bookmarks.Observe(value);
             }
         }
+
+        if (response.Headers.TryGetValues(CausalBookmark.StatusHeaderName, out var statuses))
+        {
+            foreach (var status in statuses)
+            {
+                session.Bookmarks.ObserveStatus(status);
+            }
+        }
     }
 
     private void ObserveAffinity(HttpMethod method, HttpResponseMessage response)

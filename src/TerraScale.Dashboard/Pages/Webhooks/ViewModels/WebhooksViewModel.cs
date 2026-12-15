@@ -19,7 +19,10 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         var client = sdk.Webhooks(projectId);
         var targetTask = database is null ? null : DatabaseTargets.ResolveAsync(sdk, projectId, database, tenant, cancellationToken);
         var listTask = client.ListAsync(cancellationToken);
-        await Task.WhenAll(new Task?[] { targetTask, listTask }.OfType<Task>());
+        var speculativeDeliveriesTask = selectedId is { Length: > 0 }
+            ? client.ListDeliveriesPageAsync(selectedId, WebhooksRoutes.DeliveryLimit, before, cancellationToken)
+            : null;
+        await Task.WhenAll(new Task?[] { targetTask, listTask, speculativeDeliveriesTask }.OfType<Task>());
         var (target, targetError) = targetTask is null ? (null, null) : TargetOf(await targetTask);
         var (all, error) = UnwrapList(await listTask);
         IReadOnlyList<WebhookInfo> webhooks = database is null
@@ -27,7 +30,9 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             : [.. all.Where(webhook => string.Equals(webhook.Database, database, StringComparison.Ordinal))];
         var chosen = webhooks.FirstOrDefault(webhook => string.Equals(webhook.Id, selectedId, StringComparison.Ordinal));
         var selected = chosen ?? (webhooks.Count > 0 ? webhooks[0] : null);
-        var deliveries = await LoadDeliveriesAsync(client, projectId, selected, chosen is null ? null : before, cancellationToken);
+        var deliveries = chosen is not null && speculativeDeliveriesTask is not null
+            ? DeliveriesOf(projectId, chosen, before, await speculativeDeliveriesTask)
+            : await LoadDeliveriesAsync(client, projectId, selected, chosen is null ? null : before, cancellationToken);
         var scopedTenant = target?.TenantId ?? tenant;
         return new WebhooksTabModel(projectId, webhooks, error, deliveries with { Database = database, Tenant = scopedTenant }, ConsoleActions.LiveLabel(trigger, timeProvider.GetUtcNow()))
         {
@@ -50,7 +55,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
         ArgumentNullException.ThrowIfNull(input);
         if (!IsEndpointUrl(input.Url))
         {
-            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
+            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute https endpoint URL without credentials or a fragment.");
         }
 
         if (input.Events.Count == 0)
@@ -105,7 +110,7 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
 
         if (input.Url.Length > 0 && !IsEndpointUrl(input.Url))
         {
-            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute http or https endpoint URL.");
+            return new ConsoleInvalid("Endpoint URL required", "Enter an absolute https endpoint URL without credentials or a fragment.");
         }
 
         if (input.Events.Count == 0)
@@ -283,12 +288,19 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
             return new WebhookDeliveriesModel(projectId, null, [], null, null, null);
         }
 
-        return await client.ListDeliveriesPageAsync(webhook.Id, WebhooksRoutes.DeliveryLimit, before, cancellationToken) switch
+        return DeliveriesOf(projectId, webhook, before, await client.ListDeliveriesPageAsync(webhook.Id, WebhooksRoutes.DeliveryLimit, before, cancellationToken));
+    }
+
+    private static WebhookDeliveriesModel DeliveriesOf(
+        string projectId,
+        WebhookInfo webhook,
+        string? before,
+        ListPageOutcome<WebhookDeliveryInfo> outcome) =>
+        outcome switch
         {
             ItemPage<WebhookDeliveryInfo> page => new WebhookDeliveriesModel(projectId, webhook, page.Items, before, page.NextCursor, null),
             ApiFailure failure => new WebhookDeliveriesModel(projectId, webhook, [], before, null, DashboardErrorMapper.Map(failure)),
         };
-    }
 
     private static (DatabaseTarget? Target, DashboardError? Error) TargetOf(DatabaseTargetOutcome outcome) => outcome switch
     {
@@ -304,5 +316,9 @@ public sealed class WebhooksViewModel(TimeProvider timeProvider)
     };
 
     private static bool IsEndpointUrl(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var parsed) && parsed.Scheme is "http" or "https";
+        Uri.TryCreate(url, UriKind.Absolute, out var parsed)
+        && parsed.Scheme == Uri.UriSchemeHttps
+        && parsed.Host.Length > 0
+        && parsed.UserInfo.Length == 0
+        && parsed.Fragment.Length == 0;
 }

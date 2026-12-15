@@ -12,10 +12,10 @@ internal static class AuthTabRenderer
 {
     private static readonly HashSet<string> LiveCollections = new(StringComparer.Ordinal) { "projects", "project_members", "oauth_clients", "auth_features", "audit_logs" };
 
-    internal static ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        RenderAsync(writer, scope, view, sectionScoped: false, cancellationToken);
+    internal static ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, bool hostingEnabled, CancellationToken cancellationToken) =>
+        RenderAsync(writer, scope, view, sectionScoped: false, hostingEnabled, cancellationToken);
 
-    internal static async ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, bool sectionScoped, CancellationToken cancellationToken)
+    internal static async ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, bool sectionScoped, bool hostingEnabled, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
         if (scope.ProjectId is not { Length: > 0 } projectId)
@@ -25,7 +25,7 @@ internal static class AuthTabRenderer
         }
 
         var section = AuthSections.Find(view[AuthSections.Query]);
-        var model = await AuthTabViewModel.LoadAsync(scope.Client, projectId, section, view, cancellationToken);
+        var model = await AuthTabViewModel.LoadAsync(scope.Client, projectId, section, view, scope.InitialProject, hostingEnabled, cancellationToken);
         var parameters = DashboardResponses.Parameters((nameof(AuthTab.Model), model));
         if (sectionScoped)
         {
@@ -73,15 +73,15 @@ internal static class AuthTabRenderer
         + "});";
 }
 
-public sealed class AuthTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : WorkspaceTabEndpoint(scopes, live)
+public sealed class AuthTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => AuthSections.Tab;
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AuthTabRenderer.RenderAsync(writer, scope, view, cancellationToken);
+        AuthTabRenderer.RenderAsync(writer, scope, view, options.HostingEnabled, cancellationToken);
 }
 
-public sealed class AuthStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : WorkspaceStreamEndpoint(scopes, live)
+public sealed class AuthStreamEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options) : WorkspaceStreamEndpoint(scopes, live)
 {
     protected override string TabKey => AuthSections.Tab;
 
@@ -93,7 +93,7 @@ public sealed class AuthStreamEndpoint(DashboardTabScopes scopes, DashboardLiveF
         WorkspaceView view,
         DashboardLiveEvent? trigger,
         CancellationToken cancellationToken) =>
-        AuthTabRenderer.RenderAsync(writer, scope, view, cancellationToken);
+        AuthTabRenderer.RenderAsync(writer, trigger is null ? scope : scope with { InitialProject = null }, view, options.HostingEnabled, cancellationToken);
 }
 
 public abstract class AuthCommandEndpoint(DashboardTabScopes scopes) : ConsoleCommandEndpoint(scopes)
@@ -101,7 +101,7 @@ public abstract class AuthCommandEndpoint(DashboardTabScopes scopes) : ConsoleCo
     protected override string TabKey => AuthSections.Tab;
 
     protected override ValueTask RenderTabAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
-        AuthTabRenderer.RenderAsync(writer, scope, view, sectionScoped: true, cancellationToken);
+        AuthTabRenderer.RenderAsync(writer, scope, view, sectionScoped: true, HttpContext.RequestServices.GetRequiredService<DashboardOptions>().HostingEnabled, cancellationToken);
 }
 
 public sealed class ChangeFeatureGateEndpoint(DashboardTabScopes scopes) : AuthCommandEndpoint(scopes)

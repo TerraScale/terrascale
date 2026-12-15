@@ -12,7 +12,7 @@
         <ErrorBanner Error="@Model.Error" FocusOnError="true" />
         @if (Model.SessionEnded && Model.Error is null)
         {
-            <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." />
+            <ErrorBanner Id="login-session-ended" Tone="@DashboardTones.Info" Title="Your session ended" Message="Sign in again to continue where you left off." FocusOnError="true" />
         }
     </Alerts>
 </HostedAuthPage>

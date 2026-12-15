@@ -5,12 +5,19 @@ namespace TerraScale.Dashboard.Pages.Auth.ViewModels;
 
 internal static class FeatureGatesViewModel
 {
-    internal static async ValueTask<FeatureGatesModel> LoadAsync(TerraScaleClient sdk, string projectId, string selectedKey, CancellationToken cancellationToken) =>
+    private static readonly string[] PlatformKeys = ["signups", "checkout", "create-projects", "create-databases", "create-webhooks"];
+
+    internal static async ValueTask<FeatureGatesModel> LoadAsync(TerraScaleClient sdk, string projectId, string selectedKey, bool isPlatform, CancellationToken cancellationToken) =>
         await sdk.Auth.Features(projectId).ListAsync(cancellationToken) switch
         {
-            IReadOnlyList<FeatureGate> items => new FeatureGatesModel(projectId, selectedKey, items),
-            ApiFailure failure => new FeatureGatesModel(projectId, selectedKey, [], DashboardErrorMapper.Map(failure)),
+            IReadOnlyList<FeatureGate> items => new FeatureGatesModel(projectId, selectedKey, WithPlatformDefaults(items, isPlatform), IsPlatform: isPlatform),
+            ApiFailure failure => new FeatureGatesModel(projectId, selectedKey, [], DashboardErrorMapper.Map(failure), IsPlatform: isPlatform),
         };
+
+    private static IReadOnlyList<FeatureGate> WithPlatformDefaults(IReadOnlyList<FeatureGate> items, bool isPlatform) =>
+        isPlatform
+            ? [.. items.Concat(PlatformKeys.Where(key => items.All(item => item.Key != key)).Select(static key => new FeatureGate(key, true, []))).OrderBy(static gate => gate.Key, StringComparer.Ordinal)]
+            : items;
 
     internal static async ValueTask<ConsoleCommandOutcome> ChangeAsync(TerraScaleClient sdk, string projectId, DashboardForm form, CancellationToken cancellationToken)
     {
@@ -39,8 +46,14 @@ internal static class FeatureGatesViewModel
 
         if (operation == "inherit")
         {
-            return Applied(await client.RemoveOverrideAsync(key, tenantId, cancellationToken),
-                "Override removed", $"{tenantId} now inherits the default for {key}.");
+            return await client.EvaluateAsync(key, tenantId, cancellationToken) switch
+            {
+                FeatureEvaluation { Source: "missing" } => new ConsoleInvalid("Gate no longer exists", "Return to feature gates and refresh the list."),
+                FeatureEvaluation { Source: "tenant" } => Applied(await client.RemoveOverrideAsync(key, tenantId, cancellationToken),
+                    "Override removed", $"{tenantId} now inherits the default for {key}."),
+                FeatureEvaluation => new ConsoleInvalid("Override already removed", $"{tenantId} already inherits the default for {key}."),
+                ApiFailure failure => new ConsoleApiFailed(failure),
+            };
         }
 
         if (!TryParseEnabled(form, out var enabled))
@@ -51,26 +64,62 @@ internal static class FeatureGatesViewModel
         var state = enabled ? "enabled" : "disabled";
         if (operation == "override")
         {
-            return Applied(await client.SetOverrideAsync(key, tenantId, enabled, cancellationToken),
-                "Override saved", $"{key} is {state} for {tenantId}.", FeatureGatesModel.OverrideForm);
+            return await client.EvaluateAsync(key, tenantId, cancellationToken) switch
+            {
+                FeatureEvaluation { Source: "missing" } decision => await OverrideForMissingAsync(sdk, projectId, key, tenantId, enabled, state, decision.Enabled, cancellationToken),
+                FeatureEvaluation => Applied(await client.SetOverrideAsync(key, tenantId, enabled, cancellationToken),
+                    "Override saved", $"{key} is {state} for {tenantId}.", FeatureGatesModel.OverrideForm),
+                ApiFailure failure => new ConsoleApiFailed(failure),
+            };
         }
 
-        if (operation is "create" or "default")
+        if (operation == "create")
+        {
+            return await client.CreateDefaultAsync(key, enabled, cancellationToken) switch
+            {
+                FeatureGateChanged => new ConsoleApplied(FeatureGatesModel.CreateForm, DashboardTones.Ok, $"{key} is {state} by default.", "Gate created"),
+                ApiFailure { Code: "feature_already_exists" } => new ConsoleInvalid("Key already in use", $"Select {key} to change its default or add a tenant override."),
+                ApiFailure failure => new ConsoleApiFailed(failure),
+            };
+        }
+
+        if (operation == "default")
         {
             return await client.EvaluateAsync(key, cancellationToken: cancellationToken) switch
             {
-                FeatureEvaluation { Source: "missing" } when operation != "create" =>
-                    new ConsoleInvalid("Gate no longer exists", "Return to feature gates and refresh the list."),
-                FeatureEvaluation { Source: not "missing" } when operation == "create" =>
-                    new ConsoleInvalid("Key already in use", $"Select {key} to change its default or add a tenant override."),
+                FeatureEvaluation { Source: "missing" } => await DefaultForMissingAsync(sdk, projectId, key, enabled, state, cancellationToken),
                 FeatureEvaluation => Applied(await client.SetDefaultAsync(key, enabled, cancellationToken),
-                    operation == "create" ? "Gate created" : "Default updated", $"{key} is {state} by default.",
-                    operation == "create" ? FeatureGatesModel.CreateForm : null),
+                    "Default updated", $"{key} is {state} by default."),
                 ApiFailure failure => new ConsoleApiFailed(failure),
             };
         }
 
         return new ConsoleInvalid("Unknown change", "Reload feature gates and try again.");
+    }
+
+    private static async ValueTask<ConsoleCommandOutcome> DefaultForMissingAsync(TerraScaleClient sdk, string projectId, string key, bool enabled, string state, CancellationToken cancellationToken) =>
+        await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo { IsPlatform: true } => Applied(await sdk.Auth.Features(projectId).SetDefaultAsync(key, enabled, cancellationToken),
+                "Default updated", $"{key} is {state} by default."),
+            ProjectInfo => new ConsoleInvalid("Gate no longer exists", "Return to feature gates and refresh the list."),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
+
+    private static async ValueTask<ConsoleCommandOutcome> OverrideForMissingAsync(TerraScaleClient sdk, string projectId, string key, string tenantId, bool enabled, string state, bool defaultEnabled, CancellationToken cancellationToken)
+    {
+        var client = sdk.Auth.Features(projectId);
+        return await sdk.Projects.GetProjectAsync(projectId, cancellationToken) switch
+        {
+            ProjectInfo { IsPlatform: true } => await client.CreateDefaultAsync(key, defaultEnabled, cancellationToken) switch
+            {
+                FeatureGateChanged => Applied(await client.SetOverrideAsync(key, tenantId, enabled, cancellationToken),
+                    "Override saved", $"{key} is {state} for {tenantId}.", FeatureGatesModel.OverrideForm),
+                ApiFailure failure => new ConsoleApiFailed(failure),
+            },
+            ProjectInfo => new ConsoleInvalid("Gate no longer exists", "Return to feature gates and refresh the list."),
+            ApiFailure failure => new ConsoleApiFailed(failure),
+        };
     }
 
     private static bool TryParseEnabled(DashboardForm form, out bool enabled)

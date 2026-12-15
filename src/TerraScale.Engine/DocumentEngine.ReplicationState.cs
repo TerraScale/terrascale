@@ -189,7 +189,7 @@ public sealed partial class DocumentEngine
         {
             if (!string.Equals(bookmark.OriginNode, nodeId, StringComparison.Ordinal) && (bookmark.Hlc > 0 || bookmark.Seq > 0))
             {
-                return await CheckRemoteBookmarkAsync(conn, bookmark, cancellationToken).ConfigureAwait(false);
+                return await CheckRemoteBookmarkAsync(conn, databaseKey, bookmark, cancellationToken).ConfigureAwait(false);
             }
 
             var rows = await SqliteAdapter.QueryAsync(
@@ -216,8 +216,9 @@ public sealed partial class DocumentEngine
         }
     }
 
-    private static async ValueTask<CheckWatermarkOutcome> CheckRemoteBookmarkAsync(
+    private async ValueTask<CheckWatermarkOutcome> CheckRemoteBookmarkAsync(
         SqliteConnection conn,
+        string databaseKey,
         CausalBookmark bookmark,
         CancellationToken cancellationToken)
     {
@@ -240,10 +241,20 @@ public sealed partial class DocumentEngine
             cancellationToken).ConfigureAwait(false);
         return rows switch
         {
-            IReadOnlyList<bool> found => found.Count > 0 && found[0],
+            IReadOnlyList<bool> found => RememberRemoteResult(databaseKey, bookmark, found.Count > 0 && found[0]),
             SqliteBusy b => new StorageFailure(b.Detail),
             SqliteStorageFailure f => new StorageFailure(f.Detail),
         };
+    }
+
+    private bool RememberRemoteResult(string databaseKey, CausalBookmark bookmark, bool reached)
+    {
+        if (reached && bookmark.Hlc > 0)
+        {
+            _hot.Peek(databaseKey)?.RememberConfirmedRemoteBookmark(bookmark.OriginNode, bookmark.Hlc);
+        }
+
+        return reached;
     }
 
     private bool CacheAndCheckWatermark(string databaseKey, CausalBookmark bookmark, OpLogStats watermark)

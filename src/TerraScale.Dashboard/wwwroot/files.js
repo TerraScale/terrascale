@@ -17,7 +17,7 @@
   }
 
   function setActions(container, file) {
-    const values = { ...file.info, etag: '"' + file.info.sha256 + '"', url: file.row.dataset.url };
+    const values = { ...file.info, etag: '"' + file.info.sha256 + '"', url: new URL(file.row.dataset.url, location.origin).href };
     for (const button of container.querySelectorAll('[data-field]')) {
       button.dataset.copyValue = values[button.dataset.field];
     }
@@ -38,6 +38,10 @@
       super();
       this.addEventListener('click', event => this.clickFile(event));
       this.addEventListener('input', event => {
+        if (event.target.id === 'files-prefix-input' || event.target.id?.startsWith('files-key-input-')) {
+          const limit = Number(event.target.getAttribute('maxlength') || 0);
+          event.target.setCustomValidity(limit > 0 && new TextEncoder().encode(event.target.value).length > limit ? 'Use at most ' + limit + ' UTF-8 bytes.' : '');
+        }
         if (event.target === this.search) {
           this.query = this.search.value;
           this.renderRows();

@@ -14,9 +14,10 @@ internal static class AccountRenderer
         DashboardTabScope scope,
         DashboardError? actionError,
         AccountStepUpRefused? stepUpRefused,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool emailChangePending = false)
     {
-        var model = await viewModel.LoadAsync(scope, actionError, stepUpRefused, cancellationToken);
+        var model = await viewModel.LoadAsync(scope, actionError, stepUpRefused, cancellationToken, emailChangePending);
         await DashboardResponses.PatchTabAsync<AccountTab>(writer, DashboardResponses.Parameters((nameof(AccountTab.Model), model)), cancellationToken);
     }
 

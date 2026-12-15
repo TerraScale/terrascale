@@ -204,11 +204,12 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             return next(context);
         }
 
-        var sensitiveRequest = IsSensitiveRequest(request, path);
+        var isStaticFont = IsStaticFontRoute(path);
+        var sensitiveRequest = !isStaticFont && IsSensitiveRequest(request, path);
         var framedRoute = IsFrameProtectedRoute(path);
         context.Response.OnStarting(() =>
         {
-            ApplyHeaders(context.Response, sensitiveRequest, framedRoute, ReferrerPolicyFor(path));
+            ApplyHeaders(context.Response, sensitiveRequest, framedRoute, isStaticFont, ReferrerPolicyFor(path));
             return Task.CompletedTask;
         });
         return next(context);
@@ -228,7 +229,7 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
     private static string ReferrerPolicyFor(string path) =>
         IsAuthRoute(path) ? "no-referrer" : IsAccountEmailPage(path) ? "same-origin" : "strict-origin-when-cross-origin";
 
-    private void ApplyHeaders(HttpResponse response, bool sensitiveRequest, bool framedRoute, string referrerPolicy)
+    private void ApplyHeaders(HttpResponse response, bool sensitiveRequest, bool framedRoute, bool isStaticFont, string referrerPolicy)
     {
         var headers = response.Headers;
         if (!headers.ContainsKey("X-Content-Type-Options"))
@@ -265,11 +266,21 @@ public sealed class HttpHardeningMiddleware(RequestDelegate next, ServerConfig c
             }
         }
 
-        if (!headers.ContainsKey("Cache-Control") && (sensitiveRequest || response.StatusCode >= StatusCodes.Status500InternalServerError))
+        if (!headers.ContainsKey("Cache-Control"))
         {
-            headers.CacheControl = NoStore;
+            if (isStaticFont && response.StatusCode is >= StatusCodes.Status200OK and < StatusCodes.Status300MultipleChoices)
+            {
+                headers.CacheControl = "public, max-age=31536000, immutable";
+            }
+            else if (sensitiveRequest || response.StatusCode >= StatusCodes.Status500InternalServerError)
+            {
+                headers.CacheControl = NoStore;
+            }
         }
     }
+
+    private static bool IsStaticFontRoute(string path) =>
+        path.StartsWith("/fonts/", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsAlwaysNoStoreApiRoute(string path) =>
         string.Equals(path, "/discovery", StringComparison.OrdinalIgnoreCase)

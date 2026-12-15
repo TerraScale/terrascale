@@ -10,6 +10,7 @@
                 <p class="section-header-sub">@Model.StatusSummary</p>
             </div>
             <div class="row">
+                <a href="https://status.terrascale.tech/" class="ts-btn ts-btn-secondary ts-btn-sm">Public status</a>
                 <button type="button"
                         class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm"
                         data-indicator="_healthRefreshing"
@@ -33,7 +34,7 @@
                 <span class="stat-sub">Services passing their checks</span>
             </div>
             <div class="ts-metric-item">
-                <span class="stat-label">Median latency</span>
+                <span class="stat-label">Average latency</span>
                 <span class="stat-value">@Model.LatencyText</span>
                 <span class="stat-sub">Readiness and discovery</span>
             </div>

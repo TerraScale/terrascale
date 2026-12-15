@@ -16,7 +16,7 @@
             <ol>
                 <li><a href="@DashboardUrls.Register">Create an account</a> or <a href="@DashboardUrls.Login">sign in</a>, then open the <a href="@DashboardUrls.AppHome">console</a>.</li>
                 <li>Create your first project or select an existing one. The example uses a database named <code>main</code>.</li>
-                <li>Verify your email before creating credentials. Open <strong>API Keys &amp; OAuth</strong>, choose <strong>Create API key</strong>, enter a name and select <strong>Full access</strong> for this setup.</li>
+                <li>Verify your email before creating credentials. Open <strong>API keys</strong>, choose <strong>Create API key</strong>, enter a name and select <strong>Full access</strong> for this setup.</li>
             </ol>
             <div class="ts-callout ts-callout-warn docs-callout" role="note">
                 <span class="docs-callout-icon" aria-hidden="true">@UiIcons.Svg("AlertTriangle", 16)</span>
@@ -126,7 +126,7 @@
 <DocsHeadingAnchor Level="3" Id="keep-a-query-live" Text="Keep a query live" />
 <p>TerraScale Live streams the <em>result</em> of a query, not raw change events: you get the full rows once, then only the minimal diff whenever the result changes. Open it in a second terminal:</p>
 <CodeSnippet Title="POST /databases/main/live" Language="Shell" Code="@QuickstartSnippets.S22" Id="quickstart-code-22" />
-<p>The following event excerpts show the query results. Keep the full event ID when reconnecting.</p>
+<p>The following event excerpts show the query results. To reconnect without re-downloading unchanged rows, keep each query's last digest <code>d</code> and the row hashes you hold for <code>resume</code>.</p>
 <CodeSnippet Title="Initial live snapshot" Language="Text" Code="@QuickstartSnippets.S23" Id="quickstart-code-23" />
 <p>Now bump a post's views from the first terminal:</p>
 <CodeSnippet Title="PATCH .../documents/live-queries" Language="Shell" Code="@QuickstartSnippets.S24" Id="quickstart-code-24" />
@@ -153,7 +153,7 @@
 <DocsHeadingAnchor Level="2" Id="schema-types" Text="Generate TypeScript types from a schema" />
 <p>From a checkout of the <a href="https://github.com/TerraScale/terrascale">TerraScale repository</a> with the .NET 11 SDK, capture a database's collections into <code>terrascale.schema.json</code>, then turn that template into a typed module for <code>@@terrascale/sdk</code>. Generate reads your API key; types runs offline and only reads the template, so you can also start from <code>schema generate --preset workspace</code>.</p>
 <CodeSnippet Title="Capture a schema and write schema.ts" Language="Shell" Code="@QuickstartSchemaTypesSnippets.Commands" Id="quickstart-code-schema-types" />
-<p>The module exports one <code>defineCollection</code> definition per collection, with its fields, indexes and relationships, plus <code>Data</code>, <code>Insert</code>, <code>Update</code> and <code>Document</code> types and a <code>schema</code> object listing them all. Collection names become camelCase exports, such as <code>user_posts</code> to <code>userPosts</code>; names that clash with a keyword or another export get a <code>Collection</code> suffix. Optional fields accept <code>null</code>, JSON fields take any JSON value, hybrid collections also accept extra fields and schemaless collections accept any object. Allowed values, length and range limits stay checked by the server, not by the types.</p>
+<p>The module exports one <code>defineCollection</code> definition per collection, with its fields, indexes and relationships, plus <code>Data</code>, <code>Insert</code>, <code>Update</code> and <code>Document</code> types and a <code>schema</code> object listing them all. Collection names become camelCase exports, such as <code>user_posts</code> to <code>userPosts</code>; names that clash with a reserved word or another export fall back to the original collection name, then a <code>Collection</code> suffix. Optional fields accept <code>null</code>, JSON fields take any JSON value, hybrid collections also accept extra fields and schemaless collections accept any object. Allowed values, length and range limits stay checked by the server, not by the types.</p>
 <p>This server-side example assumes <code>main</code> has the <code>tasks</code> collection from the workspace preset. For a different schema, use the collection and fields that appear in your generated file.</p>
 <CodeSnippet Title="Use the generated schema" Language="TypeScript" Code="@QuickstartSchemaTypesSnippets.Usage" Id="quickstart-code-schema-types-usage" />
 <p>The command refuses an invalid template, a ref field or relationship that points outside the template, and an existing output file. Add <code>--force</code> to replace the file, and run it again after every schema change. The output is the same for the same template, so you can commit it.</p>

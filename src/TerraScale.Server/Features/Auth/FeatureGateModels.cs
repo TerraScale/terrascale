@@ -6,6 +6,8 @@ namespace TerraScale.Server.Features.Auth;
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record SetFeatureRequest
 {
+    public bool CreateOnly { get; init; }
+
     public required bool Enabled { get; init; }
 
     public string? TenantId { get; init => field = value ?? string.Empty; }
@@ -25,4 +27,6 @@ internal readonly union FeatureListOutcome(FeatureList, SystemStorageError);
 
 internal readonly record struct FeatureChange(bool Changed);
 
-internal readonly union FeatureChangeOutcome(FeatureChange, SystemValidation, SystemStorageError);
+internal readonly record struct FeatureAlreadyExists;
+
+internal readonly union FeatureChangeOutcome(FeatureChange, FeatureAlreadyExists, SystemValidation, SystemStorageError);

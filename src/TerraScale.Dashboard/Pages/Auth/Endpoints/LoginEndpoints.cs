@@ -18,13 +18,19 @@ public sealed class LoginEndpoint(DashboardSession session, DashboardOptions opt
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var next = AuthRequest.NextFrom(HttpContext);
+        var sessionEnded = string.Equals(DashboardUrls.Query(HttpContext, DashboardUrls.ReasonQuery), DashboardUrls.SessionEndedReason, StringComparison.Ordinal);
+        if (HttpContext.Request.Query.ContainsKey("email"))
+        {
+            return Results.Redirect(DashboardUrls.LoginFor(next, sessionEnded));
+        }
+
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser => Results.Redirect(next),
             DashboardAnonymous => AuthRenderer.Login(new LoginPageModel(
                 options,
                 next,
-                SessionEnded: string.Equals(DashboardUrls.Query(HttpContext, DashboardUrls.ReasonQuery), DashboardUrls.SessionEndedReason, StringComparison.Ordinal))),
+                SessionEnded: sessionEnded)),
             DashboardUnavailable unavailable => AuthRenderer.Login(new LoginPageModel(
                 options,
                 next,

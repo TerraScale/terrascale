@@ -6,7 +6,7 @@
     <div class="ts-stack stack" style="overflow-wrap: anywhere">
         <div class="ts-kv-item">
             <span class="ts-hint">Signed in as</span>
-            <span><strong>@Model.User.DisplayName</strong> · <span class="muted">@Model.User.Email</span></span>
+            <span><strong><bdi>@Model.User.DisplayName</bdi></strong> · <span class="muted"><bdi>@Model.User.Email</bdi></span></span>
         </div>
         <div class="ts-kv-item">
             <span class="ts-hint">Application</span>
@@ -40,20 +40,20 @@
                 <input type="hidden" name="decision" value="approve" />
                 <SubmitButton Busy="_busyApprove" DisabledWhen="$_busyDeny" BusyLabel="Authorizing…" Variant="primary" Size="lg" Block="true" Icon="Check">Authorize application</SubmitButton>
             </form>
+            <form method="post" action="/oauth/authorize" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyDeny = true; el.submit()">
+                <input type="hidden" name="consent" value="@Model.View.RequestToken" />
+                <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
+                <input type="hidden" name="decision" value="deny" />
+                <SubmitButton Busy="_busyDeny" DisabledWhen="$_busyApprove" BusyLabel="Denying…" Variant="secondary" Size="lg" Block="true">Deny access</SubmitButton>
+            </form>
         }
         else
         {
-            <SubmitButton Variant="primary" Size="lg" Block="true" Icon="Check" Disabled="true">Authorize application</SubmitButton>
+            <a href="@DashboardUrls.AppHome">Back to console</a>
         }
-        <form method="post" action="/oauth/authorize" data-on:submit="if ($_busyApprove || $_busyDeny) { evt.preventDefault(); return; } $_busyDeny = true; el.submit()">
-            <input type="hidden" name="consent" value="@Model.View.RequestToken" />
-            <input type="hidden" name="csrf_token" value="@Model.View.CsrfToken" />
-            <input type="hidden" name="decision" value="deny" />
-            <SubmitButton Busy="_busyDeny" DisabledWhen="$_busyApprove" BusyLabel="Denying…" Variant="secondary" Size="lg" Block="true">Deny access</SubmitButton>
-        </form>
     </div>
     <form class="auth-footer" method="post" action="@DashboardUrls.Logout">
-        <input type="hidden" name="next" value="@DashboardUrls.Append("/oauth/consent", "request", Model.View.RequestToken)" />
+        <input type="hidden" name="next" value="@Model.View.AuthorizationUrl" />
         <span>Wrong account?</span>
         <button type="submit" class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm">Switch account</button>
     </form>

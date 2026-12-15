@@ -83,19 +83,19 @@
         <div class="ts-metric-item" id="team-stat-role">
             <span class="stat-label">Your role</span>
             <div>
-                <StatusPill Label="@(Model.CallerRole.Length > 0 ? RoleLabel(Model.CallerRole) : "Member")" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" ShowDot="true" />
+                <StatusPill Label="@(Model.CallerRole.Length > 0 ? RoleLabel(Model.CallerRole) : "—")" Tone="@TeamRoutes.RoleTone(Model.CallerRole)" ShowDot="true" />
             </div>
             <span class="stat-sub">@Model.LiveLabel</span>
         </div>
     </MetricSummaryBar>
 
     <SubTabBar Id="team-sections" AriaLabel="Team sections">
-        <a class="@(Section != "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}#team-members")">Members</a>
+        <a class="@(Section is null or "team" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}#team-members")">Members</a>
         @if (Model.CanManage)
         {
             @if (!IsPlatform)
             {
-                <a class="ts-subtab" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites")">Invites</a>
+                <a class="@(Section == "invites" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=invites#team-invites")">Invites</a>
             }
             <a class="@(Section == "audit" ? "ts-subtab is-active" : "ts-subtab")" href="@($"{DashboardTabs.PageUrl(TeamRoutes.Key, Model.ProjectId)}&section=audit#team-audit")">Audit log</a>
         }

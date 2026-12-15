@@ -7,7 +7,7 @@ using TerraScale.Endpoints.Datastar;
 
 namespace TerraScale.Dashboard.Pages.Overview.Endpoints;
 
-public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live) : WorkspaceTabEndpoint(scopes, live)
+public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, DashboardOptions options) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => OverviewRoutes.Key;
 
@@ -19,25 +19,30 @@ public sealed class OverviewTabEndpoint(DashboardTabScopes scopes, DashboardLive
             return;
         }
 
-        if (scope.InitialProject is { } active)
+        if (scope.InitialProject is { } active && string.Equals(active.Id, projectId, StringComparison.Ordinal))
         {
-            await PatchOverviewAsync(writer, scope.Client, active, cancellationToken);
+            await PatchOverviewAsync(writer, scope.Client, active, options.HostingEnabled, cancellationToken);
             return;
         }
 
         var requested = view[DashboardTabScopes.ProjectQuery].Length > 0;
         await (await scope.Client.Projects.GetProjectAsync(projectId, cancellationToken) switch
         {
-            ProjectInfo project => PatchOverviewAsync(writer, scope.Client, project, cancellationToken),
+            ProjectInfo project => PatchOverviewAsync(writer, scope.Client, project, options.HostingEnabled, cancellationToken),
             ApiFailure failure when !requested && failure is NotFound or Forbidden => PatchNoProjectAsync(writer, cancellationToken),
             ApiFailure failure => DashboardResponses.TabFailedAsync(
                 writer, DashboardErrorMapper.Map(failure), DashboardTabs.PageUrl(TabKey, projectId), false, cancellationToken),
         });
     }
 
-    private static async ValueTask PatchOverviewAsync(DatastarWriter writer, TerraScaleClient client, ProjectInfo project, CancellationToken cancellationToken)
+    private static async ValueTask PatchOverviewAsync(
+        DatastarWriter writer,
+        TerraScaleClient client,
+        ProjectInfo project,
+        bool hostingEnabled,
+        CancellationToken cancellationToken)
     {
-        var model = await OverviewViewModel.LoadAsync(client, project, cancellationToken);
+        var model = await OverviewViewModel.LoadAsync(client, project, hostingEnabled, cancellationToken);
         await DashboardResponses.PatchTabAsync<OverviewTab>(writer, DashboardResponses.Parameters((nameof(OverviewTab.Model), model)), cancellationToken);
     }
 

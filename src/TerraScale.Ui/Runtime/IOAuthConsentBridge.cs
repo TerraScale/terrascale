@@ -6,7 +6,8 @@ public sealed record OAuthConsentView(
     string RedirectUri,
     IReadOnlyList<string> Scopes,
     string RequestToken,
-    string CsrfToken);
+    string CsrfToken,
+    string AuthorizationUrl);
 
 public readonly record struct OAuthConsentRejected(string Message);
 

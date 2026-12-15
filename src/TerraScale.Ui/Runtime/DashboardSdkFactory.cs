@@ -1,23 +1,29 @@
 namespace TerraScale.Ui.Runtime;
 
-public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, DashboardOptions options, DashboardBookmarkTarget target)
+public sealed class DashboardSdkFactory(
+    IHttpMessageHandlerFactory handlers,
+    DashboardOptions options,
+    DashboardBookmarkTarget target,
+    TimeProvider? timeProvider = null)
 {
     public const string HttpClientName = "TerraScale.Dashboard";
     public const string UploadHttpClientName = "TerraScale.Dashboard.Upload";
     public const string BookmarkQuery = "bookmark";
 
-    public const string MagicLinkFlowHeader = "X-TerraScale-Magic-Link-Flow";
+    public const string EmailFlowHeader = "X-TerraScale-Magic-Link-Flow";
 
     private const string ForwardedForHeader = "X-Forwarded-For";
     private const string AnonymousKey = "";
 
     private static readonly object ClientsKey = new();
 
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
     public DashboardOptions Options => options;
 
     public TerraScaleClient Anonymous(HttpContext context) => Resolve(context, AnonymousKey);
 
-    public TerraScaleClient ForMagicLink(HttpContext context, Guid flow)
+    public TerraScaleClient ForEmailFlow(HttpContext context, Guid flow)
     {
         ArgumentNullException.ThrowIfNull(context);
         return Create(context, null, HttpClientName, flow);
@@ -69,7 +75,7 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
         headers[DashboardOptions.ConsoleHeader] = options.ConsoleSecret;
         if (magicLinkFlow is { } flow)
         {
-            headers[MagicLinkFlowHeader] = flow.ToString("N");
+            headers[EmailFlowHeader] = flow.ToString("N");
         }
 
         if (context.Connection.RemoteIpAddress is { } address)
@@ -77,7 +83,7 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
             headers[ForwardedForHeader] = address.ToString();
         }
 
-        var (bookmark, scope) = DashboardBookmarks.Read(context);
+        var (bookmark, scope, stale) = DashboardBookmarks.Read(context, _timeProvider);
         var bookmarks = new DashboardBookmarks(handlers.CreateHandler(httpClientName), target, bookmark, scope);
         var http = new HttpClient(bookmarks)
         {
@@ -95,7 +101,7 @@ public sealed class DashboardSdkFactory(IHttpMessageHandlerFactory handlers, Das
         context.Response.RegisterForDispose(client);
         context.Response.OnStarting(() =>
         {
-            bookmarks.Persist(context, bookmark, client.LastBookmark);
+            bookmarks.Persist(context, bookmark, client.LastBookmark, client.LastBookmarkStatus, stale);
             return Task.CompletedTask;
         });
         return client;

@@ -302,6 +302,17 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
       const follow = nav.text.indexOf("data: selector #ts-tab-link\n");
       ok(frame > nav.text.indexOf("data: selector #ts-main-leaving") && ready > frame && follow > ready, "navigation renders and reveals the tab before subscribing");
       ok(nav.text.slice(follow).includes(`/app/_/stream/databases?projectId=${projectId}`) && nav.text.slice(follow).includes("rendered="), "the live feed resumes from the first render");
+      const version = /<main id="ts-main"[^>]* data-shell="([A-F0-9]{32})"/.exec(explorer.text)?.[1];
+      ok(version, "the console supplies a version for unchanged workspace controls");
+      const target = `/app/_/navigate?to=${encodeURIComponent(`/app/databases?projectId=${projectId}`)}&shell=`;
+      const fast = await http.get(target + version, { headers: datastarHeaders });
+      expectStatus(fast, 200, "navigate within a project");
+      const stage = fast.text.indexOf("data: selector #ts-body-leaving\n");
+      const content = fast.text.indexOf("data: selector #ts-tab\n");
+      ok(stage >= 0 && content > stage && fast.text.indexOf('data: signals {"_tabLoading":false') > content && fast.text.includes("rendered="), "a partial navigation still renders and subscribes");
+      ok(!fast.text.includes('<main id="ts-main"') && fast.text.length < nav.text.length / 2, "an unchanged shell avoids resending workspace controls");
+      const stale = await http.get(target + "stale", { headers: datastarHeaders });
+      ok(stale.text.includes('<main id="ts-main"') && stale.text.includes(`data-shell="${version}"`), "a stale shell receives the full workspace");
       const signals = (total: number) => (e: SseEvent) => e.event === "datastar-patch-signals" && e.data.includes(`"_explorerLiveTotal":${total}`);
       const sync = (e: SseEvent) => e.event === "datastar-patch-elements" && e.data.includes("window.tsLiveList.sync(");
       const initial = await live.next("initial rows staged", (e) => e.event === "datastar-patch-elements" && lines(e).includes("selector #explorer-documents-incoming"));

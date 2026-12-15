@@ -24,6 +24,7 @@ public static class DashboardRegistration
             services.AddSingleton<Pages.Shell.ViewModels.ShellViewModel>();
             services.AddSingleton<Pages.Team.ViewModels.TeamViewModel>();
             services.AddSingleton<Pages.Webhooks.ViewModels.WebhooksViewModel>();
+            services.AddSingleton<WorkspaceTabRenderer>();
             GeneratedEndpoints.AddTerraScaleEndpoints(services);
             services.AddFrame<Pages.Overview.Endpoints.OverviewTabEndpoint>(DashboardTabs.DefaultKey);
             services.AddFrame<Pages.Projects.Endpoints.ProjectsStreamEndpoint>(DashboardTabs.ProjectsKey);
@@ -37,6 +38,7 @@ public static class DashboardRegistration
             services.AddFrame<Pages.Team.Endpoints.TeamStreamEndpoint>(DashboardTabs.Team);
             services.AddFrame<Pages.Analytics.Endpoints.AnalyticsStreamEndpoint>(DashboardTabs.MetricsKey);
             services.AddFrame<Pages.Billing.Endpoints.BillingStreamEndpoint>("billing");
+            services.AddFrame<Pages.Health.Endpoints.HealthStreamEndpoint>("health");
             services.AddFrame<Pages.Account.Endpoints.AccountTabEndpoint>("account");
             return services;
         }

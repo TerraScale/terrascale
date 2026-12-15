@@ -97,6 +97,59 @@ public static class ExplorerQuery
             : Filter.Eq(field, Value(text, type));
     }
 
+    public static string? ValidationProblem(ExplorerState state, CollectionDefinition? definition)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.FilterField.Length == 0 || state.IsNullOp)
+        {
+            return null;
+        }
+
+        var op = state.FilterOp;
+        if (op is "contains" or "iContains" or "startsWith")
+        {
+            return null;
+        }
+
+        var field = state.FilterField;
+        var type = field == "id" ? FieldType.Text
+            : field is "createdAt" or "updatedAt" ? FieldType.DateTime
+            : definition?.Fields.FirstOrDefault(f => string.Equals(f.Name, field, StringComparison.Ordinal))?.Type;
+        if (type is null or FieldType.Text or FieldType.Ref or FieldType.Json)
+        {
+            return null;
+        }
+
+        string[] values = op is "in" or "notIn"
+            ? state.FilterValue.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            : [state.FilterValue];
+        if (values.Length == 0)
+        {
+            return $"Enter at least one value to filter '{field}'.";
+        }
+
+        var invalid = values.FirstOrDefault(value => !IsValidValue(value, type.Value));
+        return invalid is null ? null : $"Filter value '{invalid}' is not a valid {ValueLabel(type.Value)} for field '{field}'.";
+    }
+
+    private static bool IsValidValue(string text, FieldType type) => type switch
+    {
+        FieldType.Bool => bool.TryParse(text, out _),
+        FieldType.Whole => long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out _),
+        FieldType.Real => double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number),
+        FieldType.DateTime => DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out _),
+        _ => true,
+    };
+
+    private static string ValueLabel(FieldType type) => type switch
+    {
+        FieldType.Bool => "true or false",
+        FieldType.Whole => "a whole number",
+        FieldType.Real => "a number",
+        FieldType.DateTime => "a date and time",
+        _ => "a value",
+    };
+
     private static FilterValue[] Values(string text, FieldType? type) =>
         [.. text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(value => Value(value, type))];
 

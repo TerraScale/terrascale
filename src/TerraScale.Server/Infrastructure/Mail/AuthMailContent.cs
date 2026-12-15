@@ -10,8 +10,11 @@ public sealed class AuthMailContent(ServerConfig config, IMailRenderer renderer)
     public ValueTask<OutgoingMail> VerificationAsync(string to, string name, string token, CancellationToken cancellationToken) =>
         renderer.RenderAsync(new VerifyEmailMail(to, name, Link(VerifyEmailPath, token)), cancellationToken);
 
-    public ValueTask<OutgoingMail> PasswordResetAsync(string to, string name, string token, CancellationToken cancellationToken) =>
-        renderer.RenderAsync(new PasswordResetMail(to, name, Link(ResetPasswordPath, token)), cancellationToken);
+    public ValueTask<OutgoingMail> PasswordResetAsync(string to, string name, string token, Guid? flow, CancellationToken cancellationToken)
+    {
+        var url = Link(ResetPasswordPath, token);
+        return renderer.RenderAsync(new PasswordResetMail(to, name, flow is { } id ? $"{url}&flow={id:N}" : url), cancellationToken);
+    }
 
     public ValueTask<OutgoingMail> SignInCodeAsync(string to, string name, string code, CancellationToken cancellationToken) =>
         renderer.RenderAsync(new SignInCodeMail(to, name, code), cancellationToken);

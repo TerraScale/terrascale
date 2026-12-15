@@ -54,7 +54,7 @@ public sealed partial class RequestMagicLinkEndpoint(
             case UserInfo user:
                 Guid? flow = HttpContext.RequestServices.GetService<DashboardOptions>() is { } dashboard
                     && dashboard.IsConsoleInternal(HttpContext)
-                    && Guid.TryParseExact(HttpContext.Request.Headers[DashboardSdkFactory.MagicLinkFlowHeader].ToString(), "N", out var id)
+                    && Guid.TryParseExact(HttpContext.Request.Headers[DashboardSdkFactory.EmailFlowHeader].ToString(), "N", out var id)
                         ? id
                         : null;
                 Report(await emails.SendMagicLinkAsync(user, flow, cancellationToken));

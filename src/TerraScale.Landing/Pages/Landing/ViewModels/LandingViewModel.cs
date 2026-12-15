@@ -4,7 +4,6 @@ using TerraScale.Ui.Runtime;
 namespace TerraScale.Landing.Pages.Landing.ViewModels;
 
 public sealed class LandingViewModel(
-    DashboardSdkFactory sdk,
     DashboardSession session,
     DashboardOptions options,
     LandingHealthCache healthCache)
@@ -17,10 +16,11 @@ public sealed class LandingViewModel(
     public async ValueTask<LandingPageModel> LoadAsync(HttpContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var client = sdk.Anonymous(context);
         var healthTask = healthCache.GetAsync(context, cancellationToken).AsTask();
-        var plansTask = client.Billing.ListPlansAsync(cancellationToken);
-        var signedIn = await session.ResolveAsync(context, cancellationToken) switch
+        var plansTask = healthCache.GetPlansAsync(context, cancellationToken).AsTask();
+        var sessionTask = session.ResolveAsync(context, cancellationToken).AsTask();
+        await Task.WhenAll(healthTask, plansTask, sessionTask);
+        var signedIn = await sessionTask switch
         {
             DashboardUser => true,
             DashboardAnonymous => false,

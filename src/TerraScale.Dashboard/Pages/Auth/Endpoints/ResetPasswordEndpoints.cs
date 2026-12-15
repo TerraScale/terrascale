@@ -15,8 +15,21 @@ public sealed class ResetPasswordPageEndpoint : EndpointWithoutRequest<IResult>
         Metadata(new ExcludeFromDescriptionAttribute());
     }
 
-    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(AuthRenderer.ResetPassword(new ResetPasswordPageModel(DashboardUrls.Query(HttpContext, "token"))));
+    public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
+    {
+        var token = DashboardUrls.Query(HttpContext, "token").Trim();
+        if (token.Length != 43 || !token.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+        {
+            token = string.Empty;
+        }
+
+        var next = token.Length == 0 ? AuthRequest.NextFrom(HttpContext)
+            : Guid.TryParseExact(DashboardUrls.Query(HttpContext, "flow"), "N", out var flow)
+                ? DashboardCookies.ResetNext(HttpContext, flow)
+                : DashboardUrls.AppHome;
+        return ValueTask.FromResult(AuthRenderer.ResetPassword(new ResetPasswordPageModel(
+            token, next, Done: token.Length == 0 && AuthPageState.Read(HttpContext, DashboardUrls.ResetPassword) is not null)));
+    }
 }
 
 public sealed class ResetPasswordSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
@@ -32,6 +45,7 @@ public sealed class ResetPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endpo
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         var form = await DashboardForm.ReadAsync(HttpContext, cancellationToken);
+        var next = AuthRequest.NextFrom(HttpContext, form);
         var token = form["token"].Trim();
         var outcome = await AuthViewModel.ResetPasswordAsync(
             sdk.Anonymous(HttpContext),
@@ -41,17 +55,17 @@ public sealed class ResetPasswordSubmitEndpoint(DashboardSdkFactory sdk) : Endpo
             cancellationToken);
         return outcome switch
         {
-            PasswordResetDone => Completed(),
-            PasswordResetMissingToken => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token)),
+            PasswordResetDone => Completed(next),
+            PasswordResetMissingToken => AuthRenderer.ResetPassword(new ResetPasswordPageModel(token, next)),
             AuthFailed failed => AuthRenderer.ResetPassword(new ResetPasswordPageModel(
-                failed.Error.Code == ApiErrorCodes.InvalidToken ? null : token,
+                failed.Error.Code == ApiErrorCodes.InvalidToken ? null : token, next,
                 Error: failed.Error)),
         };
     }
 
-    private IResult Completed()
+    private IResult Completed(string next)
     {
         DashboardSession.SignOut(HttpContext);
-        return AuthRenderer.ResetPassword(new ResetPasswordPageModel(Token: null, Done: true));
+        return new AuthPageState().Redirect(HttpContext, DashboardUrls.ResetPassword, next);
     }
 }

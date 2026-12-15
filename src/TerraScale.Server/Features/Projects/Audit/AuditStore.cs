@@ -166,10 +166,31 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             return new AuditQueryInvalid($"action must be 1-{MaxActionLength} characters of a-z, 0-9, '.' or '_'.");
         }
 
+        string[]? actionPrefixes = null;
+        if (query.ActionPrefix is { } rawPrefixes)
+        {
+            var parsed = rawPrefixes.Split(',', StringSplitOptions.TrimEntries);
+            if (parsed.Length is 0 or > 8)
+            {
+                return new AuditQueryInvalid("actionPrefix must list between 1 and 8 prefixes.");
+            }
+
+            for (var i = 0; i < parsed.Length; i++)
+            {
+                var prefix = parsed[i];
+                if (prefix.Length is 0 or > MaxActionLength || !prefix.All(IsActionChar))
+                {
+                    return new AuditQueryInvalid($"actionPrefix entries must be 1-{MaxActionLength} characters of a-z, 0-9, '.' or '_'.");
+                }
+            }
+
+            actionPrefixes = parsed;
+        }
+
         var boundary = OlderThan(query.Cursor);
         return CursorPagination.Parse(query.Limit ?? DefaultLimit, boundary is null ? query.Cursor : null) switch
         {
-            PageRequest page => await QueryAsync(projectId, query.Action, boundary, page, includeIp, cancellationToken),
+            PageRequest page => await QueryAsync(projectId, query.Action, actionPrefixes, boundary, page, includeIp, cancellationToken),
             PageRequestInvalid invalid => new AuditQueryInvalid(invalid.Message),
         };
     }
@@ -223,6 +244,7 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
     private async ValueTask<AuditPageOutcome> QueryAsync(
         string projectId,
         string? action,
+        string[]? actionPrefixes,
         FilterNode? boundary,
         PageRequest page,
         bool includeIp,
@@ -234,6 +256,16 @@ public sealed partial class AuditStore(DocumentEngine engine, RequestAuth auth, 
             filter = new FilterNode(
                 FilterOperator.And,
                 Children: [filter, new FilterNode(FilterOperator.Eq, "action", SystemDocuments.ToElement(action))]);
+        }
+
+        if (actionPrefixes is { Length: > 0 })
+        {
+            var prefixFilter = actionPrefixes.Length == 1
+                ? new FilterNode(FilterOperator.StartsWith, "action", SystemDocuments.ToElement(actionPrefixes[0]))
+                : new FilterNode(
+                    FilterOperator.Or,
+                    Children: [.. actionPrefixes.Select(static prefix => new FilterNode(FilterOperator.StartsWith, "action", SystemDocuments.ToElement(prefix)))]);
+            filter = new FilterNode(FilterOperator.And, Children: [filter, prefixFilter]);
         }
 
         if (boundary is not null)

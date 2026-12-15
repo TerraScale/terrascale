@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using TerraScale.Ui.Runtime;
 
@@ -9,7 +10,13 @@ public static class UiRegistration
 
     public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(5);
 
-    private static SocketsHttpHandler CookielessHandler() => new() { UseCookies = false };
+    private static SocketsHttpHandler CookielessHandler() => new()
+    {
+        UseCookies = false,
+        MaxConnectionsPerServer = 64,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        AutomaticDecompression = DecompressionMethods.None,
+    };
 
     extension(IServiceCollection services)
     {

@@ -49,10 +49,15 @@ public sealed class ReplicationBookmarkMiddleware(
     private static readonly Func<object, Task> WriteBookmarkOnStarting = static state =>
     {
         var s = (BookmarkResponseState)state;
-        var responseTarget = s.TargetDatabase ?? StampedShortTarget(s.Context, s.ShortDatabase) ?? SystemStore.SystemDb;
-        if (s.Slot.ResolveForResponse(responseTarget, s.Context.Response.StatusCode) is { } written)
+        var responseTarget = s.TargetDatabase ?? StampedShortTarget(s.Context, s.ShortDatabase);
+        var written = responseTarget is not null
+            ? s.Slot.ResolveForResponse(responseTarget, s.Context.Response.StatusCode)
+            : s.ShortDatabase is not null
+                ? s.Slot.ResolveLatestForResponse(s.Context.Response.StatusCode)
+                : s.Slot.ResolveForResponse(SystemStore.SystemDb, s.Context.Response.StatusCode);
+        if (written is { } resolved)
         {
-            s.Context.Response.Headers[BookmarkHeader] = written.Format();
+            s.Context.Response.Headers[BookmarkHeader] = resolved.Format();
         }
 
         return Task.CompletedTask;

@@ -7,7 +7,7 @@ namespace TerraScale.Dashboard.Pages.Auth.Endpoints;
 
 public sealed class OAuthConsentPageEndpoint(DashboardSession session, IOAuthConsentBridge bridge) : EndpointWithoutRequest<IResult>
 {
-    public static IResult InvalidRequest(string message) => AuthRenderer.ConsentError(message, StatusCodes.Status400BadRequest);
+    public static IResult InvalidRequest(string message, int statusCode = StatusCodes.Status400BadRequest) => AuthRenderer.ConsentError(message, statusCode);
 
     public override void Configure()
     {
@@ -20,6 +20,7 @@ public sealed class OAuthConsentPageEndpoint(DashboardSession session, IOAuthCon
     public override async ValueTask<IResult> HandleAsync(CancellationToken cancellationToken)
     {
         DashboardResponses.ApplyFrameProtection(HttpContext);
+        HttpContext.Response.Headers.CacheControl = "no-store";
         return await session.ResolveAsync(HttpContext, cancellationToken) switch
         {
             DashboardUser user => await RenderAsync(user, cancellationToken),

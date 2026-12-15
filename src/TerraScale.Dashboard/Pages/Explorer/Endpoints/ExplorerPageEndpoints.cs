@@ -48,21 +48,6 @@ internal static class ExplorerRenderer
             cancellationToken);
     }
 
-    public static ValueTask PatchRowAsync(DatastarWriter writer, string projectId, ExplorerState state, StoredDocument document, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(writer);
-        ArgumentNullException.ThrowIfNull(document);
-        return writer.PatchComponentAsync<LiveRowView>(
-            DashboardResponses.Parameters(
-                (nameof(LiveRowView.Document), document),
-                (nameof(LiveRowView.ProjectId), projectId),
-                (nameof(LiveRowView.State), state),
-                (nameof(LiveRowView.Flash), "a")),
-            $"#{ExplorerRoutes.RowId(document.Id)}[data-target='{state.TargetKey(projectId)}'] > #{ExplorerRoutes.RowViewId(document.Id)}",
-            DatastarPatchMode.Replace,
-            cancellationToken);
-    }
-
     public static ValueTask PatchInsertBodyAsync(DatastarWriter writer, string projectId, ExplorerState state, CollectionDefinition definition, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(writer);
@@ -84,6 +69,8 @@ internal static class ExplorerRenderer
 public sealed class ExplorerTabEndpoint(DashboardTabScopes scopes, DashboardLiveFeed live, ExplorerViewModel viewModel) : WorkspaceTabEndpoint(scopes, live)
 {
     protected override string TabKey => ExplorerRoutes.Key;
+
+    protected override bool FollowsDocuments(WorkspaceView view) => ExplorerRoutes.FollowsDocuments(ExplorerState.From(view));
 
     protected override ValueTask RenderAsync(DatastarWriter writer, DashboardTabScope scope, WorkspaceView view, CancellationToken cancellationToken) =>
         ExplorerRenderer.RenderAsync(viewModel, writer, scope, ExplorerState.From(view), null, null, cancellationToken);

@@ -11,7 +11,8 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         DashboardTabScope scope,
         DashboardError? actionError,
         AccountStepUpRefused? stepUpRefused,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool emailChangePending = false)
     {
         ArgumentNullException.ThrowIfNull(scope);
         var listedTask = scope.Client.Auth.ListSessionsAsync(cancellationToken);
@@ -49,7 +50,8 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
             AccountStepUpViewModel.Model(AccountRoutes.DeleteSection, stepUp, social, scope.ProjectId, stepUpRefused),
             AccountStepUpViewModel.Model(AccountRoutes.ExportSection, stepUp, social, scope.ProjectId, stepUpRefused),
             actionError,
-            timeProvider.GetUtcNow());
+            timeProvider.GetUtcNow(),
+            emailChangePending);
         return new AccountPageModel(tab, sessionsError);
     }
 
@@ -249,15 +251,29 @@ public sealed class AccountViewModel(TimeProvider timeProvider)
         CancellationToken cancellationToken)
     {
         var others = sessions.Where(static session => !session.Current).ToArray();
-        var revoked = 0;
-        foreach (var session in others)
+        if (others.Length == 0)
         {
-            if (FailureOf(await sdk.Auth.RevokeSessionAsync(session.Id, cancellationToken)) is { } failure)
-            {
-                return new AccountRevokePartlyFailed(failure, revoked, others.Length);
-            }
+            return new AccountMutated("Other sessions signed out", "0 other sessions were signed out.");
+        }
 
-            revoked++;
+        var outcomes = await Task.WhenAll(others.Select(session => sdk.Auth.RevokeSessionAsync(session.Id, cancellationToken)));
+        var revoked = 0;
+        ApiFailure? firstFailure = null;
+        for (var i = 0; i < outcomes.Length; i++)
+        {
+            if (FailureOf(outcomes[i]) is { } failure)
+            {
+                firstFailure ??= failure;
+            }
+            else
+            {
+                revoked++;
+            }
+        }
+
+        if (firstFailure is { } failed)
+        {
+            return new AccountRevokePartlyFailed(failed, revoked, others.Length);
         }
 
         return new AccountMutated(

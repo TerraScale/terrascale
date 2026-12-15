@@ -17,7 +17,7 @@ internal static class ConsoleSignInRenderer
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(view);
         var section = Section(view[AuthSections.Query]);
-        var model = await AuthTabViewModel.LoadAsync(scope.Client, scope.RequireProjectId, section, view, cancellationToken);
+        var model = await AuthTabViewModel.LoadAsync(scope.Client, scope.RequireProjectId, section, view, scope.InitialProject, hostingEnabled: false, cancellationToken);
         await writer.PatchComponentAsync<AuthTab>(
             DashboardResponses.Parameters((nameof(AuthTab.Model), model with { Console = true, Apps = [] })),
             Selector,

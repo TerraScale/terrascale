@@ -98,6 +98,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         string key,
         string? tenantId,
         bool enabled,
+        bool createOnly,
         CancellationToken cancellationToken)
     {
         if (Validate(projectId, key, tenantId) is { } invalid)
@@ -109,7 +110,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         var count = await engine.CountDocumentsAsync(SystemStore.SystemDb, Collection, Eq(Project, projectId), cancellationToken);
         return count switch
         {
-            long total => await SaveAsync(projectId, key, tenantId ?? DefaultScope, enabled, total >= MaxSettings, cancellationToken),
+            long total => await SaveAsync(projectId, key, tenantId ?? DefaultScope, enabled, createOnly, total >= MaxSettings, cancellationToken),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
@@ -121,6 +122,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
         string key,
         string scope,
         bool enabled,
+        bool createOnly,
         bool atCapacity,
         CancellationToken cancellationToken)
     {
@@ -133,9 +135,16 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
             [Parent] = scope == DefaultScope ? null : SettingId(projectId, key, DefaultScope),
             [Enabled] = enabled,
         });
-        var result = atCapacity
-            ? await engine.UpdateDocumentAsync(SystemStore.SystemDb, Collection, id, payload, partial: false, cancellationToken)
-            : await engine.UpsertDocumentAsync(SystemStore.SystemDb, Collection, id, payload, cancellationToken);
+        if (atCapacity && createOnly)
+        {
+            return new SystemValidation($"A project can have at most {MaxSettings} feature defaults and overrides combined.");
+        }
+
+        var result = createOnly
+            ? await engine.InsertDocumentAsync(SystemStore.SystemDb, Collection, payload, id, cancellationToken)
+            : atCapacity
+                ? await engine.UpdateDocumentAsync(SystemStore.SystemDb, Collection, id, payload, partial: false, cancellationToken)
+                : await engine.UpsertDocumentAsync(SystemStore.SystemDb, Collection, id, payload, cancellationToken);
         return result switch
         {
             StoredDocument => new FeatureChange(true),
@@ -143,6 +152,7 @@ public sealed class FeatureGateStore(DocumentEngine engine) : IDisposable
             DocumentNotFound nf => new SystemStorageError(nf.Id),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
             EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure when createOnly => new FeatureAlreadyExists(),
             UniqueConstraintFailure u => new SystemStorageError(u.Detail),
             ForeignKeyFailure when scope != DefaultScope => new SystemValidation("Set a project default before adding a tenant override."),
             ForeignKeyFailure fk => new SystemStorageError(fk.Detail),

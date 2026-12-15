@@ -87,7 +87,8 @@ public static class AccountStepUpViewModel
                 EmailChangePendingResponse pending => new AccountMutated(
                     "Confirmation code sent",
                     $"We sent a 6-digit code to {pending.NewEmail}. Enter it below within 10 minutes to finish changing your email.",
-                    AccountRoutes.EmailChangeFormId),
+                    AccountRoutes.EmailChangeFormId,
+                    OpenEmailChangeConfirm: true),
                 ApiFailure failure => Refused(AccountRoutes.EmailChangeSection, failure),
             },
             ApiFailure failure => new AccountApiFailed(failure),

@@ -186,7 +186,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
             }
         }
 
-        return (map, projects.Count > targets.Count);
+        return (map, projects.Count > targets.Count || results.Any(static result => result.Metrics is null));
     }
 
     private static async Task<(string ProjectId, ProjectMetrics? Metrics)> LoadProjectMetricsAsync(

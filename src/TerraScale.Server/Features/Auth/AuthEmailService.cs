@@ -32,7 +32,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         };
     }
 
-    public async ValueTask<AuthEmailOutcome> SendPasswordResetAsync(UserInfo user, CancellationToken cancellationToken)
+    public async ValueTask<AuthEmailOutcome> SendPasswordResetAsync(UserInfo user, Guid? flow, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(user);
         if (!IsEnabled)
@@ -44,7 +44,7 @@ public sealed class AuthEmailService(AuthStore authStore, AuthMailContent conten
         return issued switch
         {
             IssuedMailToken token => await EnqueueAsync(
-                await content.PasswordResetAsync(user.Email, user.Name, token.Token, cancellationToken),
+                await content.PasswordResetAsync(user.Email, user.Name, token.Token, flow, cancellationToken),
                 token.ExpiresAt,
                 cancellationToken),
             SystemStorageError s => s,

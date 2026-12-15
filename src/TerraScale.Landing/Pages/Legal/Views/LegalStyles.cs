@@ -432,6 +432,17 @@ internal static class LegalStyles
           opacity: 1;
           color: var(--ts-link);
         }
+        @media (hover: none), (pointer: coarse) {
+          .ts-legal-anchor {
+            opacity: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 44px;
+            min-height: 44px;
+            padding: 0 12px;
+          }
+        }
         .ts-legal-table-card {
           margin: 4px 0;
         }

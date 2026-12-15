@@ -36,7 +36,6 @@ public static class WebhooksRoutes
         WebhookEventTypes.DatabaseDeleted,
         WebhookEventTypes.CollectionCreated,
         WebhookEventTypes.CollectionDeleted,
-        WebhookEventTypes.ProjectDeleted,
         WebhookEventTypes.BillingUpdated,
     ];
 
@@ -62,7 +61,6 @@ public static class WebhooksRoutes
         new(WebhookEventTypes.DatabaseDeleted, WebhookEventTypes.DatabaseDeleted, Group: "Schema"),
         new(WebhookEventTypes.CollectionCreated, WebhookEventTypes.CollectionCreated, Group: "Schema"),
         new(WebhookEventTypes.CollectionDeleted, WebhookEventTypes.CollectionDeleted, Group: "Schema"),
-        new(WebhookEventTypes.ProjectDeleted, WebhookEventTypes.ProjectDeleted, Group: "Project & billing"),
         new(WebhookEventTypes.BillingUpdated, WebhookEventTypes.BillingUpdated, Group: "Project & billing"),
     ];
 

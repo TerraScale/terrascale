@@ -30,7 +30,7 @@ else
                                         Options="@KeysRoutes.OAuthClientTypeOptions"
                                         SelectedValues="@KeysRoutes.DefaultOAuthClientType"
                                         SingleSelect="true" />
-                        <FormField Label="Redirect URIs" For="auth-oauth-redirects" Required="true" Hint="One per line or comma separated. Must match the redirect_uri sent to /oauth/authorize exactly.">
+                        <FormField Label="Redirect URIs" For="auth-oauth-redirects" Required="true" Hint="Enter 1–10 HTTPS addresses, one per line or comma separated, up to 2,048 characters each. HTTP is allowed only for loopback addresses. Omit credentials and fragments. Must match the redirect_uri sent to /oauth/authorize exactly.">
                             <textarea id="auth-oauth-redirects" class="ts-textarea textarea mono" name="redirectUris" rows="3" placeholder="https:&#47;&#47;app.example.com/auth/callback" required></textarea>
                         </FormField>
                         <ScopePillGroup Name="scopes"

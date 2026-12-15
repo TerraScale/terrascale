@@ -5,26 +5,39 @@ namespace TerraScale.Dashboard.Pages.Apps.ViewModels;
 
 internal static class AppsViewModel
 {
-    internal static async ValueTask<AppsTabModel> LoadAsync(TerraScaleClient client, string projectId, ProjectInfo? initial, CancellationToken cancellationToken)
+    internal static async ValueTask<AppsTabModel> LoadAsync(
+        TerraScaleClient client,
+        string projectId,
+        ProjectInfo? initialProject,
+        CancellationToken cancellationToken)
     {
-        if (initial?.Id == projectId)
+        var hasInitial = initialProject?.Id == projectId;
+        var projectTask = hasInitial ? null : client.Projects.GetProjectAsync(projectId, cancellationToken);
+        var appsTask = client.Apps.ListAsync(projectId, cancellationToken);
+        var databasesTask = DatabaseTargets.ChoicesAsync(client, projectId, null, null, cancellationToken);
+        await Task.WhenAll(new Task?[] { projectTask, appsTask, databasesTask }.OfType<Task>());
+
+        ProjectInfo project;
+        if (hasInitial)
         {
-            return await LoadProjectAppsAsync(client, initial, cancellationToken);
+            project = initialProject!;
+        }
+        else
+        {
+            var projectOutcome = await projectTask!;
+            if (projectOutcome is ApiFailure projectFailure)
+            {
+                return new AppsTabModel(projectId, [], false, DashboardErrorMapper.Map(projectFailure));
+            }
+
+            project = projectOutcome switch
+            {
+                ProjectInfo info => info,
+                ApiFailure => default!,
+            };
         }
 
-        return await client.Projects.GetProjectAsync(projectId, cancellationToken) switch
-        {
-            ProjectInfo project => await LoadProjectAppsAsync(client, project, cancellationToken),
-            ApiFailure failure => new AppsTabModel(projectId, [], false, DashboardErrorMapper.Map(failure)),
-        };
-    }
-
-    private static async ValueTask<AppsTabModel> LoadProjectAppsAsync(TerraScaleClient client, ProjectInfo project, CancellationToken cancellationToken)
-    {
-        var appsTask = client.Apps.ListAsync(project.Id, cancellationToken);
-        var databasesTask = DatabaseTargets.ChoicesAsync(client, project.Id, null, null, cancellationToken);
         var canManage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
-        await Task.WhenAll(appsTask, databasesTask);
         var (databases, more) = OrdinaryOf(await databasesTask);
         return await appsTask switch
         {

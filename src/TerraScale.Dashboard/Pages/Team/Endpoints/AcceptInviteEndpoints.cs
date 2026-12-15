@@ -18,6 +18,7 @@ internal static class AcceptInviteRenderer
     public static void Protect(HttpContext context)
     {
         DashboardResponses.ApplyFrameProtection(context);
+        context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "strict-origin";
     }
 

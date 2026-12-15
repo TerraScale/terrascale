@@ -10,12 +10,26 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
     private const int MaxSearchTerms = 6;
     private const int HeadingScore = 80;
 
-    private readonly Lazy<Task<IReadOnlyList<DocsPageContent>>> _pages = new(() => RenderAllAsync(scopes, loggerFactory));
+    private readonly Lock _gate = new();
+    private Task<IReadOnlyList<DocsPageContent>>? _pages;
+
+    private Task<IReadOnlyList<DocsPageContent>> GetPagesAsync()
+    {
+        lock (_gate)
+        {
+            if (_pages is null || _pages.IsFaulted || _pages.IsCanceled)
+            {
+                _pages = RenderAllAsync(scopes, loggerFactory);
+            }
+
+            return _pages;
+        }
+    }
 
     public async ValueTask<IReadOnlyList<DocsHeading>> HeadingsAsync(DocsPageEntry page)
     {
         ArgumentNullException.ThrowIfNull(page);
-        foreach (var content in await _pages.Value)
+        foreach (var content in await GetPagesAsync())
         {
             if (string.Equals(content.Page.Slug, page.Slug, StringComparison.Ordinal))
             {
@@ -35,7 +49,7 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
         }
 
         var scored = new List<(int Score, DocsSearchHit Hit)>();
-        foreach (var content in await _pages.Value)
+        foreach (var content in await GetPagesAsync())
         {
             var page = content.Page;
             var pageScore = ScorePage(content, terms);
@@ -61,23 +75,20 @@ public sealed class DocsIndex(IServiceScopeFactory scopes, ILoggerFactory logger
             .ToArray();
     }
 
-    private static async Task<IReadOnlyList<DocsPageContent>> RenderAllAsync(IServiceScopeFactory scopes, ILoggerFactory loggerFactory)
+    private static async Task<IReadOnlyList<DocsPageContent>> RenderAllAsync(IServiceScopeFactory scopes, ILoggerFactory loggerFactory) =>
+        await Task.WhenAll(DocsCatalog.All.Select(page => RenderOneAsync(scopes, loggerFactory, page)));
+
+    private static async Task<DocsPageContent> RenderOneAsync(IServiceScopeFactory scopes, ILoggerFactory loggerFactory, DocsPageEntry page)
     {
         await using var scope = scopes.CreateAsyncScope();
         await using var renderer = new HtmlRenderer(scope.ServiceProvider, loggerFactory);
-        var pages = new List<DocsPageContent>(DocsCatalog.All.Count);
-        foreach (var page in DocsCatalog.All)
+        var html = await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            var html = await renderer.Dispatcher.InvokeAsync(async () =>
-            {
-                var output = await renderer.RenderComponentAsync(page.ComponentType, ParameterView.Empty);
-                return output.ToHtmlString();
-            });
-            var (headings, text) = DocsText.Extract(html);
-            pages.Add(new DocsPageContent(page, headings, text));
-        }
-
-        return pages;
+            var output = await renderer.RenderComponentAsync(page.ComponentType, ParameterView.Empty);
+            return output.ToHtmlString();
+        });
+        var (headings, text) = DocsText.Extract(html);
+        return new DocsPageContent(page, headings, text);
     }
 
     private static string[] Terms(string? rawQuery)

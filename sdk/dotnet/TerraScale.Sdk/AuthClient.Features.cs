@@ -15,7 +15,7 @@ public sealed record FeatureOverride(string TenantId, bool Enabled);
 
 public sealed record FeatureEvaluation(string Key, bool Enabled, string Source);
 
-internal sealed record SetFeatureRequest(bool Enabled, string? TenantId);
+internal sealed record SetFeatureRequest(bool Enabled, string? TenantId, bool? CreateOnly = null);
 
 public readonly record struct FeatureGateChanged;
 
@@ -57,6 +57,9 @@ public sealed class FeatureGatesClient
             ? Task.FromResult<EvaluateFeatureOutcome>(InvalidTenant())
             : _transport.GetAsync<FeatureEvaluation, EvaluateFeatureOutcome>(
                 FeaturePath(key, tenantId), SdkWireJsonContext.Default.FeatureEvaluation, static body => body, cancellationToken);
+
+    public Task<ChangeFeatureGateOutcome> CreateDefaultAsync(string key, bool enabled, CancellationToken cancellationToken = default) =>
+        SetAsync(key, new SetFeatureRequest(enabled, null, CreateOnly: true), cancellationToken);
 
     public Task<ChangeFeatureGateOutcome> SetDefaultAsync(string key, bool enabled, CancellationToken cancellationToken = default) =>
         SetAsync(key, new SetFeatureRequest(enabled, null), cancellationToken);

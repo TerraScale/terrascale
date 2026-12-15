@@ -173,9 +173,10 @@ internal static class FeatureGateHttp
         var tenantId = request is null ? QueryTenant(context.Request) : request.TenantId;
         var result = request is null
             ? await store.DeleteAsync(projectId, key, tenantId, cancellationToken)
-            : await store.SetAsync(projectId, key, tenantId, request.Enabled, cancellationToken);
+            : await store.SetAsync(projectId, key, tenantId, request.Enabled, request.CreateOnly, cancellationToken);
         return result switch
         {
+            FeatureAlreadyExists => RequestAuth.ErrorResult(StatusCodes.Status409Conflict, "feature_already_exists", "This feature already exists. Refresh the list to change it."),
             FeatureChange { Changed: false } => Results.NoContent(),
             FeatureChange => await audit.RecordedAsync(
                 context,

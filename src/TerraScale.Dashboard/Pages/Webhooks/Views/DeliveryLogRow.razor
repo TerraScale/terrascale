@@ -45,7 +45,7 @@
         </div>
     </td>
     <td>
-        @if (WebhookDeliveriesModel.CanRedeliver(Delivery))
+        @if (WebhookEnabled && WebhookDeliveriesModel.CanRedeliver(Delivery))
         {
             <div class="ts-row-actions">
                 <form method="post" action="@RedeliverUrl" data-indicator="@RedeliverBusy" data-on:submit__prevent="@ConsoleActions.Submit(RedeliverUrl)">
@@ -103,6 +103,9 @@
 @code {
     [Parameter, EditorRequired]
     public WebhookDeliveryInfo Delivery { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public bool WebhookEnabled { get; set; }
 
     [Parameter, EditorRequired]
     public string WebhookUrl { get; set; } = string.Empty;

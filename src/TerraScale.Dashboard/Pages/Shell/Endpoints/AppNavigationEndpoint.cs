@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Logging;
-using TerraScale.Dashboard.Pages.Billing.Models;
 using TerraScale.Dashboard.Components;
+using TerraScale.Dashboard.Pages.Billing.Models;
+using TerraScale.Dashboard.Pages.Explorer.Models;
+using TerraScale.Dashboard.Pages.Health.Models;
 using TerraScale.Dashboard.Pages.Shell.Models;
 using TerraScale.Dashboard.Pages.Shell.ViewModels;
 using TerraScale.Dashboard.Runtime;
@@ -37,7 +39,8 @@ public sealed partial class AppNavigationEndpoint(
 
         if (target.Tab is not { } tab)
         {
-            return DatastarResults.Redirect(DashboardUrls.AppHome);
+            var queryStart = target.Path.IndexOf('?', StringComparison.Ordinal);
+            return DatastarResults.Redirect(DashboardUrls.AppHome + (queryStart >= 0 ? target.Path[queryStart..] : string.Empty));
         }
 
         var start = clock.GetTimestamp();
@@ -69,7 +72,11 @@ public sealed partial class AppNavigationEndpoint(
             || tab.Key == BillingRoutes.Key && target.Query.ContainsKey(BillingRoutes.CheckoutQuery)
             ? null
             : HttpContext.RequestServices.GetKeyedService<IWorkspaceFrame>(tab.Key);
+        var version = state.VersionFor(user);
+        var bodyOnly = string.Equals(version, DashboardUrls.Query(HttpContext, DashboardTabs.ShellQuery), StringComparison.Ordinal);
         var main = DashboardResponses.Parameters(
+            (nameof(WorkspaceMain.BodyOnly), bodyOnly),
+            (nameof(WorkspaceMain.ShellVersion), version),
             (nameof(WorkspaceMain.User), user),
             (nameof(WorkspaceMain.Options), sdk.Options),
             (nameof(WorkspaceMain.Tab), navigation.Tab),
@@ -82,19 +89,25 @@ public sealed partial class AppNavigationEndpoint(
             (nameof(WorkspaceMain.Pending), true));
         return DatastarResults.Stream(async (writer, ct) =>
         {
-            await writer.ExecuteScriptAsync(WorkspaceMain.StageScript, autoRemove: true, ct);
+            await writer.ExecuteScriptAsync(bodyOnly ? WorkspaceMain.StageBody(tab) : WorkspaceMain.StageScript, autoRemove: true, ct);
             await writer.PatchSignalsAsync(DashboardResponses.Signals(navigation.Signals), cancellationToken: ct);
-            await writer.PatchComponentAsync<WorkspaceMain>(main, DashboardTabs.LeavingMainSelector, DatastarPatchMode.After, ct);
+            await writer.PatchComponentAsync<WorkspaceMain>(main, bodyOnly ? WorkspaceMain.LeavingBodySelector : DashboardTabs.LeavingMainSelector, DatastarPatchMode.After, ct);
             await writer.ExecuteScriptAsync($"document.title = {navigation.PageTitle};", autoRemove: true, ct);
             if (frame is not null)
             {
                 var scope = new DashboardTabScope(user, client, tab, active?.Id) { InitialProject = active, InitialShell = state };
-                var mark = tab.Live ? live.RenderMark() : null;
-                await frame.RenderAsync(writer, scope, WorkspaceView.FromQuery(target.Query), ct);
+                var view = WorkspaceView.FromQuery(target.Query);
+                var mark = tab.Live
+                    ? tab.Key == HealthRoutes.Key
+                        ? live.RenderMark()
+                        : live.PrimeRenderMark(scope, tab.Key == ExplorerRoutes.Key && ExplorerRoutes.FollowsDocuments(ExplorerState.From(view)))
+                    : null;
+                await frame.RenderAsync(writer, scope, view, ct);
                 await DashboardResponses.TabLoadedAsync(writer, ct);
-                if (mark is not null)
+                if (tab.Live)
                 {
-                    await DashboardResponses.RepointStreamAsync(writer, DashboardLiveFeed.WithRenderMark(navigation.StreamUrl!, mark), ct);
+                    var streamUrl = mark is not null ? DashboardLiveFeed.WithRenderMark(navigation.StreamUrl!, mark) : navigation.StreamUrl!;
+                    await DashboardResponses.RepointStreamAsync(writer, streamUrl, ct);
                 }
             }
 

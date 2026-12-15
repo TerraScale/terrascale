@@ -113,6 +113,7 @@
     } finally {
       btn.disabled = false;
       btn.classList.remove('is-loading');
+      btn.focus();
     }
   }
 
@@ -191,6 +192,7 @@
       if (btn) {
         btn.disabled = false;
         btn.classList.remove('is-loading');
+        btn.focus();
       }
     }
   }

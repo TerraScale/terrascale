@@ -114,7 +114,7 @@
                 <form action="@DashboardTabs.PageUrl(FilesRoutes.Key, null)" method="get" id="files-prefix" role="search" data-on:submit__prevent="@PrefixSubmit">
                     <input type="hidden" name="projectId" value="@Model.ProjectId" />
                     <input type="hidden" name="bucket" value="@Detail.Name" />
-                    <input class="ts-input mono" aria-label="Path prefix" name="prefix" value="@Detail.Prefix"
+                    <input class="ts-input mono" id="files-prefix-input" aria-label="Path prefix" name="prefix" value="@Detail.Prefix"
                            maxlength="@FilesRoutes.MaxPrefixLength" placeholder="Path prefix, e.g. reports/2026/" autocomplete="off" spellcheck="false" />
                     <button type="submit" class="ts-btn ts-btn-secondary">Apply</button>
                 </form>

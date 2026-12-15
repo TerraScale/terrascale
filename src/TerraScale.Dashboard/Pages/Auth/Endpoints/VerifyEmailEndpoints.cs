@@ -16,7 +16,7 @@ public sealed class VerifyEmailPageEndpoint : EndpointWithoutRequest<IResult>
     }
 
     public override ValueTask<IResult> HandleAsync(CancellationToken cancellationToken) =>
-        ValueTask.FromResult(AuthRenderer.VerifyEmail(new VerifyEmailPageModel(DashboardUrls.Query(HttpContext, "token"))));
+        ValueTask.FromResult(AuthRenderer.VerifyEmail(new VerifyEmailPageModel(DashboardUrls.Query(HttpContext, "token").Trim(), Done: AuthPageState.Read(HttpContext, DashboardUrls.VerifyEmail) is not null)));
 }
 
 public sealed class VerifyEmailSubmitEndpoint(DashboardSdkFactory sdk) : EndpointWithoutRequest<IResult>
@@ -36,9 +36,9 @@ public sealed class VerifyEmailSubmitEndpoint(DashboardSdkFactory sdk) : Endpoin
         var outcome = await AuthViewModel.VerifyEmailAsync(sdk.ForSession(HttpContext), token, cancellationToken);
         return outcome switch
         {
-            EmailVerifiedDone => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(Token: null, Done: true)),
+            EmailVerifiedDone => new AuthPageState().Redirect(HttpContext, DashboardUrls.VerifyEmail, DashboardUrls.AppHome),
             EmailVerifyMissingToken => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(token)),
-            AuthFailed failed => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(Token: null, Error: failed.Error)),
+            AuthFailed failed => AuthRenderer.VerifyEmail(new VerifyEmailPageModel(failed.Error.StatusCode is 429 or >= 500 ? token : null, Error: failed.Error)),
         };
     }
 }

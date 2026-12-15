@@ -105,6 +105,8 @@ public sealed class TerraScaleClient : IDisposable
 
     public string? LastBookmark => _transport.Session.Bookmarks.Current;
 
+    public string? LastBookmarkStatus => _transport.Session.Bookmarks.LastStatus;
+
     public IReadOnlyList<KeyValuePair<string, string>> DefaultHeaders => _transport.Session.Headers;
 
     public DiscoveryClient Discovery { get; }

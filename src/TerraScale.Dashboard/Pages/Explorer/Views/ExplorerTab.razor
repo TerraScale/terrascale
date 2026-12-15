@@ -198,10 +198,15 @@
                         @{
                             var gridItems = Model.Page?.Items ?? [];
                             var columns = ExplorerRoutes.GridColumns(definition, gridItems);
+                            var gridColumnCount = ExplorerRoutes.GridColumnCount(definition, gridItems);
                         }
                         @if (definition.Fields.Count > ExplorerRoutes.MaxGridColumns)
                         {
                             <p class="ts-hint field-hint">Showing the first @ExplorerRoutes.MaxGridColumns of @definition.Fields.Count declared fields. Click Inspect on any row for the full JSON.</p>
+                        }
+                        else if (gridColumnCount > ExplorerRoutes.MaxGridColumns)
+                        {
+                            <p class="ts-hint field-hint">Showing the first @ExplorerRoutes.MaxGridColumns of @gridColumnCount columns in these documents. Click Inspect on any row for the full JSON.</p>
                         }
                         <div class="ts-card ts-card-flush">
                             <div class="ts-table-wrap table-wrap">

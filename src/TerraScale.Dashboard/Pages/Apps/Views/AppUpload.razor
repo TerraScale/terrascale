@@ -10,6 +10,7 @@
     var pctSig = $"_appBundlePct_{key}";
     var stateSig = $"_appBundleState_{key}";
     var msgSig = $"_appBundleMsg_{key}";
+    var seqSig = $"_appBundleSeq_{key}";
     var initSignals = DashboardResponses.Signals(new Dictionary<string, object?>(StringComparer.Ordinal)
     {
         [nameSig] = string.Empty,
@@ -17,27 +18,28 @@
         [pctSig] = 0,
         [stateSig] = "idle",
         [msgSig] = string.Empty,
+        [seqSig] = 0,
     });
-    var resetSignals = $"${nameSig} = ''; ${sizeSig} = ''; ${pctSig} = 0; ${stateSig} = 'idle'; ${msgSig} = ''";
+    var resetSignals = $"${seqSig} = ${seqSig} + 1; ${nameSig} = ''; ${sizeSig} = ''; ${pctSig} = 0; ${stateSig} = 'idle'; ${msgSig} = ''";
     var resetFromFormExpr =
         $"if (evt.target && evt.target.contains(el)) {{ {resetSignals}; "
         + "const fi = el.querySelector('input[type=\"file\"]'); if (fi) fi.setCustomValidity(''); "
         + "const m = el.querySelector('[data-drop-meta]'); if (m) { m.removeAttribute('role'); m.textContent = 'Accepts .wasm app bundles up to 4 MiB'; } }";
     var fileChangeExpr =
-        $"const f = el.files && el.files[0]; "
+        $"${seqSig} = ${seqSig} + 1; const seq = ${seqSig}; const f = el.files && el.files[0]; "
         + $"if (!f) {{ {resetSignals}; el.setCustomValidity(''); return; }} "
         + string.Create(CultureInfo.InvariantCulture, $"const max = {DeployAppRequest.MaxComponentBytes}; ")
         + $"const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB'; "
         + $"${nameSig} = f.name; ${sizeSig} = fmt(f.size) + ' / 4 MB'; ${pctSig} = Math.min(100, Math.round((f.size / max) * 100)); "
         + $"if (f.size < 8 || f.size > max) {{ ${stateSig} = 'error'; ${msgSig} = f.size > max ? 'Bundle exceeds the 4 MiB uncompressed limit.' : 'File is too small to be a valid Wasm app bundle.'; el.setCustomValidity(${msgSig}); return; }} "
-        + $"${stateSig} = 'checking'; ${msgSig} = 'Checking Wasm bundle header...'; el.setCustomValidity(''); "
-        + $"f.slice(0, 8).arrayBuffer().then(buf => {{ "
+        + $"${stateSig} = 'checking'; ${msgSig} = 'Checking Wasm bundle header...'; el.setCustomValidity('Checking Wasm bundle header...'); "
+        + $"f.slice(0, 8).arrayBuffer().then(buf => {{ if (seq !== ${seqSig}) return; "
         + $"const b = new Uint8Array(buf); "
         + $"const ok = b.length === 8 && b[0] === 0 && b[1] === 97 && b[2] === 115 && b[3] === 109 && b[4] === 13 && b[5] === 0 && b[6] === 1 && b[7] === 0; "
         + $"if (!ok) {{ ${stateSig} = 'error'; ${msgSig} = 'Invalid Wasm app bundle. Run ts build and choose the generated .wasm file.'; el.setCustomValidity(${msgSig}); }} "
         + $"else if (f.size > 2097152) {{ ${stateSig} = 'warn'; ${msgSig} = 'Valid Wasm bundle. Large file — compressed size must stay under 1 MiB.'; el.setCustomValidity(''); }} "
         + $"else {{ ${stateSig} = 'valid'; ${msgSig} = 'Valid Wasm app bundle ready to deploy.'; el.setCustomValidity(''); }} "
-        + $"}});";
+        + $"}}).catch(() => {{ if (seq !== ${seqSig}) return; ${stateSig} = 'error'; ${msgSig} = 'Could not read the selected bundle. Choose the generated .wasm file again.'; el.setCustomValidity(${msgSig}); }});";
     var appInputId = $"{formId}-name";
     var fileInputId = $"{formId}-bundle";
     var dbInputId = $"{formId}-database";
@@ -61,7 +63,7 @@
         {
             <input type="hidden" name="mode" value="create" />
             <FormField Label="App name" For="@appInputId" Required="true" Hint="1–32 lowercase letters, numbers or hyphens. Start with a letter and end with a letter or number.">
-                <input class="ts-input input mono" id="@appInputId" name="app" placeholder="my-app" required maxlength="32" pattern="[a-z][a-z0-9-]{0,31}" autocomplete="off" spellcheck="false" />
+                <input class="ts-input input mono" id="@appInputId" name="app" placeholder="my-app" required maxlength="32" pattern="[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?" autocomplete="off" spellcheck="false" />
             </FormField>
         }
         else

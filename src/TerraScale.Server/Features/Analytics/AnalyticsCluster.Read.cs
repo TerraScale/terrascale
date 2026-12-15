@@ -8,11 +8,13 @@ public sealed partial class AnalyticsCluster
 
     private async ValueTask<ClusterRollupOutcome> ReadClusterAsync(string projectId, AnalyticsWindow window, string? database, CancellationToken cancellationToken)
     {
-        var watermarks = await rollups.ReadWatermarksAsync(cancellationToken);
-        return watermarks switch
+        var watermarksTask = rollups.ReadWatermarksAsync(cancellationToken).AsTask();
+        var stopsTask = rollups.ReadStopsAsync(cancellationToken).AsTask();
+        await Task.WhenAll(watermarksTask, stopsTask);
+        return await watermarksTask switch
         {
             AnalyticsStorageFailure failure => failure,
-            IReadOnlyDictionary<string, NodeWatermark> found => await ReadClusterAsync(projectId, window, database, found, await rollups.ReadStopsAsync(cancellationToken), cancellationToken),
+            IReadOnlyDictionary<string, NodeWatermark> found => await ReadClusterAsync(projectId, window, database, found, await stopsTask, cancellationToken),
         };
     }
 
@@ -175,7 +177,22 @@ public sealed partial class AnalyticsCluster
             }
         }
 
-        if (daily && window.StartEpoch < lastDay)
+        var readDays = daily && window.StartEpoch < lastDay;
+        var readHours = firstHour < lastHour;
+        if (readDays && readHours)
+        {
+            var daysTask = rollups.ReadRollupsAsync(projectId, AnalyticsStore.DayStep, window.StartEpoch, lastDay, null, database, cancellationToken).AsTask();
+            var hoursTask = rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, firstHour, lastHour, null, database, cancellationToken).AsTask();
+            await Task.WhenAll(daysTask, hoursTask);
+            if (AddPublished(await daysTask, true, published, accumulator, nodes) is { } failure)
+            {
+                return failure;
+            }
+
+            return AddPublished(await hoursTask, false, published, accumulator, nodes);
+        }
+
+        if (readDays)
         {
             var days = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.DayStep, window.StartEpoch, lastDay, null, database, cancellationToken);
             if (AddPublished(days, true, published, accumulator, nodes) is { } failure)
@@ -184,7 +201,7 @@ public sealed partial class AnalyticsCluster
             }
         }
 
-        if (firstHour >= lastHour) { return null; }
+        if (!readHours) { return null; }
         var hours = await rollups.ReadRollupsAsync(projectId, AnalyticsStore.HourStep, firstHour, lastHour, null, database, cancellationToken);
         return AddPublished(hours, false, published, accumulator, nodes);
     }

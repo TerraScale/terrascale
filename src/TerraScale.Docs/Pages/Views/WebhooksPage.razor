@@ -6,7 +6,7 @@
     <a href="#verify-signatures">Verify signatures</a>
     <a href="#redeliver">Retry</a>
 </nav>
-<p>Webhooks push signed JSON events to your HTTPS endpoint when documents, collections, databases, files, backups or billing change. Managing webhooks needs the owner's session or an API key with the <code>admin</code> scope; other keys get <code>403 insufficient_scope</code>.</p>
+<p>Webhooks push signed JSON events to your HTTPS endpoint when documents, collections, databases, files, backups or billing change. Managing webhooks needs a signed-in project Admin or Owner session or an API key with the <code>admin</code> scope; other keys get <code>403 insufficient_scope</code>.</p>
 
 <div class="ts-metric-bar" aria-label="Webhooks overview">
     <div class="ts-metric-item">
@@ -42,7 +42,7 @@
 </ApiParameterTable>
 <CodeSnippet Title="Request: create webhook" Language="Shell" Code="@WebhooksSnippets.S01" Id="webhooks-code-01" />
 <CodeSnippet Title="Response: 201 Created with one-time secret" Language="JSON" Code="@WebhooksSnippets.S02" Id="webhooks-code-02" />
-<p>Exceeding the project's webhook limit returns <code>409 webhook_limit_exceeded</code>. <code>description</code> is at most 512 characters, and the URL is checked against the <a href="#delivery-and-retries">target rules</a> on create and update. The deliveries list is newest first: <code>limit</code> is 1 to 100 (default 50), and pass the returned <code>nextCursor</code> as <code>before</code> for the next page (<code>nextCursor</code> is omitted on the last page).</p>
+<p>Exceeding the project's webhook limit returns <code>409 webhook_limit_exceeded</code>. <code>description</code> is at most 512 characters, and the URL is checked against the <a href="#delivery-and-retries">target rules</a> on create and update. The deliveries list is newest first: <code>limit</code> must be a positive integer (default 50; values above 100 are treated as 100), and pass the returned <code>nextCursor</code> as <code>before</code> for the next page (when <code>nextCursor</code> is absent, there are no older deliveries).</p>
 
 <DocsHeadingAnchor Level="3" Id="test" Text="Test" />
 <p><code>POST .../test</code> delivers a <code>webhook.ping</code> synchronously and answers once your endpoint responds or times out. The response is the recorded delivery, so <code>status</code> is already <code>delivered</code> or <code>failed</code>, with <code>lastStatusCode</code>, <code>lastError</code> and <code>lastDurationMs</code>. A ping is a single attempt with no retries, works on disabled webhooks, and never trips the circuit breaker. When a test ping returns <code>429 webhook_ping_rate_limited</code>, wait for the time indicated by <code>Retry-After</code>.</p>
@@ -79,7 +79,7 @@
 <p>Documents larger than 64 KiB are sent without <code>document</code> and with <code>truncated: true</code>; fetch them by id instead. The test endpoint sends <code>webhook.ping</code> with <code>webhookId</code> and <code>message</code>; it cannot be subscribed to.</p>
 
 <DocsHeadingAnchor Level="2" Id="database-webhooks" Text="Database webhooks" />
-<p>A webhook watches the whole project unless you set <code>database</code> when you create it. A database webhook gets events from that one database only. Use one to keep a search index or cache in sync with one database's documents, to tell a service when a collection is created or dropped, or to alert when that database's backups fail.</p>
+<p>A webhook watches the whole project—except tenant databases—unless you set <code>database</code> when you create it; tenant databases need a webhook scoped to that database. A database webhook gets events from that one database only. Use one to keep a search index or cache in sync with one database's documents, to tell a service when a collection is created or dropped, or to alert when that database's backups fail.</p>
 <CodeSnippet Title="Request: create a database webhook" Language="Shell" Code="@WebhooksSnippets.S06" Id="webhooks-code-06" />
 <ul>
     <li>A database webhook can subscribe to <code>document.created</code>, <code>document.updated</code>, <code>document.deleted</code>, <code>collection.created</code>, <code>collection.deleted</code>, the four <code>backup.*</code> events and <code>database.deleted</code>. Any other event returns <code>400 validation_error</code>, on create and on update.</li>
@@ -145,7 +145,9 @@
     <tr><td><code>400</code></td><td><code>validation_error</code></td><td>Bad URL, blocked target, unknown event, description too long, invalid database name, an event a database webhook cannot subscribe to, or a change to <code>database</code></td></tr>
     <tr><td><code>400</code></td><td><code>invalid_limit</code></td><td><code>limit</code> is not a positive integer</td></tr>
     <tr><td><code>403</code></td><td><code>insufficient_scope</code></td><td>API key without the <code>admin</code> scope</td></tr>
+    <tr><td><code>403</code></td><td><code>insufficient_role</code></td><td>Signed-in session below the project Admin role (Member or Viewer)</td></tr>
     <tr><td><code>403</code></td><td><code>api_key_required</code></td><td>A user session called a short <code>/webhooks/...</code> route; use <code>/projects/{projectId}/webhooks/...</code></td></tr>
+    <tr><td><code>403</code></td><td><code>feature_disabled</code></td><td>The <code>create-webhooks</code> feature is disabled for this project (create only)</td></tr>
     <tr><td><code>404</code></td><td><code>webhook_not_found</code></td><td>Unknown webhook or delivery id</td></tr>
     <tr><td><code>404</code></td><td><code>database_not_found</code></td><td>The <code>database</code> given on create does not exist in the project</td></tr>
     <tr><td><code>409</code></td><td><code>webhook_limit_exceeded</code></td><td>The project has reached its maximum number of webhooks</td></tr>
@@ -161,7 +163,7 @@
     <li>Go: <DocsLink Href="/docs/sdk-go#webhooks"><code>client.Webhooks(projectID)</code></DocsLink> and <DocsLink Href="/docs/sdk-go#verify-signatures"><code>VerifyWebhookSignature()</code></DocsLink></li>
     <li>Rust: <DocsLink Href="/docs/sdk-rust#webhooks"><code>client.webhooks(project_id)</code></DocsLink> and <DocsLink Href="/docs/sdk-rust#verify-signatures"><code>verify_webhook_signature()</code></DocsLink></li>
 </ul>
-<p>All four SDK webhook clients accept the project id and call the <code>/projects/{projectId}/webhooks/...</code> routes, which work with an <code>admin</code> API key for that project as well as the owner's session.</p>
+<p>All four SDK webhook clients accept the project id and call the <code>/projects/{projectId}/webhooks/...</code> routes, which work with an <code>admin</code> API key for that project as well as a signed-in project Admin or Owner session.</p>
 
 @code {
     private static readonly string[] RouteHeaders = ["Method", "Route", "Body", "Response"];

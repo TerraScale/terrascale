@@ -37,13 +37,15 @@
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../aggregate</code></td><td><code>AggregateRequest</code></td><td><code>AggregateResponse</code></td><td><code>read</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../search</code></td><td>Query string</td><td><code>QueryResponse</code></td><td><code>read</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../search</code></td><td><code>SearchRequest</code></td><td><code>QueryResponse</code></td><td><code>read</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../vector-search</code></td><td><code>VectorSearchRequest</code></td><td><code>VectorSearchResponse</code></td><td><code>read</code></td></tr>
+    <tr><td><Badge Tone="@DashboardTones.Info" Mono="true" Text="GET" /></td><td><code>.../export</code></td><td>Query string</td><td>Streamed NDJSON or JSON download</td><td><code>read</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../bulk/insert</code></td><td><code>{ "documents" }</code></td><td><code>201</code> <code>{ "items", "count" }</code></td><td><code>write</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../bulk/update</code></td><td><code>{ "where", "set" }</code></td><td><code>BulkWriteResponse</code></td><td><code>write</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>.../bulk/delete</code></td><td><code>{ "where" }</code></td><td><code>BulkWriteResponse</code></td><td><code>write</code></td></tr>
     <tr><td><Badge Tone="@DashboardTones.Ok" Mono="true" Text="POST" /></td><td><code>/databases/{database}/transactions</code></td><td><code>TransactionRequest</code></td><td><code>TransactionResponse</code></td><td><code>write</code></td></tr>
 </ApiParameterTable>
 <p>The examples use the <code>authors</code>, <code>posts</code> and <code>comments</code> collections from <DocsLink Href="/docs/data-model">Data Model</DocsLink>, where <code>posts.author_id</code> and <code>comments.post_id</code> are <code>Ref</code> fields.</p>
-<p>To keep a query result up to date instead of polling it, use <DocsLink Href="/docs/realtime">TerraScale Live</DocsLink>. Every route is also browsable and callable in the interactive reference at <a href="/api/docs"><code>/api/docs</code></a>, generated from the OpenAPI 3.1 document at <code>/openapi.json</code>.</p>
+<p>To keep a query result up to date instead of polling it, use <DocsLink Href="/docs/realtime">TerraScale Live</DocsLink>. Every route is also browsable and callable in the interactive reference at <a href="/api/docs"><code>/api/docs</code></a>, generated from the OpenAPI 3.1 document at <code>/openapi/terrascale.json</code> (also served as <code>/openapi.json</code>).</p>
 
 <DocsHeadingAnchor Level="2" Id="read-with-get" Text="Read with GET" />
 <p>The <code>GET</code> routes take everything as query string parameters, so they work from a browser, a cache or a plain <code>curl</code>.</p>
@@ -94,7 +96,7 @@
 <p>To keep a result current instead of running it again, call <code>watch</code> on the same SDK query builder. See <DocsLink Href="/docs/realtime#watch-a-query">Watch a query</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="2" Id="field-projection" Text="Field projection" />
-<p><code>select</code> lists the top-level <code>data</code> keys to return, such as <code>["title", "views"]</code> or <code>?select=title,views</code>. It works on <code>GET .../documents</code>, <code>GET .../documents/{id}</code>, <code>POST .../query</code> and both search routes.</p>
+<p><code>select</code> lists the top-level <code>data</code> keys to return, such as <code>["title", "views"]</code> or <code>?select=title,views</code>. It works on <code>GET .../documents</code>, <code>GET .../documents/{id}</code>, <code>POST .../query</code>, both search routes and <code>GET .../export</code>.</p>
 <ul>
     <li><code>id</code>, <code>createdAt</code> and <code>updatedAt</code> are always returned outside <code>data</code>.</li>
     <li>Included relations are always kept under their output key, so <code>select=title&amp;include=author</code> returns <code>title</code> and <code>author</code>.</li>
@@ -146,7 +148,7 @@
 <p>An object is read as canonical only when it has an <code>op</code> key and no keys other than <code>op</code>, <code>field</code>, <code>value</code>, <code>children</code>, <code>relationName</code> and <code>relationFilter</code>. Anything else is shorthand, so a document field literally named <code>op</code> still filters as shorthand when combined with another key. Shorthand and canonical nodes can be nested inside each other.</p>
 
 <DocsHeadingAnchor Level="2" Id="canonical-filters" Text="Canonical filters" />
-<p>The canonical <code>FilterNode</code> is the AST every filter compiles to, and the shape the SDK filter builders produce. <code>field</code> accepts typed fields, <code>id</code>, and JSON paths such as <code>meta.source.channel</code>.</p>
+<p>The canonical <code>FilterNode</code> is the AST every filter compiles to, and the shape the SDK filter builders produce. <code>field</code> accepts typed fields, <code>id</code>, <code>createdAt</code>, <code>updatedAt</code>, and JSON paths such as <code>meta.source.channel</code>.</p>
 <CodeSnippet Title="Canonical FilterNode shape" Language="JSON" Code="@QueryingSnippets.S13" Id="querying-code-13" />
 <ApiParameterTable Caption="Canonical FilterNode operators" Headers="@CanonicalOpHeaders">
     <tr><td><code>Eq</code></td><td><code>field</code>, <code>value</code></td><td><code>{ "op": "Eq", "field": "published", "value": true }</code></td></tr>
@@ -276,7 +278,7 @@
 <CodeSnippet Title="Response: BulkWriteResponse" Language="JSON" Code="@QueryingSnippets.S28" Id="querying-code-28" />
 
 <DocsHeadingAnchor Level="2" Id="export" Text="Export" />
-<p><code>GET .../collections/{collection}/export</code> streams every matching document as a file download. The server reads the collection in pages of 500 and writes each page straight to the response, keeping memory flat even for 50,000-document exports.</p>
+<p><code>GET .../collections/{collection}/export</code> streams every matching document as a file download. The server streams the matching documents from one ordered query to the response as it reads them, rather than holding the whole export in memory.</p>
 <CodeSnippet Title="Request: stream NDJSON export" Language="Shell" Code="@QueryingSnippets.S31" Id="querying-code-31" />
 <ApiParameterTable Caption="Export query parameters" Headers="@ParamNotesHeaders">
     <tr><td><code>format</code></td><td><code>ndjson</code> (default) writes <code>application/x-ndjson</code> with one <code>StoredDocument</code> per line; <code>json</code> writes <code>application/json</code> with one array</td></tr>
@@ -295,7 +297,7 @@
 <p>SDK streaming helpers: <DocsLink Href="/docs/sdk-dotnet#export-and-import">.NET <code>ExportStreamAsync</code></DocsLink>, <DocsLink Href="/docs/sdk-typescript#export-and-import">TypeScript <code>export()</code></DocsLink>, <DocsLink Href="/docs/sdk-go#export-and-import">Go export</DocsLink> and <DocsLink Href="/docs/sdk-rust#export-and-import">Rust export</DocsLink>.</p>
 
 <DocsHeadingAnchor Level="3" Id="explorer-import-and-export" Text="Console import and export" />
-<p>The <strong>Documents</strong> tab of each database in the console has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 2 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
+<p>The <strong>Documents</strong> tab of each database in the console has <strong>Export NDJSON</strong> and <strong>Export JSON</strong> buttons that download the selected collection with the current filter and sort. <strong>Import JSON / NDJSON</strong> accepts a pasted or uploaded JSON array (<code>[{...}, {...}]</code>) or NDJSON lines, up to 250 documents and 1.9 MiB, and inserts them with one atomic <a href="#bulk-insert">bulk insert</a>: every document is created or none are, and the exact error is shown on failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="transactions" Text="Transactions" />
 <p><code>POST /databases/{database}/transactions</code> runs up to 250 operations in one transaction across any collections in the database. Each committed item uses one database operation. A transaction with three writes uses three operations, even if all three target the same document. If the transaction rolls back, it uses zero.</p>
