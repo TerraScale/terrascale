@@ -51,16 +51,16 @@ internal readonly partial struct QueueStore
 
     private const string BrokerAckDeleteSql = """
         DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0
-        RETURNING broker_seq,lane
+        RETURNING broker_seq,lane,dispatch_gen
         """;
 
     private const string BrokerExtendUpdateSql = """
         UPDATE _ts_jobs SET due=?5 WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0
-        RETURNING attempt,broker_seq
+        RETURNING attempt,broker_seq,dispatch_gen
         """;
 
     private const string BrokerSettleFindSql = """
-        SELECT seq,attempt,lane,broker_seq FROM _ts_jobs
+        SELECT seq,attempt,lane,broker_seq,dispatch_gen FROM _ts_jobs
         WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0
         """;
 
@@ -74,8 +74,8 @@ internal readonly partial struct QueueStore
         WHERE queue=?1 AND dead=0 AND broker_state=1 AND (lease IS NULL OR due<=?2)
         """;
 
-    private const string PendingOutboxQueuesSql = """
-        SELECT DISTINCT queue FROM _ts_jobs WHERE dead=0 AND broker_state=0 AND due<=?1 LIMIT ?2
+    private const string PendingOutboxQueuesSql = $"""
+        SELECT DISTINCT j.queue FROM _ts_jobs j WHERE j.dead=0 AND j.broker_state=0 AND j.due<=?1 AND {Head} LIMIT ?2
         """;
 
     private const string PendingOutboxNextDueSql = """
@@ -138,7 +138,7 @@ internal readonly partial struct QueueStore
         }
         finally { lease.Return(healthy, alreadyReset: wasReset); }
 
-        var nextDueAt = ReadNextDue(queueUtf8);
+        var nextDueAt = ReadNextDue(queueUtf8, futureOnly: true);
         var hasReadyBroker = HasReadyBrokerRow(queueUtf8);
         return new QueueOutboxBatch(true, items, meta.Attempts, meta.Visibility, nextDueAt, hasReadyBroker);
     }
@@ -317,7 +317,7 @@ internal readonly partial struct QueueStore
 
         if (cmd.Action == "ack")
         {
-            if (!TryDeleteAckedBroker(queueUtf8, cmd.Id, cmd.Lease, out var ackSeq, out var hadLane))
+            if (!TryDeleteAckedBroker(queueUtf8, cmd.Id, cmd.Lease, out var ackSeq, out var hadLane, out var ackGen))
             {
                 return new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
             }
@@ -331,7 +331,7 @@ internal readonly partial struct QueueStore
                 pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
                     SerializeSingleRemoveDeltaFast(in next, queueUtf8, _now, cmd.Id)));
             }
-            return new QueueBrokerSettled(cmd.Id, null, DeadLettered: false, RetryDelayMs: 0, ackSeq, UnblockedLane: hadLane, RequeuedOutbox: false);
+            return new QueueBrokerSettled(cmd.Id, null, DeadLettered: false, RetryDelayMs: 0, ackSeq, ackGen, UnblockedLane: hadLane, RequeuedOutbox: false);
         }
 
         if (cmd.Action == "extend")
@@ -342,7 +342,7 @@ internal readonly partial struct QueueStore
             if (cmd.VisibilitySeconds is { } explicitVis) { visibility = explicitVis; }
             else { meta = LoadMeta(queueUtf8); visibility = meta.Visibility; hasMeta = true; }
             var expires = _now + visibility * 1000L;
-            if (!TryExtendLeaseBroker(queueUtf8, cmd.Id, cmd.Lease, expires, out var extendAttempt, out var extendSeq))
+            if (!TryExtendLeaseBroker(queueUtf8, cmd.Id, cmd.Lease, expires, out var extendAttempt, out var extendSeq, out var extendGen))
             {
                 return new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
             }
@@ -356,11 +356,11 @@ internal readonly partial struct QueueStore
                 pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
                     SerializeSingleUpdateDeltaFast(in meta, queueUtf8, _now, cmd.Id, expires, extendAttempt, cmd.Lease, dead: false)));
             }
-            return new QueueBrokerSettled(cmd.Id, At(expires), DeadLettered: false, RetryDelayMs: 0, extendSeq, UnblockedLane: false, RequeuedOutbox: false);
+            return new QueueBrokerSettled(cmd.Id, At(expires), DeadLettered: false, RetryDelayMs: 0, extendSeq, extendGen, UnblockedLane: false, RequeuedOutbox: false);
         }
 
         var retryMeta = LoadMeta(queueUtf8);
-        if (!TryFindActiveLeaseBroker(queueUtf8, cmd.Id, cmd.Lease, out var seq, out var attempt, out var retryLane, out var retrySeq))
+        if (!TryFindActiveLeaseBroker(queueUtf8, cmd.Id, cmd.Lease, out var seq, out var attempt, out var retryLane, out var retrySeq, out var retryGen))
         {
             return new QueueFailure(409, "lease_lost", "The message lease is no longer active.");
         }
@@ -387,7 +387,7 @@ internal readonly partial struct QueueStore
             pending.Add(new PendingOp(OpLogKinds.Queue, "ts_queues", null, string.Empty, 0,
                 SerializeSingleUpdateDeltaFast(in retryMeta, queueUtf8, _now, cmd.Id, due, attempt, lease: null, dead: exhausted)));
         }
-        return new QueueBrokerSettled(cmd.Id, null, DeadLettered: exhausted, RetryDelayMs: delay, retrySeq,
+        return new QueueBrokerSettled(cmd.Id, null, DeadLettered: exhausted, RetryDelayMs: delay, retrySeq, retryGen,
             UnblockedLane: exhausted && retryLane, RequeuedOutbox: requeuedOutbox);
     }
 
@@ -653,7 +653,7 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private bool TryDeleteAckedBroker(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, out ulong brokerSeq, out bool hadLane)
+    private bool TryDeleteAckedBroker(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, out ulong brokerSeq, out bool hadLane, out long dispatchGen)
     {
         Borrow(BrokerAckDeleteSql, out var lease);
         var healthy = false;
@@ -670,11 +670,13 @@ internal readonly partial struct QueueStore
             BindInt64(stmt, pStmt, 4, _now);
             var rc = StepStmt(stmt, pStmt);
             brokerSeq = 0;
+            dispatchGen = 0;
             hadLane = false;
             var deleted = false;
             if (rc == raw.SQLITE_ROW)
             {
                 brokerSeq = unchecked((ulong)ColInt64(stmt, pStmt, 0));
+                dispatchGen = ColInt64(stmt, pStmt, 2);
                 hadLane = ColType(stmt, pStmt, 1) != raw.SQLITE_NULL;
                 deleted = true;
                 var doneRc = StepStmt(stmt, pStmt);
@@ -689,7 +691,7 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private bool TryExtendLeaseBroker(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, long expires, out int attempt, out ulong brokerSeq)
+    private bool TryExtendLeaseBroker(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, long expires, out int attempt, out ulong brokerSeq, out long dispatchGen)
     {
         Borrow(BrokerExtendUpdateSql, out var lease);
         var healthy = false;
@@ -708,11 +710,13 @@ internal readonly partial struct QueueStore
             var rc = StepStmt(stmt, pStmt);
             attempt = 0;
             brokerSeq = 0;
+            dispatchGen = 0;
             var updated = false;
             if (rc == raw.SQLITE_ROW)
             {
                 attempt = (int)ColInt64(stmt, pStmt, 0);
                 brokerSeq = unchecked((ulong)ColInt64(stmt, pStmt, 1));
+                dispatchGen = ColInt64(stmt, pStmt, 2);
                 updated = true;
                 var doneRc = StepStmt(stmt, pStmt);
                 if (doneRc != raw.SQLITE_DONE) { ThrowSqliteError(doneRc); }
@@ -726,7 +730,7 @@ internal readonly partial struct QueueStore
         finally { lease.Return(healthy, alreadyReset: wasReset); }
     }
 
-    private bool TryFindActiveLeaseBroker(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, out long seq, out int attempt, out bool hadLane, out ulong brokerSeq)
+    private bool TryFindActiveLeaseBroker(ReadOnlySpan<byte> queueUtf8, string id, string leaseToken, out long seq, out int attempt, out bool hadLane, out ulong brokerSeq, out long dispatchGen)
     {
         Borrow(BrokerSettleFindSql, out var lease);
         var healthy = false;
@@ -746,6 +750,7 @@ internal readonly partial struct QueueStore
             attempt = 0;
             hadLane = false;
             brokerSeq = 0;
+            dispatchGen = 0;
             var found = false;
             if (rc == raw.SQLITE_ROW)
             {
@@ -753,6 +758,7 @@ internal readonly partial struct QueueStore
                 attempt = (int)ColInt64(stmt, pStmt, 1);
                 hadLane = ColType(stmt, pStmt, 2) != raw.SQLITE_NULL;
                 brokerSeq = unchecked((ulong)ColInt64(stmt, pStmt, 3));
+                dispatchGen = ColInt64(stmt, pStmt, 4);
                 found = true;
             }
             else if (rc != raw.SQLITE_DONE) { ThrowSqliteError(rc); }

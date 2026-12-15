@@ -37,10 +37,11 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     private readonly SemaphoreSlim _streamGate = new(1, 1);
     private readonly ConcurrentDictionary<(string DatabaseKey, string Queue), QueueChannelState> _channels = new();
     private readonly ConcurrentDictionary<InFlightKey, InFlightDelivery> _inFlight = new();
-    private readonly Channel<(string DatabaseKey, string Queue)> _outboxWake = Channel.CreateBounded<(string DatabaseKey, string Queue)>(
+    private readonly Channel<(string DatabaseKey, string? Queue)?> _outboxWake = Channel.CreateBounded<(string DatabaseKey, string? Queue)?>(
         new BoundedChannelOptions(4096) { SingleReader = true, SingleWriter = false });
     private readonly Lock _scheduleLock = new();
-    private readonly Dictionary<(string DatabaseKey, string Queue), long> _scheduledQueues = [];
+    private long _nextWakeMs;
+    private readonly Dictionary<(string DatabaseKey, string? Queue), long> _scheduledQueues = [];
 
     private INatsJSContext? _js;
     private volatile bool _streamReady;
@@ -79,15 +80,6 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     internal static string DatabaseToken(string databaseKey) => HashHex16(databaseKey);
 
     internal static string QueueToken(string queue) => HashHex16(queue);
-
-    internal static string SubjectFor(string databaseKey, string queue) =>
-        $"{SubjectPrefix}{DatabaseToken(databaseKey)}.{QueueToken(queue)}";
-
-    internal static string ConsumerNameFor(string databaseKey, string queue) =>
-        $"q_{DatabaseToken(databaseKey)}_{QueueToken(queue)}";
-
-    internal static string MessageIdFor(string databaseKey, string queue, string id, long dispatchGen) =>
-        $"tsq:{DatabaseToken(databaseKey)}:{QueueToken(queue)}:{id}:{dispatchGen}";
 
     internal static TimeSpan ComputeAckWait(int visibilitySeconds) =>
         TimeSpan.FromSeconds(Math.Clamp(visibilitySeconds, 1, 30));
@@ -262,10 +254,7 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
                 NotifyOutbox(pair.Key.DatabaseKey, pair.Key.Queue);
             }
         }
-        if (_cts is { IsCancellationRequested: false } cts)
-        {
-            _ = Task.Run(() => SweepDatabaseOutboxAsync(databaseKey, cts.Token), CancellationToken.None);
-        }
+        RequestFlush(databaseKey, null);
     }
 
     private async Task CleanupDeletedDatabaseAsync(string databaseKey, List<QueueChannelState> removed)
@@ -306,10 +295,7 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
 
     private QueueChannelState GetOrAddChannel(string databaseKey, string queue) =>
         _channels.GetOrAdd((databaseKey, queue), static key => new QueueChannelState(
-            key.DatabaseKey,
-            key.Queue,
-            SubjectFor(key.DatabaseKey, key.Queue),
-            ConsumerNameFor(key.DatabaseKey, key.Queue)));
+            DatabaseToken(key.DatabaseKey), QueueToken(key.Queue)));
 
     private async ValueTask<INatsJSContext> EnsureStreamAsync(CancellationToken cancellationToken)
     {
@@ -440,9 +426,9 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
     private static byte[] SerializeEnvelope(string id, long dispatchGen) =>
         JsonSerializer.SerializeToUtf8Bytes(new BrokerEnvelope(id, dispatchGen), ServerJson.Options);
 
-    private static bool TryDeserializeEnvelope(byte[]? data, out BrokerEnvelope envelope)
+    private static bool TryDeserializeEnvelope(ReadOnlySpan<byte> data, out BrokerEnvelope envelope)
     {
-        if (data is null || data.Length == 0)
+        if (data.IsEmpty)
         {
             envelope = default;
             return false;
@@ -489,15 +475,15 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
             Volatile.Write(ref _nextHeartbeatMs, nowMs + _heartbeatIntervalMs);
     }
 
-    private sealed class QueueChannelState(string databaseKey, string queue, string subject, string consumerName) : IDisposable
+    private sealed class QueueChannelState(string databaseToken, string queueToken) : IDisposable
     {
         private readonly Lock _wakeLock = new();
-        private TaskCompletionSource _wakeTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly string _messagePrefix = $"tsq:{databaseToken}:{queueToken}:";
+        private TaskCompletionSource? _wakeTcs;
 
-        public string DatabaseKey { get; } = databaseKey;
-        public string Queue { get; } = queue;
-        public string Subject { get; } = subject;
-        public string ConsumerName { get; } = consumerName;
+        public string Subject { get; } = $"{SubjectPrefix}{databaseToken}.{queueToken}";
+        public string ConsumerName { get; } = $"q_{databaseToken}_{queueToken}";
+        public string MessageIdFor(QueueOutboxItem item) => $"{_messagePrefix}{item.Id}:{item.DispatchGen}";
         public SemaphoreSlim OutboxGate { get; } = new(1, 1);
         public SemaphoreSlim ConsumerGate { get; } = new(1, 1);
         public INatsJSConsumer? Consumer;
@@ -507,7 +493,7 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
         public long NextScheduledDueMs;
         public int LastVisibilitySeconds = 30;
         public bool QueueExists;
-        public bool Initialized;
+        public volatile bool Initialized;
         public bool LastHasReadyBrokerRows;
 
         public Task WakeTask
@@ -516,20 +502,20 @@ public sealed partial class QueueJetStreamBroker : IHostedService, IAsyncDisposa
             {
                 lock (_wakeLock)
                 {
-                    return _wakeTcs.Task;
+                    return (_wakeTcs ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
                 }
             }
         }
 
         public void PulseWake()
         {
-            TaskCompletionSource previous;
+            TaskCompletionSource? previous;
             lock (_wakeLock)
             {
                 previous = _wakeTcs;
-                _wakeTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _wakeTcs = null;
             }
-            previous.TrySetResult();
+            previous?.TrySetResult();
         }
 
         public void Dispose()

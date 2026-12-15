@@ -18,6 +18,10 @@ internal readonly partial struct QueueStore
         SELECT j.due FROM _ts_jobs j WHERE j.queue=?1 AND j.dead=0 AND {Head} ORDER BY j.due LIMIT 1
         """;
 
+    private const string NextFutureDueSql = $"""
+        SELECT j.due FROM _ts_jobs j WHERE j.queue=?1 AND j.dead=0 AND j.due>?2 AND {Head} ORDER BY j.due LIMIT 1
+        """;
+
     private const string AckDeleteSql = "DELETE FROM _ts_jobs WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0 RETURNING 1";
     private const string ExtendUpdateSql = "UPDATE _ts_jobs SET due=?5 WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0 RETURNING attempt";
     private const string SettleFindSql = "SELECT seq,attempt FROM _ts_jobs WHERE queue=?1 AND id=?2 AND lease=?3 AND due>?4 AND dead=0";
@@ -154,9 +158,9 @@ internal readonly partial struct QueueStore
         finally { ReturnUpdateBuffer(updates); }
     }
 
-    private DateTimeOffset? ReadNextDue(ReadOnlySpan<byte> queueUtf8)
+    private DateTimeOffset? ReadNextDue(ReadOnlySpan<byte> queueUtf8, bool futureOnly = false)
     {
-        Borrow(ReceiveNextDueSql, out var lease);
+        Borrow(futureOnly ? NextFutureDueSql : ReceiveNextDueSql, out var lease);
         var healthy = false;
         var wasReset = false;
         try
@@ -164,6 +168,7 @@ internal readonly partial struct QueueStore
             var stmt = lease.Stmt!;
             var pStmt = lease.StmtPtr;
             BindUtf8Static(stmt, pStmt, 1, queueUtf8);
+            if (futureOnly) { BindInt64(stmt, pStmt, 2, _now); }
             var rc = StepStmt(stmt, pStmt);
             DateTimeOffset? result = null;
             if (rc == raw.SQLITE_ROW) { if (ColType(stmt, pStmt, 0) != raw.SQLITE_NULL) { result = At(ColInt64(stmt, pStmt, 0)); } }

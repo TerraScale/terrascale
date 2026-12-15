@@ -27,13 +27,18 @@ public sealed partial class QueueJetStreamBroker
         var channel = GetOrAddChannel(databaseKey, queue);
         Interlocked.Increment(ref channel.DirtyVersion);
         channel.PulseWake();
+        RequestFlush(databaseKey, queue);
+    }
+
+    private void RequestFlush(string databaseKey, string? queue)
+    {
         if (!_outboxWake.Writer.TryWrite((databaseKey, queue)))
         {
-            ScheduleQueueFlush(databaseKey, queue, 0);
+            ScheduleFlush(databaseKey, queue, 0);
         }
     }
 
-    private void ScheduleQueueFlush(string databaseKey, string queue, long dueMs)
+    private void ScheduleFlush(string databaseKey, string? queue, long dueMs)
     {
         var key = (databaseKey, queue);
         lock (_scheduleLock)
@@ -41,6 +46,11 @@ public sealed partial class QueueJetStreamBroker
             if (!_scheduledQueues.TryGetValue(key, out var existing) || dueMs < existing)
             {
                 _scheduledQueues[key] = dueMs;
+                if (dueMs > 0 && dueMs < _nextWakeMs)
+                {
+                    _nextWakeMs = dueMs;
+                    _outboxWake.Writer.TryWrite(null);
+                }
             }
         }
     }
@@ -53,6 +63,29 @@ public sealed partial class QueueJetStreamBroker
         }
     }
 
+    private bool TryReadFlushed(QueueChannelState channel, out OutboxFlushResult result)
+    {
+        result = default;
+        if (!channel.Initialized || Volatile.Read(ref channel.FlushedVersion) < Volatile.Read(ref channel.DirtyVersion))
+        {
+            return false;
+        }
+        var nextDue = Volatile.Read(ref channel.NextScheduledDueMs);
+        if (nextDue > 0 && nextDue <= _time.GetUtcNow().ToUnixTimeMilliseconds())
+        {
+            return false;
+        }
+        result = new OutboxFlushResult(
+            channel.QueueExists,
+            0,
+            channel.LastVisibilitySeconds,
+            nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
+            channel.LastHasReadyBrokerRows,
+            null,
+            null);
+        return true;
+    }
+
     private async ValueTask<OutboxFlushResult> FlushOutboxAsync(
         string databaseKey,
         string queue,
@@ -60,28 +93,19 @@ public sealed partial class QueueJetStreamBroker
         CancellationToken cancellationToken)
     {
         var channel = GetOrAddChannel(databaseKey, queue);
-        var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
-        if (!force && channel.Initialized)
+        if (!force && TryReadFlushed(channel, out var cached))
         {
-            var dirty = Volatile.Read(ref channel.DirtyVersion);
-            var flushed = Volatile.Read(ref channel.FlushedVersion);
-            var nextDue = Volatile.Read(ref channel.NextScheduledDueMs);
-            if (flushed >= dirty && (nextDue == 0 || nowMs < nextDue))
-            {
-                return new OutboxFlushResult(
-                    channel.QueueExists,
-                    0,
-                    channel.LastVisibilitySeconds,
-                    nextDue > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(nextDue) : null,
-                    channel.LastHasReadyBrokerRows,
-                    null,
-                    null);
-            }
+            return cached;
         }
 
         await channel.OutboxGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            if (!force && TryReadFlushed(channel, out cached))
+            {
+                return cached;
+            }
+            channel.Initialized = false;
             var totalPublished = 0;
             for (var round = 0; round < MaxOutboxBatchesPerFlush; round++)
             {
@@ -97,13 +121,12 @@ public sealed partial class QueueJetStreamBroker
                         channel.QueueExists = batch.QueueExists;
                         channel.LastVisibilitySeconds = batch.VisibilitySeconds;
                         channel.LastHasReadyBrokerRows = batch.HasReadyBrokerRows || totalPublished > 0;
-                        channel.Initialized = true;
 
                         var nextDueMs = batch.NextDueAt?.ToUnixTimeMilliseconds() ?? 0L;
                         Volatile.Write(ref channel.NextScheduledDueMs, nextDueMs);
-                        if (nextDueMs > _time.GetUtcNow().ToUnixTimeMilliseconds())
+                        if (nextDueMs > 0)
                         {
-                            ScheduleQueueFlush(databaseKey, queue, nextDueMs);
+                            ScheduleFlush(databaseKey, queue, nextDueMs);
                         }
                         else
                         {
@@ -113,6 +136,7 @@ public sealed partial class QueueJetStreamBroker
                         if (!batch.QueueExists || batch.Items.Count == 0)
                         {
                             Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                            channel.Initialized = true;
                             return new OutboxFlushResult(
                                 batch.QueueExists,
                                 totalPublished,
@@ -125,6 +149,7 @@ public sealed partial class QueueJetStreamBroker
 
                         if (_nats is null || _nats.ConnectionState == NatsConnectionState.Reconnecting)
                         {
+                            ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
                             return new OutboxFlushResult(
                                 true,
                                 totalPublished,
@@ -154,13 +179,14 @@ public sealed partial class QueueJetStreamBroker
 
                         if (publishError is not null)
                         {
-                            ScheduleQueueFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
+                            ScheduleFlush(databaseKey, queue, _time.GetUtcNow().ToUnixTimeMilliseconds() + 500L);
                             return new OutboxFlushResult(true, totalPublished, batch.VisibilitySeconds, batch.NextDueAt, channel.LastHasReadyBrokerRows, publishError, null);
                         }
 
                         if (batch.Items.Count < OutboxBatchSize)
                         {
                             Volatile.Write(ref channel.FlushedVersion, targetDirty);
+                            channel.Initialized = true;
                             return new OutboxFlushResult(
                                 true,
                                 totalPublished,
@@ -174,6 +200,8 @@ public sealed partial class QueueJetStreamBroker
                 }
             }
 
+            Interlocked.Increment(ref channel.DirtyVersion);
+            RequestFlush(databaseKey, queue);
             return new OutboxFlushResult(
                 channel.QueueExists,
                 totalPublished,
@@ -206,7 +234,7 @@ public sealed partial class QueueJetStreamBroker
             {
                 var item = items[0];
                 var payload = SerializeEnvelope(item.Id, item.DispatchGen);
-                var msgId = MessageIdFor(channel.DatabaseKey, channel.Queue, item.Id, item.DispatchGen);
+                var msgId = channel.MessageIdFor(item);
                 var ack = await js.PublishAsync(
                     channel.Subject,
                     payload,
@@ -258,7 +286,7 @@ public sealed partial class QueueJetStreamBroker
         try
         {
             var payload = SerializeEnvelope(item.Id, item.DispatchGen);
-            var msgId = MessageIdFor(channel.DatabaseKey, channel.Queue, item.Id, item.DispatchGen);
+            var msgId = channel.MessageIdFor(item);
             var ack = await js.PublishAsync(
                 channel.Subject,
                 payload,
@@ -293,45 +321,43 @@ public sealed partial class QueueJetStreamBroker
         }
 
         var nextSweepAtMs = _time.GetUtcNow().ToUnixTimeMilliseconds() + (long)RecoverySweepInterval.TotalMilliseconds;
-        var batch = new HashSet<(string DatabaseKey, string Queue)>();
+        var batch = new HashSet<(string DatabaseKey, string? Queue)>();
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
+                if (_time.GetUtcNow().ToUnixTimeMilliseconds() >= nextSweepAtMs)
+                {
+                    await SweepLocalDatabasesForRecoveryAsync(stoppingToken).ConfigureAwait(false);
+                    nextSweepAtMs = _time.GetUtcNow().ToUnixTimeMilliseconds() + (long)RecoverySweepInterval.TotalMilliseconds;
+                }
+
                 batch.Clear();
                 for (var i = 0; i < 4096 && _outboxWake.Reader.TryRead(out var item); i++)
                 {
-                    batch.Add(item);
+                    if (item is { } request) { batch.Add(request); }
                 }
 
                 var nowMs = _time.GetUtcNow().ToUnixTimeMilliseconds();
-                CollectDueScheduledQueues(nowMs, batch, out var earliestScheduledMs);
+                var nextWake = CollectDueScheduledQueues(nowMs, batch, nextSweepAtMs);
 
                 if (batch.Count > 0)
                 {
                     foreach (var (dbKey, queue) in batch)
                     {
                         if (stoppingToken.IsCancellationRequested) { return; }
+                        if (queue is null)
+                        {
+                            await SweepDatabaseOutboxAsync(dbKey, stoppingToken).ConfigureAwait(false);
+                            continue;
+                        }
                         _ = await FlushOutboxAsync(dbKey, queue, force: false, stoppingToken).ConfigureAwait(false);
                     }
                     continue;
                 }
 
-                if (nowMs >= nextSweepAtMs)
-                {
-                    await SweepLocalDatabasesForRecoveryAsync(stoppingToken).ConfigureAwait(false);
-                    nextSweepAtMs = _time.GetUtcNow().ToUnixTimeMilliseconds() + (long)RecoverySweepInterval.TotalMilliseconds;
-                    continue;
-                }
-
-                var waitMs = Math.Max(10L, nextSweepAtMs - nowMs);
-                if (earliestScheduledMs > 0)
-                {
-                    var untilScheduled = Math.Max(10L, earliestScheduledMs - nowMs);
-                    if (untilScheduled < waitMs) { waitMs = untilScheduled; }
-                }
-
+                var waitMs = Math.Max(10L, nextWake - nowMs);
                 using var delayCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(waitMs), _time);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, delayCts.Token);
                 try
@@ -365,22 +391,20 @@ public sealed partial class QueueJetStreamBroker
         }
     }
 
-    private void CollectDueScheduledQueues(long nowMs, HashSet<(string DatabaseKey, string Queue)> due, out long earliestFutureMs)
+    private long CollectDueScheduledQueues(long nowMs, HashSet<(string DatabaseKey, string? Queue)> due, long nextWake)
     {
-        earliestFutureMs = 0;
         lock (_scheduleLock)
         {
-            if (_scheduledQueues.Count == 0) { return; }
-            List<(string DatabaseKey, string Queue)>? ready = null;
+            List<(string DatabaseKey, string? Queue)>? ready = null;
             foreach (var (key, dueMs) in _scheduledQueues)
             {
                 if (dueMs <= nowMs)
                 {
                     (ready ??= []).Add(key);
                 }
-                else if (earliestFutureMs == 0 || dueMs < earliestFutureMs)
+                else if (dueMs < nextWake)
                 {
-                    earliestFutureMs = dueMs;
+                    nextWake = dueMs;
                 }
             }
             if (ready is not null)
@@ -391,6 +415,8 @@ public sealed partial class QueueJetStreamBroker
                     due.Add(ready[i]);
                 }
             }
+            _nextWakeMs = due.Count == 0 ? nextWake : 0;
+            return nextWake;
         }
     }
 
@@ -415,11 +441,18 @@ public sealed partial class QueueJetStreamBroker
             return;
         }
 
-        var pending = await _engine.ListPendingQueueOutboxAsync(databaseKey, 64, cancellationToken).ConfigureAwait(false);
-        if (pending is not QueuePendingList list || list.DueQueues.Count == 0)
+        const int pageSize = 64;
+        var pending = await _engine.ListPendingQueueOutboxAsync(databaseKey, pageSize, cancellationToken).ConfigureAwait(false);
+        if (pending is not QueuePendingList list)
         {
             return;
         }
+
+        if (list.NextDueAt is { } nextDue)
+        {
+            ScheduleFlush(databaseKey, null, nextDue.ToUnixTimeMilliseconds());
+        }
+        if (list.DueQueues.Count == 0) { return; }
 
         var lookup = await _systemStore.GetDatabaseByNameAsync(projectId, databaseName, cancellationToken).ConfigureAwait(false);
         if (lookup is not DatabaseInfo database)
@@ -432,22 +465,19 @@ public sealed partial class QueueJetStreamBroker
             return;
         }
 
+        var madeProgress = false;
         for (var i = 0; i < list.DueQueues.Count; i++)
         {
             if (cancellationToken.IsCancellationRequested) { return; }
             var queue = list.DueQueues[i];
             var channel = GetOrAddChannel(databaseKey, queue);
             Interlocked.Increment(ref channel.DirtyVersion);
-            _ = await FlushOutboxAsync(databaseKey, queue, force: true, cancellationToken).ConfigureAwait(false);
+            var result = await FlushOutboxAsync(databaseKey, queue, force: true, cancellationToken).ConfigureAwait(false);
+            madeProgress |= result.PublishedCount > 0;
         }
-
-        if (list.NextDueAt is { } nextDue && list.DueQueues.Count > 0)
+        if (madeProgress && list.DueQueues.Count == pageSize)
         {
-            var dueMs = nextDue.ToUnixTimeMilliseconds();
-            for (var i = 0; i < list.DueQueues.Count; i++)
-            {
-                ScheduleQueueFlush(databaseKey, list.DueQueues[i], dueMs);
-            }
+            RequestFlush(databaseKey, null);
         }
     }
 }

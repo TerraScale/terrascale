@@ -47,6 +47,7 @@ public sealed record QueueBrokerSettled(
     bool DeadLettered,
     long RetryDelayMs,
     ulong BrokerSeq,
+    long DispatchGen,
     bool UnblockedLane,
     bool RequeuedOutbox);
 

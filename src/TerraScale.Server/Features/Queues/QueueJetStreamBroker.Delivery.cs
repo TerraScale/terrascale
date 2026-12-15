@@ -30,6 +30,7 @@ public sealed partial class QueueJetStreamBroker
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            var wake = waitMs > 0 ? channel.WakeTask : Task.CompletedTask;
             var flush = await FlushOutboxAsync(databaseKey, command.Queue, force: false, cancellationToken).ConfigureAwait(false);
             if (flush.Failure is { } flushFailure)
             {
@@ -52,7 +53,7 @@ public sealed partial class QueueJetStreamBroker
                 {
                     return new QueueReceived([]);
                 }
-                await WaitChannelWakeAsync(channel, remMissing, cancellationToken).ConfigureAwait(false);
+                await WaitChannelWakeAsync(wake, remMissing, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -133,7 +134,7 @@ public sealed partial class QueueJetStreamBroker
 
             if (slice <= TimeSpan.FromSeconds(1))
             {
-                await WaitChannelWakeAsync(channel, TimeSpan.FromMilliseconds(Math.Min(100, slice.TotalMilliseconds)), cancellationToken).ConfigureAwait(false);
+                await WaitChannelWakeAsync(wake, TimeSpan.FromMilliseconds(Math.Min(100, slice.TotalMilliseconds)), cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -217,23 +218,6 @@ public sealed partial class QueueJetStreamBroker
         QueueBrokerSettled settled,
         CancellationToken cancellationToken)
     {
-        if (command.Action == "ack")
-        {
-            if (_inFlight.TryRemove(key, out var delivery))
-            {
-                await SafeAckAsync(delivery.Message, doubleAck: true, cancellationToken).ConfigureAwait(false);
-            }
-            else if (settled.BrokerSeq > 0)
-            {
-                await TryDeleteStreamMessageAsync(settled.BrokerSeq, cancellationToken).ConfigureAwait(false);
-            }
-            if (settled.UnblockedLane)
-            {
-                NotifyOutbox(databaseKey, command.Queue);
-            }
-            return;
-        }
-
         if (command.Action == "extend")
         {
             if (settled.ExpiresAt is { } expires && _inFlight.TryGetValue(key, out var delivery))
@@ -244,20 +228,21 @@ public sealed partial class QueueJetStreamBroker
             return;
         }
 
-        if (_inFlight.TryRemove(key, out var retryDelivery))
+        var retire = command.Action == "ack" || settled.DeadLettered || settled.RequeuedOutbox;
+        if (_inFlight.TryRemove(key, out var active))
         {
-            if (settled.DeadLettered)
+            if (retire)
             {
-                await SafeAckAsync(retryDelivery.Message, doubleAck: true, cancellationToken).ConfigureAwait(false);
+                await SafeAckAsync(active.Message, doubleAck: true, cancellationToken).ConfigureAwait(false);
             }
             else
             {
-                await SafeNakAsync(retryDelivery.Message, settled.RetryDelayMs, cancellationToken).ConfigureAwait(false);
+                await SafeNakAsync(active.Message, settled.RetryDelayMs, cancellationToken).ConfigureAwait(false);
             }
         }
-        else if (settled.DeadLettered && settled.BrokerSeq > 0)
+        else if (retire && settled.BrokerSeq > 0)
         {
-            await TryDeleteStreamMessageAsync(settled.BrokerSeq, cancellationToken).ConfigureAwait(false);
+            await TryDeleteStreamMessageAsync(key, settled, cancellationToken).ConfigureAwait(false);
         }
 
         if (settled.UnblockedLane || settled.RequeuedOutbox)
@@ -519,11 +504,11 @@ public sealed partial class QueueJetStreamBroker
         }
     }
 
-    private async Task WaitChannelWakeAsync(QueueChannelState channel, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task WaitChannelWakeAsync(Task wake, TimeSpan timeout, CancellationToken cancellationToken)
     {
         try
         {
-            await channel.WakeTask.WaitAsync(timeout, _time, cancellationToken).ConfigureAwait(false);
+            await wake.WaitAsync(timeout, _time, cancellationToken).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -579,8 +564,9 @@ public sealed partial class QueueJetStreamBroker
         }
     }
 
-    private async Task TryDeleteStreamMessageAsync(ulong seq, CancellationToken cancellationToken)
+    private async Task TryDeleteStreamMessageAsync(InFlightKey key, QueueBrokerSettled settled, CancellationToken cancellationToken)
     {
+        var seq = settled.BrokerSeq;
         if (seq == 0 || _nats is null || _nats.ConnectionState == NatsConnectionState.Reconnecting)
         {
             return;
@@ -589,7 +575,15 @@ public sealed partial class QueueJetStreamBroker
         {
             using var timeout = CreateBrokerTimeout(cancellationToken);
             var js = await EnsureStreamAsync(timeout.Token).ConfigureAwait(false);
-            _ = await js.DeleteMessageAsync(StreamName, new StreamMsgDeleteRequest { Seq = seq }, timeout.Token).ConfigureAwait(false);
+            var stream = await js.GetStreamAsync(StreamName, cancellationToken: timeout.Token).ConfigureAwait(false);
+            var stored = (await stream.GetAsync(new StreamMsgGetRequest { Seq = seq }, timeout.Token).ConfigureAwait(false)).Message;
+            if (stored.Seq != seq || stored.Subject != GetOrAddChannel(key.DatabaseKey, key.Queue).Subject
+                || !TryDeserializeEnvelope(stored.Data.Span, out var envelope)
+                || envelope.Id != key.Id || envelope.DispatchGen != settled.DispatchGen)
+            {
+                return;
+            }
+            _ = await stream.DeleteMessageAsync(new StreamMsgDeleteRequest { Seq = seq }, timeout.Token).ConfigureAwait(false);
         }
         catch (NatsJSApiException ex) when (ex.Error.Code == 404)
         {
