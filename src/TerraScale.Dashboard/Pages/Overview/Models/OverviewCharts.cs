@@ -17,6 +17,7 @@ public sealed class OverviewCharts
         var p99 = new double[size];
         var axis = range is "7d" or "30d" ? "MMM d" : "HH:mm";
         var stamp = range == "30d" ? "MMM d 'UTC'" : "MMM d HH:mm 'UTC'";
+        int? peak = null;
         var step = size > 1 ? buckets[1].BucketStart - buckets[0].BucketStart : TimeSpan.Zero;
         for (var i = 0; i < size; i++)
         {
@@ -26,19 +27,14 @@ public sealed class OverviewCharts
             times[i] = utc.ToString(stamp, CultureInfo.InvariantCulture);
             succeeded[i] = Math.Max(0L, bucket.Requests - bucket.Errors);
             errors[i] = bucket.Errors;
-            var timed = bucket.Requests > 0;
+            var timed = bucket.Requests > 0 && (bucket.P50Ms > 0d || bucket.P95Ms > 0d || bucket.P99Ms > 0d);
             p50[i] = timed ? bucket.P50Ms : double.NaN;
             p95[i] = timed ? bucket.P95Ms : double.NaN;
             p99[i] = timed ? bucket.P99Ms : double.NaN;
-            if (timed)
-            {
-                TimedBuckets++;
-            }
-
             if (bucket.Requests > PeakRequests)
             {
                 PeakRequests = bucket.Requests;
-                PeakTime = times[i];
+                peak = i;
             }
         }
 
@@ -47,11 +43,13 @@ public sealed class OverviewCharts
             times[^1] += " · in progress";
         }
 
+        PeakTime = peak is { } index ? times[index] : null;
+
         Labels = labels;
         Times = times;
         Requests =
         [
-            new ChartSeries("Succeeded", succeeded, DashboardTones.Accent),
+            new ChartSeries("Without errors", succeeded, DashboardTones.Accent),
             new ChartSeries("Errors", errors, serverErrors ? DashboardTones.Danger : DashboardTones.Warn),
         ];
         Latency =
@@ -73,6 +71,4 @@ public sealed class OverviewCharts
     public long PeakRequests { get; }
 
     public string? PeakTime { get; }
-
-    public int TimedBuckets { get; }
 }

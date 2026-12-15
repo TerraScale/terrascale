@@ -12,7 +12,12 @@ public enum OverviewHealth
     ServerErrors,
 }
 
-public sealed record OverviewRegion(RegionMeta Meta, bool Reporting, DateTimeOffset? MissingSince, string? Reason);
+public sealed record OverviewRegion(RegionMeta Meta, int Nodes, int Missing, DateTimeOffset? MissingSince, string? Reason)
+{
+    public bool Reporting => Missing == 0;
+
+    public bool PartiallyReporting => Missing > 0 && Missing < Nodes;
+}
 
 public sealed record OverviewTraffic(
     string ProjectId,
@@ -47,7 +52,7 @@ public sealed record OverviewTraffic(
 
     public double ServerErrorRate => HasTraffic ? (double)Status5xx / Requests : 0d;
 
-    public LatencySummary? Latency => HasTraffic ? Totals?.LatencyMs : null;
+    public LatencySummary? Latency => HasTraffic && Totals?.LatencyMs is { } latency && (latency.P50 > 0d || latency.P95 > 0d || latency.P99 > 0d) ? latency : null;
 
     public AnalyticsStorage? Storage => Analytics?.Storage;
 
@@ -115,7 +120,7 @@ public sealed record OverviewTraffic(
     {
         OverviewHealth.Unavailable => "Traffic metrics could not be loaded",
         OverviewHealth.NoTraffic => $"No requests in the {RangeLabel}",
-        _ => $"{DashboardFormat.Compact(Requests)} requests · {AnalyticsRoutes.ErrorRate(ServerErrorRate)} 5xx in the {RangeLabel}",
+        _ => $"{DashboardFormat.Compact(Requests)} requests · {AnalyticsRoutes.ErrorRate(ErrorRate)} errors, {AnalyticsRoutes.ErrorRate(ServerErrorRate)} 5xx in the {RangeLabel}",
     } + (Partial ? " · partial data" : string.Empty);
 
     public string RequestsDisplay => Loaded ? DashboardFormat.Compact(Requests) : "—";
@@ -126,7 +131,7 @@ public sealed record OverviewTraffic(
     {
         { Loaded: false } => "Metrics unavailable",
         { HasTraffic: false } => $"None in the {RangeLabel}",
-        _ => $"{DashboardFormat.Compact(Totals!.Status2xx)} succeeded · peak {DashboardFormat.Compact(Charts?.PeakRequests ?? 0)}",
+        _ => $"{DashboardFormat.Compact(Requests - Errors)} without errors · peak {DashboardFormat.Compact(Charts?.PeakRequests ?? 0)} per {IntervalUnit}",
     };
 
     public string ErrorRateDisplay => HasTraffic ? AnalyticsRoutes.ErrorRate(ErrorRate) : "—";
@@ -180,12 +185,6 @@ public sealed record OverviewTraffic(
         ? $"Documents {DashboardFormat.Bytes(storage.HotDbBytes + storage.ColdDbBytes)} · Files {DashboardFormat.Bytes(storage.BlobBytes)}"
         : "Storage unavailable";
 
-    public string TransferDisplay => Loaded ? DashboardFormat.Bytes(Totals!.BytesIn + Totals.BytesOut) : "—";
-
-    public string TransferDetail => Loaded
-        ? $"In {DashboardFormat.Bytes(Totals!.BytesIn)} · Out {DashboardFormat.Bytes(Totals.BytesOut)}"
-        : "Metrics unavailable";
-
     public OverviewCharts? Charts => charts ??= Analytics is { Series.Count: > 0 } analytics ? new OverviewCharts(analytics.Series, Range, LoadedAt, Status5xx > 0) : null;
 
     public IReadOnlyList<AnalyticsEndpointStat> TopEndpoints => Analytics?.Endpoints is { } endpoints
@@ -203,31 +202,34 @@ public sealed record OverviewTraffic(
                 return [];
             }
 
-            var missing = coverage.Missing
+            var reporting = coverage.Nodes
+                .Where(static node => node.Region is { Length: > 0 })
                 .GroupBy(static node => node.Region, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(static group => group.Key, static group => group.MinBy(static node => node.Since)!, StringComparer.OrdinalIgnoreCase);
-            var regions = coverage.Nodes.Select(static node => node.Region)
-                .Concat(missing.Keys)
-                .Where(static code => code is { Length: > 0 })
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Order(StringComparer.OrdinalIgnoreCase);
+                .ToDictionary(static group => group.Key, static group => group.Select(static node => node.Node).ToHashSet(StringComparer.Ordinal), StringComparer.OrdinalIgnoreCase);
+            var missing = coverage.Missing
+                .Where(static node => node.Region is { Length: > 0 })
+                .GroupBy(static node => node.Region, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(static group => group.Key, static group => group.ToList(), StringComparer.OrdinalIgnoreCase);
             return
             [
-                .. regions.Select(code => missing.TryGetValue(code, out var gap)
-                    ? new OverviewRegion(RegionCatalog.Resolve(code), false, gap.Since, gap.Reason)
-                    : new OverviewRegion(RegionCatalog.Resolve(code), true, null, null)),
+                .. reporting.Keys.Concat(missing.Keys)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Order(StringComparer.OrdinalIgnoreCase)
+                    .Select(code =>
+                    {
+                        var gaps = missing.TryGetValue(code, out var list) ? list : [];
+                        var nodes = (reporting.TryGetValue(code, out var set) ? set : [])
+                            .Union(gaps.Select(static gap => gap.Node), StringComparer.Ordinal)
+                            .Count();
+                        var first = gaps.MinBy(static gap => gap.Since);
+                        return new OverviewRegion(RegionCatalog.Resolve(code), nodes, gaps.Count, first?.Since, first?.Reason);
+                    }),
             ];
         }
     }
 
-    public string RegionsSummary => Regions switch
-    {
-        { Count: 0 } => Loaded ? "No region coverage reported" : "Unavailable",
-        var regions => string.Join(" · ", regions.Select(static region => region.Meta.Code.ToUpperInvariant())),
-    };
-
     public string? CoverageWarning => Partial
-        ? $"{string.Join(", ", Regions.Where(static region => !region.Reporting).Select(static region => region.Meta.Code.ToUpperInvariant()))} not reporting. Totals may rise as delayed data arrives."
+        ? $"{string.Join(", ", Regions.Where(static region => !region.Reporting).Select(static region => region.PartiallyReporting ? $"{region.Meta.Code.ToUpperInvariant()} ({region.Missing} of {region.Nodes} nodes)" : region.Meta.Code.ToUpperInvariant()))} not reporting. Totals may rise as delayed data arrives."
         : null;
 
     public string MetricsUrl => AnalyticsRoutes.PageUrl(ProjectId, Range, null, AnalyticsRoutes.ByRequests);

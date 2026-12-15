@@ -73,7 +73,7 @@
         <ts-chart-group class="ts-overview-charts" id="overview-charts">
             <SvgChart Id="overview-requests-chart"
                       Title="Requests"
-                      Summary="@($"{DashboardFormat.Count(Traffic.Requests)} · {Traffic.Interval.ToLowerInvariant()}")"
+                      Summary="@($"{DashboardFormat.Count(Traffic.Requests)} requests · {Traffic.Interval.ToLowerInvariant()}")"
                       Kind="@(new StackedBarChart())"
                       Height="200"
                       Labels="@charts.Labels"
@@ -139,7 +139,7 @@
                             <li class="ts-overview-endpoint" data-endpoint-group="@endpoint.EndpointGroup">
                                 <span class="mono truncate" title="@endpoint.EndpointGroup">@endpoint.EndpointGroup</span>
                                 <span class="mono tabular-nums ts-overview-endpoint-num">@DashboardFormat.Compact(endpoint.Requests)</span>
-                                <span class="@($"mono tabular-nums ts-overview-endpoint-num {(endpoint.Errors == 0 ? "muted" : Traffic.Status5xx > 0 ? "text-danger" : "text-warn")}")" title="Errors">@(endpoint.Errors > 0 ? $"{DashboardFormat.Compact(endpoint.Errors)} err" : "0 err")</span>
+                                <span class="@($"mono tabular-nums ts-overview-endpoint-num {(endpoint.Errors == 0 ? "muted" : "text-warn")}")" title="Errors">@(endpoint.Errors > 0 ? $"{DashboardFormat.Compact(endpoint.Errors)} err" : "0 err")</span>
                                 <span class="mono tabular-nums muted ts-overview-endpoint-num" title="p95 latency">@(endpoint.P95Ms > 0 ? AnalyticsRoutes.Milliseconds(endpoint.P95Ms) : "—")</span>
                                 <span class="ts-sharebar" role="img" aria-label="@($"{share:0.#}% of requests")"><span class="ts-sharebar-fill chart-1" style="@($"width: {share.ToString("0.##", CultureInfo.InvariantCulture)}%")"></span></span>
                             </li>
@@ -171,16 +171,16 @@
                                 <span class="mono muted">@(string.Equals(region.Meta.Name, region.Meta.Code, StringComparison.OrdinalIgnoreCase) ? string.Empty : region.Meta.Code.ToUpperInvariant())</span>
                                 @if (region.Reporting)
                                 {
-                                    <StatusPill Label="Reporting" Tone="@DashboardTones.Ok" />
+                                    <StatusPill Label="Reporting" Tone="@(Traffic.HasTraffic ? DashboardTones.Ok : DashboardTones.Muted)" Title="@($"{region.Nodes} of {region.Nodes} nodes answered")" />
                                 }
                                 else
                                 {
-                                    <StatusPill Label="Not reporting" Tone="@DashboardTones.Warn" Title="@region.Reason" Detail="@(region.MissingSince is { } since ? $"since {DashboardFormat.Time(since)}" : null)" />
+                                    <StatusPill Label="@(region.PartiallyReporting ? $"{region.Nodes - region.Missing} of {region.Nodes} nodes" : "Not reporting")" Tone="@DashboardTones.Warn" Title="@region.Reason" Detail="@(region.MissingSince is { } since ? $"since {DashboardFormat.Date(since)}" : null)" />
                                 }
                             </li>
                         }
                     </ul>
-                    <p class="ts-hint">Regions whose nodes contributed metrics to this window. Reporting means measurements arrived, not that every request succeeded.</p>
+                    <p class="ts-hint">Regions whose nodes answered the metrics query for this window. Reporting means the region's measurements are included, not that it served traffic or that every request succeeded.</p>
                 }
             </section>
         </div>

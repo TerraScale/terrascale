@@ -275,6 +275,11 @@
 
         if (count == 1)
         {
+            if (IsGap(series, 0))
+            {
+                return;
+            }
+
             var y = Height - Scale(Value(series, 0));
             var left = Math.Max(0d, (Width / 2d) - 24d);
             var right = Math.Min(Width, (Width / 2d) + 24d);

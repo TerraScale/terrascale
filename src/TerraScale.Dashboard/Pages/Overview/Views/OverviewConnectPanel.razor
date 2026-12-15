@@ -1,27 +1,34 @@
 @inject DashboardOptions Options
-<div class="stack" id="connect-tab">
-    <details class="ts-disclosure" id="overview-install" data-preserve-attr="open">
-        <summary class="ts-disclosure-summary">
-            <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
-            <span class="card-title">Install an SDK</span>
-        </summary>
-        <div class="ts-disclosure-body">
-            <p>Run these commands in an empty directory. See the <a href="/docs/quickstart#2-install-an-sdk">quickstart</a> for prerequisites and run commands.</p>
-            <DocsCodeGroup Id="overview-sdk-install" AriaLabel="Install an SDK" Tabs="@SdkQuickstart.Install" />
-        </div>
-    </details>
-    <QuickConnectPanel ProjectId="@Project.Id" Id="projects-quick-connect" />
-    <details id="projects-mcp-connect" class="ts-disclosure" data-preserve-attr="open">
-        <summary class="ts-disclosure-summary">
-            <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
-            <span class="card-title">MCP client configuration</span>
-            <span class="muted ts-meta-text">Connect Claude, Cursor, or any MCP client</span>
-        </summary>
-        <div class="ts-disclosure-body">
-            <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Project.Id" />
-        </div>
-    </details>
-</div>
+@if (Project.IsPlatform)
+{
+    <p class="muted" id="connect-tab">Only the platform owner can access this project. API keys and team invitations are disabled.</p>
+}
+else
+{
+    <div class="stack" id="connect-tab">
+        <details class="ts-disclosure" id="overview-install" data-preserve-attr="open">
+            <summary class="ts-disclosure-summary">
+                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span class="card-title">Install an SDK</span>
+            </summary>
+            <div class="ts-disclosure-body">
+                <p>Run these commands in an empty directory. See the <a href="/docs/quickstart#2-install-an-sdk">quickstart</a> for prerequisites and run commands.</p>
+                <DocsCodeGroup Id="overview-sdk-install" AriaLabel="Install an SDK" Tabs="@SdkQuickstart.Install" />
+            </div>
+        </details>
+        <QuickConnectPanel ProjectId="@Project.Id" Id="projects-quick-connect" />
+        <details id="projects-mcp-connect" class="ts-disclosure" data-preserve-attr="open">
+            <summary class="ts-disclosure-summary">
+                <span class="ts-disclosure-chevron" aria-hidden="true">@UiIcons.Svg("ChevronRight", 14)</span>
+                <span class="card-title">MCP client configuration</span>
+                <span class="muted ts-meta-text">Connect Claude, Cursor, or any MCP client</span>
+            </summary>
+            <div class="ts-disclosure-body">
+                <McpClientConfig EndpointUrl="@Options.PublicUri.AbsoluteUri" ProjectId="@Project.Id" />
+            </div>
+        </details>
+    </div>
+}
 
 @code {
     [Parameter, EditorRequired]

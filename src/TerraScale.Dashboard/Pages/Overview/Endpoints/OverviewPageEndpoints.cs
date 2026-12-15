@@ -138,15 +138,9 @@ public sealed class OverviewConnectEndpoint(DashboardTabScopes scopes) : Endpoin
         ProjectInfo project,
         string selector,
         CancellationToken cancellationToken) =>
-        project.IsPlatform
-            ? writer.PatchElementsAsync(
-                "<p class=\"muted\">Only the platform owner can access this project. API keys and team invitations are disabled.</p>",
-                selector,
-                DatastarPatchMode.Replace,
-                cancellationToken)
-            : writer.PatchComponentAsync<OverviewConnectPanel>(
-                DashboardResponses.Parameters((nameof(OverviewConnectPanel.Project), project)),
-                selector,
-                DatastarPatchMode.Replace,
-                cancellationToken);
+        writer.PatchComponentAsync<OverviewConnectPanel>(
+            DashboardResponses.Parameters((nameof(OverviewConnectPanel.Project), project)),
+            selector,
+            DatastarPatchMode.Replace,
+            cancellationToken);
 }
