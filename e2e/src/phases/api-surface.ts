@@ -358,8 +358,10 @@ export async function apiSurfacePhase(ctx: Context, step: Step): Promise<void> {
     equal(download.text.split("\n").filter((line) => line.length > 0).length, 2, "explorer export honors the explorer filter");
     expectStatus(overviewTab, 200, "GET /app/_/tabs/overview");
     ok(overviewTab.text.includes('id="overview-metrics"') && /id="overview-databases"[^]*?class="stat-value ts-stat-value"[^>]*>[1-9][\d,]*<\/strong>/.test(overviewTab.text), "Overview must render traffic and count the project's databases");
-    ok(overviewTab.text.includes(`data-quick-connect="${projectId}"`), "Overview Connect tab must render Quick Connect for the active project");
-    ok(overviewTab.text.includes(`/projects/${projectId}/databases`) && overviewTab.text.includes("YOUR_API_KEY"), "Quick Connect snippets must be prefilled with the project id and key placeholder");
+    const overviewConnect = await http.get(`/app/_/overview/connect?projectId=${projectId}`, { headers: { cookie } });
+    expectStatus(overviewConnect, 200, "GET /app/_/overview/connect");
+    ok(overviewConnect.text.includes(`data-quick-connect="${projectId}"`), "Overview Connect tab must render Quick Connect for the active project");
+    ok(overviewConnect.text.includes(`/projects/${projectId}/databases`) && overviewConnect.text.includes("YOUR_API_KEY"), "Quick Connect snippets must be prefilled with the project id and key placeholder");
     const update = `/app/_/explorer/update?projectId=${projectId}`;
     const fields = { db, col, id: "i1", mode: "patch" };
     const headers = { cookie, origin: http.baseUrl };

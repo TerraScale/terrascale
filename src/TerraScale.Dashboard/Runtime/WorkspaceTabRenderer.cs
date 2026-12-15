@@ -129,7 +129,7 @@ public sealed class WorkspaceTabRenderer(
             case OverviewRoutes.Key:
                 {
                     var project = scope.InitialProject!;
-                    var model = await OverviewViewModel.LoadAsync(scope.Client, project, options.HostingEnabled, cancellationToken);
+                    var model = await OverviewViewModel.LoadAsync(scope.Client, project, OverviewRoutes.RangeOf(view), options.HostingEnabled, timeProvider, cancellationToken);
                     var html = await razor.RenderAsync<OverviewTab>(
                         DashboardResponses.Parameters((nameof(OverviewTab.Model), model)),
                         cancellationToken);
