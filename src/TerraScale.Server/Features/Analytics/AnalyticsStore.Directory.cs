@@ -221,7 +221,7 @@ public sealed partial class AnalyticsStore
             }
         }
 
-        AddLiveDirectoryDeltas(totals, projectId, uniqueNames, targetSet, startEpoch, endEpoch);
+        AddLiveDirectoryDeltas(totals, projectId, targetSet, startEpoch, endEpoch);
         return totals;
     }
 
@@ -238,31 +238,15 @@ public sealed partial class AnalyticsStore
             totals[uniqueNames[i]] = default;
         }
 
-        AddLiveDirectoryDeltas(totals, projectId, uniqueNames, targetSet, startEpoch, endEpoch);
+        AddLiveDirectoryDeltas(totals, projectId, targetSet, startEpoch, endEpoch);
         return totals;
     }
 
     private void AddLiveDirectoryDeltas(
         Dictionary<string, DatabaseTrafficSummary> totals,
         string projectId,
-        List<string> uniqueNames,
         HashSet<string> targetSet,
         long startEpoch,
-        long endEpoch)
-    {
-        var databaseFilter = uniqueNames.Count == 1 ? uniqueNames[0] : null;
-        foreach (var delta in aggregator.SnapshotLiveDeltas(projectId, databaseFilter, startEpoch, endEpoch))
-        {
-            var database = delta.Key.Database;
-            if (databaseFilter is null && !targetSet.Contains(database))
-            {
-                continue;
-            }
-
-            var existing = totals.GetValueOrDefault(database);
-            totals[database] = new DatabaseTrafficSummary(
-                existing.Requests + delta.Totals.Requests,
-                existing.Errors + delta.Totals.Errors);
-        }
-    }
+        long endEpoch) =>
+        aggregator.AccumulateLiveDatabaseTraffic(projectId, targetSet, startEpoch, endEpoch, totals);
 }

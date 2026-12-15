@@ -202,7 +202,7 @@ public sealed partial class PersonalTenants(
         return project switch
         {
             ProjectInfo found => await EnsureInProjectAsync(found, signal, cancellationToken),
-            SystemNotFound => Retry("The internal TerraScale project is not provisioned yet."),
+            SystemNotFound => Retry("The internal TerraScale project is not provisioned yet.", PersonalIssueReasons.Platform),
             SystemStorageError error => Retry(error.Message),
         };
     }
@@ -230,8 +230,8 @@ public sealed partial class PersonalTenants(
         return updated switch
         {
             TenancySettings stored => new ConsoleSettings(stored),
-            SystemValidation invalid => new PersonalTenantRetry($"Console tenancy settings were rejected: {invalid.Message}", true),
-            SystemConflict conflict => Retry(conflict.Message),
+            SystemValidation invalid => new PersonalTenantRetry($"Console tenancy settings were rejected: {invalid.Message}", true, PersonalIssueReasons.Settings),
+            SystemConflict conflict => Retry(conflict.Message, PersonalIssueReasons.Conflict),
             SystemStorageError error => Retry(error.Message),
         };
     }
@@ -378,16 +378,25 @@ public sealed partial class PersonalTenants(
     {
         TenantProvisioned provisioned => new PersonalTenantReady(provisioned.Tenant.Id),
         TenancyNotEnabled disabled => new PersonalTenantSkipped(disabled.Message),
-        SystemValidation invalid => new PersonalTenantRetry(invalid.Message, true),
-        SystemConflict conflict => Retry(conflict.Message),
-        TenancyFeatureDisabled => new PersonalTenantRetry("Databases are disabled for this project's owner.", true),
+        SystemValidation invalid => new PersonalTenantRetry(invalid.Message, true, PersonalIssueReasons.Settings),
+        SystemConflict conflict => Retry(conflict.Message, PersonalIssueReasons.Conflict),
+        TenancyFeatureDisabled => new PersonalTenantRetry(PersonalIssueReasons.OwnerDisabled.Message, true, PersonalIssueReasons.OwnerDisabled),
         PlanLimitExceeded exceeded => new PersonalTenantRetry(
             $"The {exceeded.PlanSlug} plan allows {exceeded.Limit} for {exceeded.Resource}.",
-            true),
+            true,
+            PersonalIssueReasons.Quota(exceeded)),
         SystemStorageError error => Retry(error.Message),
     };
 
-    private static PersonalTenantRetry Retry(string reason) => new(reason, false);
+    private static PersonalTenantRetry Retry(string reason) => new(reason, false, PersonalIssueReasons.Unavailable);
+
+    private static PersonalTenantRetry Retry(string reason, PersonalIssueReason shown) => new(reason, false, shown);
+
+    internal void Requeue(PersonalTenantSignal signal)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        Enqueue(signal);
+    }
 
     private static bool IsConsole(PersonalTenantSignal signal) =>
         PlatformIdentity.IsPlatformProject(signal.ProjectId)

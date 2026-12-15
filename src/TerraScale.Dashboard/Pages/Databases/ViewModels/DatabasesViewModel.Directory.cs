@@ -81,22 +81,78 @@ public sealed partial class DatabasesViewModel
             return await TenantAsync(sdk, projectId, query, interactive, cancellationToken);
         }
 
+        if (query.View == DatabasesViews.Tenants && query.AcrossTenants)
+        {
+            return await AcrossAsync(sdk, projectId, query, cancellationToken);
+        }
+
         if (query.View == DatabasesViews.Tenants)
         {
             return await TenantListAsync(sdk, projectId, query, cancellationToken);
         }
 
+        var matchesTask = query.Search.Length > 0 && query.IsFirstPage
+            ? MatchesAsync(sdk.Tenancy(projectId), query.Search, cancellationToken)
+            : Task.FromResult<DirectoryMatches?>(null);
         var (page, effective, notice) = await PageAsync(sdk, projectId, query, null, cancellationToken);
-        return new DirectoryResolution(new StandardListing(page), effective, notice, null);
+        return new DirectoryResolution(new StandardListing(page) { Matches = await matchesTask }, effective, notice, null);
     }
+
+    private static async Task<DirectoryMatches?> MatchesAsync(TenancyClient tenancy, string search, CancellationToken cancellationToken)
+    {
+        var tenantsTask = tenancy.ListTenantsAsync(new TenantDirectoryQuery(search, null, DatabasesRoutes.MatchLimit, null), cancellationToken);
+        var databasesTask = tenancy.ListDatabaseDirectoryAsync(
+            new DatabaseDirectoryQuery(Search: search, Limit: DatabasesRoutes.MatchLimit, AcrossTenants: true),
+            cancellationToken);
+        var tenants = await tenantsTask switch
+        {
+            TenantListResponse list => new TenantMatches(list.Items, list.NextCursor is not null, null),
+            ApiFailure failure when Quiet(failure) => null,
+            ApiFailure failure => new TenantMatches([], false, DashboardErrorMapper.Map(failure)),
+        };
+        var databases = await databasesTask switch
+        {
+            DatabaseDirectoryPage page => PageOf(page),
+            ApiFailure failure when Quiet(failure) => null,
+            ApiFailure failure => DirectoryPage.Failed(DashboardErrorMapper.Map(failure)),
+        };
+        return tenants is null && databases is null ? null : new DirectoryMatches(tenants, databases);
+    }
+
+    private static bool Quiet(ApiFailure failure) =>
+        failure.StatusCode is StatusCodes.Status401Unauthorized or StatusCodes.Status403Forbidden or StatusCodes.Status404NotFound or StatusCodes.Status409Conflict;
+
+    private static async Task<DirectoryResolution> AcrossAsync(TerraScaleClient sdk, string projectId, DatabasesQuery query, CancellationToken cancellationToken)
+    {
+        var tenancy = sdk.Tenancy(projectId);
+        var outcome = await tenancy.ListDatabaseDirectoryAsync(AcrossQuery(query, Blank(query.Cursor)), cancellationToken);
+        if (outcome is ApiFailure { Code: ApiErrorCodes.ValidationError } && query.Cursor.Length > 0)
+        {
+            var retried = await tenancy.ListDatabaseDirectoryAsync(AcrossQuery(query, null), cancellationToken);
+            return new DirectoryResolution(new TenantListing([], null, null) { Databases = PageOf(retried) }, query with { Cursor = string.Empty }, StaleCursor, null);
+        }
+
+        return new DirectoryResolution(new TenantListing([], null, null) { Databases = PageOf(outcome) }, query, null, null);
+    }
+
+    private static DatabaseDirectoryQuery AcrossQuery(DatabasesQuery query, string? cursor) => new(
+        Search: Blank(query.Search),
+        Environment: Blank(query.Filters.Environment),
+        Service: Blank(query.Filters.Service),
+        Limit: DatabasesRoutes.PageSize,
+        Cursor: cursor,
+        AcrossTenants: true,
+        Template: Blank(query.Filters.Template),
+        Version: query.Filters.Version,
+        State: Blank(query.Filters.State));
 
     private static async Task<DirectoryResolution> TenantListAsync(TerraScaleClient sdk, string projectId, DatabasesQuery query, CancellationToken cancellationToken)
     {
         var tenancy = sdk.Tenancy(projectId);
-        var first = await tenancy.ListTenantsAsync(new TenantDirectoryQuery(Blank(query.Search), null, DatabasesRoutes.PageSize, Blank(query.Cursor)), cancellationToken);
+        var first = await tenancy.ListTenantsAsync(new TenantDirectoryQuery(Blank(query.Search), Blank(query.Type), DatabasesRoutes.PageSize, Blank(query.Cursor)), cancellationToken);
         if (first is ApiFailure { Code: ApiErrorCodes.ValidationError } && query.Cursor.Length > 0)
         {
-            var retried = await tenancy.ListTenantsAsync(new TenantDirectoryQuery(Blank(query.Search), null, DatabasesRoutes.PageSize, null), cancellationToken);
+            var retried = await tenancy.ListTenantsAsync(new TenantDirectoryQuery(Blank(query.Search), Blank(query.Type), DatabasesRoutes.PageSize, null), cancellationToken);
             return new DirectoryResolution(TenantsOf(retried), query with { Cursor = string.Empty, Tenant = string.Empty }, StaleCursor, null);
         }
 
@@ -114,11 +170,11 @@ public sealed partial class DatabasesViewModel
         var templates = await templatesTask;
         return tenantOutcome switch
         {
-            TenantInfo tenant when page.Error is null && page.Rows.Count == 1 && page.NextCursor is null && query.Search.Length == 0 && query.IsFirstPage =>
+            TenantInfo tenant when !query.Overview && page.Error is null && page.Rows.Count == 1 && page.NextCursor is null && query.Search.Length == 0 && query.IsFirstPage =>
                 await OpenAsync(sdk, projectId, effective, page.Rows[0].Info, new TenantContext(tenant, false, templates), interactive, cancellationToken),
             TenantInfo tenant => new DirectoryResolution(new TenantDatabases(tenant, page, templates), effective, notice, null),
-            ApiFailure { StatusCode: StatusCodes.Status404NotFound } => await TenantListAsync(sdk, projectId, query with { Tenant = string.Empty, Search = string.Empty, Cursor = string.Empty }, cancellationToken) with { Notice = StaleTenant },
-            ApiFailure failure => await TenantListAsync(sdk, projectId, query with { Tenant = string.Empty }, cancellationToken) with
+            ApiFailure { StatusCode: StatusCodes.Status404NotFound } => await TenantListAsync(sdk, projectId, query with { Tenant = string.Empty, Search = string.Empty, Cursor = string.Empty, Overview = false }, cancellationToken) with { Notice = StaleTenant },
+            ApiFailure failure => await TenantListAsync(sdk, projectId, query with { Tenant = string.Empty, Overview = false }, cancellationToken) with
             {
                 Effective = query,
                 Error = DashboardErrorMapper.Map(failure),
@@ -143,9 +199,10 @@ public sealed partial class DatabasesViewModel
             ? known ?? await TenantContextAsync(sdk, projectId, binding.TenantId, cancellationToken)
             : null;
         var detail = await detailTask;
+        var cleared = query with { Search = string.Empty, Cursor = string.Empty, Type = string.Empty, AcrossTenants = false, Filters = DirectoryFilters.None, Overview = false };
         var effective = info.Tenant is { } owner
-            ? query with { View = DatabasesViews.Tenants, Tenant = owner.TenantId, Database = info.Name, Search = string.Empty, Cursor = string.Empty }
-            : query with { View = DatabasesViews.Standard, Tenant = string.Empty, Database = info.Name, Search = string.Empty, Cursor = string.Empty };
+            ? cleared with { View = DatabasesViews.Tenants, Tenant = owner.TenantId, Database = info.Name }
+            : cleared with { View = DatabasesViews.Standard, Tenant = string.Empty, Database = info.Name };
         return new DirectoryResolution(
             new DatabaseOpened(info, detail, context?.Tenant, context?.HasSiblings ?? false, context?.Templates ?? []),
             effective,
@@ -197,9 +254,12 @@ public sealed partial class DatabasesViewModel
 
     private static DirectoryPage PageOf(ListDatabaseDirectoryOutcome outcome) => outcome switch
     {
-        DatabaseDirectoryPage page => new DirectoryPage([.. page.Items.Select(static entry => new DirectoryRow(entry))], page.NextCursor, page.Total, null),
+        DatabaseDirectoryPage page => PageOf(page),
         ApiFailure failure => DirectoryPage.Failed(DashboardErrorMapper.Map(failure)),
     };
+
+    private static DirectoryPage PageOf(DatabaseDirectoryPage page) =>
+        new([.. page.Items.Select(static entry => new DirectoryRow(entry))], page.NextCursor, page.Total, null);
 
     private static TenantListing TenantsOf(ListTenantsOutcome outcome) => outcome switch
     {

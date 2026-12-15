@@ -4,15 +4,15 @@
 <div class="ts-db-frame" id="@($"db-workspace-{Database}")" data-database="@Database">
     <header class="ts-db-frame-head" id="database-frame-header" data-database="@Database" data-tenant="@Binding?.TenantId" data-documents-href="@DatabasesRoutes.DocumentsUrl(ProjectId, Database, Collection, Binding?.TenantId)">
         <nav class="ts-breadcrumb" aria-label="Breadcrumb">
-            <a href="@DatabasesRoutes.ListUrl(ProjectId)" data-on:click="@DashboardNav.Page">Databases</a>
+            <a href="@(Crumbs?.ListHref ?? DatabasesRoutes.ListUrl(ProjectId))" data-on:click="@DashboardNav.Page">@(Crumbs?.ListLabel ?? "Databases")</a>
             <span aria-hidden="true">/</span>
             @if (Binding is { } crumb)
             {
-                <a href="@DatabasesRoutes.TenantsUrl(ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>
+                <a href="@(Crumbs?.TenantsHref ?? DatabasesRoutes.TenantsUrl(ProjectId))" data-on:click="@DashboardNav.Page">@(Crumbs?.TenantsLabel ?? "Tenants")</a>
                 <span aria-hidden="true">/</span>
                 @if (TenantLinked)
                 {
-                    <a href="@DatabasesRoutes.TenantsUrl(ProjectId, crumb.TenantId)" data-on:click="@DashboardNav.Page">@TenantLabel</a>
+                    <a href="@(Crumbs?.TenantHref ?? DatabasesRoutes.TenantOverviewUrl(ProjectId, crumb.TenantId))" data-on:click="@DashboardNav.Page">@TenantLabel</a>
                 }
                 else
                 {
@@ -45,9 +45,9 @@
                 {
                     <StatusPill Label="@tier" Tone="@TierTone" />
                 }
-                @if (Binding is { State: not "ready" } pending)
+                @if (Binding is { State: not SetupStates.Ready } pending && SetupBadge(pending) is { } setup)
                 {
-                    <StatusPill Label="@(pending.State == "pending" ? "Setup pending" : "Setup unknown")" Tone="@(pending.State == "pending" ? DashboardTones.Warn : DashboardTones.Muted)" Title="@($"Setup state: {pending.State}")" />
+                    <StatusPill Label="@setup.Label" Tone="@setup.Tone" Title="@setup.Detail" />
                 }
                 @if (PlacedRegions.Count > 0)
                 {
@@ -155,6 +155,16 @@
 
     [Parameter]
     public bool TenantLinked { get; set; } = true;
+
+    [Parameter]
+    public DirectoryCrumbs? Crumbs { get; set; }
+
+    [Parameter]
+    public bool ShowSetup { get; set; } = true;
+
+    private DirectoryBadge? SetupBadge(TenantDatabaseBinding binding) => ShowSetup && Info is { } info
+        ? new DirectoryRow(new DatabaseDirectoryEntry(info with { Tenant = binding })).Setup
+        : null;
 
     private TenantDatabaseBinding? Binding => Info is { Tenant: { } binding } info && string.Equals(info.Name, Database, StringComparison.Ordinal) ? binding : null;
 

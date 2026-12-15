@@ -158,9 +158,14 @@ public static class ServicesExtension
             services.AddServerInitializer<PersonalTenantJobs>();
             services.AddServerInitializer<DashboardPreferencesStore>();
             services.AddSingleton<PersonalTenants>();
+            services.AddSingleton<PersonalProvisioning>();
             services.AddHostedService<PersonalTenantWorker>();
             services.AddServerInitializer<SchemaTemplateStore>();
             services.AddSingleton<SchemaRolloutService>();
+            services.AddServerInitializer<SchemaRolloutJobStore>();
+            services.AddSingleton<SchemaRolloutJobs>();
+            services.AddSingleton<RegionalSchemaRunner>();
+            services.AddHostedService<SchemaRolloutJobWorker>();
             services.AddSingleton<DashboardPreferencesAccess>();
             services.AddSingleton<DashboardPreferencesStore>();
             services.AddServerInitializer<FileCatalogStore>();
@@ -265,6 +270,7 @@ public static class ServicesExtension
 
         public IServiceCollection AddTerraScaleBilling()
         {
+            services.TryAddSingleton<ProjectDatabaseCounters>();
             services.TryAddSingleton<StorageMeter>();
             services.AddServerInitializer<BillingStore>();
             services.AddSingleton<StripeAdapter>();
@@ -585,6 +591,7 @@ public static class ServicesExtension
     private static IServiceCollection AddAnalyticsServices(IServiceCollection services)
     {
         services.TryAddSingleton<MetricsAggregator>();
+        services.TryAddSingleton<ProjectDatabaseCounters>();
         services.TryAddSingleton<StorageMeter>();
         services.TryAddSingleton<AnalyticsStore>();
         services.TryAddSingleton<AnalyticsRollupStore>();

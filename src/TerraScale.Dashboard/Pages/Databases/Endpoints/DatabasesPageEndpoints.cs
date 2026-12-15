@@ -23,6 +23,7 @@ internal static class DatabasesRenderer
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(scope);
         var model = await viewModel.LoadAsync(scope.Client, scope.RequireProjectId, view, query, interactive, trigger, actionError, cancellationToken);
+        model = await model.WithDirectoryDetailsAsync(scope.Client, view, cancellationToken);
         await DashboardResponses.PatchTabAsync<DatabasesTab>(
             writer,
             DashboardResponses.Parameters((nameof(DatabasesTab.Model), model)),

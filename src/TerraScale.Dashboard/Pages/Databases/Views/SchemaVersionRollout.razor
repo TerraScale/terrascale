@@ -70,7 +70,10 @@
                 }
                 else
                 {
-                    <span class="muted">All tenants</span>
+                    <span class="ts-sv-toggle" role="group" aria-label="Databases to list">
+                        <a class="@(Model.State.Across ? "ts-subtab" : "ts-subtab is-active")" href="@Model.Url(Model.State with { Across = false, DbCursor = string.Empty })" aria-current="@(Model.State.Across ? null : "true")" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Database", 12) <span>Project databases</span></a>
+                        <a class="@(Model.State.Across ? "ts-subtab is-active" : "ts-subtab")" href="@Model.Url(Model.State with { Across = true, DbCursor = string.Empty })" aria-current="@(Model.State.Across ? "true" : null)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("Users", 12) <span>Tenant databases, every tenant</span></a>
+                    </span>
                 }
                 @if (Model.State.DbSearch.Length > 0)
                 {
@@ -110,7 +113,7 @@
             <ErrorBanner Error="@pilot?.Error" Id="schema-versions-pilot-error" />
             @if (pilot is null || pilot.Databases.Count == 0)
             {
-                <EmptyState Title="No databases found" Message="Change the tenant scope or the name search." Icon="Database" Compact="true" Flush="true" />
+                <EmptyState Title="No databases found" Message="@(Model.State.AcrossTenants ? "No tenant databases match. Change the name search." : Model.State.Tenant.Length > 0 ? "This tenant has no matching databases. Change the name search." : "No project databases match. Switch to tenant databases or change the name search.")" Icon="Database" Compact="true" Flush="true" />
             }
             else
             {
@@ -137,7 +140,7 @@
                                         <span class="mono">@(binding?.Name ?? database.Name)</span>
                                         @if (binding is not null)
                                         {
-                                            <span class="muted">@binding.Environment · @binding.Service</span>
+                                            <span class="muted">@(entry.TenantDisplayName is { Length: > 0 } owner ? $"{owner} · " : string.Empty)@binding.Environment · @binding.Service</span>
                                         }
                                     </label>
                                 </td>

@@ -4,12 +4,9 @@ using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Replication;
 using TerraScale.Engine.Storage;
-using TerraScale.Hosting;
 using TerraScale.Server.Features.Analytics;
-using TerraScale.Server.Features.Backups;
 using TerraScale.Server.Features.Replication;
 using TerraScale.Server.Features.Files.Catalog;
-using TerraScale.Server.Features.Tiering;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.Billing;
@@ -29,7 +26,7 @@ public sealed partial class BillingStore
 
     private readonly union GroupedTotalsOutcome(Dictionary<string, long>, BillingStorageError);
 
-    private sealed class BillingStorageCache : IDisposable
+    private sealed partial class BillingStorageCache : IDisposable
     {
         private const int MaxOwners = 16_384;
         private const int MaxProjectOwnerEntries = 65_536;
@@ -365,90 +362,6 @@ public sealed partial class BillingStore
             _remoteApplySub.Dispose();
             _restoredSub.Dispose();
             _deletedSub.Dispose();
-        }
-
-        private void OnCommit(CommittedOpBatch batch)
-        {
-            if (!PlatformStorage.IsIdentityStore(batch.DatabaseKey))
-            {
-                if (TryResolveOwnerByDbKey(batch.DatabaseKey, out var ownerId))
-                {
-                    _ownerStorage.Invalidate(ownerId);
-                    if (_storageQuota.TryGetValue(ownerId, out var cached)
-                        && cached.Outcome is QuotaAvailable
-                        && cached.ExpiresAt > _timeProvider.GetUtcNow()
-                        && cached.TryConsume(EstimateBatchBytes(batch)))
-                    {
-                        return;
-                    }
-
-                    InvalidateStorageQuota(ownerId);
-                }
-
-                return;
-            }
-
-            var clearPlans = false;
-            var clearEffective = false;
-            var clearStorage = false;
-            if (batch.SeqsChangingOtherRows.Count > 0)
-            {
-                clearPlans = true;
-                clearEffective = true;
-                clearStorage = true;
-            }
-            else
-            {
-                for (var i = 0; i < batch.Entries.Count; i++)
-                {
-                    var entry = batch.Entries[i];
-                    var collection = entry.Collection;
-                    if (string.Equals(collection, PlansCol, StringComparison.Ordinal))
-                    {
-                        clearPlans = true;
-                        clearEffective = true;
-                    }
-                    else if (string.Equals(collection, RequestBudgets, StringComparison.Ordinal))
-                    {
-                        ClearRequestQuotas();
-                    }
-                    else if (string.Equals(collection, SubscriptionsCol, StringComparison.Ordinal)
-                        || string.Equals(collection, BillingEventsCol, StringComparison.Ordinal))
-                    {
-                        clearEffective = true;
-                    }
-                    else if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal)
-                        || string.Equals(collection, DatabasesCol, StringComparison.Ordinal)
-                        || string.Equals(collection, BackupStore.BackupsCollection, StringComparison.Ordinal)
-                        || string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal)
-                        || string.Equals(collection, HostingSchema.Releases, StringComparison.Ordinal)
-                        || string.Equals(collection, HostingSchema.Payments, StringComparison.Ordinal)
-                        || string.Equals(collection, HostingSchema.State, StringComparison.Ordinal))
-                    {
-                        clearStorage = true;
-                    }
-                    else if (string.Equals(collection, UsersCol, StringComparison.Ordinal)
-                        && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop)
-                    {
-                        clearEffective = true;
-                        clearStorage = true;
-                    }
-                }
-            }
-
-            if (clearEffective)
-            {
-                ClearBilling(clearPlans);
-                ClearRequestQuotas();
-                ClearStorageQuotas();
-            }
-
-            if (clearStorage)
-            {
-                _ownerStorage.Clear();
-                ClearProjectOwners();
-                ClearStorageQuotas();
-            }
         }
 
         private void OnDatabaseRestored(DatabaseRestoredEvent restored)

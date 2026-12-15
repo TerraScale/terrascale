@@ -6,6 +6,10 @@
         <thead>
             <tr>
                 <th scope="col">Database</th>
+                @if (ShowTenant)
+                {
+                    <th scope="col">@(Model.IsPlatform ? "Person" : "Tenant")</th>
+                }
                 <th scope="col">Status</th>
                 <th scope="col" class="ts-num">Requests · 24h</th>
                 <th scope="col" class="ts-num">Errors · 24h</th>
@@ -21,7 +25,7 @@
             {
                 <tbody class="ts-db-group" data-group="@($"{group.Environment}/{group.Service}")">
                     <tr class="ts-db-group-head">
-                        <th scope="rowgroup" colspan="8">
+                        <th scope="rowgroup" colspan="@(ShowTenant ? 9 : 8)">
                             <span class="ts-db-group-title">
                                 @UiIcons.Svg("Layers", 14)
                                 <span class="mono">@group.Environment</span>
@@ -61,6 +65,9 @@
     public bool Grouped { get; set; }
 
     [Parameter]
+    public bool ShowTenant { get; set; }
+
+    [Parameter]
     public string Id { get; set; } = "databases-table";
 
     [Parameter]
@@ -72,7 +79,7 @@
             <span class="ts-media ts-db-name-cell">
                 <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(row.Binding is null ? "Database" : "Users", 16)</span>
                 <span class="ts-db-name">
-                    <a class="row-link ts-db-row-link" href="@DatabasesRoutes.SelectUrl(Model.ProjectId, row.Name, null, row.Binding?.TenantId)" data-on:click="@DashboardNav.Page"><strong class="mono">@row.Label</strong></a>
+                    <a class="row-link ts-db-row-link" href="@Model.OpenUrl(row)" data-on:click="@DashboardNav.Page"><strong class="mono">@row.Label</strong></a>
                     @if (row.Binding is { } binding)
                     {
                         <span class="ts-db-name-meta mono muted" title="@row.Name">
@@ -81,15 +88,35 @@
                             {
                                 <span> · @(binding.Version is { } version ? $"{template} v{version}" : template)</span>
                             }
+                            @if (ShowTenant)
+                            {
+                                <span> · @($"{binding.Environment}/{binding.Service}")</span>
+                            }
                         </span>
                     }
                     else if (row.Info.IsPlatform)
                     {
-                        <span class="ts-db-name-meta muted">Platform database</span>
+                        <span class="ts-db-name-meta muted">@(Model.IsPlatform ? "Shared by every console user" : "Platform database")</span>
                     }
                 </span>
             </span>
         </td>
+        @if (ShowTenant)
+        {
+            <td class="ts-dir-tenant-cell">
+                @if (row.Binding is { } owner)
+                {
+                    <a class="ts-dir-tenant-link" href="@WorkspaceExpressions.WithQuery(DatabasesRoutes.TenantOverviewUrl(Model.ProjectId, owner.TenantId), (DatabasesRoutes.BackField, Model.Here))" data-on:click="@DashboardNav.Page" title="@owner.TenantId">
+                        @UiIcons.Svg(row.Entry.TenantType is { } type ? TenancyState.TypeIcon(type) : "Users", 13)
+                        <span>@(row.TenantName ?? StorageText.ShortId(owner.TenantId))</span>
+                    </a>
+                    @if (row.Entry.TenantType is { Length: > 0 } tenantType && !Model.IsPlatform)
+                    {
+                        <span class="ts-db-name-meta muted">@Model.Tenancy.TypeLabel(tenantType)</span>
+                    }
+                }
+            </td>
+        }
         <td>
             <span class="ts-db-status">
                 @if (row.Binding is null || row.Entry.Tier is { Length: > 0 })
@@ -126,7 +153,7 @@
                 <span class="muted" title="Traffic metrics are unavailable right now.">Unknown</span>
             }
         </td>
-        <td class="@(row.Entry.StorageBytes is null ? "ts-num mono muted ts-nowrap ts-db-col-optional" : "ts-num mono ts-nowrap ts-db-col-optional")">@row.StorageLabel</td>
+        <td class="@(row.StorageKnown ? "ts-num mono ts-nowrap ts-db-col-optional" : "ts-num mono muted ts-nowrap ts-db-col-optional")" title="@row.Storage.Detail" data-storage-state="@row.Entry.StorageState">@row.Storage.Label</td>
         <td class="ts-db-col-optional">
             @if (row.Info.Regions is { Count: > 0 } placed)
             {

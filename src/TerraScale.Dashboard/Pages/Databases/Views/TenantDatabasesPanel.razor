@@ -1,20 +1,24 @@
-@inject DashboardOptions Options
-
 <section class="ts-stack" id="databases-tenant" data-tenant="@Group.Tenant.Id">
     <header class="ts-db-frame-head">
         <nav class="ts-breadcrumb" aria-label="Breadcrumb">
-            <a href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Tenants</a>
+            <a href="@Crumbs.ListHref" data-on:click="@DashboardNav.Page">@Crumbs.ListLabel</a>
+            <span aria-hidden="true">/</span>
+            <a href="@Crumbs.TenantsHref" data-on:click="@DashboardNav.Page">@Crumbs.TenantsLabel</a>
             <span aria-hidden="true">/</span>
             <span class="ts-breadcrumb-current" aria-current="page">@Group.Tenant.DisplayName</span>
         </nav>
         <div class="ts-row-between ts-db-frame-title">
             <div class="ts-row">
-                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(Group.Tenant.Type == "person" ? "UserRound" : "Users", 18)</span>
+                <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(TenancyState.TypeIcon(Group.Tenant.Type), 18)</span>
                 <h2 class="card-title">@Group.Tenant.DisplayName</h2>
                 <Badge Text="@Model.Tenancy.TypeLabel(Group.Tenant.Type)" />
+                @if (Group.Tenant.DatabaseCount is { } count)
+                {
+                    <span class="muted tabular-nums">@(count == 1 ? "1 database" : $"{DashboardFormat.Count(count)} databases")</span>
+                }
             </div>
             <div class="ts-row">
-                @if (Model.ProjectId != Options.PlatformProjectId && Defaults.Count > 0)
+                @if (!Model.IsPlatform && Defaults.Count > 0)
                 {
                     <form action="@Model.StateActionUrl("tenants/provision")" method="post" data-on:submit__prevent="@ConsoleActions.Submit(Model.StateActionUrl("tenants/provision"))">
                         <input type="hidden" name="tenantId" value="@Group.Tenant.Id" />
@@ -24,7 +28,7 @@
                         </button>
                     </form>
                 }
-                @if (Model.ProjectId != Options.PlatformProjectId)
+                @if (!Model.IsPlatform)
                 {
                     <TenantDatabaseSlideOver Model="@Model" Tenant="@Group.Tenant" Templates="@Group.Templates" />
                 }
@@ -32,7 +36,7 @@
         </div>
         <KeyValueMetaRow AriaLabel="Tenant details" Id="databases-tenant-meta">
             <div class="ts-kv-item">
-                <dt class="stat-label">External ID</dt>
+                <dt class="stat-label">@(Model.IsPlatform ? "User ID" : "External ID")</dt>
                 <dd class="mono">@Group.Tenant.ExternalId</dd>
             </div>
             <div class="ts-kv-item">
@@ -62,8 +66,8 @@
         }
         else if (Group.Page.Error is null)
         {
-            <EmptyState Title="@(Model.Query.Search.Length > 0 ? "No matching databases" : "No databases yet")" Icon="Database" Flush="true" Id="databases-tenant-empty"
-                        Message="@(Model.Query.Search.Length > 0 ? $"No database name for this tenant starts with “{Model.Query.Search}”." : Defaults.Count > 0 ? "Provision the defaults for this tenant type or create a database for one environment and service." : "Create a database for one environment and service.")" />
+            <EmptyState Title="@(Model.Query.Search.Length > 0 ? "No matching databases" : "No databases yet")" Icon="@(Model.Query.Search.Length > 0 ? "Search" : "Database")" Flush="true" Id="databases-tenant-empty"
+                        Message="@EmptyMessage" />
         }
         <DirectoryPager Model="@Model" NextCursor="@Group.Page.NextCursor" Count="@Group.Page.Rows.Count" Id="databases-tenant-pager" />
     </section>
@@ -75,6 +79,17 @@
 
     [Parameter, EditorRequired]
     public TenantDatabases Group { get; set; }
+
+    private DirectoryCrumbs Crumbs => Model.Crumbs(Group.Tenant.Id);
+
+    private string EmptyMessage => (Model.Query.Search.Length > 0, Model.IsPlatform, Defaults.Count > 0) switch
+    {
+        (true, true, _) => $"No database name for this person starts with “{Model.Query.Search}”.",
+        (true, false, _) => $"No database name for this tenant starts with “{Model.Query.Search}”.",
+        (false, true, _) => "This person's personal database is created the next time they sign in.",
+        (false, false, true) => "Provision the defaults for this tenant type or create a database for one environment and service.",
+        (false, false, false) => "Create a database for one environment and service.",
+    };
 
     private IReadOnlyList<TenantDatabaseSpec> Defaults => Model.Tenancy.Type(Group.Tenant.Type)?.Databases ?? [];
 }

@@ -32,7 +32,7 @@ public sealed record DatabaseDetail(
     };
 }
 
-public sealed record DatabasesModel(
+public sealed partial record DatabasesModel(
     string ProjectId,
     DatabasesQuery Query,
     DatabasesContent Content,
@@ -162,21 +162,24 @@ public sealed record DatabasesModel(
         "personal_tenant_progress",
         "schema_templates",
         "schema_rollouts",
+        "schema_rollout_jobs",
+        "schema_rollout_job_items",
+        "schema_rollout_job_controls",
         "directory_views",
         "directory_defaults",
         "replication_heartbeats",
         "platform_layout");
 
-    public bool IsPlatform(string database) =>
+    public bool IsPlatformDatabase(string database) =>
         Selected is { IsPlatform: true } selected && string.Equals(selected.Name, database, StringComparison.Ordinal);
 
     public bool IsProtectedCollection(string database, string collection) =>
-        IsPlatform(database) && CoreSystemCollections.Contains(collection);
+        IsPlatformDatabase(database) && CoreSystemCollections.Contains(collection);
 
     public IReadOnlyList<CollectionDefinition> MutableCollections(DatabaseDetail detail)
     {
         ArgumentNullException.ThrowIfNull(detail);
-        return !IsPlatform(detail.Name)
+        return !IsPlatformDatabase(detail.Name)
             ? detail.Collections
             : [.. detail.Collections.Where(c => !IsProtectedCollection(detail.Name, c.Name))];
     }
@@ -221,11 +224,7 @@ public sealed record DatabasesModel(
         DatabasesRoutes.Key,
         action,
         ProjectId,
-        (DatabasesRoutes.ViewField, Query.View),
-        (DatabasesRoutes.TenantField, Query.Tenant),
-        (DatabasesRoutes.SearchField, Query.Search),
-        (DatabasesRoutes.CursorField, Query.Cursor),
-        (DatabasesRoutes.DatabaseField, Detail?.Name));
+        [.. Query.Fields(), (DatabasesRoutes.DatabaseField, Detail?.Name)]);
 
     public string SelectUrl(string database, string? collection = null) =>
         DatabasesRoutes.SelectUrl(ProjectId, database, collection, TenantOf(database));

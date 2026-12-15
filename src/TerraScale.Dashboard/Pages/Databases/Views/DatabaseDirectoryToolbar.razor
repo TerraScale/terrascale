@@ -5,6 +5,18 @@
         @if (Model.Query.View == DatabasesViews.Tenants && Model.Query.Tenant.Length > 0)
         {
             <input type="hidden" name="@DatabasesRoutes.TenantField" value="@Model.Query.Tenant" />
+            @if (Model.Query.Overview)
+            {
+                <input type="hidden" name="@DatabasesRoutes.OverviewField" value="1" />
+            }
+        }
+        @if (Model.Query.Type.Length > 0)
+        {
+            <input type="hidden" name="@DatabasesRoutes.TypeField" value="@Model.Query.Type" />
+        }
+        @if (Model.Query.Back.Length > 0)
+        {
+            <input type="hidden" name="@DatabasesRoutes.BackField" value="@Model.Query.Back" />
         }
         <div class="table-filter-field ts-table-filter-field">
             <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
@@ -111,9 +123,9 @@
 
     private string Summary => More ? $"First {Count} matching {Noun}" : Count == 1 ? $"1 matching {Noun.TrimEnd('s')}" : $"{Count} matching {Noun}";
 
-    private string ClearUrl => Model.DirectoryUrl(Model.Query.View, Model.Query.Tenant);
+    private string ClearUrl => Model.ListingUrl(Model.Query.Page(null) with { Search = string.Empty });
 
-    private string ClearFragmentUrl => Model.DirectoryFragmentUrl(Model.Query.View, Model.Query.Tenant);
+    private string ClearFragmentUrl => Model.ListingFragmentUrl(Model.Query.Page(null) with { Search = string.Empty });
 
     private string SavedUrl(DirectoryView saved) => saved.Filter.TenantId is { Length: > 0 } tenant
         ? Model.DirectoryUrl(DatabasesViews.Tenants, tenant, saved.Filter.Search)

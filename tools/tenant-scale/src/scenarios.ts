@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { inspectSeededQueryPlans, seedDisposableScaleMetadata, verifyStoreSeparation } from "./seeder.ts";
+import { runDirectoryAndCountBenchmarks } from "./directory-bench.ts";
+import {
+  inspectSeededQueryPlans,
+  inspectSystemIndexes,
+  seedDisposableScaleMetadata,
+  verifyStoreSeparation,
+} from "./seeder.ts";
 import {
   BenchServer,
   computeLatencyStats,
@@ -18,31 +24,11 @@ import type {
   BenchConfig,
   ColdOpenAudit,
   JsonObject,
-  LatencyStats,
   ScaleTierReport,
   SchemaRolloutReport,
   SignupBurstReport,
   SingleDbRestoreReport,
 } from "./types.ts";
-
-async function measureRepeated(
-  warmup: number,
-  samples: number,
-  requestsPerOp: number,
-  op: () => Promise<number>,
-): Promise<LatencyStats> {
-  let rows = 0;
-  for (let i = 0; i < warmup; i++) {
-    rows = await op();
-  }
-  const times: number[] = [];
-  for (let i = 0; i < samples; i++) {
-    const t0 = performance.now();
-    rows = await op();
-    times.push(performance.now() - t0);
-  }
-  return computeLatencyStats(times, requestsPerOp, rows);
-}
 
 export async function runScaleTier(
   config: BenchConfig,
@@ -102,6 +88,8 @@ export async function runScaleTier(
     const projectId = String(project["id"] ?? "");
 
     const templateName = "tenant_app";
+    const secondaryTemplateName = "tenant_reporting";
+    const secondaryTemplateVersion = 2;
     expectJson(
       await http.post(
         `/projects/${projectId}/schema-templates`,
@@ -123,6 +111,47 @@ export async function runScaleTier(
       ),
       200,
       "publish schema template v1",
+    );
+    expectJson(
+      await http.post(
+        `/projects/${projectId}/schema-templates`,
+        {
+          name: secondaryTemplateName,
+          version: 1,
+          collections: [
+            {
+              name: "reports",
+              mode: "Schema",
+              fields: [{ name: "kind", type: "Text", required: true }],
+            },
+          ],
+        },
+        token,
+      ),
+      200,
+      "publish secondary schema template v1",
+    );
+    expectJson(
+      await http.post(
+        `/projects/${projectId}/schema-templates`,
+        {
+          name: secondaryTemplateName,
+          version: secondaryTemplateVersion,
+          collections: [
+            {
+              name: "reports",
+              mode: "Schema",
+              fields: [
+                { name: "kind", type: "Text", required: true },
+                { name: "region", type: "Text", required: false },
+              ],
+            },
+          ],
+        },
+        token,
+      ),
+      200,
+      "publish secondary schema template v2",
     );
 
     const defaultDbSpecs = [
@@ -240,12 +269,22 @@ export async function runScaleTier(
       dbsPerTenant: config.dbsPerTenant,
       analyticsDbs: config.analyticsDbs,
       ordinaryDbNames,
+      extraAnalyticsDbNames: [hotDbA, coldDbEvicted],
       templateName,
       templateVersion: 1,
+      secondaryTemplateName,
+      secondaryTemplateVersion,
     });
-    console.error(`[${label}] seeded ${seedTargets.seededTenantCount} tenants (${seedTargets.seededTenantDbCount} dbs, ${seedTargets.seededAnalyticsRows} metrics) in ${seedTargets.durationMs}ms`);
+    console.error(`[${label}] seeded ${seedTargets.seededTenantCount} tenants (${seedTargets.seededPersonTenantCount} people, ${seedTargets.seededTenantDbCount} dbs, ${seedTargets.seededAnalyticsRows} metrics) in ${seedTargets.durationMs}ms`);
 
-    const queryPlans = inspectSeededQueryPlans(dataDir, projectId, seedTargets);
+    const systemIndexes = inspectSystemIndexes(dataDir);
+    const queryPlans = inspectSeededQueryPlans(
+      dataDir,
+      projectId,
+      seedTargets,
+      secondaryTemplateName,
+      secondaryTemplateVersion,
+    );
     const stores = verifyStoreSeparation(dataDir, `p_${projectId}_${hotDbA}`);
 
     const seededStartupMs = await server.startAndWaitReady();
@@ -260,129 +299,23 @@ export async function runScaleTier(
     expectJson(await http.get(`/projects/${projectId}/dashboard/preferences`, token), 200, "warm dashboard prefs");
     const processBeforeQueries = await server.captureSnapshot();
 
-    const httpStats: Record<string, LatencyStats> = {};
-
-    let firstPageCursor = "";
-    for (const [key, fn] of [
-      ["tenants_first_page", async () => {
-        const page = expectJson(await http.get(`/projects/${projectId}/tenants?limit=50`, token), 200, "tenants first page");
-        const items = (page["items"] as unknown[]) ?? [];
-        if (typeof page["nextCursor"] === "string" && page["nextCursor"].length > 0) {
-          firstPageCursor = page["nextCursor"];
-        }
-        return items.length;
-      }],
-    ] as const) {
-      httpStats[key] = await measureRepeated(config.warmup, config.samples, 1, fn);
-      console.error(`[${label}] ${key}: p50=${httpStats[key]?.p50Ms}ms p95=${httpStats[key]?.p95Ms}ms`);
-    }
-
-    let deepCursor = firstPageCursor;
-    for (let step = 0; step < 5 && deepCursor.length > 0; step++) {
-      const next = expectJson(
-        await http.get(`/projects/${projectId}/tenants?limit=50&cursor=${encodeURIComponent(deepCursor)}`, token),
-        200,
-        "advance cursor",
-      );
-      deepCursor = typeof next["nextCursor"] === "string" ? next["nextCursor"] : deepCursor;
-    }
-
-    httpStats["tenants_deep_cursor"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-      const page = expectJson(
-        await http.get(`/projects/${projectId}/tenants?limit=50&cursor=${encodeURIComponent(deepCursor)}`, token),
-        200,
-        "tenants deep cursor",
-      );
-      return ((page["items"] as unknown[]) ?? []).length;
+    const directoryBench = await runDirectoryAndCountBenchmarks({
+      http,
+      token,
+      label,
+      projectId,
+      config,
+      tenantCount,
+      seedTargets,
+      secondaryTemplateName,
+      secondaryTemplateVersion,
+      hotDbA,
+      coldDbEvicted,
+      rolloutPendingDb,
+      ordinaryDbName: ordinaryDbNames[0] ?? "",
     });
-
-    httpStats["tenants_deep_name_search"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-      const page = expectJson(
-        await http.get(
-          `/projects/${projectId}/tenants?search=${encodeURIComponent(seedTargets.deepNamePrefix)}&limit=50`,
-          token,
-        ),
-        200,
-        "tenants deep name search",
-      );
-      return ((page["items"] as unknown[]) ?? []).length;
-    });
-    console.error(`[${label}] tenants_deep_name_search: p50=${httpStats["tenants_deep_name_search"]?.p50Ms}ms p95=${httpStats["tenants_deep_name_search"]?.p95Ms}ms`);
-
-    httpStats["tenants_deep_external_id_search"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-      const page = expectJson(
-        await http.get(
-          `/projects/${projectId}/tenants?search=${encodeURIComponent(seedTargets.deepExternalId)}&limit=50`,
-          token,
-        ),
-        200,
-        "tenants deep external_id search",
-      );
-      return ((page["items"] as unknown[]) ?? []).length;
-    });
-    console.error(`[${label}] tenants_deep_external_id_search: p50=${httpStats["tenants_deep_external_id_search"]?.p50Ms}ms p95=${httpStats["tenants_deep_external_id_search"]?.p95Ms}ms`);
-
-    httpStats["directory_ordinary_first_page"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-      const page = expectJson(
-        await http.get(`/projects/${projectId}/database-directory?limit=50`, token),
-        200,
-        "database-directory ordinary first page",
-      );
-      return ((page["items"] as unknown[]) ?? []).length;
-    });
-    console.error(`[${label}] directory_ordinary_first_page: p50=${httpStats["directory_ordinary_first_page"]?.p50Ms}ms p95=${httpStats["directory_ordinary_first_page"]?.p95Ms}ms`);
-
-    httpStats["directory_tenant_scoped"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-      const page = expectJson(
-        await http.get(
-          `/projects/${projectId}/database-directory?tenantId=${encodeURIComponent(seedTargets.deepTenantId)}&limit=50`,
-          token,
-        ),
-        200,
-        "database-directory tenant scoped",
-      );
-      return ((page["items"] as unknown[]) ?? []).length;
-    });
-
-    httpStats["directory_exact_handle_selection"] = await measureRepeated(config.warmup, config.samples, 1, async () => {
-      const page = expectJson(
-        await http.get(
-          `/projects/${projectId}/database-directory?search=${encodeURIComponent(seedTargets.deepTenantDbHandle)}&limit=50`,
-          token,
-        ),
-        200,
-        "database-directory exact handle selection",
-      );
-      return ((page["items"] as unknown[]) ?? []).length;
-    });
-
-    httpStats["selection_search_then_tenant_dbs"] = await measureRepeated(config.warmup, config.samples, 2, async () => {
-      const tPage = expectJson(
-        await http.get(
-          `/projects/${projectId}/tenants?search=${encodeURIComponent(seedTargets.deepExternalId)}&limit=50`,
-          token,
-        ),
-        200,
-        "selection step 1 search tenant",
-      );
-      const tItems = (tPage["items"] as JsonObject[]) ?? [];
-      const chosenId = String(tItems[0]?.["id"] ?? seedTargets.deepTenantId);
-      const dPage = expectJson(
-        await http.get(
-          `/projects/${projectId}/database-directory?tenantId=${encodeURIComponent(chosenId)}&limit=50`,
-          token,
-        ),
-        200,
-        "selection step 2 list tenant dbs",
-      );
-      return ((dPage["items"] as unknown[]) ?? []).length;
-    });
-
-    httpStats["selection_saved_views_and_prefs"] = await measureRepeated(config.warmup, config.samples, 2, async () => {
-      const views = expectJson(await http.get(`/projects/${projectId}/dashboard/views`, token), 200, "list views");
-      expectJson(await http.get(`/projects/${projectId}/dashboard/preferences`, token), 200, "get preferences");
-      return ((views["items"] as unknown[]) ?? []).length;
-    });
+    const httpStats = directoryBench.http;
+    const directoryVerification = directoryBench.verification;
 
     const processAfterQueries = await server.captureSnapshot();
     const beforeSet = new Set(processBeforeQueries.openDbFiles);
@@ -421,8 +354,10 @@ export async function runScaleTier(
     return {
       label,
       tenantCount,
+      personTenants: seedTargets.seededPersonTenantCount,
       dbsPerTenant: config.dbsPerTenant,
       totalTenantDbs: tenantCount * config.dbsPerTenant,
+      personalDbs: seedTargets.seededPersonDbCount,
       ordinaryDbs: config.ordinaryDbs,
       coldResidencyRows: seedTargets.seededResidencyCount,
       analyticsHourRows: seedTargets.seededAnalyticsRows,
@@ -430,9 +365,11 @@ export async function runScaleTier(
       freshBootMs,
       seededStartupMs,
       stores,
+      systemIndexes,
       processBeforeQueries,
       processAfterQueries,
       coldOpenAudit,
+      directoryVerification,
       http: httpStats,
       signupBurst,
       schemaRollout,

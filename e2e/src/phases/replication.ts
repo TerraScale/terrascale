@@ -732,6 +732,14 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
       const directory = expectJson(await http.get(`/projects/${platformId}/database-directory`, opts), 200, `platform directory on ${name}`);
       equal(names(directory, "directory", (item) => obj(item["database"], "database")["name"]), ["auth", "dashboard", "system"], `split databases on ${name}`);
     }
+    const ownerScope = `/projects/${platformId}`;
+    const totals = expectJson(await h2.get(`${ownerScope}/dashboard/database-capacity`, { token: ownerToken }), 200, "platform capacity");
+    equal(totals["standard"], 3, "owner sees all shared databases");
+    ok(Number(totals["personal"]) > 0 && totals["used"] === 3 + Number(totals["personal"]), "unlimited capacity includes personal reservations");
+    const found = expectJson(await h2.get(`${ownerScope}/tenants?search=${encodeURIComponent(ownerId)}`, { token: ownerToken }), 200, "owner account lookup");
+    equal(arr(found["items"], "owner results").length, 1, "find personal database by user id");
+    const personal = expectJson(await h2.get(`${ownerScope}/apps/console/users/${ownerId}/database?name=preferences&service=dashboard`, { token: ownerToken }), 200, "resolve console preferences");
+    equal(obj(personal["tenant"], "preferences binding")["name"], "preferences", "personal database for the signed-in owner");
     const collections = async (db: string): Promise<string[]> =>
       names(expectJson(await h2.get(`/projects/${platformId}/databases/${db}/collections`, { token: ownerToken }), 200, `${db} collections`), db, (item) => item["name"]);
     const [auth, system, dashboard] = await Promise.all(["auth", "system", "dashboard"].map(collections));
@@ -750,7 +758,12 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const projectId = projectBase.slice("/projects/".length);
     const call = async (http: HttpClient, method: string, path: string, expected: number, json?: JsonObject): Promise<JsonObject> =>
       expectJson(remember(await http.send(method, `${projectBase}${path}`, { token, json, headers: { [bookmarkHeader]: bookmark } })), expected, `${method} ${path}`);
-    await call(h2, "PUT", "/tenancy", 200, { types: [{ key: "organization", label: "Organization", databases: [{ name: "ledger" }] }], personalDatabases: false });
+    const ledger = { name: "ledger", mode: "Schema", fields: [{ name: "title", type: "Text", required: true }] };
+    for (const version of [1, 2]) {
+      await call(h2, "POST", "/schema-templates", 200, { name: "ledger", version, collections: [ledger] });
+    }
+    const binding = { name: "ledger", template: "ledger", version: 1, regions: ["fra"] };
+    await call(h2, "PUT", "/tenancy", 200, { types: [{ key: "organization", label: "Organization", databases: [binding] }], personalDatabases: false });
     const request = { type: "organization", externalId: "club", displayName: "Split Club" };
     const reserved = await Promise.all(Array.from({ length: 6 }, (_, i) => call(i % 2 === 0 ? h1 : h2, "POST", "/tenants", 200, request)));
     const ids = [...new Set(reserved.map((tenant) => str(tenant["id"], "tenant.id")))];
@@ -760,6 +773,15 @@ async function runReplication(root: string, nodes: ClusterNode[], step: Step): P
     const databases = names(obj(gru, "gru directory"), "gru directory", (item) => obj(item["database"], "database")["name"]);
     equal(databases.length, 1, "one tenant database");
     equal(names(obj(fra, "fra directory"), "fra directory", (item) => obj(item["database"], "database")["name"]), databases, "fra-1 directory agrees");
+    const job = await call(h2, "POST", "/schema-rollout-jobs", 200, { template: "ledger", version: 2, fromVersion: 1, preview: false });
+    await eventually("gru-1 coordinates a rollout for a database hosted only on fra-1", 15_000, async () => {
+      const history = await call(h2, "GET", "/schema-rollout-jobs", 200);
+      const latest = obj(arr(history["items"], "jobs").find((item) => obj(item, "job")["id"] === job["id"]), "regional job");
+      equal([latest["state"], latest["pending"], latest["failed"]], ["completed", 1, 0], "regional job");
+      const directory = await call(h2, "GET", `/database-directory?tenantId=${tenantId}`, 200);
+      const database = obj(obj(arr(directory["items"], "items")[0], "entry")["database"], "ledger");
+      equal(obj(database["tenant"], "ledger binding")["version"], 2, "remote schema version");
+    }, 150);
     await call(h1, "POST", "/dashboard/views", 201, { name: "Split Club view", filter: { tenantId } });
     await eventually("fra-1 sees the shared view", 5_000, async () => {
       ok(names(await call(h2, "GET", "/dashboard/views", 200), "views", (item) => item["name"]).includes("Split Club view"), "shared view on fra-1");

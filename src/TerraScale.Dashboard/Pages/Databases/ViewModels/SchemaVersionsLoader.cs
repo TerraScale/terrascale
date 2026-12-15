@@ -45,6 +45,7 @@ public static class SchemaVersionsLoader
             SchemaVersionsRoutes.AuthorSection when draft is not null => model with { Draft = draft, SchemaSources = await SchemaSourcesAsync(tenancy, model.State.Tenant, ct) },
             SchemaVersionsRoutes.AuthorSection => await AuthorAsync(sdk, tenancy, model, failures, ct),
             SchemaVersionsRoutes.RolloutSection => model with { Pilot = await PilotAsync(tenancy, state, activeTenant, ct) },
+            SchemaVersionsRoutes.JobsSection => model with { Jobs = await SchemaVersionJobsLoader.LoadAsync(tenancy, state, selected, ct) },
             string => model,
         };
         return failures.Count > 0 ? model with { Error = DashboardErrorMapper.Map(failures[0]) } : model;
@@ -146,7 +147,12 @@ public static class SchemaVersionsLoader
             ? tenancy.ListTenantsAsync(new TenantDirectoryQuery(state.TenantSearch, Limit: SchemaVersionsRoutes.TenantMatches), ct)
             : null;
         var directory = tenancy.ListDatabaseDirectoryAsync(
-            new DatabaseDirectoryQuery(Optional(state.DbSearch), Optional(state.Tenant), Limit: SchemaVersionsRoutes.DirectoryPageSize, Cursor: Optional(state.DbCursor)),
+            new DatabaseDirectoryQuery(
+                Optional(state.DbSearch),
+                Optional(state.Tenant),
+                Limit: SchemaVersionsRoutes.DirectoryPageSize,
+                Cursor: Optional(state.DbCursor),
+                AcrossTenants: state.AcrossTenants),
             ct);
         var failures = new List<ApiFailure>();
         IReadOnlyList<TenantInfo> found = matches is null ? [] : (await matches) switch

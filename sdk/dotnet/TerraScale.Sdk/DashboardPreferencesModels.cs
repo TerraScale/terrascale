@@ -15,7 +15,13 @@ public sealed record DirectoryView(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt);
 
-public sealed record DatabaseCapacity(long? Used, long? Limit);
+public sealed record DatabaseCapacity(
+    long? Used,
+    long? Limit,
+    long? Standard = null,
+    long? Tenant = null,
+    long? People = null,
+    long? Personal = null);
 
 public readonly union DatabaseCapacityOutcome(DatabaseCapacity, ApiFailure) : ISdkOutcome<DatabaseCapacityOutcome>
 {

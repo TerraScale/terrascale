@@ -28,6 +28,7 @@ from .safety import (
     validate_string_list,
     validate_where,
 )
+from .tenancy import register_tenancy_tools
 
 _READ_ONLY_ANNOTATIONS = ToolAnnotations(
     read_only_hint=True,
@@ -62,11 +63,25 @@ class _RuntimeState:
     def __init__(self, config: TerraScaleMcpConfig) -> None:
         self.config = config
         self.client: AsyncTerraScaleClient | None = None
+        self.resolved_project_id: str | None = config.project_id
 
     def require_client(self) -> AsyncTerraScaleClient:
         if self.client is None:
             raise RuntimeError("TerraScale client is not initialized.")
         return self.client
+
+    async def resolve_project_id(self) -> str:
+        if self.resolved_project_id:
+            return self.resolved_project_id
+        if self.config.database is not None:
+            details = await self.require_client().db(self.config.database).get()
+            if details.project_id:
+                self.resolved_project_id = details.project_id
+                return details.project_id
+        raise ValueError(
+            "TERRASCALE_PROJECT_ID (or --project-id) is required for project tenancy tools "
+            "when the project ID cannot be inferred from the configured database."
+        )
 
 
 def _cache_summary(info: Any) -> dict[str, Any]:
@@ -102,13 +117,21 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
             yield
         finally:
             state.client = None
+            state.resolved_project_id = config.project_id
             await client.aclose()
 
     mode_label = "read-only" if config.read_only else "read-write"
-    instructions = (
-        f"Scoped TerraScale database MCP server for database '{config.database}' ({mode_label} mode). "
-        "All operations are bounded to this single configured database."
-    )
+    if config.database is not None:
+        instructions = (
+            f"Scoped TerraScale MCP server for database '{config.database}' ({mode_label} mode). "
+            "Document and collection operations are bounded to this database; tenant and database directory tools "
+            "operate within its project subject to server-side permissions."
+        )
+    else:
+        instructions = (
+            f"Scoped TerraScale MCP server for project '{config.project_id}' ({mode_label} mode). "
+            "Tenant and database directory operations are bounded to this project subject to server-side permissions."
+        )
     server = MCPServer(
         name="terrascale-mcp",
         version="0.1.0",
@@ -117,6 +140,20 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
         log_level="WARNING",
     )
 
+    if config.database is not None:
+        _register_database_tools(server, config, state, config.database)
+
+    register_tenancy_tools(server, config, state)
+
+    return server
+
+
+def _register_database_tools(
+    server: MCPServer,
+    config: TerraScaleMcpConfig,
+    state: _RuntimeState,
+    database_name: str,
+) -> None:
     @server.tool(
         name="database_info",
         description="Return metadata and configured safety bounds for the scoped TerraScale database.",
@@ -125,9 +162,12 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
     )
     async def database_info() -> CallToolResult:
         try:
-            db = state.require_client().db(config.database)
+            db = state.require_client().db(database_name)
             details = await db.get()
+            if details.project_id and not state.resolved_project_id:
+                state.resolved_project_id = details.project_id
             payload = {
+                "projectId": details.project_id,
                 "database": details.name,
                 "collectionCount": details.collection_count,
                 "tier": details.tier,
@@ -155,12 +195,12 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
     )
     async def list_collections() -> CallToolResult:
         try:
-            db = state.require_client().db(config.database)
+            db = state.require_client().db(database_name)
             collections = await db.list_collections()
             if config.allowed_collections is not None:
                 collections = [c for c in collections if c.name in config.allowed_collections]
             payload = {
-                "database": config.database,
+                "database": database_name,
                 "count": len(collections),
                 "collections": [c.to_dict() for c in collections],
             }
@@ -177,11 +217,11 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
     async def describe_collection(collection: str) -> CallToolResult:
         try:
             col_name = validate_collection(collection, config)
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             definition = await handle.describe()
             indexes = await handle.list_indexes()
             payload = {
-                "database": config.database,
+                "database": database_name,
                 "collection": definition.to_dict(),
                 "indexes": [idx.to_dict() for idx in indexes],
             }
@@ -207,7 +247,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
             doc_id = validate_document_id(document_id)
             inc = validate_string_list(include, "include", MAX_INCLUDE_RELATIONS)
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.get_with_cache(doc_id, include=inc, select=sel, options=_read_options(bypass_cache))
             payload = {
                 "collection": col_name,
@@ -240,7 +280,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
             validated_ids = [validate_document_id(item) for item in document_ids]
             inc = validate_string_list(include, "include", MAX_INCLUDE_RELATIONS)
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.get_many_with_cache(
                 validated_ids,
                 include=inc,
@@ -299,7 +339,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
                 req["offset"] = checked_offset
             if cursor:
                 req["cursor"] = cursor
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.run_query_with_cache(req, options=_read_options(bypass_cache))
             payload = {
                 "collection": col_name,
@@ -324,7 +364,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
         try:
             col_name = validate_collection(collection, config)
             checked_where = validate_where(where)
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.count_with_cache(checked_where, options=_read_options(bypass_cache))
             payload = {
                 "collection": col_name,
@@ -360,7 +400,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
             sel = validate_string_list(select, "select", MAX_SELECT_FIELDS)
             checked_limit = validate_limit(limit, min(20, config.max_query_limit), config.max_query_limit)
             checked_offset = validate_offset(offset)
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.search_with_cache(
                 checked_query,
                 where=checked_where,
@@ -397,7 +437,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
             checked_where = validate_where(where)
             checked_group = validate_string_list(group_by, "group_by", MAX_AGGREGATE_GROUP_BY)
             checked_metrics = validate_metrics(metrics)
-            handle = state.require_client().db(config.database).collection(col_name)
+            handle = state.require_client().db(database_name).collection(col_name)
             res = await handle.aggregate(where=checked_where, group_by=checked_group, metrics=checked_metrics)
             payload = {"collection": col_name, **res.to_dict()}
             return tool_ok(payload, config)
@@ -421,7 +461,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
                 _require_writable()
                 col_name = validate_collection(collection, config)
                 payload_doc = validate_document_object(data, "data")
-                handle = state.require_client().db(config.database).collection(col_name)
+                handle = state.require_client().db(database_name).collection(col_name)
                 created = await handle.insert(payload_doc)
                 return tool_ok({"collection": col_name, "document": created.to_dict()}, config)
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
@@ -446,7 +486,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
                 doc_id = validate_document_id(document_id)
                 checked_patch = validate_document_object(patch, "patch")
                 checked_unset = validate_string_list(unset, "unset", MAX_SELECT_FIELDS)
-                handle = state.require_client().db(config.database).collection(col_name)
+                handle = state.require_client().db(database_name).collection(col_name)
                 updated = await handle.update(
                     doc_id,
                     checked_patch,
@@ -474,7 +514,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
                 col_name = validate_collection(collection, config)
                 doc_id = validate_document_id(document_id)
                 payload_doc = validate_document_object(data, "data")
-                handle = state.require_client().db(config.database).collection(col_name)
+                handle = state.require_client().db(database_name).collection(col_name)
                 stored = await handle.upsert(doc_id, payload_doc, expected_updated_at=expected_updated_at)
                 return tool_ok({"collection": col_name, "document": stored.to_dict()}, config)
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
@@ -495,7 +535,7 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
                 _require_writable()
                 col_name = validate_collection(collection, config)
                 doc_id = validate_document_id(document_id)
-                handle = state.require_client().db(config.database).collection(col_name)
+                handle = state.require_client().db(database_name).collection(col_name)
                 deleted = await handle.delete(doc_id, expected_updated_at=expected_updated_at)
                 return tool_ok({"collection": col_name, **deleted.to_dict()}, config)
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
@@ -516,10 +556,8 @@ def create_server(config: TerraScaleMcpConfig) -> MCPServer:
                 if len(documents) > config.max_bulk_write:
                     raise ValueError(f"documents accepts at most {config.max_bulk_write} objects per call.")
                 checked = [validate_document_object(doc, "Each document") for doc in documents]
-                handle = state.require_client().db(config.database).collection(col_name)
+                handle = state.require_client().db(database_name).collection(col_name)
                 res = await handle.bulk_insert(checked)
                 return tool_ok({"collection": col_name, **res.to_dict()}, config)
             except (TerraScaleError, ValueError, TypeError, RuntimeError) as exc:
                 return tool_error(exc, config)
-
-    return server

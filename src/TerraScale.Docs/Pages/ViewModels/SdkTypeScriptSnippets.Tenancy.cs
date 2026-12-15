@@ -98,4 +98,65 @@ internal static partial class SdkTypeScriptSnippets
           }
         }
         """;
+
+    public const string PersonalDatabase = """
+        const personal = await tenancy.getPersonalDatabase('notes', session.userId)
+        if (!personal.ok) {
+          switch (personal.error.code) {
+            case 'personal_database_pending':
+              return Response.json({ status: 'setting_up' }, { status: 503, headers: { 'Retry-After': String(personal.error.retryAfterSeconds ?? 5) } })
+            case 'personal_databases_disabled':
+            case 'personal_database_blocked':
+              return Response.json({ status: 'unavailable', reason: personal.error.message }, { status: 409 })
+            default:
+              return Response.json({ status: 'error' }, { status: personal.error.status ?? 500 })
+          }
+        }
+
+        const notes = tenancy.db(personal.data).collection('notes')
+        unwrap(await notes.insert({ title: 'First note' }))
+        """;
+
+    public const string ProvisioningIssues = """
+        const issues = unwrap(await tenancy.listProvisioningIssues({ limit: 50 }))
+        for (const issue of issues.items) {
+          console.log(`${issue.displayName}: ${issue.reason} after ${issue.attempts} attempts, next ${issue.nextAttemptAt}`)
+          const retried = await tenancy.retryProvisioning(issue.id)
+          console.log(retried.ok ? `${retried.data.id} is ${retried.data.state}` : retried.error.code)
+        }
+        """;
+
+    public const string RolloutJobs = """
+        import type { SchemaRolloutJobRequest } from '@terrascale/sdk'
+
+        const selector: SchemaRolloutJobRequest = { template: 'workspace', version: 2, environment: 'production', fromVersion: 1 }
+        const preview = unwrap(await tenancy.createSchemaRolloutJob(selector))
+        console.log(`Preview ${preview.id}: ${preview.state}`)
+
+        for (const job of unwrap(await tenancy.listSchemaRolloutJobs({ limit: 20 })).items) {
+          console.log(`${job.id} ${job.state}: ${job.applied} applied, ${job.pending} pending, ${job.blocked} blocked, ${job.failed} failed of ${job.processed}`)
+        }
+
+        const rollout = unwrap(await tenancy.createSchemaRolloutJob({ ...selector, preview: false }))
+        unwrap(await tenancy.pauseSchemaRolloutJob(rollout.id))
+        unwrap(await tenancy.resumeSchemaRolloutJob(rollout.id))
+        """;
+
+    public const string DirectoryAcrossTenants = """
+        import { MAX_RESOLVE_DATABASES } from '@terrascale/sdk'
+
+        const outdated = unwrap(await tenancy.databaseDirectory({
+          search: 'main',
+          limit: 50,
+          acrossTenants: true,
+          template: 'workspace',
+          version: 1
+        }))
+        for (const entry of outdated.items) {
+          console.log(entry.tenantDisplayName, entry.tenantType, entry.database.name, entry.storageState)
+        }
+
+        const names = outdated.items.slice(0, MAX_RESOLVE_DATABASES).map((entry) => entry.database.name)
+        const pinned = unwrap(await tenancy.resolveDatabases(names))
+        """;
 }

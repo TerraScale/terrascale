@@ -180,7 +180,7 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
             }
         }
 
-        var tasks = targets.Select(project => LoadProjectMetricsAsync(sdk, project.Id, cancellationToken)).ToArray();
+        var tasks = targets.Select(project => LoadProjectMetricsAsync(sdk, project, cancellationToken)).ToArray();
         var results = await Task.WhenAll(tasks);
         var map = new Dictionary<string, ProjectMetrics>(results.Length, StringComparer.Ordinal);
         foreach (var (projectId, metrics) in results)
@@ -196,13 +196,24 @@ public sealed class ProjectsViewModel(TimeProvider timeProvider)
 
     private static async Task<(string ProjectId, ProjectMetrics? Metrics)> LoadProjectMetricsAsync(
         TerraScaleClient sdk,
-        string projectId,
-        CancellationToken cancellationToken) =>
-        await DatabaseTargets.ChoicesAsync(sdk, projectId, null, null, cancellationToken) switch
+        ProjectInfo project,
+        CancellationToken cancellationToken)
+    {
+        var projectId = project.Id;
+        var counts = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
+        ProjectMetrics? sampled = await DatabaseTargets.ChoicesAsync(sdk, projectId, null, null, cancellationToken) switch
         {
-            DatabaseChoices choices => (projectId, MetricsOf(choices)),
-            ApiFailure => (projectId, null),
+            DatabaseChoices choices => MetricsOf(choices),
+            ApiFailure => null,
         };
+        var result = await counts switch
+        {
+            DatabaseCapacity { Used: { } total } capacity => new ProjectMetrics(
+                (int)Math.Min(total, int.MaxValue), sampled?.Regions ?? [], Breakdown: ProjectMetrics.DatabaseBreakdown(capacity, project.IsPlatform)),
+            DatabaseCapacity or ApiFailure => sampled is null ? null : sampled with { AtLeast = true },
+        };
+        return (projectId, result);
+    }
 
     private static ProjectMetrics MetricsOf(DatabaseChoices choices)
     {

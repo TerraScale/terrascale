@@ -124,6 +124,9 @@ func (tc *TenancyClient) DatabaseDirectory(ctx context.Context, opts *DatabaseDi
 	if err != nil {
 		return nil, err
 	}
+	if opts != nil && opts.AcrossTenants && opts.TenantID != "" {
+		return nil, validationError("AcrossTenants cannot be combined with TenantID.")
+	}
 	c := &call{method: http.MethodGet, path: path}
 	if opts != nil {
 		var q queryParams

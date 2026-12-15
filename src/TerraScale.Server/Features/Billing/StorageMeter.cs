@@ -41,8 +41,6 @@ public sealed partial class StorageMeter : IDisposable
     private const int PageSize = 1000;
     private const int MaxCachedProjects = 32_768;
 
-    private readonly record struct ProjectRegionKey(string ProjectId, string RegionKey);
-
     private readonly record struct CachedProjectCold(long TotalExistingColdBytes, string[] ColdNodeIds);
 
     private readonly union RowsOutcome(IReadOnlyDictionary<string, JsonElement>[], BillingStorageError);
@@ -55,18 +53,20 @@ public sealed partial class StorageMeter : IDisposable
 
     private readonly DocumentEngine _engine;
     private readonly FileCatalogStore _fileCatalog;
+    private readonly ProjectDatabaseCounters _databaseCounters;
     private readonly string _databasesDirectory;
-    private readonly EventInvalidatedCache<ProjectRegionKey, long> _databaseCounts = new(MaxCachedProjects, EqualityComparer<ProjectRegionKey>.Default);
-    private readonly EventInvalidatedCache<ProjectRegionKey, CachedProjectCold> _projectCold = new(MaxCachedProjects, EqualityComparer<ProjectRegionKey>.Default);
+    private readonly ScopedProjectCache<long> _databaseCounts = new(MaxCachedProjects);
+    private readonly ScopedProjectCache<CachedProjectCold> _projectCold = new(MaxCachedProjects);
     private readonly IDisposable _localCommitSub;
     private readonly IDisposable _remoteApplySub;
     private readonly IDisposable _restoredSub;
     private readonly IDisposable _deletedSub;
 
-    public StorageMeter(DocumentEngine engine, FileCatalogStore fileCatalog)
+    public StorageMeter(DocumentEngine engine, FileCatalogStore fileCatalog, ProjectDatabaseCounters databaseCounters)
     {
         _engine = engine;
         _fileCatalog = fileCatalog;
+        _databaseCounters = databaseCounters;
         _databasesDirectory = Path.GetDirectoryName(engine.ResolveDatabasePath(Db)) ?? string.Empty;
         _localCommitSub = engine.AddLocalCommitListener(OnCommit);
         _remoteApplySub = engine.AddRemoteApplyListener(OnCommit);
@@ -255,24 +255,87 @@ public sealed partial class StorageMeter : IDisposable
 
         var clearDatabases = false;
         var clearCold = false;
+        HashSet<string>? dirtyDatabases = null;
+        HashSet<string>? dirtyCold = null;
         for (var i = 0; i < batch.Entries.Count; i++)
         {
             var entry = batch.Entries[i];
             var collection = entry.Collection;
-            if (string.Equals(collection, DatabasesCol, StringComparison.Ordinal)
-                || string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
+            if (string.Equals(collection, DatabasesCol, StringComparison.Ordinal))
             {
-                clearDatabases = true;
-                clearCold = true;
-                break;
-            }
+                if (OpLogProjectParser.IsBenignDdl(entry.Kind))
+                {
+                    continue;
+                }
 
-            if (string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal))
+                if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
+                {
+                    if (!clearDatabases)
+                    {
+                        (dirtyDatabases ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
+                    }
+
+                    if (!clearCold)
+                    {
+                        (dirtyCold ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
+                    }
+                }
+                else
+                {
+                    clearDatabases = true;
+                    clearCold = true;
+                    break;
+                }
+            }
+            else if (string.Equals(collection, ProjectsCol, StringComparison.Ordinal))
             {
-                clearCold = true;
+                if (OpLogProjectParser.IsBenignDdl(entry.Kind)
+                    || entry.Kind is OpLogKinds.DocumentInsert or OpLogKinds.DocumentUpdate or OpLogKinds.DocumentUpsert)
+                {
+                    continue;
+                }
+
+                if (string.Equals(entry.Kind, OpLogKinds.DocumentDelete, StringComparison.Ordinal)
+                    && entry.DocId is { Length: > 0 } projectId)
+                {
+                    if (!clearDatabases)
+                    {
+                        (dirtyDatabases ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
+                    }
+
+                    if (!clearCold)
+                    {
+                        (dirtyCold ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
+                    }
+                }
+                else
+                {
+                    clearDatabases = true;
+                    clearCold = true;
+                    break;
+                }
+            }
+            else if (string.Equals(collection, TieredStorageStore.Collection, StringComparison.Ordinal))
+            {
+                if (OpLogProjectParser.IsBenignDdl(entry.Kind))
+                {
+                    continue;
+                }
+
+                if (!clearCold)
+                {
+                    if (OpLogProjectParser.TryReadEntryProjectId(entry, ProjectsCol, out var projectId))
+                    {
+                        (dirtyCold ??= new HashSet<string>(StringComparer.Ordinal)).Add(projectId);
+                    }
+                    else
+                    {
+                        clearCold = true;
+                    }
+                }
             }
             else if (string.Equals(collection, UsersCol, StringComparison.Ordinal)
-                && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop)
+                && entry.Kind is OpLogKinds.DocumentDelete or OpLogKinds.CollectionDrop or CommittedOpBatch.CollectionInvalidated)
             {
                 clearDatabases = true;
                 clearCold = true;
@@ -284,10 +347,18 @@ public sealed partial class StorageMeter : IDisposable
         {
             _databaseCounts.Clear();
         }
+        else if (dirtyDatabases is not null)
+        {
+            _databaseCounts.InvalidateProjects(dirtyDatabases);
+        }
 
         if (clearCold)
         {
             _projectCold.Clear();
+        }
+        else if (dirtyCold is not null)
+        {
+            _projectCold.InvalidateProjects(dirtyCold);
         }
     }
 

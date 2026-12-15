@@ -83,6 +83,9 @@ public static class PlatformIdentity
         Features.Tenancy.PersonalTenantJobs.ProgressCollection,
         "schema_templates",
         "schema_rollouts",
+        Features.Databases.SchemaVersions.SchemaRolloutJobStore.JobsCollection,
+        Features.Databases.SchemaVersions.SchemaRolloutJobStore.ItemsCollection,
+        Features.Databases.SchemaVersions.SchemaRolloutJobStore.ControlsCollection,
         Features.DashboardPreferences.DashboardPreferencesSchema.ViewsCollection,
         Features.DashboardPreferences.DashboardPreferencesSchema.DefaultsCollection,
         PlatformStorage.LayoutCollection);

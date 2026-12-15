@@ -1,7 +1,7 @@
 <header class="ts-db-directory-head" id="databases-header">
     <div class="ts-row-between ts-db-directory-title">
         <div class="ts-stack-xs">
-            <h2 class="card-title">Databases</h2>
+            <h2 class="card-title">@(Model.IsPlatform ? "Console databases" : "Databases")</h2>
             <p class="card-sub">@Subtitle</p>
         </div>
         <div class="ts-row">
@@ -22,20 +22,15 @@
                         Value="@DashboardFormat.Count(Model.Capacity.Databases)"
                         Limit="@(Model.Capacity.DatabaseLimit is { } limit ? DashboardFormat.Count(limit) : null)"
                         Ratio="@Model.Capacity.DatabaseRatio"
-                        Meta="@(Model.Capacity.DatabaseLimit is null ? "No plan limit" : "Standard and tenant databases")" />
+                        Meta="@Meta" />
             <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DashboardTabs.PageUrl("billing", Model.ProjectId)" data-on:click="@DashboardNav.Page">View storage usage</a>
         </div>
     }
 
     <SubTabBar AriaLabel="Database views" Id="databases-views" Class="ts-db-tabs">
-        @Tab(DatabasesViews.Standard, "Databases", "Database")
-        @if (Model.ShowTenants)
+        @foreach (var tab in Model.Tabs)
         {
-            @Tab(DatabasesViews.Tenants, "Tenants", "Users")
-        }
-        @if (Model.Tenancy.Readable || Model.View == DatabasesViews.Schemas)
-        {
-            @Tab(DatabasesViews.Schemas, "Schema versions", "Layers")
+            @Tab(tab)
         }
     </SubTabBar>
 </header>
@@ -44,24 +39,46 @@
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 
-    private string Subtitle => Model.View switch
+    private string Subtitle => (Model.IsPlatform, Model.View) switch
     {
-        DatabasesViews.Tenants => "Databases that belong to a person, organization or your own tenant type, separated by environment and service.",
-        DatabasesViews.Schemas => "Versioned collection schemas you can pin when creating databases and roll out across many at once.",
+        (true, DatabasesViews.Tenants) => "Open a person’s database to see their pins, recent databases and saved filters.",
+        (true, _) => "Auth, Dashboard and System store accounts, console views and project settings.",
+        (false, DatabasesViews.Tenants) => $"Databases that belong to {TypeList}, separated by environment and service.",
+        (false, DatabasesViews.Schemas) => "Versioned collection schemas you can pin when creating databases and roll out across many at once.",
         _ => "Requests and errors over the last 24 hours, storage, status and placement for this project's standard databases.",
     };
 
-    private RenderFragment Tab(string view, string label, string icon)
+    private string TypeList => Model.Tenancy.Types is { Count: > 0 } types
+        ? Join([.. types.Take(4).Select(type => Model.Tenancy.TypePlural(type.Key).ToLowerInvariant())])
+        : "people, organizations or your own tenant types";
+
+    private string Meta => Model.IsPlatform && Model.PersonalTitle is { } personal && Model.Capacity.Standard is { } shared
+        ? $"{DashboardFormat.Count(shared)} shared · {personal}"
+        : Model.Capacity.Breakdown;
+
+    private static string Join(IReadOnlyList<string> items) => items.Count switch
     {
-        var active = Model.View == view;
-        var scope = view is DatabasesViews.Tenants or DatabasesViews.Schemas ? Model.SelectedTenantId ?? Model.Query.Tenant : null;
-        var href = Model.DirectoryUrl(view, scope);
-        return @<a class="@(active ? "ts-subtab is-active" : "ts-subtab")" id="@($"databases-view-{view}")" href="@href"
+        0 => string.Empty,
+        1 => items[0],
+        _ => $"{string.Join(", ", items.Take(items.Count - 1))} or {items[^1]}",
+    };
+
+    private RenderFragment Tab(DirectoryTab tab)
+    {
+        var active = Model.View == tab.View;
+        var scope = tab.View is DatabasesViews.Tenants or DatabasesViews.Schemas ? Model.SelectedTenantId ?? Model.Query.Tenant : null;
+        var href = Model.DirectoryUrl(tab.View, scope);
+        return @<a class="@(active ? "ts-subtab is-active" : "ts-subtab")" id="@($"databases-view-{tab.View}")" href="@href"
                    aria-current="@(active ? "page" : null)"
-                   data-on:click="@DashboardNav.InTab(Model.DirectoryFragmentUrl(view, scope))">
-            @UiIcons.Svg(icon, 14)
-            <span>@label</span>
-            @if (view == DatabasesViews.Tenants && !Model.Tenancy.Enabled)
+                   title="@tab.CountTitle"
+                   data-on:click="@DashboardNav.InTab(Model.DirectoryFragmentUrl(tab.View, scope))">
+            @UiIcons.Svg(tab.Icon, 14)
+            <span>@tab.Label</span>
+            @if (tab.Count is { } count)
+            {
+                <span class="ts-tab-count" aria-label="@tab.CountTitle">@DashboardFormat.Count(count)</span>
+            }
+            else if (tab.View == DatabasesViews.Tenants && Model.Tenancy.Readable && !Model.Tenancy.Enabled)
             {
                 <span class="ts-tab-count">Off</span>
             }

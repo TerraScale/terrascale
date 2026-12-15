@@ -4,18 +4,41 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
-using TerraScale.Engine.Storage;
-using TerraScale.Server.Features.Tiering;
 
 namespace TerraScale.Server.Infrastructure;
 
 public readonly record struct OrdinaryDirectoryMode;
 
-public readonly record struct TenantDirectoryMode(string TenantId, string? Environment, string? Service);
+public readonly record struct TenantDirectoryMode(
+    string TenantId,
+    string? Environment,
+    string? Service,
+    string? Template = null,
+    int? Version = null,
+    string? State = null);
 
-public readonly record struct ExactHandleDirectoryMode(string Handle, string? TenantId, string? Environment, string? Service);
+public readonly record struct CrossTenantDirectoryMode(
+    string? Environment,
+    string? Service,
+    string? Template,
+    int? Version,
+    string? State);
 
-public readonly union DatabaseDirectoryMode(OrdinaryDirectoryMode, TenantDirectoryMode, ExactHandleDirectoryMode);
+public readonly record struct ExactHandleDirectoryMode(
+    string Handle,
+    string? TenantId,
+    string? Environment,
+    string? Service,
+    bool AcrossTenants = false,
+    string? Template = null,
+    int? Version = null,
+    string? State = null);
+
+public readonly union DatabaseDirectoryMode(
+    OrdinaryDirectoryMode,
+    TenantDirectoryMode,
+    CrossTenantDirectoryMode,
+    ExactHandleDirectoryMode);
 
 public sealed record DatabaseDirectorySpec(
     DatabaseDirectoryMode Mode,
@@ -31,13 +54,32 @@ public sealed record DatabaseDirectorySlice(
 
 public readonly union DatabaseDirectoryListOutcome(DatabaseDirectorySlice, SystemValidation, SystemStorageError);
 
-public readonly record struct DatabaseStorageSummary(long? StorageBytes, string? Tier);
+public static class DatabaseStorageStates
+{
+    public const string Measured = "measured";
+
+    public const string Remote = "remote";
+
+    public const string Unavailable = "unavailable";
+
+    public const string Empty = "empty";
+}
+
+public readonly record struct DatabaseStorageSummary(long? StorageBytes, string? Tier, string StorageState);
 
 public readonly record struct StorageSummarySkipped;
 
 public readonly union DatabaseStorageSummaryBatchOutcome(
     IReadOnlyDictionary<string, DatabaseStorageSummary>,
     StorageSummarySkipped);
+
+public readonly record struct TenantDirectorySummary(string DisplayName, string Type);
+
+public readonly record struct TenantSummarySkipped;
+
+public readonly union TenantDirectorySummaryBatchOutcome(
+    IReadOnlyDictionary<string, TenantDirectorySummary>,
+    TenantSummarySkipped);
 
 internal sealed record DecodedDirectoryCursor(IReadOnlyList<string> Keys);
 
@@ -55,21 +97,48 @@ internal static class DatabaseDirectoryCursorCodec
         string? search,
         bool includeSystem)
     {
-        var (modeTag, tenantId, environment, service, handle) = mode switch
+        var (modeTag, tenantId, environment, service, template, version, state, handle, acrossTenants) = mode switch
         {
-            OrdinaryDirectoryMode => ("ord", string.Empty, string.Empty, string.Empty, string.Empty),
+            OrdinaryDirectoryMode => (
+                "ord",
+                string.Empty,
+                string.Empty,
+                string.Empty,
+                string.Empty,
+                (int?)null,
+                string.Empty,
+                string.Empty,
+                false),
             TenantDirectoryMode tenant => (
                 "ten",
                 tenant.TenantId,
                 tenant.Environment ?? string.Empty,
                 tenant.Service ?? string.Empty,
-                string.Empty),
+                tenant.Template ?? string.Empty,
+                tenant.Version,
+                tenant.State ?? string.Empty,
+                string.Empty,
+                false),
+            CrossTenantDirectoryMode cross => (
+                "xten",
+                string.Empty,
+                cross.Environment ?? string.Empty,
+                cross.Service ?? string.Empty,
+                cross.Template ?? string.Empty,
+                cross.Version,
+                cross.State ?? string.Empty,
+                string.Empty,
+                true),
             ExactHandleDirectoryMode exact => (
                 "hdl",
                 exact.TenantId ?? string.Empty,
                 exact.Environment ?? string.Empty,
                 exact.Service ?? string.Empty,
-                exact.Handle),
+                exact.Template ?? string.Empty,
+                exact.Version,
+                exact.State ?? string.Empty,
+                exact.Handle,
+                exact.AcrossTenants),
         };
         var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer))
@@ -80,7 +149,19 @@ internal static class DatabaseDirectoryCursorCodec
             writer.WriteStringValue(tenantId);
             writer.WriteStringValue(environment);
             writer.WriteStringValue(service);
+            writer.WriteStringValue(template);
+            if (version is { } versionNumber)
+            {
+                writer.WriteNumberValue(versionNumber);
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+
+            writer.WriteStringValue(state);
             writer.WriteStringValue(handle);
+            writer.WriteBooleanValue(acrossTenants);
             writer.WriteStringValue(search ?? string.Empty);
             writer.WriteBooleanValue(includeSystem);
             writer.WriteEndArray();
@@ -203,21 +284,19 @@ public sealed partial class SystemStore
 {
     public const int MaxDirectorySummaryBatch = 100;
 
+    public const int MaxDirectoryTenantBatch = 200;
+
+    public const int MaxResolveHandles = 32;
+
     private const string DirectoryPrefixBound = "\U0010FFFF";
+
+    private static readonly JsonElement FalseElement = CreateFalseElement();
 
     private static readonly string[] ProtectedPlatformDatabaseNames =
     [
         PlatformIdentity.SystemDatabaseName,
         PlatformIdentity.AuthDatabaseName,
         PlatformIdentity.DashboardDatabaseName,
-    ];
-
-    private static readonly string[] ResidencySummaryFields =
-    [
-        "database_key",
-        "tier",
-        "raw_bytes",
-        "compressed_bytes",
     ];
 
     private static readonly SortSpec[] OrdinaryDirectorySort =
@@ -247,12 +326,12 @@ public sealed partial class SystemStore
         new("id"),
     ];
 
-    private static readonly IReadOnlyDictionary<string, DatabaseStorageSummary> EmptyStorageSummaries =
-        new Dictionary<string, DatabaseStorageSummary>(0, StringComparer.Ordinal);
-
-    private static readonly Dictionary<string, ResidencyMetadata> EmptyResidency = new(0, StringComparer.Ordinal);
-
-    private readonly record struct ResidencyMetadata(string Tier, long RawBytes, long CompressedBytes);
+    private static readonly SortSpec[] CrossTenantLogicalNameSort =
+    [
+        new("tenant_name"),
+        new("name"),
+        new("id"),
+    ];
 
     public ValueTask<DatabaseDirectoryListOutcome> QueryDatabaseDirectoryAsync(
         string projectId,
@@ -271,104 +350,8 @@ public sealed partial class SystemStore
             ExactHandleDirectoryMode exact => QueryExactHandleDirectoryAsync(projectId, exact, spec, cancellationToken),
             OrdinaryDirectoryMode => QueryOrdinaryDirectoryAsync(projectId, spec, cancellationToken),
             TenantDirectoryMode tenant => QueryTenantDirectoryAsync(projectId, tenant, spec, cancellationToken),
+            CrossTenantDirectoryMode cross => QueryCrossTenantDirectoryAsync(projectId, cross, spec, cancellationToken),
         };
-    }
-
-    public async ValueTask<DatabaseStorageSummaryBatchOutcome> BatchDatabaseStorageSummariesAsync(
-        string projectId,
-        IReadOnlyList<DatabaseInfo> databases,
-        CancellationToken cancellationToken)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(projectId);
-        ArgumentNullException.ThrowIfNull(databases);
-        if (databases.Count == 0)
-        {
-            return EmptyStorageSummaries;
-        }
-
-        if (databases.Count > MaxDirectorySummaryBatch)
-        {
-            return new StorageSummarySkipped();
-        }
-
-        var summaries = new Dictionary<string, DatabaseStorageSummary>(databases.Count, StringComparer.Ordinal);
-        List<int>? unresolved = null;
-        var engineKeys = new string[databases.Count];
-        for (var i = 0; i < databases.Count; i++)
-        {
-            var db = databases[i];
-            var engineKey = ResolveEngineKey(projectId, db.Name);
-            engineKeys[i] = engineKey;
-            var slot = engine.HotCache.Peek(engineKey);
-            if (slot is { State: HotState.Hot } && PositiveOrNull(slot.DiskBytes) is { } hotBytes)
-            {
-                summaries[db.Name] = new DatabaseStorageSummary(hotBytes, StorageTier.Hot);
-                continue;
-            }
-
-            (unresolved ??= new List<int>(databases.Count - i)).Add(i);
-        }
-
-        if (unresolved is null)
-        {
-            return summaries;
-        }
-
-        var residencyIds = new string[unresolved.Count];
-        for (var i = 0; i < unresolved.Count; i++)
-        {
-            residencyIds[i] = TieredStorageStore.DocumentId(engine.NodeId, engineKeys[unresolved[i]]);
-        }
-
-        var residencyQuery = await engine.QueryAsync(
-            SystemDb,
-            TieredStorageStore.Collection,
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.In, "id", ToStringArrayElement(residencyIds)),
-                Select: ResidencySummaryFields,
-                Limit: residencyIds.Length,
-                IncludeTotal: false),
-            cancellationToken);
-
-        Dictionary<string, ResidencyMetadata>? residencyByKey = residencyQuery switch
-        {
-            QueryResponse response => ReadResidencyMetadata(response.Items),
-            CollectionNotFound => EmptyResidency,
-            EngineValidationFailure => null,
-            StorageFailure => null,
-        };
-        if (residencyByKey is null)
-        {
-            return new StorageSummarySkipped();
-        }
-
-        for (var i = 0; i < unresolved.Count; i++)
-        {
-            var idx = unresolved[i];
-            var db = databases[idx];
-            var engineKey = engineKeys[idx];
-            var slot = engine.HotCache.Peek(engineKey);
-            var hasResidency = residencyByKey.TryGetValue(engineKey, out var residency);
-            if (slot is { State: HotState.Hot })
-            {
-                var bytes = PositiveOrNull(slot.DiskBytes)
-                    ?? (hasResidency ? PositiveOrNull(residency.RawBytes) : null);
-                summaries[db.Name] = new DatabaseStorageSummary(bytes, StorageTier.Hot);
-            }
-            else if (hasResidency)
-            {
-                var bytes = string.Equals(residency.Tier, StorageTier.Cold, StringComparison.Ordinal)
-                    ? PositiveOrNull(residency.RawBytes) ?? PositiveOrNull(residency.CompressedBytes)
-                    : PositiveOrNull(residency.RawBytes);
-                summaries[db.Name] = new DatabaseStorageSummary(bytes, residency.Tier);
-            }
-            else
-            {
-                summaries[db.Name] = new DatabaseStorageSummary(null, null);
-            }
-        }
-
-        return summaries;
     }
 
     private async ValueTask<DatabaseDirectoryListOutcome> QueryExactHandleDirectoryAsync(
@@ -415,15 +398,32 @@ public sealed partial class SystemStore
         }
 
         var db = ToDatabaseInfo(docs[0]);
-        if (!includeSystem && (db.IsPlatform || PlatformIdentity.IsProtectedDatabase(projectId, db.Name)))
+        var isProtected = db.IsPlatform || PlatformIdentity.IsProtectedDatabase(projectId, db.Name);
+        if ((exact.AcrossTenants || !includeSystem) && isProtected)
         {
             return new DatabaseDirectorySlice([], null, 0);
         }
 
-        if (exact.TenantId is { } tenantId)
+        if (exact.AcrossTenants && db.Tenant is null)
         {
-            if (db.Tenant is not { } binding
-                || !string.Equals(binding.TenantId, tenantId, StringComparison.Ordinal))
+            return new DatabaseDirectorySlice([], null, 0);
+        }
+
+        var hasBindingFilter = exact.TenantId is not null
+            || exact.Environment is not null
+            || exact.Service is not null
+            || exact.Template is not null
+            || exact.Version is not null
+            || exact.State is not null;
+        if (hasBindingFilter)
+        {
+            if (db.Tenant is not { } binding)
+            {
+                return new DatabaseDirectorySlice([], null, 0);
+            }
+
+            if (exact.TenantId is { } tenantId
+                && !string.Equals(binding.TenantId, tenantId, StringComparison.Ordinal))
             {
                 return new DatabaseDirectorySlice([], null, 0);
             }
@@ -436,6 +436,23 @@ public sealed partial class SystemStore
 
             if (exact.Service is { } service
                 && !string.Equals(binding.Service, service, StringComparison.Ordinal))
+            {
+                return new DatabaseDirectorySlice([], null, 0);
+            }
+
+            if (exact.Template is { } template
+                && !string.Equals(binding.Template, template, StringComparison.Ordinal))
+            {
+                return new DatabaseDirectorySlice([], null, 0);
+            }
+
+            if (exact.Version is { } version && binding.Version != version)
+            {
+                return new DatabaseDirectorySlice([], null, 0);
+            }
+
+            if (exact.State is { } state
+                && !string.Equals(binding.State, state, StringComparison.Ordinal))
             {
                 return new DatabaseDirectorySlice([], null, 0);
             }
@@ -585,6 +602,21 @@ public sealed partial class SystemStore
             filters.Add(EqFilter("tenant_service", tenant.Service!));
         }
 
+        if (tenant.Template is { Length: > 0 } template)
+        {
+            filters.Add(EqFilter("tenant_template", template));
+        }
+
+        if (tenant.Version is { } version)
+        {
+            filters.Add(EqFilter("tenant_version", version));
+        }
+
+        if (tenant.State is { Length: > 0 } state)
+        {
+            filters.Add(EqFilter("tenant_state", state));
+        }
+
         if (spec.Search is { Length: > 0 } prefix)
         {
             filters.Add(GteFilter("tenant_name", prefix));
@@ -675,35 +707,14 @@ public sealed partial class SystemStore
         return new DatabaseDirectorySlice(items, nextCursor, total);
     }
 
-    private static Dictionary<string, ResidencyMetadata> ReadResidencyMetadata(IReadOnlyList<StoredDocument> docs)
-    {
-        var map = new Dictionary<string, ResidencyMetadata>(docs.Count, StringComparer.Ordinal);
-        for (var i = 0; i < docs.Count; i++)
-        {
-            var doc = docs[i];
-            if (GetOptionalString(doc, "database_key") is not { Length: > 0 } key)
-            {
-                continue;
-            }
-
-            var tier = GetOptionalString(doc, "tier") ?? StorageTier.Hot;
-            var rawBytes = GetOptionalLong(doc, "raw_bytes");
-            var compressedBytes = GetOptionalLong(doc, "compressed_bytes");
-            map[key] = new ResidencyMetadata(tier, rawBytes, compressedBytes);
-        }
-
-        return map;
-    }
-
-    private static long GetOptionalLong(StoredDocument doc, string field) =>
-        doc.Data.TryGetValue(field, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var value)
-            ? value
-            : 0L;
-
-    private static long? PositiveOrNull(long value) => value > 0 ? value : null;
+    private static FilterNode NotNullFilter(string field) =>
+        new(FilterOperator.IsNull, field, FalseElement);
 
     private static FilterNode EqFilter(string field, string value) =>
         new(FilterOperator.Eq, field, ToElement(value));
+
+    private static FilterNode EqFilter(string field, int value) =>
+        new(FilterOperator.Eq, field, ToNumberElement(value));
 
     private static FilterNode GtFilter(string field, string value) =>
         new(FilterOperator.Gt, field, ToElement(value));
@@ -749,13 +760,13 @@ public sealed partial class SystemStore
                 new FilterNode(FilterOperator.And, Children: [EqFilter(f0, v0), KeysetAfter3(f1, v1, f2, v2, f3, v3)]),
             ]);
 
-    private static JsonElement ToStringArrayElement(string[] values)
+    private static JsonElement ToStringArrayElement(IReadOnlyList<string> values)
     {
-        var buffer = new ArrayBufferWriter<byte>(Math.Max(64, values.Length * 48));
+        var buffer = new ArrayBufferWriter<byte>(Math.Max(64, values.Count * 48));
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartArray();
-            for (var i = 0; i < values.Length; i++)
+            for (var i = 0; i < values.Count; i++)
             {
                 writer.WriteStringValue(values[i]);
             }
@@ -764,6 +775,12 @@ public sealed partial class SystemStore
         }
 
         using var doc = JsonDocument.Parse(buffer.WrittenMemory);
+        return doc.RootElement.Clone();
+    }
+
+    private static JsonElement CreateFalseElement()
+    {
+        using var doc = JsonDocument.Parse("false");
         return doc.RootElement.Clone();
     }
 }

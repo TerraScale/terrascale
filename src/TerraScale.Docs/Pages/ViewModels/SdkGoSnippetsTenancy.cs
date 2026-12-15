@@ -100,4 +100,101 @@ internal static partial class SdkGoSnippets
             fmt.Println(item.Database, item.State, item.Changes)
         }
         """;
+
+    public const string PersonalDatabase = """
+        personal, info, err := tenancy.PersonalDB(ctx, "notes", session.UserID, nil)
+        var sdkErr *terrascale.SdkError
+        switch {
+        case err == nil:
+        case errors.As(err, &sdkErr) && sdkErr.Code == terrascale.CodePersonalDatabasePending:
+            retry := 5
+            if sdkErr.HasRetryAfter {
+                retry = sdkErr.RetryAfterSeconds
+            }
+            w.Header().Set("Retry-After", strconv.Itoa(retry))
+            http.Error(w, "setting up", http.StatusServiceUnavailable)
+            return
+        case errors.As(err, &sdkErr) && (sdkErr.Code == terrascale.CodePersonalDatabasesDisabled || sdkErr.Code == terrascale.CodePersonalDatabaseBlocked):
+            http.Error(w, sdkErr.Message, http.StatusConflict)
+            return
+        default:
+            http.Error(w, "unavailable", http.StatusBadGateway)
+            return
+        }
+
+        notes := terrascale.CollectionOf[Note](personal, "notes")
+        if _, err := notes.Insert(ctx, Note{Title: "First note"}); err != nil {
+            return
+        }
+        fmt.Println(info.Name)
+        """;
+
+    public const string ProvisioningIssues = """
+        issues, err := tenancy.ListProvisioningIssues(ctx, &terrascale.PageOptions{Limit: terrascale.Int(50)})
+        if err != nil {
+            return err
+        }
+        for _, issue := range issues.Items {
+            fmt.Printf("%s: %s after %d attempts, next %s\n", issue.DisplayName, issue.Reason, issue.Attempts, issue.NextAttemptAt)
+            if _, err := tenancy.RetryProvisioning(ctx, issue.ID); err != nil {
+                fmt.Println(terrascale.ErrorCode(err))
+            }
+        }
+        """;
+
+    public const string RolloutJobs = """
+        selector := terrascale.SchemaRolloutJobRequest{
+            Template:    "workspace",
+            Version:     2,
+            Environment: "production",
+            FromVersion: terrascale.Int(1),
+        }
+        preview, err := tenancy.CreateSchemaRolloutJob(ctx, selector)
+        if err != nil {
+            return err
+        }
+        fmt.Println("preview", preview.ID, preview.State)
+
+        jobs, err := tenancy.ListSchemaRolloutJobs(ctx, &terrascale.PageOptions{Limit: terrascale.Int(20)})
+        if err != nil {
+            return err
+        }
+        for _, job := range jobs.Items {
+            fmt.Printf("%s %s: %d applied, %d pending, %d blocked, %d failed of %d\n",
+                job.ID, job.State, job.Applied, job.Pending, job.Blocked, job.Failed, job.Processed)
+        }
+
+        selector.Preview = terrascale.Bool(false)
+        rollout, err := tenancy.CreateSchemaRolloutJob(ctx, selector)
+        if err != nil {
+            return err
+        }
+        if _, err := tenancy.PauseSchemaRolloutJob(ctx, rollout.ID); err != nil {
+            return err
+        }
+        if _, err := tenancy.ResumeSchemaRolloutJob(ctx, rollout.ID); err != nil {
+            return err
+        }
+        """;
+
+    public const string DirectoryAcrossTenants = """
+        outdated, err := tenancy.DatabaseDirectory(ctx, &terrascale.DatabaseDirectoryOptions{
+            Search:        "main",
+            Limit:         terrascale.Int(50),
+            AcrossTenants: true,
+            Template:      "workspace",
+            Version:       terrascale.Int(1),
+        })
+        if err != nil {
+            return err
+        }
+        names := make([]string, 0, terrascale.MaxResolveDatabases)
+        for _, entry := range outdated.Items {
+            fmt.Println(entry.TenantDisplayName, entry.TenantType, entry.Database.Name, entry.StorageState)
+            if len(names) < terrascale.MaxResolveDatabases {
+                names = append(names, entry.Database.Name)
+            }
+        }
+        pinned, err := tenancy.ResolveDatabases(ctx, names)
+        """;
 }

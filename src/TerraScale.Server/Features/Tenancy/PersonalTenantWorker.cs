@@ -133,7 +133,7 @@ public sealed partial class PersonalTenantWorker(
         catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
         {
             LogFaulted(logger, PersonalTenants.TenantIdOf(signal), ex);
-            await tenants.SettleAsync(signal, new PersonalTenantRetry("Provisioning failed unexpectedly.", false), stoppingToken);
+            await tenants.SettleAsync(signal, new PersonalTenantRetry("Provisioning failed unexpectedly.", false, PersonalIssueReasons.Unexpected), stoppingToken);
         }
     }
 

@@ -37,6 +37,8 @@ public readonly record struct NotFound(string Code, string Message, string? Requ
 
 public readonly record struct Conflict(string Code, string Message, string? RequestId = null, int StatusCode = 409)
 {
+    public int? RetryAfterSeconds { get; init; }
+
     public string? Region { get; init; }
 
     public IReadOnlyList<string>? Failover { get; init; }
@@ -167,6 +169,9 @@ public static class ApiErrorCodes
     public const string MemberNotFound = "member_not_found";
     public const string OwnerImmutable = "owner_immutable";
     public const string PreconditionFailed = "precondition_failed";
+    public const string PersonalDatabasesDisabled = "personal_databases_disabled";
+    public const string PersonalDatabaseBlocked = "personal_database_blocked";
+    public const string PersonalDatabasePending = "personal_database_pending";
     public const string AuthBusy = "auth_busy";
     public const string EmailUnverified = "email_unverified";
     public const string SubscriptionExists = "subscription_exists";
@@ -351,7 +356,7 @@ public static class ApiFailureExtensions
             PlanLimitExceeded => null,
             Forbidden => null,
             NotFound => null,
-            Conflict => null,
+            Conflict c => c.RetryAfterSeconds,
             PayloadTooLarge => null,
             UnexpectedResponse => null,
             TransportFailure => null,
@@ -431,7 +436,7 @@ public static class ApiFailureExtensions
         402 => new PlanLimitExceeded(code, message, requestId) { Region = region, Failover = failover },
         403 => new Forbidden(code, message, requestId) { Region = region, Failover = failover },
         404 => new NotFound(code, message, requestId) { Region = region, Failover = failover },
-        409 or 412 => new Conflict(code, message, requestId, status) { Region = region, Failover = failover },
+        409 or 412 => new Conflict(code, message, requestId, status) { RetryAfterSeconds = retryAfterSeconds, Region = region, Failover = failover },
         413 => new PayloadTooLarge(code, message, requestId) { Region = region, Failover = failover },
         422 => new ValidationFailed(code, message, requestId) { Region = region, Failover = failover },
         429 => new RateLimited(code, message, retryAfterSeconds, requestId) { Region = region, Failover = failover },

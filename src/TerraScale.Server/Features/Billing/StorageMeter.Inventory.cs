@@ -143,7 +143,11 @@ public sealed partial class StorageMeter
         for (var i = 0; i < chunk.Length; i++)
         {
             var id = chunk[i];
-            if (_databaseCounts.TryGet(new ProjectRegionKey(id, regionKey), out var cached))
+            if (region is null && _databaseCounters.TryGetTotal(id, out var exact))
+            {
+                counts[id] = exact;
+            }
+            else if (_databaseCounts.TryGet(id, regionKey, out var cached))
             {
                 counts[id] = cached;
             }
@@ -158,32 +162,60 @@ public sealed partial class StorageMeter
             return counts;
         }
 
-        var epoch = _databaseCounts.CaptureEpoch();
-        var computed = region is { } sample
-            ? await CountRegionalDatabasesAsync(missing, sample, cancellationToken)
-            : await CountAllDatabasesAsync(missing, cancellationToken);
-        return computed switch
+        if (region is null && missing.Count == 1)
         {
-            Dictionary<string, long> fresh => StoreDatabaseCounts(missing, fresh, counts, regionKey, epoch),
-            BillingStorageError failure => failure,
-        };
+            var singleId = missing[0];
+            return await _databaseCounters.GetTotalDatabasesAsync(singleId, cancellationToken) switch
+            {
+                long total => SetSingleCount(counts, singleId, total),
+                BillingStorageError failure => failure,
+            };
+        }
+
+        var ticket = _databaseCounts.BeginLoad(missing);
+        var completed = false;
+        try
+        {
+            var computed = region is { } sample
+                ? await CountRegionalDatabasesAsync(missing, sample, cancellationToken)
+                : await CountAllDatabasesAsync(missing, cancellationToken);
+            return computed switch
+            {
+                Dictionary<string, long> fresh => StoreDatabaseCounts(ticket, missing, fresh, counts, regionKey, out completed),
+                BillingStorageError failure => failure,
+            };
+        }
+        finally
+        {
+            if (!completed)
+            {
+                _databaseCounts.AbortLoad(ticket);
+            }
+        }
+    }
+
+    private static Dictionary<string, long> SetSingleCount(Dictionary<string, long> counts, string projectId, long total)
+    {
+        counts[projectId] = total;
+        return counts;
     }
 
     private Dictionary<string, long> StoreDatabaseCounts(
+        ScopedLoadTicket ticket,
         List<string> missing,
         Dictionary<string, long> fresh,
         Dictionary<string, long> counts,
         string regionKey,
-        long epoch)
+        out bool completed)
     {
         for (var i = 0; i < missing.Count; i++)
         {
             var id = missing[i];
-            var total = fresh.GetValueOrDefault(id);
-            counts[id] = total;
-            _databaseCounts.Set(new ProjectRegionKey(id, regionKey), total, epoch);
+            counts[id] = fresh.GetValueOrDefault(id);
         }
 
+        _databaseCounts.CompleteLoad(ticket, regionKey, id => fresh.GetValueOrDefault(id));
+        completed = true;
         return counts;
     }
 

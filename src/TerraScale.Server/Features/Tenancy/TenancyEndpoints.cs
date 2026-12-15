@@ -78,7 +78,7 @@ public sealed class ListTenantsEndpoint(RequestAuth auth, TenantCatalog catalog)
         AuthenticateInHandler();
         Tags("Tenancy");
         Summary("List tenants");
-        Description("Lists the project's tenants ordered by name. search matches a display name prefix or an exact external ID, type filters by tenant type, and limit (1-200, default 50) with the opaque nextCursor pages through large directories. Requires a project admin session or an admin API key.");
+        Description("Lists the project's tenants ordered by name with each tenant's database count. search matches a display name prefix, an exact external ID, an exact tenant ID, and for the verified platform owner on the platform project an exact console account email or user ID. type filters by tenant type, and limit (1-200, default 50) with the opaque nextCursor pages through large directories. Requires a project admin session or an admin API key.");
         Produces<TenantListResponse>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
@@ -90,12 +90,30 @@ public sealed class ListTenantsEndpoint(RequestAuth auth, TenantCatalog catalog)
         return access switch
         {
             AccessDenied denied => TenancyHttp.Denied(denied),
-            AuthorizedProjectAccess granted => await catalog.ListTenantsAsync(granted.Project.Id, request, cancellationToken) switch
+            AuthorizedProjectAccess granted => await ListForProjectAsync(granted.Project, request, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> ListForProjectAsync(
+        ProjectInfo project,
+        TenantDirectoryQuery request,
+        CancellationToken cancellationToken)
+    {
+        string? platformOwnerUserId = null;
+        if (project.IsPlatform)
+        {
+            var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+            if (caller is AuthenticatedUser user && string.Equals(user.UserId, project.OwnerId, StringComparison.Ordinal))
             {
-                TenantListResponse page => TenancyHttp.Ok(page),
-                SystemValidation invalid => TenancyHttp.Invalid(invalid),
-                SystemStorageError error => TenancyHttp.Storage(error),
-            },
+                platformOwnerUserId = user.UserId;
+            }
+        }
+
+        return await catalog.ListTenantsAsync(project.Id, request, platformOwnerUserId, cancellationToken) switch
+        {
+            TenantListResponse page => TenancyHttp.Ok(page),
+            SystemValidation invalid => TenancyHttp.Invalid(invalid),
+            SystemStorageError error => TenancyHttp.Storage(error),
         };
     }
 }
@@ -150,7 +168,7 @@ public sealed class GetTenantEndpoint(RequestAuth auth, TenantCatalog catalog) :
         AuthenticateInHandler();
         Tags("Tenancy");
         Summary("Get tenant");
-        Description("Returns one tenant by ID. Requires a project admin session or an admin API key.");
+        Description("Returns one tenant by ID including its database count. Requires a project admin session or an admin API key.");
         Produces<TenantInfo>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
         Produces<ApiError>(StatusCodes.Status404NotFound);

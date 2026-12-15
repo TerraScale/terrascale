@@ -14,6 +14,16 @@ public readonly record struct PlanLimitExceeded(string Resource, string PlanSlug
 
 public readonly union QuotaCheckOutcome(QuotaAvailable, PlanLimitExceeded, BillingStorageError);
 
+public readonly record struct ProjectDatabaseCapacity(
+    long Used,
+    long? Limit,
+    long? Standard,
+    long? Tenant,
+    long? People,
+    long? Personal);
+
+public readonly union ProjectDatabaseCapacityOutcome(ProjectDatabaseCapacity, BillingStorageError);
+
 public sealed partial class BillingStore
 {
     public const string ProjectsResource = "projects";
@@ -54,6 +64,49 @@ public sealed partial class BillingStore
         };
     }
 
+    public async ValueTask<ProjectDatabaseCapacityOutcome> GetDatabaseCapacityAsync(
+        string ownerId,
+        string projectId,
+        bool includeBreakdown,
+        CancellationToken cancellationToken)
+    {
+        if (PlatformIdentity.IsPlatformProject(projectId))
+        {
+            return await BuildDatabaseCapacityAsync(projectId, limit: null, includeBreakdown, cancellationToken);
+        }
+
+        return await ResolveEffectivePlanAsync(ownerId, cancellationToken) switch
+        {
+            PlanInfo { Limits.MaxDatabasesPerProject: < 0 } => await BuildDatabaseCapacityAsync(projectId, limit: null, includeBreakdown, cancellationToken),
+            PlanInfo info => await BuildDatabaseCapacityAsync(projectId, info.Limits.MaxDatabasesPerProject, includeBreakdown, cancellationToken),
+            BillingNotFound nf => new BillingStorageError(nf.Message),
+            BillingStorageError s => s,
+        };
+    }
+
+    private async ValueTask<ProjectDatabaseCapacityOutcome> BuildDatabaseCapacityAsync(
+        string projectId,
+        long? limit,
+        bool includeBreakdown,
+        CancellationToken cancellationToken) =>
+        includeBreakdown
+            ? await databaseCounters.GetCountsAsync(projectId, cancellationToken) switch
+            {
+                ProjectDatabaseCounts counts => new ProjectDatabaseCapacity(
+                    counts.Total,
+                    limit,
+                    counts.Standard,
+                    counts.Tenant,
+                    counts.People,
+                    counts.Personal),
+                BillingStorageError s => s,
+            }
+            : await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken) switch
+            {
+                long total => new ProjectDatabaseCapacity(total, limit, null, null, null, null),
+                BillingStorageError s => s,
+            };
+
     public async ValueTask<QuotaCheckOutcome> CheckDatabaseQuotaAsync(string ownerId, string projectId, CancellationToken cancellationToken)
     {
         if (PlatformIdentity.IsPlatformProject(projectId))
@@ -69,7 +122,7 @@ public sealed partial class BillingStore
                 DatabasesResource,
                 info,
                 info.Limits.MaxDatabasesPerProject,
-                await CountAsync(DatabasesCol, Eq("project_id", projectId), cancellationToken)),
+                ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken))),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
         };
@@ -106,7 +159,7 @@ public sealed partial class BillingStore
                 DatabasesResource,
                 info.Slug,
                 info.Limits.MaxDatabasesPerProject,
-                await CountAsync(DatabasesCol, Eq("project_id", projectId), cancellationToken),
+                ToCountOutcome(await databaseCounters.GetTotalDatabasesAsync(projectId, cancellationToken)),
                 adding),
             BillingNotFound nf => new BillingStorageError(nf.Message),
             BillingStorageError s => s,
@@ -211,6 +264,12 @@ public sealed partial class BillingStore
             IReadOnlyList<StoredDocument> docs => docs.Select(static doc => doc.Id).ToArray(),
             BillingStorageError s => s,
         };
+
+    private static CountOutcome ToCountOutcome(ProjectDatabaseCountOutcome outcome) => outcome switch
+    {
+        long count => count,
+        BillingStorageError s => s,
+    };
 
     private static QuotaCheckOutcome Evaluate(string resource, PlanInfo plan, long limit, CountOutcome used) =>
         used switch

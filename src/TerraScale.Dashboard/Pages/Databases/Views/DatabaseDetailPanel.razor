@@ -11,7 +11,7 @@
                Counts="@Counts"
                Info="@Opened.Info"
                TenantDisplayName="@Opened.Tenant?.DisplayName"
-               TenantLinked="@Opened.TenantHasSiblings">
+               Crumbs="@Model.Crumbs(Opened.Info.Tenant?.TenantId)">
     <Actions>
         @if (Model.Preferences.Available)
         {
@@ -24,14 +24,6 @@
                     <span>@(pinned ? "Pinned" : "Pin")</span>
                 </button>
             </form>
-        }
-        @if (Opened.Info.Tenant is { State: "pending" })
-        {
-            <StatusPill Label="Awaiting first write" Tone="@DashboardTones.Info" ShowDot="false" />
-        }
-        @if (Opened.Info.Tenant is { State: "blocked" })
-        {
-            <StatusPill Label="Review schema" Tone="@DashboardTones.Warn" ShowDot="false" />
         }
         @if (Opened.Info.Tenant is { State: "failed", Template.Length: > 0, Version: > 0 })
         {
@@ -75,6 +67,10 @@
     }
 
     <div id="db-overview" role="tabpanel" aria-labelledby="tab-db-overview" tabindex="0" data-show="$_dbTab === 'overview'">
+        @if (IsPreferences)
+        {
+            <p class="ts-hint">Console preferences for <strong>@Opened.Tenant?.DisplayName</strong> include pinned databases, recent selections and personal filters. Shared views live in the dashboard database.</p>
+        }
         <DatabaseOverviewPanel Model="@Model" Detail="@Detail" ActiveRegions="@ActiveRegions" RegionItems="@RegionItems" />
     </div>
 
@@ -94,7 +90,7 @@
     </div>
 
     <div id="db-backups" role="tabpanel" aria-labelledby="tab-db-backups" tabindex="0" data-show="$_dbTab === 'backups'" style="display: none">
-        @if (Model.IsPlatform(Detail.Name))
+        @if (Model.IsPlatformDatabase(Detail.Name))
         {
             <p class="muted">Project backups and restores are disabled for this platform database.</p>
         }
@@ -105,9 +101,18 @@
     </div>
 
     <div id="db-connect" role="tabpanel" aria-labelledby="tab-db-connect" tabindex="0" data-show="$_dbTab === 'connect'" style="display: none">
-        @if (Model.IsPlatform(Detail.Name))
+        @if (Model.ProjectId == Options.PlatformProjectId && (Model.IsPlatformDatabase(Detail.Name) || Opened.Info.Tenant is not null))
         {
             <p class="muted">Open Documents to browse this platform database with your owner account. API keys are disabled.</p>
+        }
+        else if (Opened.Info.Tenant is { } binding)
+        {
+            <div class="ts-stack" id="database-connect">
+                <p>Use your trusted backend to verify membership and select the tenant. Keep the admin key on the server.</p>
+                <CodeSnippet Title="Open this tenant database" Language="typescript" Code="@Connect(binding)" Id="tenant-connect" />
+                <div>Database handle <CopyPill Value="@Detail.Name" Display="@DatabasesRoutes.ShortHandle(Detail.Name)" Label="database handle" /></div>
+                <a href="/docs/sdk-typescript#tenant-databases">Personal databases and tenant access</a>
+            </div>
         }
         else
         {
@@ -120,7 +125,7 @@
     </div>
 
     <div id="db-danger" role="tabpanel" aria-labelledby="tab-db-danger" tabindex="0" data-show="$_dbTab === 'danger'" style="display: none">
-        @if (Model.IsPlatform(Detail.Name))
+        @if (Model.IsPlatformDatabase(Detail.Name))
         {
             <p class="muted">This platform database is protected. It cannot be deleted or moved to cold storage.</p>
         }
@@ -134,6 +139,24 @@
 </div>
 
 @code {
+    private bool IsPreferences => Model.ProjectId == Options.PlatformProjectId &&
+        Opened.Info.Tenant is { Name: "preferences", Service: "dashboard" };
+
+    private string Connect(TenantDatabaseBinding binding) => $$"""
+        const tenancy = client.tenancy("{{Model.ProjectId}}")
+        const page = await tenancy.databaseDirectory({
+          tenantId: authorizedTenant.id,
+          search: "{{binding.Name}}",
+          environment: "{{binding.Environment}}",
+          service: "{{binding.Service}}",
+          limit: 1
+        })
+        if (!page.ok) throw page.error
+        const info = page.data.items[0]?.database
+        if (info?.tenant?.name !== "{{binding.Name}}") throw new Error("Database unavailable")
+        const db = tenancy.db(info)
+        """;
+
     [Parameter, EditorRequired]
     public DatabasesModel Model { get; set; } = default!;
 

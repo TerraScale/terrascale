@@ -11,6 +11,7 @@ public sealed class PersonalTenantJobs(DocumentEngine engine, TimeProvider timeP
 {
     public const string JobsCollection = "personal_tenant_jobs";
     public const string ProgressCollection = "personal_tenant_progress";
+    public const string PendingState = "pending";
     public const string RetryingState = "retrying";
     public const string BlockedState = "blocked";
 
@@ -45,7 +46,7 @@ public sealed class PersonalTenantJobs(DocumentEngine engine, TimeProvider timeP
 
     internal TransactionOperation RegistrationJob(PersonalTenantSignal signal) =>
         new(TransactionOpKind.Create, JobsCollection, PersonalTenants.TenantIdOf(signal),
-            Payload(signal, "pending", null, 0, timeProvider.GetUtcNow().ToUnixTimeMilliseconds()));
+            Payload(signal, PendingState, null, 0, timeProvider.GetUtcNow().ToUnixTimeMilliseconds()));
 
     private async ValueTask<PersonalTenantSchemaOutcome> EnsureSchemaAsync(CancellationToken cancellationToken)
     {
@@ -141,6 +142,72 @@ public sealed class PersonalTenantJobs(DocumentEngine engine, TimeProvider timeP
         };
     }
 
+    public async ValueTask<PersonalTenantJobLookup> GetAsync(string tenantId, CancellationToken cancellationToken)
+    {
+        var found = await engine.GetDocumentAsync(SystemStore.SystemDb, JobsCollection, tenantId, cancellationToken: cancellationToken);
+        return found switch
+        {
+            StoredDocument doc => ToJob(doc),
+            DocumentNotFound => new SystemNotFound("No provisioning issue was found."),
+            CollectionNotFound => new SystemNotFound("No provisioning issue was found."),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    public async ValueTask<PersonalTenantJobPageOutcome> PageAsync(string projectId, int limit, string? cursor, CancellationToken cancellationToken)
+    {
+        var found = await engine.QueryAsync(
+            SystemStore.SystemDb,
+            JobsCollection,
+            new QueryRequest(
+                Where: new FilterNode(FilterOperator.Eq, ProjectField, JsonSerializer.SerializeToElement(projectId, ServerJson.Options)),
+                Sort: [new SortSpec("id")],
+                Limit: limit,
+                Cursor: cursor,
+                IncludeTotal: false),
+            cancellationToken);
+        return found switch
+        {
+            QueryResponse page => new PersonalTenantJobPage(
+                [.. page.Items.Select(ToJob)],
+                page.Items.Count == limit ? page.NextCursor : null),
+            CollectionNotFound => new PersonalTenantJobPage([], null),
+            EngineValidationFailure => cursor is null
+                ? new SystemStorageError("Could not list provisioning issues.")
+                : new SystemValidation("cursor is invalid."),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
+    public async ValueTask<PersonalTenantJobReviveOutcome> ReviveAsync(PersonalTenantJob job, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        var now = timeProvider.GetUtcNow();
+        if (job.State == PendingState && job.NextAttemptAt <= now)
+        {
+            return new PersonalTenantJobRevived(job, false);
+        }
+
+        var revived = job with { State = PendingState, NextAttemptAt = DateTimeOffset.FromUnixTimeMilliseconds(now.ToUnixTimeMilliseconds()) };
+        var payload = SystemDocuments.BuildJson(new Dictionary<string, object?>
+        {
+            [StateField] = PendingState,
+            [NextAttemptField] = now.ToUnixTimeMilliseconds(),
+        });
+        var written = await engine.UpdateDocumentAsync(SystemStore.SystemDb, JobsCollection, job.TenantId, payload, true, cancellationToken);
+        return written switch
+        {
+            StoredDocument => new PersonalTenantJobRevived(revived, true),
+            DocumentNotFound => new SystemNotFound("No provisioning issue was found."),
+            CollectionNotFound => new SystemNotFound("No provisioning issue was found."),
+            ForeignKeyFailure => new SystemNotFound("No provisioning issue was found."),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
+            UniqueConstraintFailure u => new SystemStorageError(u.Detail),
+            StorageFailure s => new SystemStorageError(s.Detail),
+        };
+    }
+
     public async ValueTask<PersonalBackfillOutcome> ConsoleBackfillAsync(CancellationToken cancellationToken)
     {
         var found = await engine.GetDocumentAsync(SystemStore.SystemDb, ProgressCollection, ConsoleBackfillId, cancellationToken: cancellationToken);
@@ -188,7 +255,7 @@ public sealed class PersonalTenantJobs(DocumentEngine engine, TimeProvider timeP
         CancellationToken cancellationToken)
     {
         var next = timeProvider.GetUtcNow().Add(Delay(retry, attempts)).ToUnixTimeMilliseconds();
-        var payload = Payload(signal, retry.Blocked ? BlockedState : RetryingState, Truncate(retry.Reason, MaxReasonLength), attempts, next);
+        var payload = Payload(signal, retry.Blocked ? BlockedState : RetryingState, PersonalIssueReasons.Encode(retry.Public), attempts, next);
         var written = await engine.UpsertDocumentAsync(SystemStore.SystemDb, JobsCollection, tenantId, payload, cancellationToken);
         return written is ForeignKeyFailure ? new PersonalTenantJobSaved() : Saved(written);
     }
@@ -231,7 +298,7 @@ public sealed class PersonalTenantJobs(DocumentEngine engine, TimeProvider timeP
     }
 
     private static PersonalTenantJob ToJob(StoredDocument doc) =>
-        new(
+        new PersonalTenantJob(
             doc.Id,
             new PersonalTenantSignal(
                 SystemDocuments.ReadRequiredString(doc, ProjectField),
@@ -239,7 +306,13 @@ public sealed class PersonalTenantJobs(DocumentEngine engine, TimeProvider timeP
                 SystemDocuments.ReadRequiredString(doc, UserField),
                 SystemDocuments.ReadRequiredString(doc, DisplayNameField),
                 SystemDocuments.ReadString(doc, EmailField)),
-            (int)Math.Clamp(SystemDocuments.ReadLong(doc, AttemptsField), 0, int.MaxValue));
+            (int)Math.Clamp(SystemDocuments.ReadLong(doc, AttemptsField), 0, int.MaxValue))
+        {
+            State = SystemDocuments.ReadString(doc, StateField) is { Length: > 0 } state ? state : PendingState,
+            Reason = SystemDocuments.ReadString(doc, ReasonField),
+            NextAttemptAt = DateTimeOffset.FromUnixTimeMilliseconds(
+                Math.Clamp(SystemDocuments.ReadLong(doc, NextAttemptField), 0, DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())),
+        };
 
     private static string Truncate(string value, int max) => value.Length <= max ? value : value[..max];
 }

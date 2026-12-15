@@ -11,7 +11,8 @@ public sealed class DatabaseDirectoryEndpoint(
     SystemStore systemStore,
     ServerConfig config,
     PeerDiscovery discovery,
-    AnalyticsStore? analytics = null) : Endpoint<DatabaseDirectoryQuery, IResult>
+    AnalyticsStore? analytics = null,
+    ReplicationCoordinator? replication = null) : Endpoint<DatabaseDirectoryQuery, IResult>
 {
     public override void Configure()
     {
@@ -21,7 +22,7 @@ public sealed class DatabaseDirectoryEndpoint(
         Summary("List project database directory");
         Description(
             "Lists project databases with bounded indexed keyset pagination, name and exact canonical handle search, "
-            + "optional tenant scoping for admins and batched 24h traffic and storage metadata.");
+            + "optional single-tenant or explicit cross-tenant scoping for admins, and batched tenant metadata, 24h traffic and storage state.");
         Produces<DatabaseDirectoryPage>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status400BadRequest);
         Produces<ApiError>(StatusCodes.Status401Unauthorized);
@@ -97,82 +98,16 @@ public sealed class DatabaseDirectoryEndpoint(
         {
             SystemValidation invalid => RequestAuth.ErrorResult(StatusCodes.Status400BadRequest, "validation_error", invalid.Message),
             SystemStorageError error => RequestAuth.StorageErrorResult(error.Message),
-            DatabaseDirectorySlice slice => await EnrichAndRespondAsync(project.Id, slice, cancellationToken),
+            DatabaseDirectorySlice slice => await DatabaseDirectoryEnricher.EnrichAndRespondAsync(
+                systemStore,
+                config,
+                discovery,
+                analytics,
+                replication,
+                project.Id,
+                slice,
+                cancellationToken),
         };
-    }
-
-    private async ValueTask<IResult> EnrichAndRespondAsync(
-        string projectId,
-        DatabaseDirectorySlice slice,
-        CancellationToken cancellationToken)
-    {
-        if (slice.Items.Count == 0)
-        {
-            return Results.Json(new DatabaseDirectoryPage([], slice.NextCursor, slice.Total), ServerJson.Options);
-        }
-
-        var knownRegions = DatabaseRegions.KnownRegions(config, discovery);
-        IReadOnlyDictionary<string, DatabaseStorageSummary>? storageMap = null;
-        IReadOnlyDictionary<string, DatabaseTrafficSummary>? trafficMap = null;
-
-        if (slice.Items.Count <= SystemStore.MaxDirectorySummaryBatch)
-        {
-            var names = new string[slice.Items.Count];
-            for (var i = 0; i < slice.Items.Count; i++)
-            {
-                names[i] = slice.Items[i].Name;
-            }
-
-            var storageTask = systemStore.BatchDatabaseStorageSummariesAsync(projectId, slice.Items, cancellationToken).AsTask();
-            var trafficTask = analytics is not null
-                ? analytics.BatchDatabaseTraffic24hAsync(projectId, names, cancellationToken).AsTask()
-                : null;
-
-            var storageOutcome = await storageTask;
-            storageMap = storageOutcome switch
-            {
-                IReadOnlyDictionary<string, DatabaseStorageSummary> found => found,
-                StorageSummarySkipped => null,
-            };
-
-            if (trafficTask is not null)
-            {
-                var trafficOutcome = await trafficTask;
-                trafficMap = trafficOutcome switch
-                {
-                    IReadOnlyDictionary<string, DatabaseTrafficSummary> found => found,
-                    AnalyticsDirectorySkipped => null,
-                    AnalyticsStorageFailure => null,
-                };
-            }
-        }
-
-        var entries = new DatabaseDirectoryEntry[slice.Items.Count];
-        for (var i = 0; i < slice.Items.Count; i++)
-        {
-            var db = slice.Items[i];
-            var normalized = db.Regions.Count > 0 ? db : db with { Regions = knownRegions };
-
-            long? requests = null;
-            long? errors = null;
-            if (trafficMap is not null && trafficMap.TryGetValue(db.Name, out var traffic))
-            {
-                requests = traffic.Requests;
-                errors = traffic.Errors;
-            }
-
-            long? storageBytes = null;
-            string? tier = null;
-            if (storageMap is not null && storageMap.TryGetValue(db.Name, out var storage))
-            {
-                storageBytes = storage.StorageBytes;
-                tier = storage.Tier;
-            }
-
-            entries[i] = new DatabaseDirectoryEntry(normalized, requests, errors, storageBytes, tier);
-        }
-
-        return Results.Json(new DatabaseDirectoryPage(entries, slice.NextCursor, slice.Total), ServerJson.Options);
     }
 
     private static IResult DenyTenantSelection(CallerIdentity caller, ProjectInfo project) => caller switch

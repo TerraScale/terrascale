@@ -12,6 +12,16 @@ public static class DatabasesRoutes
     public const string TenantField = "tenant";
     public const string SearchField = "q";
     public const string CursorField = "cursor";
+    public const string TypeField = "type";
+    public const string ScopeField = "scope";
+    public const string EnvironmentField = "env";
+    public const string ServiceField = "service";
+    public const string TemplateField = "template";
+    public const string VersionField = "version";
+    public const string StateField = "state";
+    public const string OverviewField = "overview";
+    public const string BackField = "back";
+    public const int MatchLimit = 5;
     public const string TenantCreateFormId = "databases-tenant-create";
     public const string TenantDatabaseFormId = "databases-tenant-database";
     public const string TenantTypeFormId = "databases-tenant-type";
@@ -103,6 +113,21 @@ public static class DatabasesRoutes
 
     public static string TenantsUrl(string projectId, string? tenant = null, string? search = null) =>
         DirectoryUrl(projectId, DatabasesViews.Tenants, tenant, search);
+
+    public static string TenantOverviewUrl(string projectId, string tenant) =>
+        WorkspaceExpressions.WithQuery(TenantsUrl(projectId, tenant), (OverviewField, "1"));
+
+    public static string ListingUrl(string projectId, DatabasesQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return WorkspaceExpressions.WithQuery(DashboardTabs.PageUrl(Key, projectId), query.Fields());
+    }
+
+    public static string ListingFragmentUrl(string projectId, DatabasesQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return WorkspaceExpressions.WithQuery(DashboardTabs.FragmentUrl(Key, projectId), query.Fields());
+    }
 
     public static string ShortHandle(string name)
     {

@@ -65,14 +65,25 @@ function formatMiB(bytes: number): string {
 }
 
 function printTier(tier: ScaleTierReport): void {
+  const v = tier.directoryVerification;
+  const cap = v.capacityObserved;
   console.log(
-    `\n=== Tier: ${tier.label} (${tier.tenantCount} tenants, ${tier.totalTenantDbs} tenant DBs, ${tier.ordinaryDbs} ordinary DBs, ${tier.coldResidencyRows} cold residency, ${tier.analyticsHourRows} 24h metric rows) ===`,
+    `\n=== Tier: ${tier.label} (${tier.tenantCount} tenants [${tier.personTenants} people], ${tier.totalTenantDbs} tenant DBs [${tier.personalDbs} personal], ${tier.ordinaryDbs} ordinary DBs, ${tier.coldResidencyRows} cold residency, ${tier.analyticsHourRows} 24h metric rows) ===`,
   );
   console.log(
     `boot: fresh=${tier.freshBootMs}ms | seed=${tier.seedDurationMs}ms | seeded-startup=${tier.seededStartupMs}ms`,
   );
   console.log(
     `stores: split=${tier.stores.platformSplit} distinct=${tier.stores.distinctFiles} system=${tier.stores.systemDbPath} auth=${tier.stores.authDbPath} dashboard=${tier.stores.dashboardDbPath} metrics=${tier.stores.metricsDbPath}`,
+  );
+  console.log(
+    `indexes: col_databases=${tier.systemIndexes["col_databases"]?.length ?? 0} col_tenants=${tier.systemIndexes["col_tenants"]?.length ?? 0}`,
+  );
+  console.log(
+    `capacity: ok=${v.capacityCountsMatched} used=${String(cap.used)} limit=${String(cap.limit)} standard=${String(cap.standard)} tenant=${String(cap.tenant)} people=${String(cap.people)} personal=${String(cap.personal)}`,
+  );
+  console.log(
+    `directory-verify: all=${v.allPassed} pagedTenants=${v.pagedTenantsHaveCountsAndNames}(n=${v.pagedTenantsChecked}) tenantIdSearch=${v.tenantIdSearchMatched} filters=${v.crossTenantFiltersMatched}(n=${v.crossTenantRowsChecked}) humanNames=${v.crossTenantEntriesHaveHumanNames} summaries=${v.summariesAndStorageStatesValid} resolve=${v.resolveBatchMatched}(n=${v.resolveBatchCount}) rejectCombined=${v.acrossTenantsWithTenantIdRejected}`,
   );
   console.log(
     `process: rss=${formatMiB(tier.processAfterQueries.rssBytes)} ws=${formatMiB(tier.processAfterQueries.workingSetBytes)} fds=${tier.processAfterQueries.fdCount} openDbFds=${tier.processAfterQueries.openDbFdCount} engineOpen=${tier.processAfterQueries.engineOpenDatabases} diskDbs=${tier.processAfterQueries.diskDbFileCount}`,
@@ -83,7 +94,7 @@ function printTier(tier: ScaleTierReport): void {
   console.log("http latencies (ms):");
   for (const [name, stat] of Object.entries(tier.http)) {
     console.log(
-      `  ${name.padEnd(34)} n=${String(stat.samples).padEnd(3)} reqs=${stat.requestsPerOp} rows=${String(stat.rowsReturned).padEnd(3)} p50=${stat.p50Ms.toFixed(2).padStart(7)} p95=${stat.p95Ms.toFixed(2).padStart(7)} max=${stat.maxMs.toFixed(2).padStart(7)}`,
+      `  ${name.padEnd(42)} n=${String(stat.samples).padEnd(3)} reqs=${stat.requestsPerOp} rows=${String(stat.rowsReturned).padEnd(3)} p50=${stat.p50Ms.toFixed(2).padStart(7)} p95=${stat.p95Ms.toFixed(2).padStart(7)} max=${stat.maxMs.toFixed(2).padStart(7)}`,
     );
   }
   console.log(
@@ -130,8 +141,16 @@ async function main(): Promise<number> {
       (t.http["tenants_first_page"]?.rowsReturned ?? 0) === 50 &&
       (t.http["tenants_first_page"]?.requestsPerOp ?? 99) <= 2 &&
       (t.http["directory_ordinary_first_page"]?.rowsReturned ?? 0) === 50 &&
-      (t.http["directory_ordinary_first_page"]?.requestsPerOp ?? 99) <= 2,
+      (t.http["directory_ordinary_first_page"]?.requestsPerOp ?? 99) <= 2 &&
+      (t.http["directory_cross_tenant_first_page"]?.rowsReturned ?? 0) === 50 &&
+      (t.http["directory_cross_tenant_first_page"]?.requestsPerOp ?? 99) <= 2 &&
+      (t.tenantCount < 1000 ||
+        ((t.http["tenants_type_person_page"]?.rowsReturned ?? 0) === 50 &&
+          (t.http["tenants_type_person_page"]?.requestsPerOp ?? 99) <= 2 &&
+          (t.http["directory_cross_tenant_combined_filters"]?.rowsReturned ?? 0) === 50 &&
+          (t.http["directory_cross_tenant_combined_filters"]?.requestsPerOp ?? 99) <= 2)),
   );
+  const crossTenantDirectoryAndCountsPassed = tiers.every((t) => t.directoryVerification.allPassed);
   const zeroColdOpens = tiers.every(
     (t) =>
       t.coldOpenAudit.coldOpensDetected === 0 &&
@@ -152,6 +171,7 @@ async function main(): Promise<number> {
       restoreAndRolloutPassed: tiers.every((tier) => tier.singleDbRestore.targetRewound &&
         tier.singleDbRestore.siblingUntouched && tier.schemaRollout.interruptedResumedCleanly),
       fiftyRowsInAtMostTwoRequests,
+      crossTenantDirectoryAndCountsPassed,
       zeroColdOpens,
       regionalP95Under500Ms,
     },

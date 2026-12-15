@@ -171,11 +171,31 @@
     <tr><td><code>list_tenants(query)</code>, <code>ensure_tenant(&amp;request)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/tenants</code></td></tr>
     <tr><td><code>get_tenant(tenant_id)</code></td><td><code>GET /projects/{projectId}/tenants/{tenantId}</code></td></tr>
     <tr><td><code>get_personal_tenant(app, user_id)</code></td><td><code>GET /projects/{projectId}/apps/{app}/users/{userId}/tenant</code></td></tr>
+    <tr><td><code>get_personal_database(app, user_id, query)</code>, <code>personal_db</code></td><td><code>GET /projects/{projectId}/apps/{app}/users/{userId}/database</code></td></tr>
+    <tr><td><code>list_provisioning_issues(page)</code></td><td><code>GET /projects/{projectId}/tenancy/issues</code></td></tr>
+    <tr><td><code>retry_provisioning(issue_id)</code></td><td><code>POST /projects/{projectId}/tenancy/issues/{id}/retry</code></td></tr>
     <tr><td><code>ensure_tenant_database(tenant_id, &amp;spec)</code></td><td><code>POST /projects/{projectId}/tenants/{tenantId}/databases</code></td></tr>
     <tr><td><code>database_directory(query)</code></td><td><code>GET /projects/{projectId}/database-directory</code></td></tr>
+    <tr><td><code>resolve_databases(&amp;names)</code></td><td><code>POST /projects/{projectId}/database-directory/resolve</code></td></tr>
 </ApiParameterTable>
 
-<p>For a hosted app with personal databases enabled, call <code>get_personal_tenant(app, user_id, None)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+<DocsHeadingAnchor Level="3" Id="personal-databases" Text="Personal databases" />
+<p>With personal databases enabled, open a hosted user’s database directly with <code>get_personal_database(app, user_id, query, options)</code>, passing your app name and the authenticated user’s ID. It defaults to <code>main</code> in <code>production</code> for the <code>app</code> service, and <code>personal_db</code> also returns a ready handle. Sign-in can finish before provisioning does, so handle these conflicts instead of falling back to shared data:</p>
+<ul>
+    <li><code>personal_database_pending</code>: provisioning is still running. Wait for the <code>Retry-After</code> interval, then try again.</li>
+    <li><code>personal_databases_disabled</code>: personal databases are switched off for the project.</li>
+    <li><code>personal_database_blocked</code>: provisioning stopped, for example because the project has no free database slots. Fix the cause shown in the provisioning issues, then retry.</li>
+</ul>
+<p>A <span class="tabular-nums">404</span> means the app or user is unknown. Compare <code>SdkError::code</code> with <code>PERSONAL_DATABASE_PENDING</code>, <code>PERSONAL_DATABASES_DISABLED</code> and <code>PERSONAL_DATABASE_BLOCKED</code>. A pending error sets <code>retry_after_seconds</code>, and <code>PersonalDatabaseOptions::default()</code> holds the defaults. <code>get_personal_tenant(app, user_id, None)</code> still returns the person’s tenant. See <DocsLink Href="/docs/data-model#personal-database">Open a hosted user’s personal database</DocsLink>.</p>
+<CodeSnippet Language="Rust" Title="Open the signed-in user’s personal database" Code="@SdkRustSnippets.PersonalDatabase" Id="sdk-rust-code-personal-database" />
+<p><code>list_provisioning_issues(page, options)</code> lists personal databases whose provisioning is waiting or blocked, with the reason, attempt count and next attempt time. After fixing the cause, <code>retry_provisioning(issue_id, options)</code> queues another attempt. Retrying the same reservation uses no extra slot.</p>
+<CodeSnippet Language="Rust" Title="Review and retry provisioning issues" Code="@SdkRustSnippets.ProvisioningIssues" Id="sdk-rust-code-provisioning-issues" />
+
+<DocsHeadingAnchor Level="3" Id="tenant-directory" Text="Search tenant databases" />
+<p>Set <code>across_tenants: true</code> on <code>DatabaseDirectoryOptions</code> to search only tenant databases across every tenant. It cannot be combined with <code>tenant_id</code>. Search matches the start of the logical database name, and <code>template</code>, <code>version</code> and <code>state</code> narrow the results to databases bound to a template version or in a given state. Each entry adds <code>tenant_display_name</code>, <code>tenant_type</code> and <code>storage_state</code>.</p>
+<p>The storage state says how to read the size: <code>measured</code> is a current measurement, <code>remote</code> means the database is in object storage or hosted outside the region that answered, <code>unavailable</code> means no measurement could be taken, and <code>empty</code> means the database holds no data. A missing measurement is never reported as zero.</p>
+<CodeSnippet Language="Rust" Title="Find tenant databases on an older template version" Code="@SdkRustSnippets.DirectoryAcrossTenants" Id="sdk-rust-code-tenant-directory" />
+<p><code>resolve_databases(&amp;names, options)</code> returns directory entries for up to <span class="tabular-nums">32</span> database names (<code>MAX_RESOLVE_DATABASES</code>), for example to refresh saved pins and recent selections in one request.</p>
 
 <DocsHeadingAnchor Level="2" Id="versioned-schemas" Text="Versioned schemas" />
 <p>A schema template is an immutable, numbered version of collections built with the same <code>CollectionSchema</code> builders. Relationships may only target the template's own collections, so they stay local to each database. Publishing the same name, version and collections again returns the stored version; changed collections need a new version.</p>
@@ -186,7 +206,15 @@
     <tr><td><code>list_schema_templates(page)</code>, <code>create_schema_template(&amp;request)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/schema-templates</code></td></tr>
     <tr><td><code>get_schema_template(template, version)</code></td><td><code>GET /projects/{projectId}/schema-templates/{template}/{version}</code></td></tr>
     <tr><td><code>preview_schema_rollout</code>, <code>apply_schema_rollout</code>, <code>rollout_schema(&amp;request)</code></td><td><code>POST /projects/{projectId}/schema-rollouts</code></td></tr>
+    <tr><td><code>list_schema_rollout_jobs(page)</code>, <code>create_schema_rollout_job(&amp;request)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/schema-rollout-jobs</code></td></tr>
+    <tr><td><code>control_schema_rollout_job(job_id, action)</code></td><td><code>POST /projects/{projectId}/schema-rollout-jobs/{id}/{action}</code></td></tr>
 </ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Background rollouts" />
+<p>To upgrade many tenant databases without collecting names yourself, start a background job with <code>create_schema_rollout_job(&amp;request, options)</code>. The selector targets only tenant databases already bound to the template, optionally narrowed by environment, service, logical name prefix and an exact starting version. Shared databases are left alone and downgrades are rejected. Jobs start as previews: run one, review the counters, then submit the same selector with preview turned off. <code>SchemaRolloutJobRequest::new(template, version)</code> starts as a preview, so call <code>.preview(false)</code> to apply.</p>
+<CodeSnippet Language="Rust" Title="Preview and run a background rollout" Code="@SdkRustSnippets.RolloutJobs" Id="sdk-rust-code-rollout-jobs" />
+<p><code>list_schema_rollout_jobs(page, options)</code> pages through jobs with their processed, applied, pending, blocked and failed counts. <code>control_schema_rollout_job(job_id, action, options)</code> with <code>SchemaRolloutJobAction::Pause</code>, <code>Resume</code> or <code>Retry</code> pauses or resumes a job, or retries only the databases that failed, also available as <code>pause_schema_rollout_job</code>, <code>resume_schema_rollout_job</code> and <code>retry_schema_rollout_job</code>. Resolve blocked changes by publishing a corrected version. The batch preview and apply calls above still suit a handful of databases. See <DocsLink Href="/docs/data-model#background-rollouts">Upgrade a group of tenant databases</DocsLink>.</p>
+<p>A job is <code>queued</code>, <code>running</code>, <code>paused</code>, <code>completed</code> or <code>failed</code>, and <code>message</code> explains a failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
 <p>Bind a serde type with <code>db.collection::&lt;T&gt;(name)</code> (<code>T: Serialize + DeserializeOwned + Send + Sync + 'static</code>):</p>

@@ -75,12 +75,20 @@
 <CodeSnippet Title="PUT /projects/{projectId}/tenancy" Language="JSON" Code="@DataModelSnippets.TenantTypes" Id="data-model-tenant-types" />
 <p>Send the following request from a trusted backend after checking that the signed-in user belongs to the organization. Derive the external ID from your own membership records. Keep the project key on the server.</p>
 <CodeSnippet Title="POST /projects/{projectId}/tenants" Language="JSON" Code="@DataModelSnippets.Tenant" Id="data-model-tenant" />
-<p>Retrying with the same project, type and external ID returns the same tenant. Each reserved database counts once toward the project limit, including one waiting for its first write. Use the returned tenant ID in <code>GET /projects/{projectId}/database-directory?tenantId={tenantId}</code>. Filter by <code>environment</code> and <code>service</code>, then use the returned <code>database.name</code> as the database handle. Without a tenant filter the directory lists ordinary databases. Pass <code>nextCursor</code> as <code>cursor</code> with the same filters to continue.</p>
-<p>With <code>personalDatabases</code> enabled, hosted signups also reserve the Person defaults. Provisioning runs separately from sign-in. Your backend can look up a personal tenant with <code>GET /projects/{projectId}/apps/{app}/users/{userId}/tenant</code> using the app name and the authenticated app user’s ID. A <code>404</code> means no reservation is available yet. Check the app, settings and available slots before retrying. Keep private data unavailable until its database is ready.</p>
+<p>Retrying with the same project, type and external ID returns the same tenant. Each reserved database counts once toward the project limit, including one waiting for its first write. Use the returned tenant ID in <code>GET /projects/{projectId}/database-directory?tenantId={tenantId}</code>. Filter by <code>environment</code> and <code>service</code>, then use the returned <code>database.name</code> as the database handle. The directory lists shared databases by default. With admin access, use <code>acrossTenants=true</code> instead of <code>tenantId</code> to browse tenant databases across the project. You can narrow results by logical name prefix, environment, service, template, version or setup state. Pass <code>nextCursor</code> as <code>cursor</code> with the same filters to continue.</p>
+<DocsHeadingAnchor Level="3" Id="personal-database" Text="Open a hosted user’s personal database" />
+<p>Enable <code>personalDatabases</code> and configure the Person defaults. Sign-in can finish before setup does. Use the signed-in user’s ID and your app name on the backend to call <code>GET /projects/{projectId}/apps/{app}/users/{userId}/database</code>. The default is <code>main</code> in <code>production</code> for the <code>app</code> service. Pass <code>name</code>, <code>environment</code> and <code>service</code> to select another database.</p>
+<p>Use the returned database handle only for that user. For <code>personal_database_pending</code>, wait for the indicated retry interval. For <code>personal_databases_disabled</code> or <code>personal_database_blocked</code>, check the settings and available slots before retrying. A missing database should never fall back to shared data.</p>
+<p>Administrators can inspect <code>GET /projects/{projectId}/tenancy/issues</code>, address the reported cause and request another attempt with <code>POST /projects/{projectId}/tenancy/issues/{id}/retry</code>. A retry of the same reservation uses no extra slot.</p>
 <DocsHeadingAnchor Level="3" Id="roll-out-a-schema" Text="Roll out a schema change" />
 <p>Publish the next version and preview it on a small group first. Set <code>DATABASE</code> to a returned handle. Repeat <code>--database</code> for up to 25 databases in a batch.</p>
 <CodeSnippet Title="Preview and apply a published version" Language="Shell" Code="@DataModelSnippets.Rollout" Id="data-model-schema-rollout" />
 <p>Preview makes no changes. Apply can add collections, fields, indexes and relationships. Review blocked changes such as a new required field without a default. Retry failed databases after correcting the cause. An unwritten database can stay <code>pending</code> until its first write applies the pinned schema. Update the type’s default version separately for future reservations.</p>
+
+<DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Upgrade a group of tenant databases" />
+<p>For a larger release, send a preview to <code>POST /projects/{projectId}/schema-rollout-jobs</code>. The following selector targets tenant databases pinned to version 1 of <code>tasks</code> in production. It leaves shared databases alone.</p>
+<CodeSnippet Title="Preview a background rollout" Language="json" Code="@RolloutSelector" Id="data-model-rollout-selector" />
+<p>Read progress with <code>GET /projects/{projectId}/schema-rollout-jobs</code>. After reviewing the results, submit the same selector with <code>preview</code> set to <code>false</code>. Post to the job’s <code>/{id}/pause</code> or <code>/{id}/resume</code> route to control it, or <code>/{id}/retry</code> to revisit failures. Resolve blocked schema changes before publishing a corrected version.</p>
 
 <p>Collection routes accept two prefixes depending on your credential.</p>
 <CodeSnippet Title="Collection route prefixes" Language="Text" Code="@DataModelSnippets.S02" Id="data-model-code-02" />
@@ -325,4 +333,16 @@
     private static readonly string[] SchemaChangeHeaders = ["Method", "Route", "Change"];
     private static readonly string[] OnDeleteHeaders = ["onDelete", "Deleting the referenced document"];
     private static readonly string[] ErrorCodeHeaders = ["Status", "Error code"];
+}
+
+@code {
+    private const string RolloutSelector = """
+        {
+          "template": "tasks",
+          "fromVersion": 1,
+          "version": 2,
+          "environment": "production",
+          "preview": true
+        }
+        """;
 }

@@ -116,7 +116,7 @@ def _read_secret_file(path: str) -> str:
 @dataclass(frozen=True)
 class TerraScaleMcpConfig:
     base_url: str
-    database: str
+    database: str | None = None
     api_key: str | None = field(default=None, repr=False)
     token: str | None = field(default=None, repr=False)
     project_id: str | None = None
@@ -131,6 +131,8 @@ class TerraScaleMcpConfig:
     forward_bookmarks: bool = True
 
     def __post_init__(self) -> None:
+        if not self.database and not self.project_id:
+            raise ValueError("TERRASCALE_DATABASE (or --database) or TERRASCALE_PROJECT_ID (or --project-id) is required.")
         if not self.api_key and not self.token:
             raise ValueError("Explicit credential required: set TERRASCALE_API_KEY, TERRASCALE_TOKEN, or --api-key-file.")
         for secret in self.secrets():
@@ -166,7 +168,7 @@ class TerraScaleMcpConfig:
     ) -> TerraScaleMcpConfig:
         source = os.environ if env is None else env
         resolved_url = _validate_trusted_url(url if url is not None else source.get("TERRASCALE_URL"))
-        resolved_db = _validate_identifier(
+        resolved_db = _validate_optional_identifier(
             "TERRASCALE_DATABASE",
             database if database is not None else source.get("TERRASCALE_DATABASE"),
         )
@@ -174,6 +176,8 @@ class TerraScaleMcpConfig:
             "TERRASCALE_PROJECT_ID",
             project_id if project_id is not None else source.get("TERRASCALE_PROJECT_ID"),
         )
+        if resolved_db is None and resolved_project is None:
+            raise ValueError("TERRASCALE_DATABASE (or --database) or TERRASCALE_PROJECT_ID (or --project-id) is required.")
         resolved_api_key: str | None = None
         if api_key_file:
             resolved_api_key = _read_secret_file(api_key_file)

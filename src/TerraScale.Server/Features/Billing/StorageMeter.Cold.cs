@@ -40,7 +40,7 @@ public sealed partial class StorageMeter
         for (var i = 0; i < chunk.Length; i++)
         {
             var id = chunk[i];
-            if (_projectCold.TryGet(new ProjectRegionKey(id, regionKey), out var cached))
+            if (_projectCold.TryGet(id, regionKey, out var cached))
             {
                 summary[id] = cached;
             }
@@ -55,31 +55,49 @@ public sealed partial class StorageMeter
             return summary;
         }
 
-        var epoch = _projectCold.CaptureEpoch();
-        var agg = await _engine.AggregateAsync(
-            Db,
-            TieredStorageStore.Collection,
-            new AggregateRequest(
-                Where: new FilterNode(FilterOperator.And, Children: [ProjectFilter(missing), Eq("tier", StorageTier.Cold)]),
-                GroupBy: ["project_id", "node_id"],
-                Metrics:
-                [
-                    new AggregateMetric("count", AggregateFunction.Count),
-                    new AggregateMetric("raw_count", AggregateFunction.Count, "raw_bytes"),
-                ]),
-            cancellationToken);
-        RowsOutcome aggRows = agg switch
+        var ticket = _projectCold.BeginLoad(missing);
+        var completed = false;
+        try
         {
-            AggregateResponse r => r.Rows.ToArray(),
-            CollectionNotFound => Array.Empty<IReadOnlyDictionary<string, JsonElement>>(),
-            EngineValidationFailure v => new BillingStorageError(v.Message),
-            StorageFailure s => new BillingStorageError(s.Detail),
-        };
-        return aggRows switch
+            var agg = await _engine.AggregateAsync(
+                Db,
+                TieredStorageStore.Collection,
+                new AggregateRequest(
+                    Where: new FilterNode(FilterOperator.And, Children: [ProjectFilter(missing), Eq("tier", StorageTier.Cold)]),
+                    GroupBy: ["project_id", "node_id"],
+                    Metrics:
+                    [
+                        new AggregateMetric("count", AggregateFunction.Count),
+                        new AggregateMetric("raw_count", AggregateFunction.Count, "raw_bytes"),
+                    ]),
+                cancellationToken);
+            RowsOutcome aggRows = agg switch
+            {
+                AggregateResponse r => r.Rows.ToArray(),
+                CollectionNotFound => Array.Empty<IReadOnlyDictionary<string, JsonElement>>(),
+                EngineValidationFailure v => new BillingStorageError(v.Message),
+                StorageFailure s => new BillingStorageError(s.Detail),
+            };
+            var outcome = aggRows switch
+            {
+                IReadOnlyDictionary<string, JsonElement>[] foundRows => await ResolveMissingColdAsync(missing, foundRows, summary, region, cancellationToken),
+                BillingStorageError failure => failure,
+            };
+            if (outcome is Dictionary<string, CachedProjectCold> resolved)
+            {
+                _projectCold.CompleteLoad(ticket, regionKey, resolved);
+                completed = true;
+            }
+
+            return outcome;
+        }
+        finally
         {
-            IReadOnlyDictionary<string, JsonElement>[] foundRows => await ResolveMissingColdAsync(missing, foundRows, summary, region, regionKey, epoch, cancellationToken),
-            BillingStorageError failure => failure,
-        };
+            if (!completed)
+            {
+                _projectCold.AbortLoad(ticket);
+            }
+        }
     }
 
     private async ValueTask<ColdSummaryOutcome> ResolveMissingColdAsync(
@@ -87,8 +105,6 @@ public sealed partial class StorageMeter
         IReadOnlyDictionary<string, JsonElement>[] rows,
         Dictionary<string, CachedProjectCold> summary,
         (string Region, bool Primary)? region,
-        string regionKey,
-        long epoch,
         CancellationToken cancellationToken)
     {
         var nodesByProject = new Dictionary<string, List<ProjectColdNode>>(StringComparer.Ordinal);
@@ -114,9 +130,7 @@ public sealed partial class StorageMeter
             var projectId = missing[i];
             if (!nodesByProject.TryGetValue(projectId, out var nodes) || nodes.Count == 0)
             {
-                var empty = new CachedProjectCold(0, []);
-                summary[projectId] = empty;
-                _projectCold.Set(new ProjectRegionKey(projectId, regionKey), empty, epoch);
+                summary[projectId] = new CachedProjectCold(0, []);
                 continue;
             }
 
@@ -138,9 +152,7 @@ public sealed partial class StorageMeter
                 nodeIds[n] = nodes[n].NodeId;
             }
 
-            var cached = new CachedProjectCold(totalBytes, nodeIds);
-            summary[projectId] = cached;
-            _projectCold.Set(new ProjectRegionKey(projectId, regionKey), cached, epoch);
+            summary[projectId] = new CachedProjectCold(totalBytes, nodeIds);
         }
 
         return summary;

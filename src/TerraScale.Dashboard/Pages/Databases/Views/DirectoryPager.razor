@@ -3,10 +3,10 @@
     <PaginationBar Id="@Id"
                    Summary="@Summary"
                    PrevLabel="First page"
-                   PrevHref="@(Model.Query.IsFirstPage ? null : Model.DirectoryUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search))"
-                   PrevOnClick="@DashboardNav.InTab(Model.DirectoryFragmentUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search))"
-                   NextHref="@(NextCursor is { Length: > 0 } next ? Model.DirectoryUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search, next) : null)"
-                   NextOnClick="@(NextCursor is { Length: > 0 } cursor ? DashboardNav.InTab(Model.DirectoryFragmentUrl(Model.Query.View, Model.Query.Tenant, Model.Query.Search, cursor)) : null)"
+                   PrevHref="@(Model.Query.IsFirstPage ? null : Model.PageUrl(null))"
+                   PrevOnClick="@DashboardNav.InTab(Model.PageFragmentUrl(null))"
+                   NextHref="@(NextCursor is { Length: > 0 } next ? Model.PageUrl(next) : null)"
+                   NextOnClick="@(NextCursor is { Length: > 0 } cursor ? DashboardNav.InTab(Model.PageFragmentUrl(cursor)) : null)"
                    AriaLabel="@($"{Noun} pages")" />
 }
 

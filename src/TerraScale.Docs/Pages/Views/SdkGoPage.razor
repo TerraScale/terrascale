@@ -181,11 +181,31 @@
     <tr><td><code>ListTenants(ctx, opts)</code>, <code>EnsureTenant(ctx, req)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/tenants</code></td></tr>
     <tr><td><code>GetTenant(ctx, tenantID)</code></td><td><code>GET /projects/{projectId}/tenants/{tenantId}</code></td></tr>
     <tr><td><code>GetPersonalTenant(ctx, app, userID)</code></td><td><code>GET /projects/{projectId}/apps/{app}/users/{userId}/tenant</code></td></tr>
+    <tr><td><code>GetPersonalDatabase(ctx, app, userID, opts)</code>, <code>PersonalDB</code></td><td><code>GET /projects/{projectId}/apps/{app}/users/{userId}/database</code></td></tr>
+    <tr><td><code>ListProvisioningIssues(ctx, opts)</code></td><td><code>GET /projects/{projectId}/tenancy/issues</code></td></tr>
+    <tr><td><code>RetryProvisioning(ctx, issueID)</code></td><td><code>POST /projects/{projectId}/tenancy/issues/{id}/retry</code></td></tr>
     <tr><td><code>EnsureTenantDatabase(ctx, tenantID, spec)</code></td><td><code>POST /projects/{projectId}/tenants/{tenantId}/databases</code></td></tr>
     <tr><td><code>DatabaseDirectory(ctx, opts)</code></td><td><code>GET /projects/{projectId}/database-directory</code></td></tr>
+    <tr><td><code>ResolveDatabases(ctx, names)</code></td><td><code>POST /projects/{projectId}/database-directory/resolve</code></td></tr>
 </ApiParameterTable>
 
-<p>For a hosted app with personal databases enabled, call <code>GetPersonalTenant(ctx, app, userID)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+<DocsHeadingAnchor Level="3" Id="personal-databases" Text="Personal databases" />
+<p>With personal databases enabled, open a hosted user’s database directly with <code>GetPersonalDatabase(ctx, app, userID, opts)</code>, passing your app name and the authenticated user’s ID. It defaults to <code>main</code> in <code>production</code> for the <code>app</code> service, and <code>PersonalDB</code> also returns a ready handle. Sign-in can finish before provisioning does, so handle these conflicts instead of falling back to shared data:</p>
+<ul>
+    <li><code>personal_database_pending</code>: provisioning is still running. Wait for the <code>Retry-After</code> interval, then try again.</li>
+    <li><code>personal_databases_disabled</code>: personal databases are switched off for the project.</li>
+    <li><code>personal_database_blocked</code>: provisioning stopped, for example because the project has no free database slots. Fix the cause shown in the provisioning issues, then retry.</li>
+</ul>
+<p>A <span class="tabular-nums">404</span> means the app or user is unknown. Match <code>*SdkError.Code</code> against <code>CodePersonalDatabasePending</code>, <code>CodePersonalDatabasesDisabled</code> and <code>CodePersonalDatabaseBlocked</code>. A pending error sets <code>HasRetryAfter</code> and <code>RetryAfterSeconds</code>. <code>GetPersonalTenant(ctx, app, userID)</code> still returns the person’s tenant. See <DocsLink Href="/docs/data-model#personal-database">Open a hosted user’s personal database</DocsLink>.</p>
+<CodeSnippet Language="Go" Title="Open the signed-in user’s personal database" Code="@SdkGoSnippets.PersonalDatabase" Id="sdk-go-code-personal-database" />
+<p><code>ListProvisioningIssues(ctx, opts)</code> lists personal databases whose provisioning is waiting or blocked, with the reason, attempt count and next attempt time. After fixing the cause, <code>RetryProvisioning(ctx, issueID)</code> queues another attempt. Retrying the same reservation uses no extra slot.</p>
+<CodeSnippet Language="Go" Title="Review and retry provisioning issues" Code="@SdkGoSnippets.ProvisioningIssues" Id="sdk-go-code-provisioning-issues" />
+
+<DocsHeadingAnchor Level="3" Id="tenant-directory" Text="Search tenant databases" />
+<p>Set <code>AcrossTenants: true</code> on <code>DatabaseDirectoryOptions</code> to search only tenant databases across every tenant. It cannot be combined with <code>TenantID</code>. Search matches the start of the logical database name, and <code>Template</code>, <code>Version</code> and <code>State</code> narrow the results to databases bound to a template version or in a given state. Each entry adds <code>TenantDisplayName</code>, <code>TenantType</code> and <code>StorageState</code>.</p>
+<p>The storage state says how to read the size: <code>measured</code> is a current measurement, <code>remote</code> means the database is in object storage or hosted outside the region that answered, <code>unavailable</code> means no measurement could be taken, and <code>empty</code> means the database holds no data. A missing measurement is never reported as zero.</p>
+<CodeSnippet Language="Go" Title="Find tenant databases on an older template version" Code="@SdkGoSnippets.DirectoryAcrossTenants" Id="sdk-go-code-tenant-directory" />
+<p><code>ResolveDatabases(ctx, names)</code> returns directory entries for up to <span class="tabular-nums">32</span> database names (<code>MaxResolveDatabases</code>), for example to refresh saved pins and recent selections in one request.</p>
 
 <DocsHeadingAnchor Level="2" Id="versioned-schemas" Text="Versioned schemas" />
 <p>A schema template is an immutable, numbered version of collections built with the same <code>DefineCollection</code> builders. Relationships may only target the template's own collections, so they stay local to each database. Publishing the same name, version and collections again returns the stored version; changed collections need a new version.</p>
@@ -196,7 +216,15 @@
     <tr><td><code>ListSchemaTemplates(ctx, opts)</code>, <code>CreateSchemaTemplate(ctx, req)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/schema-templates</code></td></tr>
     <tr><td><code>GetSchemaTemplate(ctx, template, version)</code></td><td><code>GET /projects/{projectId}/schema-templates/{template}/{version}</code></td></tr>
     <tr><td><code>PreviewSchemaRollout</code>, <code>ApplySchemaRollout</code>, <code>RolloutSchema(ctx, req)</code></td><td><code>POST /projects/{projectId}/schema-rollouts</code></td></tr>
+    <tr><td><code>ListSchemaRolloutJobs(ctx, opts)</code>, <code>CreateSchemaRolloutJob(ctx, req)</code></td><td><code>GET</code>, <code>POST /projects/{projectId}/schema-rollout-jobs</code></td></tr>
+    <tr><td><code>ControlSchemaRolloutJob(ctx, jobID, action)</code></td><td><code>POST /projects/{projectId}/schema-rollout-jobs/{id}/{action}</code></td></tr>
 </ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Background rollouts" />
+<p>To upgrade many tenant databases without collecting names yourself, start a background job with <code>CreateSchemaRolloutJob(ctx, req)</code>. The selector targets only tenant databases already bound to the template, optionally narrowed by environment, service, logical name prefix and an exact starting version. Shared databases are left alone and downgrades are rejected. Jobs start as previews: run one, review the counters, then submit the same selector with preview turned off. <code>Preview</code> is a <code>*bool</code> that defaults to <code>true</code>, so set it to <code>terrascale.Bool(false)</code> to apply.</p>
+<CodeSnippet Language="Go" Title="Preview and run a background rollout" Code="@SdkGoSnippets.RolloutJobs" Id="sdk-go-code-rollout-jobs" />
+<p><code>ListSchemaRolloutJobs(ctx, opts)</code> pages through jobs with their processed, applied, pending, blocked and failed counts. <code>ControlSchemaRolloutJob(ctx, jobID, action)</code> with <code>SchemaRolloutJobPause</code>, <code>SchemaRolloutJobResume</code> or <code>SchemaRolloutJobRetry</code> pauses or resumes a job, or retries only the databases that failed, also available as <code>PauseSchemaRolloutJob</code>, <code>ResumeSchemaRolloutJob</code> and <code>RetrySchemaRolloutJob</code>. Resolve blocked changes by publishing a corrected version. The batch preview and apply calls above still suit a handful of databases. See <DocsLink Href="/docs/data-model#background-rollouts">Upgrade a group of tenant databases</DocsLink>.</p>
+<p>A job is <code>queued</code>, <code>running</code>, <code>paused</code>, <code>completed</code> or <code>failed</code>, and <code>Message</code> explains a failure.</p>
 
 <DocsHeadingAnchor Level="2" Id="documents" Text="Documents" />
 <p>Bind a struct with <code>terrascale.CollectionOf[T](db, name)</code>. Struct <code>json</code> tags determine field names:</p>

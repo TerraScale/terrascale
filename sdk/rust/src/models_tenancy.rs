@@ -129,6 +129,8 @@ pub struct TenantInfo {
     pub display_name: String,
     pub attributes: BTreeMap<String, String>,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub database_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,6 +178,10 @@ pub struct DatabaseDirectoryOptions {
     pub service: Option<String>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
+    pub across_tenants: bool,
+    pub template: Option<String>,
+    pub version: Option<i32>,
+    pub state: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -190,6 +196,12 @@ pub struct DatabaseDirectoryEntry {
     pub storage_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_state: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

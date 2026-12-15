@@ -35,13 +35,14 @@ type EnsureTenantRequest struct {
 }
 
 type TenantInfo struct {
-	ID          string            `json:"id"`
-	ProjectID   string            `json:"projectId"`
-	Type        string            `json:"type"`
-	ExternalID  string            `json:"externalId"`
-	DisplayName string            `json:"displayName"`
-	Attributes  map[string]string `json:"attributes"`
-	CreatedAt   string            `json:"createdAt"`
+	ID            string            `json:"id"`
+	ProjectID     string            `json:"projectId"`
+	Type          string            `json:"type"`
+	ExternalID    string            `json:"externalId"`
+	DisplayName   string            `json:"displayName"`
+	Attributes    map[string]string `json:"attributes"`
+	CreatedAt     string            `json:"createdAt"`
+	DatabaseCount *int64            `json:"databaseCount,omitempty"`
 }
 
 type TenantListResponse struct {
@@ -81,12 +82,16 @@ func (o *TenantListOptions) apply(q *queryParams) {
 }
 
 type DatabaseDirectoryOptions struct {
-	Search      string
-	TenantID    string
-	Environment string
-	Service     string
-	Limit       *int
-	Cursor      string
+	Search        string
+	TenantID      string
+	Environment   string
+	Service       string
+	Limit         *int
+	Cursor        string
+	AcrossTenants bool
+	Template      string
+	Version       *int
+	State         string
 }
 
 func (o *DatabaseDirectoryOptions) apply(q *queryParams) {
@@ -99,14 +104,23 @@ func (o *DatabaseDirectoryOptions) apply(q *queryParams) {
 	q.add("service", o.Service)
 	q.addInt("limit", o.Limit)
 	q.add("cursor", o.Cursor)
+	if o.AcrossTenants {
+		q.add("acrossTenants", "true")
+	}
+	q.add("template", o.Template)
+	q.addInt("version", o.Version)
+	q.add("state", o.State)
 }
 
 type DatabaseDirectoryEntry struct {
-	Database     DatabaseInfo `json:"database"`
-	Requests     *int64       `json:"requests,omitempty"`
-	Errors       *int64       `json:"errors,omitempty"`
-	StorageBytes *int64       `json:"storageBytes,omitempty"`
-	Tier         string       `json:"tier,omitempty"`
+	Database          DatabaseInfo `json:"database"`
+	Requests          *int64       `json:"requests,omitempty"`
+	Errors            *int64       `json:"errors,omitempty"`
+	StorageBytes      *int64       `json:"storageBytes,omitempty"`
+	Tier              string       `json:"tier,omitempty"`
+	TenantDisplayName string       `json:"tenantDisplayName,omitempty"`
+	TenantType        string       `json:"tenantType,omitempty"`
+	StorageState      string       `json:"storageState,omitempty"`
 }
 
 type DatabaseDirectoryPage struct {

@@ -1,0 +1,97 @@
+<form class="ts-dir-advanced" id="databases-across-filters" action="@DashboardTabs.PageUrl(DatabasesRoutes.Key, null)" method="get" role="search"
+      aria-label="@($"Search databases across {Model.TenantsLabel.ToLowerInvariant()}")" data-on:submit__prevent="@Submit">
+    <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@Model.ProjectId" />
+    <input type="hidden" name="@DatabasesRoutes.ViewField" value="@DatabasesViews.Tenants" />
+    <input type="hidden" name="@DatabasesRoutes.ScopeField" value="@DirectoryScopes.Databases" />
+    <div class="table-filter-field ts-table-filter-field ts-dir-advanced-search">
+        <span class="table-filter-icon ts-table-filter-icon" aria-hidden="true">@UiIcons.Svg("Search", 15)</span>
+        <input class="ts-input input ts-table-filter-input" type="search" name="@DatabasesRoutes.SearchField" value="@Model.Query.Search" maxlength="@DatabasesQuery.MaxSearchLength"
+               placeholder="Database name starts with…" autocomplete="off" spellcheck="false" aria-label="Database name starts with" enterkeyhint="search" />
+    </div>
+    @Field(DatabasesRoutes.EnvironmentField, "Environment", Filters.Environment, Environments, "production")
+    @Field(DatabasesRoutes.ServiceField, "Service", Filters.Service, Services, "app")
+    @Field(DatabasesRoutes.TemplateField, "Schema", Filters.Template, Templates, "Any schema")
+    <label class="ts-dir-advanced-field ts-dir-advanced-version">
+        <span class="ts-label">Version</span>
+        <input class="ts-input input mono" type="number" min="1" step="1" inputmode="numeric" name="@DatabasesRoutes.VersionField" value="@Filters.VersionText" placeholder="Any" aria-describedby="databases-across-version-hint" />
+    </label>
+    <label class="ts-dir-advanced-field">
+        <span class="ts-label">Setup</span>
+        <select class="ts-select select" name="@DatabasesRoutes.StateField">
+            <option value="" selected="@(Filters.State.Length == 0)">Any state</option>
+            @foreach (var state in SetupStates.All)
+            {
+                <option value="@state" selected="@(Filters.State == state)">@SetupStates.Label(state)</option>
+            }
+        </select>
+    </label>
+    <div class="ts-dir-advanced-actions">
+        <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm">Apply</button>
+        @if (Model.Query.Narrowed)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.TenantsListUrl(acrossTenants: true)" data-on:click="@DashboardNav.Page">Clear</a>
+        }
+    </div>
+    <p class="ts-hint ts-dir-advanced-hint" id="databases-across-version-hint">Version applies with a schema. Search matches the start of each database name.</p>
+</form>
+<ErrorBanner Error="@Page.Error" Id="databases-across-error" RetryUrl="@Model.PageUrl(Model.Query.Cursor)" />
+@if (Page.Rows.Count > 0)
+{
+    <p class="ts-dir-across-meta muted tabular-nums" role="status">@Summary</p>
+    <DatabaseDirectoryTable Model="@Model" Page="@Page" ShowTenant="true" Id="databases-across-table" Caption="@($"Databases across all {Model.TenantsLabel.ToLowerInvariant()}")" />
+}
+else if (Page.Error is null)
+{
+    <EmptyState Title="@(Model.Query.Narrowed ? "No matching databases" : $"No {(Model.IsPlatform ? "personal" : "tenant")} databases yet")" Icon="@(Model.Query.Narrowed ? "Search" : "Database")" Flush="true" Id="databases-across-empty"
+                Message="@(Model.Query.Narrowed ? "No database matches every filter. Remove a filter to widen the search." : Model.IsPlatform ? "Personal databases appear as console users sign in." : "Databases appear here once a tenant has one. Add a tenant or provision its defaults.")" />
+}
+<DirectoryPager Model="@Model" NextCursor="@Page.NextCursor" Count="@Page.Rows.Count" Id="databases-across-pager" />
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DirectoryPage Page { get; set; } = default!;
+
+    private DirectoryFilters Filters => Model.Query.Filters;
+
+    private IEnumerable<TenantDatabaseSpec> Specs => Model.Tenancy.Types.SelectMany(static type => type.Databases ?? []);
+
+    private IReadOnlyList<string> Environments => Distinct(Specs.Select(static spec => spec.Environment));
+
+    private IReadOnlyList<string> Services => Distinct(Specs.Select(static spec => spec.Service));
+
+    private IReadOnlyList<string> Templates => Distinct(Specs.Select(static spec => spec.Template ?? string.Empty));
+
+    private string Summary => (Page.Total, Page.NextCursor) switch
+    {
+        ({ } total, _) => total == 1 ? "1 matching database" : $"{DashboardFormat.Count(total)} matching databases",
+        (null, { }) => $"First {Page.Rows.Count} matching databases",
+        (null, null) => Page.Rows.Count == 1 ? "1 matching database" : $"{Page.Rows.Count} matching databases",
+    };
+
+    private static readonly string Submit = DashboardNav.InTabForm(DashboardTabs.FragmentUrl(DatabasesRoutes.Key, null));
+
+    private static IReadOnlyList<string> Distinct(IEnumerable<string> values) =>
+        [.. values.Where(static value => value.Length > 0).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+    private static RenderFragment Field(string name, string label, string value, IReadOnlyList<string> suggestions, string placeholder)
+    {
+        var list = $"databases-across-{name}-options";
+        return @<label class="ts-dir-advanced-field">
+            <span class="ts-label">@label</span>
+            <input class="ts-input input mono" name="@name" value="@value" maxlength="@DirectoryFilters.MaxLength" placeholder="@placeholder"
+                   autocomplete="off" spellcheck="false" list="@(suggestions.Count > 0 ? list : null)" />
+            @if (suggestions.Count > 0)
+            {
+                <datalist id="@list">
+                    @foreach (var suggestion in suggestions)
+                    {
+                        <option value="@suggestion"></option>
+                    }
+                </datalist>
+            }
+        </label>;
+    }
+}

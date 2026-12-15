@@ -538,6 +538,12 @@ public sealed partial class SystemStore(
     [
         new("db_tenant_name", ["project_id", "tenant_id", "name"]),
         new("db_tenant_environment", ["project_id", "tenant_id", "tenant_environment", "tenant_service", "tenant_name"]),
+        new("db_tenant_template", ["project_id", "tenant_template", "name"]),
+        new("db_tenant_template_version", ["project_id", "tenant_template", "tenant_version", "name"]),
+        new("db_tenant_template_logical", ["project_id", "tenant_template", "tenant_name", "name"]),
+        new("db_tenant_state", ["project_id", "tenant_state", "name"]),
+        new("db_tenant_scope", ["project_id", "tenant_environment", "tenant_service", "name"]),
+        new("db_tenant_logical_name", ["project_id", "tenant_name", "name"]),
     ];
 
     private async ValueTask EnsureDatabaseFieldsAsync(CancellationToken cancellationToken)

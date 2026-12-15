@@ -22,6 +22,10 @@ public sealed record DatabaseChoices(
 {
     public static DatabaseChoices Empty { get; } = new([], string.Empty, null, null, null);
 
+    public IReadOnlyList<TenantInfo> TenantMatches { get; init; } = [];
+
+    public IReadOnlyDictionary<string, string> TenantLabels { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
     public bool IsSearch => Search.Length > 0;
 
     public bool IsFirstPage => Cursor is null;
@@ -99,10 +103,42 @@ public static class DatabaseTargets
         ArgumentException.ThrowIfNullOrEmpty(projectId);
         var term = SearchOf(search);
         var after = IsHandle(term) ? null : CursorOf(cursor);
-        var listed = await sdk.Tenancy(projectId).ListDatabaseDirectoryAsync(
-            new DatabaseDirectoryQuery(Search: term, Limit: PageSize, Cursor: after),
-            cancellationToken);
-        return ChoicesOf(listed, term ?? string.Empty, after);
+        var tenancy = sdk.Tenancy(projectId);
+        var listing = tenancy.ListDatabaseDirectoryAsync(
+            new DatabaseDirectoryQuery(Search: term, Limit: PageSize, Cursor: after), cancellationToken);
+        if (term is null || after is not null || IsHandle(term))
+        {
+            return ChoicesOf(await listing, term ?? string.Empty, after);
+        }
+
+        var matches = tenancy.ListTenantsAsync(new TenantDirectoryQuery(Search: term, Limit: 5), cancellationToken);
+        var databases = tenancy.ListDatabaseDirectoryAsync(
+            new DatabaseDirectoryQuery(Search: term, Limit: 10, AcrossTenants: true), cancellationToken);
+        await Task.WhenAll(listing, matches, databases);
+        IReadOnlyList<TenantInfo> tenants = await matches switch
+        {
+            TenantListResponse found => found.Items,
+            ApiFailure => [],
+        };
+        IReadOnlyList<DatabaseDirectoryEntry> entries = await databases switch
+        {
+            DatabaseDirectoryPage found => found.Items,
+            ApiFailure => [],
+        };
+        return ChoicesOf(await listing, term, after) switch
+        {
+            DatabaseChoices choices => choices with
+            {
+                Items = [.. choices.Items, .. entries.Select(static item => item.Database)],
+                Total = entries.Count == 0 ? choices.Total : null,
+                TenantMatches = tenants,
+                TenantLabels = entries.ToDictionary(
+                    static entry => entry.Database.Name,
+                    static entry => $"{entry.TenantDisplayName ?? entry.Database.Tenant?.TenantId} · {entry.Database.Tenant?.Name}",
+                    StringComparer.Ordinal),
+            },
+            ApiFailure failure => failure,
+        };
     }
 
     public static async Task<DatabaseTargetOutcome> FirstAsync(

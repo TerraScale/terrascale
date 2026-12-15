@@ -107,15 +107,22 @@ public sealed class TenantCatalog(
     }
 
     public ValueTask<TenantLookupOutcome> GetTenantAsync(string projectId, string tenantId, CancellationToken cancellationToken) =>
-        systemStore.GetTenantAsync(projectId, tenantId, cancellationToken);
+        systemStore.GetTenantAsync(projectId, tenantId, includeDatabaseCount: true, cancellationToken);
 
-    public async ValueTask<TenantListOutcome> ListTenantsAsync(string projectId, TenantDirectoryQuery query, CancellationToken cancellationToken)
+    public ValueTask<TenantListOutcome> ListTenantsAsync(string projectId, TenantDirectoryQuery query, CancellationToken cancellationToken) =>
+        ListTenantsAsync(projectId, query, platformOwnerUserId: null, cancellationToken);
+
+    public async ValueTask<TenantListOutcome> ListTenantsAsync(
+        string projectId,
+        TenantDirectoryQuery query,
+        string? platformOwnerUserId,
+        CancellationToken cancellationToken)
     {
         var normalized = TenancyRules.NormalizeDirectory(query);
         return normalized switch
         {
             SystemValidation invalid => invalid,
-            TenantDirectoryRequest request => await ListPageAsync(projectId, request, cancellationToken),
+            TenantDirectoryRequest request => await ListPageAsync(projectId, request, platformOwnerUserId, cancellationToken),
         };
     }
 
@@ -640,9 +647,14 @@ public sealed class TenantCatalog(
         && string.Equals(binding.Template, spec.Template, StringComparison.Ordinal)
         && binding.Version == spec.Version;
 
-    private async ValueTask<TenantListOutcome> ListPageAsync(string projectId, TenantDirectoryRequest request, CancellationToken cancellationToken)
+    private async ValueTask<TenantListOutcome> ListPageAsync(
+        string projectId,
+        TenantDirectoryRequest request,
+        string? platformOwnerUserId,
+        CancellationToken cancellationToken)
     {
-        var fingerprint = Fingerprint(projectId, request.Search, request.Type);
+        var consoleLookup = PlatformIdentity.IsPlatformProject(projectId) && platformOwnerUserId is { Length: > 0 };
+        var fingerprint = Fingerprint(projectId, request.Search, request.Type, consoleLookup);
         string? engineCursor = null;
         if (request.Cursor is { } cursor)
         {
@@ -654,7 +666,14 @@ public sealed class TenantCatalog(
             engineCursor = cursor[(fingerprint.Length + 1)..];
         }
 
-        var page = await systemStore.ListTenantsAsync(projectId, request.Search, request.Type, request.Limit, engineCursor, cancellationToken);
+        var page = await systemStore.ListTenantsAsync(
+            projectId,
+            request.Search,
+            request.Type,
+            request.Limit,
+            engineCursor,
+            consoleLookup ? platformOwnerUserId : null,
+            cancellationToken);
         return page switch
         {
             TenantListResponse items => items with { NextCursor = items.NextCursor is { } next ? fingerprint + "." + next : null },
@@ -664,9 +683,9 @@ public sealed class TenantCatalog(
         };
     }
 
-    private static string Fingerprint(string projectId, string? search, string? type)
+    private static string Fingerprint(string projectId, string? search, string? type, bool consoleLookup)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{projectId}\u0000{search}\u0000{type}"));
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{projectId}\u0000{search}\u0000{type}\u0000{(consoleLookup ? "1" : "0")}"));
         return Convert.ToHexStringLower(hash.AsSpan(0, 16));
     }
 }

@@ -10,7 +10,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
     private readonly bool _isSystemTime = ReferenceEquals(timeProvider, TimeProvider.System);
     private readonly ConcurrentDictionary<MetricBucketKey, Bucket> _buckets = new();
     private readonly Lock _pendingGate = new();
-    private Dictionary<string, List<Bucket>> _pending = new(StringComparer.Ordinal);
+    private Dictionary<string, Dictionary<string, List<Bucket>>> _pending = new(StringComparer.Ordinal);
     private long _lastSweep;
     private bool _drainedStale;
     private readonly ConcurrentDictionary<BillableKey, BillableCounter> _billable = new();
@@ -206,9 +206,14 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
         lock (_pendingGate)
         {
-            if (!_pending.TryGetValue(bucket.Key.ProjectId, out var list))
+            if (!_pending.TryGetValue(bucket.Key.ProjectId, out var byDatabase))
             {
-                _pending[bucket.Key.ProjectId] = list = [];
+                _pending[bucket.Key.ProjectId] = byDatabase = new(StringComparer.Ordinal);
+            }
+
+            if (!byDatabase.TryGetValue(bucket.Key.Database, out var list))
+            {
+                byDatabase[bucket.Key.Database] = list = [];
             }
 
             list.Add(bucket);
@@ -309,7 +314,7 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
 
     public IReadOnlyList<MetricDelta> DrainDeltas()
     {
-        Dictionary<string, List<Bucket>> pending;
+        Dictionary<string, Dictionary<string, List<Bucket>>> pending;
         var minute = AnalyticsWindow.Floor(timeProvider.GetUtcNow().ToUnixTimeSeconds(), 60);
         var cutoff = minute - StaleAfterSeconds;
         bool sweep;
@@ -324,19 +329,31 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
 
         if (sweep) { Sweep(cutoff); }
-        var stale = false;
-        var drained = new List<MetricDelta>(pending.Values.Sum(static list => list.Count));
-        foreach (var buckets in pending.Values)
+        var totalPending = 0;
+        foreach (var byDatabase in pending.Values)
         {
-            foreach (var bucket in buckets)
+            foreach (var list in byDatabase.Values)
             {
-                Interlocked.Exchange(ref bucket.Queued, 0);
-                if (bucket.DrainTotals() is { } totals)
-                {
-                    drained.Add(new MetricDelta(bucket.Key, totals));
-                }
+                totalPending += list.Count;
+            }
+        }
 
-                stale |= bucket.Key.MinuteEpoch < cutoff;
+        var stale = false;
+        var drained = new List<MetricDelta>(totalPending);
+        foreach (var byDatabase in pending.Values)
+        {
+            foreach (var buckets in byDatabase.Values)
+            {
+                foreach (var bucket in buckets)
+                {
+                    Interlocked.Exchange(ref bucket.Queued, 0);
+                    if (bucket.DrainTotals() is { } totals)
+                    {
+                        drained.Add(new MetricDelta(bucket.Key, totals));
+                    }
+
+                    stale |= bucket.Key.MinuteEpoch < cutoff;
+                }
             }
         }
 
@@ -393,15 +410,36 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         Bucket[] buckets;
         lock (_pendingGate)
         {
-            if (!_pending.TryGetValue(projectId, out var list)) { return []; }
-            buckets = [.. list];
+            if (!_pending.TryGetValue(projectId, out var byDatabase)) { return []; }
+            if (database is not null)
+            {
+                if (!byDatabase.TryGetValue(database, out var list) || list.Count == 0) { return []; }
+                buckets = [.. list];
+            }
+            else
+            {
+                var count = 0;
+                foreach (var list in byDatabase.Values)
+                {
+                    count += list.Count;
+                }
+
+                if (count == 0) { return []; }
+                buckets = new Bucket[count];
+                var offset = 0;
+                foreach (var list in byDatabase.Values)
+                {
+                    list.CopyTo(buckets, offset);
+                    offset += list.Count;
+                }
+            }
         }
 
         var snapshot = new List<MetricDelta>(buckets.Length);
         foreach (var bucket in buckets)
         {
             var key = bucket.Key;
-            if (key.MinuteEpoch < fromEpoch || key.MinuteEpoch >= toEpoch || (database is not null && key.Database != database))
+            if (key.MinuteEpoch < fromEpoch || key.MinuteEpoch >= toEpoch)
             {
                 continue;
             }
@@ -413,6 +451,66 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
         }
 
         return snapshot;
+    }
+
+    public void AccumulateLiveDatabaseTraffic(
+        string projectId,
+        IReadOnlySet<string> databaseNames,
+        long fromEpoch,
+        long toEpoch,
+        Dictionary<string, DatabaseTrafficSummary> totals)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(projectId);
+        ArgumentNullException.ThrowIfNull(databaseNames);
+        ArgumentNullException.ThrowIfNull(totals);
+        if (databaseNames.Count == 0)
+        {
+            return;
+        }
+
+        List<Bucket>? selected = null;
+        lock (_pendingGate)
+        {
+            if (!_pending.TryGetValue(projectId, out var byDatabase))
+            {
+                return;
+            }
+
+            foreach (var database in databaseNames)
+            {
+                if (byDatabase.TryGetValue(database, out var list) && list.Count > 0)
+                {
+                    selected ??= new List<Bucket>(list.Count);
+                    selected.AddRange(list);
+                }
+            }
+        }
+
+        if (selected is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < selected.Count; i++)
+        {
+            var bucket = selected[i];
+            var key = bucket.Key;
+            if (key.MinuteEpoch < fromEpoch || key.MinuteEpoch >= toEpoch)
+            {
+                continue;
+            }
+
+            var (requests, errors) = bucket.SnapshotTraffic();
+            if (requests == 0 && errors == 0)
+            {
+                continue;
+            }
+
+            var existing = totals.GetValueOrDefault(key.Database);
+            totals[key.Database] = new DatabaseTrafficSummary(
+                existing.Requests + requests,
+                existing.Errors + errors);
+        }
     }
 
     public IDisposable SubscribeProjectMetrics(Action<string> onFlush)
@@ -579,6 +677,13 @@ public sealed class MetricsAggregator(AnalyticsConfig config, TimeProvider timeP
             };
             hist.CopyTo(totals.Histogram);
             return totals;
+        }
+
+        public (long Requests, long Errors) SnapshotTraffic()
+        {
+            var requests = Volatile.Read(ref Requests);
+            var errors = Volatile.Read(ref Status4xx) + Volatile.Read(ref Status5xx);
+            return (requests, errors);
         }
 
         public MetricTotals? SnapshotTotals()

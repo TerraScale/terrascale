@@ -1,0 +1,176 @@
+<div class="ts-sv-jobs ts-stack" id="schema-versions-jobs">
+    @if (Model.Selected is not { } selected)
+    {
+        <EmptyState Title="Pick a published version" Message="Background rollouts use immutable versions. Publish one under Author, or choose an existing version." Icon="Rocket" Compact="true">
+            @foreach (var row in Model.Versions.Where(static row => row.Latest).Take(6))
+            {
+                <a class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm mono" href="@Model.VersionUrl(row.Info, SchemaVersionsRoutes.JobsSection)" data-on:click="@DashboardNav.Page">@row.Info.Name v@(row.Info.Version)</a>
+            }
+        </EmptyState>
+        @if (Model.Jobs is not null)
+        {
+            <SchemaVersionJobList Model="@Model" />
+        }
+    }
+    else
+    {
+        var jobsUrl = Model.ActionUrl(SchemaVersionsRoutes.JobsAction);
+        var preview = Model.Jobs?.Selector;
+        var older = Model.Versions.Where(row => row.Info.Name == selected.Name && row.Info.Version < selected.Version).Select(static row => row.Info.Version).Distinct().OrderDescending().ToArray();
+        <div class="ts-row-between ts-sv-detail-head">
+            <div class="ts-stack-xs">
+                <div class="ts-row">
+                    <h3 class="card-title">Background rollout <span class="mono">@selected.Name v@(selected.Version)</span></h3>
+                    <StatusPill Label="Upgrades only" Tone="@DashboardTones.Info" ShowDot="false" />
+                </div>
+                <p class="card-sub">Reach every tenant database already on <span class="mono">@selected.Name</span>. Preview the whole selection in the background, then apply it from the finished preview. Pause, resume or retry failures at any time.</p>
+            </div>
+            <div class="ts-sv-inline">
+                <label class="sr-only" for="schema-versions-jobs-version">Version to roll out</label>
+                <select class="ts-select select mono" id="schema-versions-jobs-version" data-on:change="@DashboardNav.SelectedPage">
+                    @if (!Model.Versions.Any(row => IsSelected(row.Info)))
+                    {
+                        <option value="" selected data-url="@Model.VersionUrl(selected, SchemaVersionsRoutes.JobsSection)">@selected.Name v@(selected.Version)</option>
+                    }
+                    @foreach (var row in Model.Versions)
+                    {
+                        <option value="@($"{row.Info.Name}:{row.Info.Version}")" selected="@IsSelected(row.Info)" data-url="@Model.VersionUrl(row.Info, SchemaVersionsRoutes.JobsSection)">@row.Info.Name v@(row.Info.Version)@(row.Latest ? " · latest" : string.Empty)</option>
+                    }
+                </select>
+            </div>
+        </div>
+
+        <section class="ts-sv-step ts-stack-sm" aria-labelledby="schema-versions-selector-title">
+            <h4 class="ts-label" id="schema-versions-selector-title"><span class="ts-sv-step-no" aria-hidden="true">1</span> Select tenant databases</h4>
+            <form action="@SchemaVersionsRoutes.FormAction" method="get" role="search" aria-label="Narrow the rollout selection" class="ts-sv-selector" data-on:submit__prevent="@SearchSubmit">
+                @Hidden(SchemaVersionsRoutes.SelectorEnvironmentField, SchemaVersionsRoutes.SelectorServiceField, SchemaVersionsRoutes.SelectorNameField, SchemaVersionsRoutes.SelectorFromField, SchemaVersionsRoutes.JobCursorField, SchemaVersionsRoutes.JobField)
+                <label class="ts-stack-xs">
+                    <span class="ts-label">Current version</span>
+                    <select class="ts-select select mono" name="@SchemaVersionsRoutes.SelectorFromField">
+                        <option value="" selected="@(Model.State.SelectorFrom is null)">Any older version</option>
+                        @foreach (var version in older)
+                        {
+                            <option value="@SchemaVersionText.Count(version)" selected="@(Model.State.SelectorFrom == version)">v@(version)</option>
+                        }
+                        @if (Model.State.SelectorFrom is { } from && !older.Contains(from))
+                        {
+                            <option value="@SchemaVersionText.Count(from)" selected>v@(from)</option>
+                        }
+                    </select>
+                </label>
+                <label class="ts-stack-xs">
+                    <span class="ts-label">Environment</span>
+                    <input class="ts-input input mono" name="@SchemaVersionsRoutes.SelectorEnvironmentField" value="@Model.State.SelectorEnvironment" placeholder="Any" autocomplete="off" spellcheck="false" maxlength="63" />
+                </label>
+                <label class="ts-stack-xs">
+                    <span class="ts-label">Service</span>
+                    <input class="ts-input input mono" name="@SchemaVersionsRoutes.SelectorServiceField" value="@Model.State.SelectorService" placeholder="Any" autocomplete="off" spellcheck="false" maxlength="63" />
+                </label>
+                <label class="ts-stack-xs">
+                    <span class="ts-label">Name starts with</span>
+                    <input class="ts-input input mono" name="@SchemaVersionsRoutes.SelectorNameField" value="@Model.State.SelectorName" placeholder="Any" autocomplete="off" spellcheck="false" maxlength="63" />
+                </label>
+                <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm">@UiIcons.Svg("Filter", 14) <span>Update selection</span></button>
+            </form>
+
+            @if (preview is not null)
+            {
+                <ErrorBanner Error="@preview.Error" Id="schema-versions-selector-error" />
+                <p class="ts-sv-selector-summary" role="status">
+                    <strong class="tabular-nums">@(preview.Total is { } total ? DashboardFormat.Count(total) : preview.More ? $"{DashboardFormat.Count(preview.Sample.Count)}+" : DashboardFormat.Count(preview.Sample.Count))</strong>
+                    <span>tenant databases match · @SchemaJobText.Scope(preview.Request)</span>
+                </p>
+                @if (preview.Sample.Count == 0 && preview.Error is null)
+                {
+                    <EmptyState Title="No tenant databases match" Message="@($"Only tenant databases already bound to {selected.Name} are included. Widen the filters, or pin databases to {selected.Name} first.")" Icon="Database" Compact="true" Flush="true" />
+                }
+                else if (preview.Sample.Count > 0)
+                {
+                    <div class="ts-card ts-card-flush">
+                        <DataTable TItem="DatabaseDirectoryEntry" Items="@preview.Sample" Id="schema-versions-selector-table" Flush="true" Caption="@($"First {preview.Sample.Count} matching databases")">
+                            <Header>
+                                <th scope="col">Database</th>
+                                <th scope="col">Tenant</th>
+                                <th scope="col">Current</th>
+                            </Header>
+                            <Row Context="entry">
+                                @{
+                                    var binding = entry.Database.Tenant;
+                                    var current = binding?.Version is { } bound && bound >= selected.Version;
+                                }
+                                <tr>
+                                    <td>
+                                        <span class="ts-stack-xs" title="@entry.Database.Name">
+                                            <span class="mono">@(binding?.Name ?? entry.Database.Name)</span>
+                                            @if (binding is not null)
+                                            {
+                                                <span class="muted">@binding.Environment · @binding.Service</span>
+                                            }
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <span class="ts-stack-xs">
+                                            <span>@(entry.TenantDisplayName ?? binding?.TenantId ?? "Unknown tenant")</span>
+                                            @if (entry.TenantType is { Length: > 0 } type)
+                                            {
+                                                <span class="muted mono">@type</span>
+                                            }
+                                        </span>
+                                    </td>
+                                    <td>
+                                        <span class="@(current ? "badge badge-ok mono" : "badge badge-muted mono")">@(binding?.Template ?? selected.Name) v@(binding?.Version?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "?")</span>
+                                        @if (current)
+                                        {
+                                            <span class="muted">Skipped, already current</span>
+                                        }
+                                    </td>
+                                </tr>
+                            </Row>
+                        </DataTable>
+                    </div>
+                    <p class="ts-hint">@(preview.More || preview.Total > preview.Sample.Count ? $"Showing the first {preview.Sample.Count}. The job processes every match in pages." : "The job processes every match above.") Databases never move to an older version.</p>
+                }
+            }
+        </section>
+
+        <form class="ts-sv-step ts-stack-sm" action="@jobsUrl" method="post" aria-labelledby="schema-versions-start-title"
+              data-indicator="@Model.Busy("job-preview")"
+              data-on:submit__prevent="@ConsoleActions.Submit(jobsUrl)">
+            @Hidden(SchemaVersionsRoutes.JobField, SchemaVersionsRoutes.JobCursorField)
+            <input type="hidden" name="@SchemaDraftForm.Op" value="@SchemaVersionJobsActions.PreviewOp" />
+            <h4 class="ts-label" id="schema-versions-start-title"><span class="ts-sv-step-no" aria-hidden="true">2</span> Preview in the background</h4>
+            <div class="ts-row ts-sv-actions">
+                <SubmitButton Busy="@Model.Busy("job-preview")" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Eye" BusyLabel="Starting…"
+                              DisabledWhen="@(preview is { Sample.Count: 0, Error: null } ? "true" : null)">Start preview job</SubmitButton>
+                <span class="ts-hint">A preview never writes. When it finishes, apply it from the job history below after you confirm.</span>
+            </div>
+        </form>
+
+        <SchemaVersionJobList Model="@Model" Step="3" />
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public SchemaVersionsModel Model { get; set; } = default!;
+
+    private static readonly string SearchSubmit = DashboardNav.InTabForm(SchemaVersionsRoutes.FragmentRoute);
+
+    private bool IsSelected(SchemaTemplateInfo info) =>
+        Model.Selected is { } selected && selected.Version == info.Version && string.Equals(selected.Name, info.Name, StringComparison.Ordinal);
+
+    private RenderFragment Hidden(params string[] omit) => __builder =>
+    {
+        <input type="hidden" name="@DashboardTabs.ProjectQuery" value="@Model.ProjectId" />
+        foreach (var (name, value) in Model.State.Hidden([SchemaVersionsRoutes.SectionField, SchemaVersionsRoutes.NameField, SchemaVersionsRoutes.VersionField, .. omit]))
+        {
+            <input type="hidden" name="@name" value="@value" />
+        }
+        if (Model.Selected is { } pinned)
+        {
+            <input type="hidden" name="@SchemaVersionsRoutes.NameField" value="@pinned.Name" />
+            <input type="hidden" name="@SchemaVersionsRoutes.VersionField" value="@SchemaVersionText.Count(pinned.Version)" />
+        }
+        <input type="hidden" name="@SchemaVersionsRoutes.SectionField" value="@SchemaVersionsRoutes.JobsSection" />
+    };
+}

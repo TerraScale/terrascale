@@ -39,9 +39,15 @@
 
     private IReadOnlyList<DirectoryShortcut> Recents => Model.Preferences.Recents;
 
-    private RenderFragment Chip(DirectoryShortcut shortcut) =>
-        @<a class="ts-db-shortcut" href="@DatabasesRoutes.SelectUrl(Model.ProjectId, shortcut.Database)" data-on:click="@DashboardNav.Page" title="@shortcut.Database">
+    private RenderFragment Chip(DirectoryShortcut shortcut)
+    {
+        var target = Model.ShortcutTargets.GetValueOrDefault(shortcut.Database);
+        var tenant = target?.Database.Tenant;
+        var label = tenant is null ? shortcut.Label : $"{target?.TenantDisplayName ?? tenant.TenantId} · {tenant.Name}";
+        var url = DatabasesRoutes.SelectUrl(Model.ProjectId, shortcut.Database, tenant: tenant?.TenantId);
+        return @<a class="ts-db-shortcut" href="@url" data-on:click="@DashboardNav.Page" title="@shortcut.Database">
             @UiIcons.Svg(shortcut.TenantDatabase ? "Users" : "Database", 14)
-            <span class="mono">@shortcut.Label</span>
+            <span>@label</span>
         </a>;
+    }
 }

@@ -31,7 +31,8 @@ public sealed record TenantInfo(
     string ExternalId,
     string DisplayName,
     IReadOnlyDictionary<string, string> Attributes,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    long? DatabaseCount = null);
 
 public sealed record TenantListResponse(IReadOnlyList<TenantInfo> Items, string? NextCursor = null);
 
@@ -52,14 +53,21 @@ public sealed record DatabaseDirectoryQuery(
     string? Environment = null,
     string? Service = null,
     int? Limit = null,
-    string? Cursor = null);
+    string? Cursor = null,
+    bool AcrossTenants = false,
+    string? Template = null,
+    int? Version = null,
+    string? State = null);
 
 public sealed record DatabaseDirectoryEntry(
     DatabaseInfo Database,
     long? Requests = null,
     long? Errors = null,
     long? StorageBytes = null,
-    string? Tier = null);
+    string? Tier = null,
+    string? TenantDisplayName = null,
+    string? TenantType = null,
+    string? StorageState = null);
 
 public sealed record DatabaseDirectoryPage(
     IReadOnlyList<DatabaseDirectoryEntry> Items,
@@ -89,3 +97,39 @@ public sealed record SchemaRolloutItem(
     string? Error = null);
 
 public sealed record SchemaRolloutResult(IReadOnlyList<SchemaRolloutItem> Items);
+
+public sealed record DatabaseHandlesRequest(IReadOnlyList<string> Names);
+
+public sealed record ProvisioningIssue(
+    string Id,
+    string TenantId,
+    string DisplayName,
+    string State,
+    string Reason,
+    int Attempts,
+    DateTimeOffset NextAttemptAt);
+
+public sealed record ProvisioningIssuePage(IReadOnlyList<ProvisioningIssue> Items, string? NextCursor = null);
+
+public sealed record SchemaRolloutJobRequest(
+    string Template,
+    int Version,
+    string? Environment = null,
+    string? Service = null,
+    string? Name = null,
+    int? FromVersion = null,
+    bool Preview = true);
+
+public sealed record SchemaRolloutJob(
+    string Id,
+    SchemaRolloutJobRequest Selector,
+    string State,
+    long Processed,
+    long Applied,
+    long Pending,
+    long Blocked,
+    long Failed,
+    DateTimeOffset CreatedAt,
+    string? Message = null);
+
+public sealed record SchemaRolloutJobPage(IReadOnlyList<SchemaRolloutJob> Items, string? NextCursor = null);

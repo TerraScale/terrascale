@@ -16,7 +16,7 @@
                     <h2 class="card-title" id="schema-versions-title">Schema versions</h2>
                     <StatusPill Label="@($"{DashboardFormat.Count(Model.Versions.Count)}{(Model.VersionsNextCursor is null ? string.Empty : "+")} published")" Tone="@DashboardTones.Muted" ShowDot="false" />
                 </div>
-                <p class="card-sub">Author a strict schema, publish it as an immutable version, preview it on a few databases, then apply the additive changes.</p>
+                <p class="card-sub">Author a strict schema, publish it as an immutable version, pilot it on a few databases, then roll it out to every tenant in the background.</p>
             </div>
         </LeftContent>
         <RightContent>
@@ -52,6 +52,10 @@
     else if (Model.State.Section == SchemaVersionsRoutes.RolloutSection)
     {
         <SchemaVersionRollout Model="@Model" />
+    }
+    else if (Model.State.Section == SchemaVersionsRoutes.JobsSection)
+    {
+        <SchemaVersionJobs Model="@Model" />
     }
     else
     {

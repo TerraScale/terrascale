@@ -16,7 +16,7 @@
         DatabaseOpened opened => @<DatabaseDetailPanel Model="@Model" Detail="@opened.Detail" Opened="@opened" />,
         StandardListing standard => @<div class="ts-stack">
             <DatabasesDirectoryHeader Model="@Model" />
-            @Standard(standard.Page)
+            @Standard(standard)
         </div>,
         TenantListing tenants => @<div class="ts-stack">
             <DatabasesDirectoryHeader Model="@Model" />
@@ -34,7 +34,23 @@
 
     private bool Pristine => Model.Query.Search.Length == 0 && Model.Query.IsFirstPage;
 
-    private RenderFragment Standard(DirectoryPage page) =>
+    private string SearchPlaceholder => Model.Tenancy.Enabled
+        ? Model.IsPlatform ? "Search databases, people, emails or IDs…" : "Search databases, tenants or IDs…"
+        : "Search by name…";
+
+    private string NoMatchTitle(StandardListing standard) => Model.Query.Search.Length == 0
+        ? "No databases on this page"
+        : standard.Matches?.Any is true ? $"No {(Model.IsPlatform ? "shared" : "standard")} database matches" : "No matching databases";
+
+    private string NoMatchMessage(StandardListing standard) => Model.Query.Search.Length == 0
+        ? "This page has no databases. Return to the first page."
+        : standard.Matches?.Any is true
+            ? $"No {(Model.IsPlatform ? "shared" : "standard")} database name starts with “{Model.Query.Search}”. Matches in {Model.TenantsLabel.ToLowerInvariant()} are listed below."
+            : $"No database name starts with “{Model.Query.Search}”.";
+
+    private RenderFragment Standard(StandardListing standard) => Standard(standard.Page, standard);
+
+    private RenderFragment Standard(DirectoryPage page, StandardListing standard) =>
         @<div class="ts-stack">
             @if (Pristine)
             {
@@ -42,7 +58,7 @@
             }
             @if (page.Rows.Count == 0 && page.Error is null && Pristine)
             {
-                <EmptyState Title="No databases yet" Message="Create a database or seed the starter demo from Projects." Icon="Database" Id="databases-empty">
+                <EmptyState Title="@(Model.IsPlatform ? "No shared databases" : "No databases yet")" Message="@(Model.IsPlatform ? "Shared console databases appear once the platform finishes its first start." : "Create a database or seed the starter demo from Projects.")" Icon="Database" Id="databases-empty">
                     <button type="button" class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" data-slideover-open="@DatabasesRoutes.CreateSlideOverId">
                         @UiIcons.Svg("Plus", 14)
                         <span>New database</span>
@@ -50,14 +66,15 @@
                     <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@(DashboardTabs.PageUrl("projects", Model.ProjectId) + "#projects-seed")" data-on:click="@DashboardNav.Page">Review starter demo</a>
                     @if (Model.Tenancy.Enabled)
                     {
-                        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Open tenants</a>
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">@($"Open {Model.TenantsLabel.ToLowerInvariant()}")</a>
                     }
                 </EmptyState>
             }
             else
             {
-                <section class="ts-card ts-card-flush ts-db-table" aria-label="Standard databases">
-                    <DatabaseDirectoryToolbar Model="@Model" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)" />
+                <section class="ts-card ts-card-flush ts-db-table" aria-label="@(Model.IsPlatform ? "Shared databases" : "Standard databases")">
+                    <DatabaseDirectoryToolbar Model="@Model" Id="databases-table" Count="@(page.Rows.Count)" More="@(page.NextCursor is not null)"
+                                              Placeholder="@SearchPlaceholder" SearchLabel="@SearchPlaceholder.TrimEnd('…')" />
                     <ErrorBanner Error="@(page.Error)" Id="databases-directory-error" RetryUrl="@Model.DirectoryUrl(DatabasesViews.Standard)" />
                     @if (page.Rows.Count > 0)
                     {
@@ -67,11 +84,15 @@
                     }
                     else if (page.Error is null)
                     {
-                        <EmptyState Title="No matching databases" Icon="Search" Flush="true" Id="databases-no-match"
-                                    Message="@(Model.Query.Search.Length > 0 ? $"No database name starts with “{Model.Query.Search}”." : "This page has no databases. Return to the first page.")" />
+                        <EmptyState Title="@NoMatchTitle(standard)" Icon="Search" Flush="true" Id="databases-no-match"
+                                    Message="@NoMatchMessage(standard)" />
                     }
                     <DirectoryPager Model="@Model" NextCursor="@(page.NextCursor)" Count="@(page.Rows.Count)" />
                 </section>
+                @if (standard.Matches is { Searched: true } matches)
+                {
+                    <SearchMatches Model="@Model" Matches="@matches" />
+                }
             }
         </div>;
 }

@@ -1,0 +1,68 @@
+@if (Model.IssuesError is { } error)
+{
+    <ErrorBanner Error="@(error with { Title = "Could not load personal database setup" })" Id="personal-issues-error" />
+}
+@if (Model.Issues is { Items.Count: > 0 } page)
+{
+    <section class="ts-card ts-card-flush ts-db-table" aria-labelledby="personal-issues-title">
+        <div class="ts-db-section-head">
+            <h3 class="card-title" id="personal-issues-title">Personal database setup</h3>
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@PageUrl(Model.IssueCursor)" data-on:click="@DashboardNav.Page">Refresh</a>
+        </div>
+        <div class="table-wrap ts-table-wrap ts-table-wrap-flush" role="region" tabindex="0" aria-label="Personal database setup">
+            <table class="table ts-table">
+                <thead>
+                    <tr><th>Person</th><th>Status</th><th>Reason</th><th>Attempts</th><th>Next attempt</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var issue in page.Items)
+                    {
+                        <tr>
+                            <td>@issue.DisplayName</td>
+                            <td><StatusPill Label="@State(issue)" Tone="@(issue.State == "blocked" ? DashboardTones.Warn : DashboardTones.Info)" /></td>
+                            <td>@issue.Reason</td>
+                            <td class="mono">@issue.Attempts</td>
+                            <td class="ts-nowrap"><time datetime="@issue.NextAttemptAt.ToString("O", CultureInfo.InvariantCulture)">@When(issue)</time></td>
+                            <td>
+                                <form action="@RetryUrl" method="post" data-on:submit__prevent="@ConsoleActions.Submit(RetryUrl)">
+                                    <input type="hidden" name="issueId" value="@issue.Id" />
+                                    <button type="submit" class="ts-btn ts-btn-secondary ts-btn-sm" disabled="@(issue.State == "pending")">Retry</button>
+                                </form>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (page.NextCursor is { } next)
+        {
+            <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@PageUrl(next)" data-on:click="@DashboardNav.Page">Next setup issues</a>
+        }
+    </section>
+}
+@if (Model.IssueCursor is not null)
+{
+    <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@PageUrl(null)" data-on:click="@DashboardNav.Page">First setup issues</a>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    private string RetryUrl => Model.StateActionUrl("tenancy/issues/retry");
+
+    private string PageUrl(string? cursor) => WorkspaceExpressions.WithQuery(
+        Model.ListingUrl(Model.Query),
+        ("issueCursor", cursor));
+
+    private string When(ProvisioningIssue issue) => issue.NextAttemptAt <= Model.RenderedAt
+        ? "Due now"
+        : DashboardFormat.Date(issue.NextAttemptAt);
+
+    private static string State(ProvisioningIssue issue) => issue.State switch
+    {
+        "blocked" => "Blocked",
+        "retrying" => "Retrying",
+        _ => "Queued",
+    };
+}

@@ -20,11 +20,24 @@ MAX_SORT_FIELDS = 8
 MAX_AGGREGATE_GROUP_BY = 8
 MAX_AGGREGATE_METRICS = 16
 MAX_DOCUMENT_BYTES = 65536
+MAX_TENANT_SEARCH_CHARS = 256
+MAX_DIRECTORY_SEARCH_CHARS = 128
+MAX_CURSOR_CHARS = 2048
+MAX_EXTERNAL_ID_CHARS = 256
+MAX_DISPLAY_NAME_CHARS = 128
+MAX_TENANT_ATTRIBUTES = 32
+MAX_ATTRIBUTE_VALUE_CHARS = 1024
+MAX_TENANT_REGIONS = 16
 ALLOWED_AGGREGATE_FUNCTIONS: frozenset[str] = frozenset({"count", "sum", "avg", "min", "max"})
 
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 _EDGE_TOKEN_RE = re.compile(r"\bv0\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _TS_SECRET_RE = re.compile(r"\bts_(?:live|test|key|sec|sk|tok|pat|adm)_[A-Za-z0-9_-]{8,}\b")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
+_SCOPE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_REGION_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
 def redact_text(text: str, secrets: Sequence[str]) -> str:
@@ -84,6 +97,8 @@ def tool_error(exc: Exception, config: TerraScaleMcpConfig) -> CallToolResult:
             body["status"] = exc.status
         if exc.request_id:
             body["requestId"] = exc.request_id
+        if exc.retry_after_seconds is not None:
+            body["retryAfterSeconds"] = exc.retry_after_seconds
     elif isinstance(exc, (ValueError, TypeError)):
         body = {
             "code": "validation_error",
@@ -220,3 +235,147 @@ def validate_metrics(metrics: Sequence[Mapping[str, Any]] | None) -> list[dict[s
             entry["field"] = field_name.strip()
         out.append(entry)
     return out
+
+
+def validate_bool_flag(value: bool, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{label} must be a boolean.")
+    return value
+
+
+def validate_positive_int(value: int | None, label: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{label} must be an integer.")
+    if value < 1:
+        raise ValueError(f"{label} must be a positive integer.")
+    return value
+
+
+def validate_tenant_id(tenant_id: str) -> str:
+    if not isinstance(tenant_id, str):
+        raise TypeError("tenant_id must be a string.")
+    trimmed = tenant_id.strip()
+    if not trimmed or not _TENANT_ID_RE.match(trimmed):
+        raise ValueError("tenant_id is not a valid tenant identifier.")
+    validate_segment(trimmed)
+    return trimmed
+
+
+def validate_optional_tenant_id(tenant_id: str | None) -> str | None:
+    if tenant_id is None:
+        return None
+    if not isinstance(tenant_id, str):
+        raise TypeError("tenant_id must be a string.")
+    if not tenant_id.strip():
+        return None
+    return validate_tenant_id(tenant_id)
+
+
+def validate_identifier_name(value: str, label: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    trimmed = value.strip()
+    if not trimmed or not _NAME_RE.match(trimmed):
+        raise ValueError(f"{label} must match ^[a-z][a-z0-9_]{{0,62}}$.")
+    return trimmed
+
+
+def validate_optional_identifier_name(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    if not value.strip():
+        return None
+    return validate_identifier_name(value, label)
+
+
+def validate_scope_key(value: str, label: str, *, lowercase: bool = False) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    trimmed = value.strip().lower() if lowercase else value.strip()
+    if not trimmed or not _SCOPE_KEY_RE.match(trimmed):
+        raise ValueError(f"{label} must match ^[a-z][a-z0-9_]{{0,31}}$.")
+    return trimmed
+
+
+def validate_optional_scope_key(value: str | None, label: str, *, lowercase: bool = False) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    if not value.strip():
+        return None
+    return validate_scope_key(value, label, lowercase=lowercase)
+
+
+def validate_path_identifier(value: str, label: str) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    trimmed = value.strip()
+    if not trimmed or trimmed != value or "/" in trimmed:
+        raise ValueError(f"{label} must be a single path segment without leading/trailing whitespace or '/'.")
+    validate_segment(trimmed)
+    return trimmed
+
+
+def validate_bounded_text(value: str, label: str, max_len: int) -> str:
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    trimmed = value.strip()
+    if not trimmed or len(trimmed) > max_len or _CONTROL_RE.search(trimmed):
+        raise ValueError(f"{label} must be 1-{max_len} characters without control characters.")
+    return trimmed
+
+
+def validate_optional_bounded_text(value: str | None, label: str, max_len: int) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a string.")
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if len(trimmed) > max_len or _CONTROL_RE.search(trimmed):
+        raise ValueError(f"{label} must be 1-{max_len} characters without control characters.")
+    return trimmed
+
+
+def validate_tenant_attributes(attributes: Mapping[str, Any] | None) -> dict[str, str] | None:
+    if attributes is None:
+        return None
+    if not isinstance(attributes, Mapping):
+        raise TypeError("attributes must be a JSON object mapping strings to strings.")
+    if len(attributes) > MAX_TENANT_ATTRIBUTES:
+        raise ValueError(f"attributes accepts at most {MAX_TENANT_ATTRIBUTES} entries.")
+    out: dict[str, str] = {}
+    for raw_key, raw_value in attributes.items():
+        key = validate_identifier_name(raw_key, "attribute key")
+        if not isinstance(raw_value, str):
+            raise TypeError(f"Attribute {key!r} must be a string.")
+        trimmed = raw_value.strip()
+        if len(trimmed) > MAX_ATTRIBUTE_VALUE_CHARS or _CONTROL_RE.search(trimmed):
+            raise ValueError(f"Attribute {key!r} must be at most {MAX_ATTRIBUTE_VALUE_CHARS} characters without control characters.")
+        if trimmed:
+            out[key] = trimmed
+    return out
+
+
+def validate_regions(regions: Sequence[str] | None) -> list[str] | None:
+    if regions is None:
+        return None
+    if not isinstance(regions, (list, tuple)):
+        raise TypeError("regions must be a list of region IDs.")
+    if len(regions) == 0 or len(regions) > MAX_TENANT_REGIONS:
+        raise ValueError(f"regions must list 1-{MAX_TENANT_REGIONS} region IDs when provided.")
+    unique: set[str] = set()
+    for item in regions:
+        if not isinstance(item, str):
+            raise TypeError("Each region ID must be a string.")
+        candidate = item.strip().lower()
+        if not candidate or not _REGION_ID_RE.match(candidate):
+            raise ValueError(f"Region {item!r} is not a valid region ID.")
+        unique.add(candidate)
+    return sorted(unique)

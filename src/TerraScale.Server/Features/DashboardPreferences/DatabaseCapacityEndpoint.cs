@@ -1,11 +1,18 @@
 using TerraScale.Endpoints;
 using TerraScale.Server.Features.Billing;
 using TerraScale.Server.Features.Databases;
+using TerraScale.Server.Features.Projects.Members;
 using TerraScale.Server.Infrastructure;
 
 namespace TerraScale.Server.Features.DashboardPreferences;
 
-public sealed record DatabaseCapacity(long? Used, long? Limit);
+public sealed record DatabaseCapacity(
+    long? Used,
+    long? Limit,
+    long? Standard = null,
+    long? Tenant = null,
+    long? People = null,
+    long? Personal = null);
 
 public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore billing) : EndpointWithoutRequest<IResult>
 {
@@ -15,7 +22,7 @@ public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore bill
         AuthenticateInHandler();
         Tags("Dashboard");
         Summary("Get database capacity");
-        Description("Returns reserved database slots and the project limit for a console session. Both are omitted for unlimited plans.");
+        Description("Returns database counts and the project limit for a console session. The limit is omitted for unlimited plans, and the standard, tenant, people, and personal breakdown is included for project admins.");
         Produces<DatabaseCapacity>(StatusCodes.Status200OK);
         Produces<ApiError>(StatusCodes.Status403Forbidden);
     }
@@ -27,13 +34,36 @@ public sealed class DatabaseCapacityEndpoint(RequestAuth auth, BillingStore bill
         return access switch
         {
             AccessDenied denied => RequestAuth.ErrorResult(denied.StatusCode, denied.Error.Code, denied.Error.Message),
-            AuthorizedProjectAccess granted => await billing.CheckDatabaseQuotaAsync(granted.Project.OwnerId, granted.Project.Id, cancellationToken) switch
-            {
-                QuotaAvailable { Limit: long.MaxValue } => Results.Json(new DatabaseCapacity(null, null), ServerJson.Options),
-                QuotaAvailable available => Results.Json(new DatabaseCapacity(available.Used, available.Limit), ServerJson.Options),
-                PlanLimitExceeded full => Results.Json(new DatabaseCapacity(full.Used, full.Limit), ServerJson.Options),
-                BillingStorageError error => RequestAuth.StorageErrorResult(error.Message),
-            },
+            AuthorizedProjectAccess granted => await HandleAuthorizedAsync(granted.Project, cancellationToken),
+        };
+    }
+
+    private async ValueTask<IResult> HandleAuthorizedAsync(ProjectInfo project, CancellationToken cancellationToken)
+    {
+        var caller = await auth.ResolveCallerAsync(HttpContext, cancellationToken);
+        var includeBreakdown = caller switch
+        {
+            AuthenticatedUser user when PlatformIdentity.IsPlatformProject(project.Id) =>
+                string.Equals(user.UserId, project.OwnerId, StringComparison.Ordinal),
+            AuthenticatedUser => ProjectRoles.Parse(project.Role) >= ProjectRole.Admin,
+            AuthenticatedApiKey key when !PlatformIdentity.IsPlatformProject(project.Id) =>
+                key.Scopes.HasFlag(ApiKeyScopes.Admin),
+            AuthenticatedApiKey => false,
+            UnauthorizedCaller => false,
+        };
+
+        return await billing.GetDatabaseCapacityAsync(project.OwnerId, project.Id, includeBreakdown, cancellationToken) switch
+        {
+            ProjectDatabaseCapacity capacity => Results.Json(
+                new DatabaseCapacity(
+                    capacity.Used,
+                    capacity.Limit,
+                    capacity.Standard,
+                    capacity.Tenant,
+                    capacity.People,
+                    capacity.Personal),
+                ServerJson.Options),
+            BillingStorageError error => RequestAuth.StorageErrorResult(error.Message),
         };
     }
 }

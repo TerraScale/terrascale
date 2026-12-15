@@ -4,7 +4,20 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Projects.Models;
 
-public sealed record ProjectMetrics(int DatabaseCount, IReadOnlyList<string> Regions, bool AtLeast = false);
+public sealed record ProjectMetrics(int DatabaseCount, IReadOnlyList<string> Regions, bool AtLeast = false, string? Breakdown = null)
+{
+    public static string? DatabaseBreakdown(DatabaseCapacity capacity, bool platform)
+    {
+        ArgumentNullException.ThrowIfNull(capacity);
+        if (capacity is not { Standard: { } shared, Tenant: > 0 and var tenant })
+        {
+            return null;
+        }
+
+        var label = platform && capacity.Personal == tenant ? "personal" : "tenant";
+        return $"{DashboardFormat.Count(shared)} shared · {DashboardFormat.Count(tenant)} {label}";
+    }
+}
 
 public sealed record ProjectsModel(
     IReadOnlyList<ProjectInfo> Projects,
@@ -176,6 +189,11 @@ public sealed record ProjectsModel(
         if (!Metrics.TryGetValue(project.Id, out var metric))
         {
             return "—";
+        }
+
+        if (metric.Breakdown is { } breakdown)
+        {
+            return $"{DashboardFormat.Count(metric.DatabaseCount)} databases · {breakdown}";
         }
 
         return metric.AtLeast

@@ -58,14 +58,30 @@
                         var selected = string.Equals(database.Name, Selected, StringComparison.Ordinal);
                         <a class="ts-picker-item" href="@UrlFor(database.Name)" data-on:click="@DashboardNav.Page" aria-current="@(selected ? "true" : null)">
                             <span class="ts-picker-item-text">
-                                <span class="ts-picker-item-name mono truncate">@database.Name</span>
+                                <span class="ts-picker-item-name mono truncate">@Choices.TenantLabels.GetValueOrDefault(database.Name, database.Name)</span>
                                 <span class="ts-picker-item-meta truncate">@MetaOf(database)</span>
                             </span>
                             <span class="ts-picker-check" aria-hidden="true">@(selected ? UiIcons.Svg("Check", 15) : default)</span>
                         </a>
                     }
                 </div>
-                @if (Choices.Items.Count == 0)
+                @if (Choices.TenantMatches.Count > 0)
+                {
+                    <div class="ts-picker-group">
+                        <div class="ts-picker-group-label">Browse tenant databases</div>
+                        @foreach (var match in Choices.TenantMatches)
+                        {
+                            var url = TerraScale.Dashboard.Pages.Databases.Models.DatabasesRoutes.TenantsUrl(match.ProjectId, match.Id);
+                            <a class="ts-picker-item" href="@url" data-on:click="@DashboardNav.Page">
+                                <span class="ts-picker-item-text">
+                                    <span class="ts-picker-item-name truncate">@match.DisplayName</span>
+                                    <span class="ts-picker-item-meta truncate">@match.Type</span>
+                                </span>
+                            </a>
+                        }
+                    </div>
+                }
+                @if (Choices.Items.Count == 0 && Choices.TenantMatches.Count == 0)
                 {
                     <p class="ts-picker-empty">@EmptyMessage</p>
                 }
@@ -132,7 +148,7 @@
     public string Label { get; set; } = "Database";
 
     [Parameter]
-    public string Placeholder { get; set; } = "Find a database by name";
+    public string Placeholder { get; set; } = "Find a database or tenant";
 
     private string FormActionOrDefault => FormAction.Length > 0 ? FormAction : "#";
 
@@ -143,7 +159,7 @@
     private string TriggerLabel => $"Switch database, current {CurrentLabel}";
 
     private string GroupLabel => Choices.IsSearch
-        ? $"Matching “{Choices.Search}” · {Choices.CountLabel}"
+        ? $"Matching “{Choices.Search}”"
         : Choices.IsFirstPage ? $"Databases · {Choices.CountLabel}" : "More databases";
 
     private string EmptyMessage => Choices.IsSearch

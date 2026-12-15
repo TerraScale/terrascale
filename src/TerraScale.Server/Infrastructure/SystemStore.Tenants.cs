@@ -1,12 +1,8 @@
-using System.Buffers;
-using System.Buffers.Text;
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using TerraScale.Engine;
 using TerraScale.Engine.Query;
 using TerraScale.Engine.Schema;
-using TerraScale.Engine.Storage;
 
 namespace TerraScale.Server.Infrastructure;
 
@@ -39,97 +35,9 @@ public readonly union SchemaTemplateCheckOutcome(bool, SystemStorageError);
 
 public readonly union TenantReservationOutcome(TenantReservationCommitted, SystemConflict, SystemValidation, SystemStorageError);
 
-internal readonly record struct DecodedTenantCursor(string SearchName, string Id);
-
-internal readonly union TenantCursorOutcome(DecodedTenantCursor, SystemValidation);
-
-internal static class TenantDirectoryCursorCodec
-{
-    private const int CurrentVersion = 1;
-    private const int MaxCursorLength = 2048;
-    private const int MaxKeyValueLength = 128;
-
-    internal static string Encode(string searchName, string id)
-    {
-        var buffer = new ArrayBufferWriter<byte>(192);
-        using (var writer = new Utf8JsonWriter(buffer))
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("v"u8, CurrentVersion);
-            writer.WriteString("s"u8, searchName);
-            writer.WriteString("i"u8, id);
-            writer.WriteEndObject();
-        }
-
-        return Base64Url.EncodeToString(buffer.WrittenSpan);
-    }
-
-    internal static TenantCursorOutcome Decode(string rawCursor)
-    {
-        if (rawCursor.Length is 0 or > MaxCursorLength || !Base64Url.IsValid(rawCursor))
-        {
-            return new SystemValidation("cursor is invalid.");
-        }
-
-        var maxDecoded = Base64Url.GetMaxDecodedLength(rawCursor.Length);
-        byte[]? rented = null;
-        Span<byte> decoded = maxDecoded <= 512
-            ? stackalloc byte[512]
-            : (rented = ArrayPool<byte>.Shared.Rent(maxDecoded));
-        try
-        {
-            if (!Base64Url.TryDecodeFromChars(rawCursor, decoded, out var written))
-            {
-                return new SystemValidation("cursor is invalid.");
-            }
-
-            JsonElement root;
-            try
-            {
-                var reader = new Utf8JsonReader(decoded[..written]);
-                root = JsonElement.ParseValue(ref reader);
-                if (reader.Read())
-                {
-                    return new SystemValidation("cursor is invalid.");
-                }
-            }
-            catch (JsonException)
-            {
-                return new SystemValidation("cursor is invalid.");
-            }
-
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("v", out var version)
-                || version.ValueKind != JsonValueKind.Number
-                || !version.TryGetInt32(out var versionValue)
-                || versionValue != CurrentVersion
-                || !root.TryGetProperty("s", out var searchElement)
-                || searchElement.ValueKind != JsonValueKind.String
-                || searchElement.GetString() is not { Length: > 0 and <= MaxKeyValueLength } searchName
-                || !root.TryGetProperty("i", out var idElement)
-                || idElement.ValueKind != JsonValueKind.String
-                || idElement.GetString() is not { Length: > 0 and <= MaxKeyValueLength } id)
-            {
-                return new SystemValidation("cursor is invalid.");
-            }
-
-            return new DecodedTenantCursor(searchName, id);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
-    }
-}
-
 public sealed partial class SystemStore
 {
     private readonly union RestoreEpochClearOutcome(bool, SystemStorageError);
-
-    private readonly union TenantDocsOutcome(IReadOnlyList<StoredDocument>, SystemValidation, SystemStorageError);
 
     internal const string TenantsCol = "tenants";
     internal const string TenancySettingsCol = "tenancy_settings";
@@ -140,18 +48,6 @@ public sealed partial class SystemStore
     private const string TenancySettingsField = "settings";
     private const string TenantSearchField = "search_name";
     private const string TenantAttributesField = "attributes";
-    private const int ExternalIdMatchLimit = 100;
-
-    private static readonly SortSpec[] TenantDirectorySort =
-    [
-        new(TenantSearchField),
-        new("id"),
-    ];
-
-    private static readonly SortSpec[] TenantExternalIdSort =
-    [
-        new("id"),
-    ];
 
     internal static TenancySettings DefaultTenancySettings { get; } = new(false, []);
 
@@ -240,7 +136,14 @@ public sealed partial class SystemStore
         };
     }
 
-    internal async ValueTask<TenantLookupOutcome> GetTenantAsync(string projectId, string tenantId, CancellationToken cancellationToken)
+    internal ValueTask<TenantLookupOutcome> GetTenantAsync(string projectId, string tenantId, CancellationToken cancellationToken) =>
+        GetTenantAsync(projectId, tenantId, includeDatabaseCount: false, cancellationToken);
+
+    internal async ValueTask<TenantLookupOutcome> GetTenantAsync(
+        string projectId,
+        string tenantId,
+        bool includeDatabaseCount,
+        CancellationToken cancellationToken)
     {
         if (!Identifiers.IsValidDocumentId(tenantId))
         {
@@ -250,7 +153,10 @@ public sealed partial class SystemStore
         var found = await engine.GetDocumentAsync(SystemDb, TenantsCol, tenantId, cancellationToken: cancellationToken);
         return found switch
         {
-            StoredDocument doc when string.Equals(GetOptionalString(doc, "project_id"), projectId, StringComparison.Ordinal) => ToTenantInfo(doc),
+            StoredDocument doc when string.Equals(GetOptionalString(doc, "project_id"), projectId, StringComparison.Ordinal) =>
+                includeDatabaseCount
+                    ? await AttachSingleTenantDatabaseCountAsync(projectId, doc, cancellationToken)
+                    : ToTenantInfo(doc),
             StoredDocument => new SystemNotFound($"Tenant '{tenantId}' not found."),
             DocumentNotFound => new SystemNotFound($"Tenant '{tenantId}' not found."),
             CollectionNotFound nf => new SystemStorageError(nf.Name),
@@ -259,268 +165,29 @@ public sealed partial class SystemStore
         };
     }
 
-    internal ValueTask<TenantPageOutcome> ListTenantsAsync(
+    private async ValueTask<TenantLookupOutcome> AttachSingleTenantDatabaseCountAsync(
         string projectId,
-        string? search,
-        string? type,
-        int limit,
-        string? cursor,
+        StoredDocument doc,
         CancellationToken cancellationToken)
     {
-        if (limit is < 1 or > 999)
-        {
-            return ValueTask.FromResult<TenantPageOutcome>(new SystemValidation("limit is out of range."));
-        }
-
-        if (cursor is { Length: > 0 } rawCursor)
-        {
-            return TenantDirectoryCursorCodec.Decode(rawCursor) switch
-            {
-                SystemValidation invalid => ValueTask.FromResult<TenantPageOutcome>(invalid),
-                DecodedTenantCursor decoded => ExecuteListTenantsAsync(projectId, search, type, limit, decoded, cancellationToken),
-            };
-        }
-
-        return ExecuteListTenantsAsync(projectId, search, type, limit, null, cancellationToken);
-    }
-
-    private ValueTask<TenantPageOutcome> ExecuteListTenantsAsync(
-        string projectId,
-        string? search,
-        string? type,
-        int limit,
-        DecodedTenantCursor? after,
-        CancellationToken cancellationToken) =>
-        search is { Length: > 0 }
-            ? SearchTenantsIndexedAsync(projectId, search, type, limit, after, cancellationToken)
-            : ListTenantsBrowseAsync(projectId, type, limit, after, cancellationToken);
-
-    private async ValueTask<TenantPageOutcome> ListTenantsBrowseAsync(
-        string projectId,
-        string? type,
-        int limit,
-        DecodedTenantCursor? after,
-        CancellationToken cancellationToken)
-    {
-        List<FilterNode> filters = [EqFilter("project_id", projectId)];
-        if (type is { Length: > 0 })
-        {
-            filters.Add(EqFilter("type", type));
-        }
-
-        if (after is { } cursor)
-        {
-            filters.Add(GteFilter(TenantSearchField, cursor.SearchName));
-            filters.Add(KeysetAfter2(TenantSearchField, cursor.SearchName, "id", cursor.Id));
-        }
-
-        var query = new QueryRequest(
-            Where: new FilterNode(FilterOperator.And, Children: filters),
-            Sort: TenantDirectorySort,
-            Limit: limit + 1,
-            IncludeTotal: false);
-        var res = await QueryTenantDocsAsync(query, cancellationToken);
-        return res switch
-        {
-            IReadOnlyList<StoredDocument> docs => BuildTenantPage(docs, limit),
-            SystemValidation invalid => invalid,
-            SystemStorageError error => error,
-        };
-    }
-
-    private async ValueTask<TenantPageOutcome> SearchTenantsIndexedAsync(
-        string projectId,
-        string search,
-        string? type,
-        int limit,
-        DecodedTenantCursor? after,
-        CancellationToken cancellationToken)
-    {
-        var prefix = TenantSearchKey(search);
-        var prefixUpper = prefix + DirectoryPrefixBound;
-
-        if (after is { } skipCheck && CompareBinary(skipCheck.SearchName, prefixUpper) > 0)
-        {
-            return await MergeExternalMatchesAsync(projectId, search, type, limit, after, [], cancellationToken);
-        }
-
-        List<FilterNode> prefixFilters = [EqFilter("project_id", projectId)];
-        if (type is { Length: > 0 })
-        {
-            prefixFilters.Add(EqFilter("type", type));
-        }
-
-        if (after is { } cursor && CompareBinary(cursor.SearchName, prefix) >= 0)
-        {
-            prefixFilters.Add(GteFilter(TenantSearchField, cursor.SearchName));
-            prefixFilters.Add(LteFilter(TenantSearchField, prefixUpper));
-            prefixFilters.Add(KeysetAfter2(TenantSearchField, cursor.SearchName, "id", cursor.Id));
-        }
-        else
-        {
-            prefixFilters.Add(GteFilter(TenantSearchField, prefix));
-            prefixFilters.Add(LteFilter(TenantSearchField, prefixUpper));
-        }
-
-        var prefixOutcome = await QueryTenantDocsAsync(
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.And, Children: prefixFilters),
-                Sort: TenantDirectorySort,
-                Limit: limit + 1,
-                IncludeTotal: false),
+        var counted = await engine.CountDocumentsAsync(
+            SystemDb,
+            DatabasesCol,
+            new FilterNode(
+                FilterOperator.And,
+                Children:
+                [
+                    EqFilter("project_id", projectId),
+                    EqFilter("tenant_id", doc.Id),
+                ]),
             cancellationToken);
-
-        return prefixOutcome switch
+        return counted switch
         {
-            IReadOnlyList<StoredDocument> docs => await MergeExternalMatchesAsync(projectId, search, type, limit, after, docs, cancellationToken),
-            SystemValidation invalid => invalid,
-            SystemStorageError error => error,
-        };
-    }
-
-    private async ValueTask<TenantPageOutcome> MergeExternalMatchesAsync(
-        string projectId,
-        string search,
-        string? type,
-        int limit,
-        DecodedTenantCursor? after,
-        IReadOnlyList<StoredDocument> prefixDocs,
-        CancellationToken cancellationToken)
-    {
-        List<FilterNode> externalFilters = [EqFilter("project_id", projectId)];
-        var externalLimit = ExternalIdMatchLimit;
-        if (type is { Length: > 0 })
-        {
-            externalFilters.Add(EqFilter("type", type));
-            externalLimit = 1;
-        }
-
-        externalFilters.Add(EqFilter("external_id", search));
-        var externalOutcome = await QueryTenantDocsAsync(
-            new QueryRequest(
-                Where: new FilterNode(FilterOperator.And, Children: externalFilters),
-                Sort: TenantExternalIdSort,
-                Limit: externalLimit,
-                IncludeTotal: false),
-            cancellationToken);
-        return externalOutcome switch
-        {
-            IReadOnlyList<StoredDocument> { Count: 0 } => BuildTenantPage(prefixDocs, limit),
-            IReadOnlyList<StoredDocument> docs => MergeTenantSearchPages(prefixDocs, docs, after, limit),
-            SystemValidation invalid => invalid,
-            SystemStorageError error => error,
-        };
-    }
-
-    private async ValueTask<TenantDocsOutcome> QueryTenantDocsAsync(QueryRequest query, CancellationToken cancellationToken)
-    {
-        var res = await engine.QueryAsync(SystemDb, TenantsCol, query, cancellationToken);
-        return res switch
-        {
-            QueryResponse page => (TenantDocsOutcome)page.Items,
-            EngineValidationFailure v => new SystemValidation(v.Message),
-            CollectionNotFound nf => new SystemStorageError(nf.Name),
+            long total => ToTenantInfo(doc, total),
+            CollectionNotFound => ToTenantInfo(doc, 0L),
+            EngineValidationFailure v => new SystemStorageError(v.Message),
             StorageFailure s => new SystemStorageError(s.Detail),
         };
-    }
-
-    private static TenantListResponse BuildTenantPage(IReadOnlyList<StoredDocument> docs, int limit)
-    {
-        var hasMore = docs.Count > limit;
-        var count = hasMore ? limit : docs.Count;
-        var items = new TenantInfo[count];
-        for (var i = 0; i < count; i++)
-        {
-            items[i] = ToTenantInfo(docs[i]);
-        }
-
-        var nextCursor = hasMore && count > 0
-            ? TenantDirectoryCursorCodec.Encode(GetString(docs[count - 1], TenantSearchField), docs[count - 1].Id)
-            : null;
-        return new TenantListResponse(items, nextCursor);
-    }
-
-    private static TenantListResponse MergeTenantSearchPages(
-        IReadOnlyList<StoredDocument> prefixDocs,
-        IReadOnlyList<StoredDocument> externalDocs,
-        DecodedTenantCursor? after,
-        int limit)
-    {
-        var seen = new HashSet<string>(prefixDocs.Count + externalDocs.Count, StringComparer.Ordinal);
-        var merged = new List<(StoredDocument Doc, string SearchName)>(prefixDocs.Count + externalDocs.Count);
-        for (var i = 0; i < prefixDocs.Count; i++)
-        {
-            var doc = prefixDocs[i];
-            if (seen.Add(doc.Id))
-            {
-                merged.Add((doc, GetString(doc, TenantSearchField)));
-            }
-        }
-
-        for (var i = 0; i < externalDocs.Count; i++)
-        {
-            var doc = externalDocs[i];
-            var searchName = GetString(doc, TenantSearchField);
-            if (after is { } cursor && CompareKey(searchName, doc.Id, cursor.SearchName, cursor.Id) <= 0)
-            {
-                continue;
-            }
-
-            if (seen.Add(doc.Id))
-            {
-                merged.Add((doc, searchName));
-            }
-        }
-
-        if (merged.Count > 1)
-        {
-            merged.Sort(static (a, b) => CompareKey(a.SearchName, a.Doc.Id, b.SearchName, b.Doc.Id));
-        }
-
-        var hasMore = merged.Count > limit;
-        var count = hasMore ? limit : merged.Count;
-        var items = new TenantInfo[count];
-        for (var i = 0; i < count; i++)
-        {
-            items[i] = ToTenantInfo(merged[i].Doc);
-        }
-
-        var nextCursor = hasMore && count > 0
-            ? TenantDirectoryCursorCodec.Encode(merged[count - 1].SearchName, merged[count - 1].Doc.Id)
-            : null;
-        return new TenantListResponse(items, nextCursor);
-    }
-
-    private static int CompareKey(string searchA, string idA, string searchB, string idB)
-    {
-        var order = CompareBinary(searchA, searchB);
-        return order != 0 ? order : CompareBinary(idA, idB);
-    }
-
-    private static int CompareBinary(string a, string b)
-    {
-        if (Ascii.IsValid(a) && Ascii.IsValid(b))
-        {
-            return string.CompareOrdinal(a, b);
-        }
-
-        var enumA = a.EnumerateRunes();
-        var enumB = b.EnumerateRunes();
-        while (true)
-        {
-            var hasA = enumA.MoveNext();
-            var hasB = enumB.MoveNext();
-            if (!hasA || !hasB)
-            {
-                return hasA.CompareTo(hasB);
-            }
-
-            var diff = enumA.Current.Value.CompareTo(enumB.Current.Value);
-            if (diff != 0)
-            {
-                return diff;
-            }
-        }
     }
 
     internal async ValueTask<DatabaseLookupOutcome> GetDatabaseByIdAsync(string projectId, string databaseId, CancellationToken cancellationToken)
@@ -674,7 +341,7 @@ public sealed partial class SystemStore
             ? settings
             : new SystemStorageError($"Tenancy settings for project '{doc.Id}' are unreadable.");
 
-    private static TenantInfo ToTenantInfo(StoredDocument doc) =>
+    private static TenantInfo ToTenantInfo(StoredDocument doc, long? databaseCount = null) =>
         new(
             doc.Id,
             GetString(doc, "project_id"),
@@ -682,7 +349,8 @@ public sealed partial class SystemStore
             GetString(doc, "external_id"),
             GetString(doc, "display_name"),
             ReadAttributes(doc),
-            doc.CreatedAt);
+            doc.CreatedAt,
+            databaseCount);
 
     private static SortedDictionary<string, string> ReadAttributes(StoredDocument doc)
     {

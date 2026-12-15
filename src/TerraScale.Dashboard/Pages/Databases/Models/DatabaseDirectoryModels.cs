@@ -38,24 +38,41 @@ public sealed record DirectoryRow(DatabaseDirectoryEntry Entry)
         _ => new DirectoryBadge("Unknown", DashboardTones.Muted, "Storage tier could not be read for this database."),
     };
 
-    public string StorageLabel => Entry.StorageBytes switch
+    public string? TenantName => Entry.TenantDisplayName is { Length: > 0 } name ? name : null;
+
+    public DirectoryBadge Storage => (Entry.StorageState, Entry.StorageBytes) switch
     {
-        { } bytes when Cold => $"{DashboardFormat.Bytes(bytes)} compressed",
-        { } bytes => DashboardFormat.Bytes(bytes),
-        null => "Unknown",
+        (StorageStates.Empty, _) => new DirectoryBadge("Empty", DashboardTones.Muted, "No documents have been written yet."),
+        (StorageStates.Unavailable, _) => new DirectoryBadge("Unavailable", DashboardTones.Muted, "Storage could not be measured right now."),
+        (StorageStates.Remote, { } bytes) => new DirectoryBadge($"{DashboardFormat.Bytes(bytes)} remote", DashboardTones.Info, "Measured from the snapshot in object storage."),
+        (StorageStates.Remote, null) => new DirectoryBadge("In object storage", DashboardTones.Info, "Stored as a snapshot. Size is measured when it returns to active storage."),
+        (_, { } bytes) when Cold => new DirectoryBadge($"{DashboardFormat.Bytes(bytes)} compressed", DashboardTones.Ok),
+        (_, { } bytes) => new DirectoryBadge(DashboardFormat.Bytes(bytes), DashboardTones.Ok),
+        (_, null) => new DirectoryBadge("Not measured", DashboardTones.Muted, "Storage has not been measured for this database yet."),
     };
+
+    public bool StorageKnown => Entry.StorageBytes is not null || Entry.StorageState == StorageStates.Empty;
 
     public DirectoryBadge? Setup => Binding switch
     {
         null => null,
-        { State: "ready" } => new DirectoryBadge("Ready", DashboardTones.Ok),
-        { State: "pending" } => new DirectoryBadge("Awaiting first write", DashboardTones.Info, "The first write applies the pinned schema."),
-        { State: "blocked" } => new DirectoryBadge("Review schema", DashboardTones.Warn, "Preview the rollout to review changes that need attention."),
-        { State: "failed" } => new DirectoryBadge("Setup failed", DashboardTones.Danger, "Retry the schema rollout to finish setup."),
-        { } other => new DirectoryBadge("Unknown", DashboardTones.Muted, $"Setup state '{other.State}' is not recognized."),
+        { State: SetupStates.Ready } => new DirectoryBadge(SetupStates.Label(SetupStates.Ready), DashboardTones.Ok),
+        { State: SetupStates.Pending, Template.Length: > 0 } => new DirectoryBadge(SetupStates.Label(SetupStates.Pending), DashboardTones.Info, "The first write applies the pinned schema."),
+        { State: SetupStates.Pending } => new DirectoryBadge("Setting up", DashboardTones.Info, "The database is being created."),
+        { State: SetupStates.Blocked } => new DirectoryBadge(SetupStates.Label(SetupStates.Blocked), DashboardTones.Warn, "Preview the rollout to review changes that need attention."),
+        { State: SetupStates.Failed } => new DirectoryBadge(SetupStates.Label(SetupStates.Failed), DashboardTones.Danger, "Retry the schema rollout to finish setup."),
+        { } other => new DirectoryBadge("Unknown setup", DashboardTones.Muted, $"Setup state '{other.State}' is not recognized."),
     };
 
-    public bool NeedsRetry => Binding is { State: "failed", Template.Length: > 0, Version: > 0 };
+    public bool NeedsRetry => Binding is { State: SetupStates.Failed, Template.Length: > 0, Version: > 0 };
+}
+
+public static class StorageStates
+{
+    public const string Measured = "measured";
+    public const string Remote = "remote";
+    public const string Unavailable = "unavailable";
+    public const string Empty = "empty";
 }
 
 public sealed record DirectoryGroup(string Environment, string Service, IReadOnlyList<DirectoryRow> Rows)
@@ -75,9 +92,24 @@ public sealed record DirectoryPage(IReadOnlyList<DirectoryRow> Rows, string? Nex
     ];
 }
 
-public readonly record struct StandardListing(DirectoryPage Page);
+public sealed record TenantMatches(IReadOnlyList<TenantInfo> Tenants, bool More, DashboardError? Error);
 
-public readonly record struct TenantListing(IReadOnlyList<TenantInfo> Tenants, string? NextCursor, DashboardError? Error);
+public sealed record DirectoryMatches(TenantMatches? Tenants, DirectoryPage? Databases)
+{
+    public bool Any => Tenants is { Tenants.Count: > 0 } || Databases is { Rows.Count: > 0 };
+
+    public bool Searched => Tenants is not null || Databases is not null;
+}
+
+public readonly record struct StandardListing(DirectoryPage Page)
+{
+    public DirectoryMatches? Matches { get; init; }
+}
+
+public readonly record struct TenantListing(IReadOnlyList<TenantInfo> Tenants, string? NextCursor, DashboardError? Error)
+{
+    public DirectoryPage? Databases { get; init; }
+}
 
 public readonly record struct TenantDatabases(TenantInfo Tenant, DirectoryPage Page, IReadOnlyList<SchemaTemplateInfo> Templates);
 
@@ -105,6 +137,16 @@ public sealed record TenancyState(TenancySettings? Settings, DashboardError? Err
     public bool Readable => Settings is not null;
 
     public IReadOnlyList<TenantTypeDefinition> Types => Settings?.Types ?? [];
+
+    public string TypePlural(string key) => TypeLabel(key) switch
+    {
+        "Person" => "People",
+        var label when label.EndsWith('y') && !label.EndsWith("ey", StringComparison.Ordinal) => $"{label[..^1]}ies",
+        var label when label.EndsWith('s') => label,
+        var label => $"{label}s",
+    };
+
+    public static string TypeIcon(string key) => key == "person" ? "UserRound" : "Users";
 
     public TenantTypeDefinition? Type(string key) =>
         Types.FirstOrDefault(type => string.Equals(type.Key, key, StringComparison.Ordinal));
@@ -176,6 +218,21 @@ public sealed record DirectoryCapacity(DatabaseCapacity? Quota)
     public double? DatabaseRatio => DatabaseLimit is > 0 and var limit ? Databases / (double)limit : null;
 
     public bool AtDatabaseLimit => DatabaseRatio is >= 1;
+
+    public long? Standard => Quota?.Standard;
+
+    public long? TenantDatabases => Quota?.Tenant;
+
+    public long? People => Quota?.People;
+
+    public long? Personal => Quota?.Personal;
+
+    public string Breakdown => (Standard, TenantDatabases) switch
+    {
+        ({ } standard, { } tenant) => $"{DashboardFormat.Count(standard)} standard · {DashboardFormat.Count(tenant)} tenant",
+        ({ } standard, null) => $"{DashboardFormat.Count(standard)} standard",
+        _ => DatabaseLimit is null ? "No plan limit" : "Standard and tenant databases",
+    };
 
     public string? DatabaseHint => (DatabaseLimit, DatabaseRatio) switch
     {

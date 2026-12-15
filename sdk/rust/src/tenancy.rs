@@ -1,13 +1,18 @@
 use reqwest::Method;
 
 use crate::database::Database;
-use crate::error::SdkResult;
+use crate::error::{SdkError, SdkResult};
 use crate::models::DatabaseInfo;
 use crate::models_tenancy::{
     DatabaseDirectoryOptions, DatabaseDirectoryPage, EnsureTenantRequest,
     ProvisionedTenantDatabase, SchemaRolloutRequest, SchemaRolloutResult, SchemaTemplateInfo,
     SchemaTemplateList, SchemaTemplateRequest, TenancySettings, TenantDatabaseSpec, TenantInfo,
     TenantListOptions, TenantListResponse,
+};
+use crate::models_tenancy_jobs::{
+    DatabaseHandlesRequest, PersonalDatabaseOptions, ProvisioningIssue, ProvisioningIssuePage,
+    SchemaRolloutJob, SchemaRolloutJobAction, SchemaRolloutJobPage, SchemaRolloutJobRequest,
+    MAX_RESOLVE_DATABASES,
 };
 use crate::pagination::PageOptions;
 use crate::path::path_of;
@@ -107,6 +112,60 @@ impl Tenancy {
         self.transport.json(Call::get(path, options)).await
     }
 
+    pub async fn get_personal_database(
+        &self,
+        app: &str,
+        user_id: &str,
+        query: Option<&PersonalDatabaseOptions>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<DatabaseInfo> {
+        let defaults = PersonalDatabaseOptions::default();
+        let query = query.unwrap_or(&defaults);
+        let pick = |value: &String, fallback: &String| {
+            Some(if value.is_empty() { fallback } else { value }.clone())
+        };
+        let path = self.path(&["apps", app, "users", user_id, "database"])?;
+        let call = Call::get(path, options).queries(vec![
+            ("name", pick(&query.name, &defaults.name)),
+            ("environment", pick(&query.environment, &defaults.environment)),
+            ("service", pick(&query.service, &defaults.service)),
+        ]);
+        self.transport.json(call).await
+    }
+
+    pub async fn personal_db(
+        &self,
+        app: &str,
+        user_id: &str,
+        query: Option<&PersonalDatabaseOptions>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<(Database, DatabaseInfo)> {
+        let info = self
+            .get_personal_database(app, user_id, query, options)
+            .await?;
+        Ok((self.db(&info), info))
+    }
+
+    pub async fn list_provisioning_issues(
+        &self,
+        page: Option<&PageOptions>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<ProvisioningIssuePage> {
+        self.transport
+            .json(Call::get(self.path(&["tenancy", "issues"])?, options).page(page))
+            .await
+    }
+
+    pub async fn retry_provisioning(
+        &self,
+        issue_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<ProvisioningIssue> {
+        let path = self.path(&["tenancy", "issues", issue_id, "retry"])?;
+        let call = Call::post(path, options).json(&serde_json::json!({}))?;
+        self.transport.json(call).await
+    }
+
     pub async fn get_tenant(
         &self,
         tenant_id: &str,
@@ -146,6 +205,12 @@ impl Tenancy {
         query: Option<&DatabaseDirectoryOptions>,
         options: Option<&RequestOptions>,
     ) -> SdkResult<DatabaseDirectoryPage> {
+        let across_tenants = query.is_some_and(|q| q.across_tenants);
+        if across_tenants && non_empty(query.and_then(|q| q.tenant_id.as_ref())).is_some() {
+            return Err(SdkError::validation_error(
+                "across_tenants cannot be combined with tenant_id.",
+            ));
+        }
         let call = Call::get(self.path(&["database-directory"])?, options).queries(vec![
             ("search", non_empty(query.and_then(|q| q.search.as_ref()))),
             (
@@ -159,8 +224,100 @@ impl Tenancy {
             ("service", non_empty(query.and_then(|q| q.service.as_ref()))),
             ("limit", query.and_then(|q| q.limit).map(|l| l.to_string())),
             ("cursor", non_empty(query.and_then(|q| q.cursor.as_ref()))),
+            ("acrossTenants", across_tenants.then(|| "true".to_owned())),
+            ("template", non_empty(query.and_then(|q| q.template.as_ref()))),
+            ("version", query.and_then(|q| q.version).map(|v| v.to_string())),
+            ("state", non_empty(query.and_then(|q| q.state.as_ref()))),
         ]);
         self.transport.json(call).await
+    }
+
+    pub async fn resolve_databases(
+        &self,
+        names: &[String],
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<DatabaseDirectoryPage> {
+        if names.len() > MAX_RESOLVE_DATABASES {
+            return Err(SdkError::validation_error(format!(
+                "resolve_databases accepts at most {MAX_RESOLVE_DATABASES} names; got {}.",
+                names.len()
+            )));
+        }
+        let body = DatabaseHandlesRequest {
+            names: names.to_vec(),
+        };
+        let call =
+            Call::post(self.path(&["database-directory", "resolve"])?, options).json(&body)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn create_schema_rollout_job(
+        &self,
+        request: &SchemaRolloutJobRequest,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<SchemaRolloutJob> {
+        if request.template.is_empty() {
+            return Err(SdkError::validation_error("template is required."));
+        }
+        if request.version < 1 {
+            return Err(SdkError::validation_error("version must be at least 1."));
+        }
+        if request.from_version.is_some_and(|from| from > request.version) {
+            return Err(SdkError::validation_error(format!(
+                "from_version must not exceed version {}; downgrades are not supported.",
+                request.version
+            )));
+        }
+        let call = Call::post(self.path(&["schema-rollout-jobs"])?, options).json(request)?;
+        self.transport.json(call).await
+    }
+
+    pub async fn list_schema_rollout_jobs(
+        &self,
+        page: Option<&PageOptions>,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<SchemaRolloutJobPage> {
+        self.transport
+            .json(Call::get(self.path(&["schema-rollout-jobs"])?, options).page(page))
+            .await
+    }
+
+    pub async fn control_schema_rollout_job(
+        &self,
+        job_id: &str,
+        action: SchemaRolloutJobAction,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<SchemaRolloutJob> {
+        let path = self.path(&["schema-rollout-jobs", job_id, action.as_str()])?;
+        let call = Call::post(path, options).json(&serde_json::json!({}))?;
+        self.transport.json(call).await
+    }
+
+    pub async fn pause_schema_rollout_job(
+        &self,
+        job_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<SchemaRolloutJob> {
+        self.control_schema_rollout_job(job_id, SchemaRolloutJobAction::Pause, options)
+            .await
+    }
+
+    pub async fn resume_schema_rollout_job(
+        &self,
+        job_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<SchemaRolloutJob> {
+        self.control_schema_rollout_job(job_id, SchemaRolloutJobAction::Resume, options)
+            .await
+    }
+
+    pub async fn retry_schema_rollout_job(
+        &self,
+        job_id: &str,
+        options: Option<&RequestOptions>,
+    ) -> SdkResult<SchemaRolloutJob> {
+        self.control_schema_rollout_job(job_id, SchemaRolloutJobAction::Retry, options)
+            .await
     }
 
     pub async fn list_schema_templates(

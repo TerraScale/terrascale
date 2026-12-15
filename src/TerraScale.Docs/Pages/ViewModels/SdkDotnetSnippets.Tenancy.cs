@@ -122,4 +122,91 @@ internal static partial class SdkDotnetSnippets
             ApiFailure failure => failure.Message,
         });
         """;
+
+    public const string PersonalDatabase = """
+        var message = await tenancy.GetPersonalDatabaseAsync("notes", signedInUserId) switch
+        {
+            DatabaseInfo info => await SaveFirstNoteAsync(tenancy.Database(info)),
+            ApiFailure failure when failure.Code == ApiErrorCodes.PersonalDatabasePending =>
+                $"Still setting up. Retry in {failure.RetryAfterSeconds ?? 5} s.",
+            ApiFailure failure when failure.Code is ApiErrorCodes.PersonalDatabasesDisabled or ApiErrorCodes.PersonalDatabaseBlocked =>
+                $"Check tenancy settings and free database slots: {failure.Message}",
+            ApiFailure failure => $"{failure.Code}: {failure.Message}",
+        };
+
+        static async Task<string> SaveFirstNoteAsync(DatabaseClient personal)
+        {
+            await personal.Collection("notes").InsertAsync(new JsonObject { ["title"] = "First note" });
+            return $"Saved to {personal.Name}";
+        }
+        """;
+
+    public const string ProvisioningIssues = """
+        var issues = await tenancy.ListProvisioningIssuesAsync(new PageOptions(Limit: 50)) switch
+        {
+            ProvisioningIssuePage page => page.Items,
+            ApiFailure failure => throw new InvalidOperationException(failure.Message),
+        };
+
+        foreach (var issue in issues)
+        {
+            Console.WriteLine($"{issue.DisplayName}: {issue.Reason} after {issue.Attempts} attempts, next {issue.NextAttemptAt:u}");
+            Console.WriteLine(await tenancy.RetryProvisioningAsync(issue.Id) switch
+            {
+                ProvisioningIssue queued => $"{queued.Id} is {queued.State}",
+                ApiFailure failure => $"{failure.Code}: {failure.Message}",
+            });
+        }
+        """;
+
+    public const string RolloutJobs = """
+        var selector = new SchemaRolloutJobRequest("workspace", 2, Environment: "production", FromVersion: 1);
+        var preview = Created(await tenancy.CreateSchemaRolloutJobAsync(selector));
+        Console.WriteLine($"Preview {preview.Id}: {preview.State}");
+
+        var jobs = await tenancy.ListSchemaRolloutJobsAsync(new PageOptions(Limit: 20)) switch
+        {
+            SchemaRolloutJobPage page => page.Items,
+            ApiFailure failure => throw new InvalidOperationException(failure.Message),
+        };
+        foreach (var job in jobs)
+        {
+            Console.WriteLine($"{job.Id} {job.State}: {job.Applied} applied, {job.Pending} pending, {job.Blocked} blocked, {job.Failed} failed of {job.Processed}");
+        }
+
+        var rollout = Created(await tenancy.CreateSchemaRolloutJobAsync(selector with { Preview = false }));
+        Controlled(await tenancy.PauseSchemaRolloutJobAsync(rollout.Id));
+        Controlled(await tenancy.ResumeSchemaRolloutJobAsync(rollout.Id));
+
+        static SchemaRolloutJob Controlled(ControlSchemaRolloutJobOutcome outcome) => outcome switch
+        {
+            SchemaRolloutJob job => job,
+            ApiFailure failure => throw new InvalidOperationException(failure.Message),
+        };
+
+        static SchemaRolloutJob Created(CreateSchemaRolloutJobOutcome outcome) => outcome switch
+        {
+            SchemaRolloutJob job => job,
+            ApiFailure failure => throw new InvalidOperationException(failure.Message),
+        };
+        """;
+
+    public const string DirectoryAcrossTenants = """
+        var outdated = await tenancy.ListDatabaseDirectoryAsync(new DatabaseDirectoryQuery(
+            Search: "main",
+            Limit: 50,
+            AcrossTenants: true,
+            Template: "workspace",
+            Version: 1)) switch
+        {
+            DatabaseDirectoryPage page => page.Items,
+            ApiFailure failure => throw new InvalidOperationException(failure.Message),
+        };
+        foreach (var entry in outdated)
+        {
+            Console.WriteLine($"{entry.TenantDisplayName} ({entry.TenantType}) {entry.Database.Name}: {entry.StorageState}");
+        }
+
+        var pinned = await tenancy.ResolveDatabasesAsync([.. outdated.Take(TenancyClient.MaxResolvedDatabases).Select(static entry => entry.Database.Name)]);
+        """;
 }

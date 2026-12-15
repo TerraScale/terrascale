@@ -131,7 +131,8 @@ public sealed record SchemaVersionsModel(
     SchemaRolloutView? Rollout,
     IReadOnlyList<DatabaseInfo> SchemaSources,
     DashboardError? Error,
-    TenantInfo? ActiveTenant)
+    TenantInfo? ActiveTenant,
+    SchemaJobsView? Jobs = null)
 {
     public string Url(SchemaVersionsState state) => state.Url(ProjectId);
 

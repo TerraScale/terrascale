@@ -1,0 +1,100 @@
+<section class="ts-dir-matches" id="databases-matches" aria-label="@($"Matches in {Model.TenantsLabel.ToLowerInvariant()}")">
+    @if (Matches.Tenants is { } tenants)
+    {
+        <section class="ts-card ts-card-flush ts-dir-match-group" aria-labelledby="databases-match-tenants">
+            <div class="ts-dir-match-head">
+                <h3 class="ts-dir-match-title" id="databases-match-tenants">
+                    @UiIcons.Svg(Model.IsPlatform ? "UserRound" : "Users", 14)
+                    <span>@(Model.IsPlatform ? "People" : "Tenants")</span>
+                    <span class="ts-tab-count">@Bounded(tenants.Tenants.Count, tenants.More)</span>
+                </h3>
+                @if (tenants.More)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.TenantsListUrl(search: Model.Query.Search)" data-on:click="@DashboardNav.Page">See all</a>
+                }
+            </div>
+            <ErrorBanner Error="@tenants.Error" Id="databases-match-tenants-error" />
+            @if (tenants.Tenants.Count > 0)
+            {
+                <ul class="ts-dir-match-list" role="list">
+                    @foreach (var tenant in tenants.Tenants)
+                    {
+                        <li class="ts-dir-match">
+                            <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(TenancyState.TypeIcon(tenant.Type), 14)</span>
+                            <a class="ts-dir-match-link" href="@Model.TenantUrl(tenant)" data-on:click="@DashboardNav.Page">@tenant.DisplayName</a>
+                            <span class="ts-dir-match-meta mono muted" title="@tenant.ExternalId">@tenant.ExternalId</span>
+                            <span class="ts-dir-match-end">
+                                @if (!Model.IsPlatform)
+                                {
+                                    <Badge Text="@Model.Tenancy.TypeLabel(tenant.Type)" />
+                                }
+                                @if (tenant.DatabaseCount is { } count)
+                                {
+                                    <span class="muted tabular-nums">@(count == 1 ? "1 database" : $"{DashboardFormat.Count(count)} databases")</span>
+                                }
+                            </span>
+                        </li>
+                    }
+                </ul>
+            }
+            else if (tenants.Error is null)
+            {
+                <p class="ts-dir-match-empty muted">@($"No {(Model.IsPlatform ? "person" : "tenant")} name, email or ID matches “{Model.Query.Search}”.")</p>
+            }
+        </section>
+    }
+    @if (Matches.Databases is { } databases)
+    {
+        <section class="ts-card ts-card-flush ts-dir-match-group" aria-labelledby="databases-match-dbs">
+            <div class="ts-dir-match-head">
+                <h3 class="ts-dir-match-title" id="databases-match-dbs">
+                    @UiIcons.Svg("Database", 14)
+                    <span>@(Model.IsPlatform ? "Personal databases" : "Tenant databases")</span>
+                    <span class="ts-tab-count">@Bounded(databases.Rows.Count, databases.NextCursor is not null)</span>
+                </h3>
+                @if (databases.NextCursor is not null)
+                {
+                    <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@Model.TenantsListUrl(acrossTenants: true, search: Model.Query.Search)" data-on:click="@DashboardNav.Page">See all</a>
+                }
+            </div>
+            <ErrorBanner Error="@databases.Error" Id="databases-match-dbs-error" />
+            @if (databases.Rows.Count > 0)
+            {
+                <ul class="ts-dir-match-list" role="list">
+                    @foreach (var row in databases.Rows)
+                    {
+                        <li class="ts-dir-match">
+                            <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg("Database", 14)</span>
+                            <a class="ts-dir-match-link mono" href="@Model.OpenUrl(row)" data-on:click="@DashboardNav.Page">@row.Label</a>
+                            <span class="ts-dir-match-meta muted">@(row.TenantName ?? StorageText.ShortId(row.Binding?.TenantId ?? row.Name))</span>
+                            <span class="ts-dir-match-end">
+                                @if (row.Binding is { } binding)
+                                {
+                                    <span class="mono muted">@($"{binding.Environment} · {binding.Service}")</span>
+                                }
+                                @if (row.Setup is { } setup)
+                                {
+                                    <StatusPill Label="@setup.Label" Tone="@setup.Tone" Title="@setup.Detail" />
+                                }
+                            </span>
+                        </li>
+                    }
+                </ul>
+            }
+            else if (databases.Error is null)
+            {
+                <p class="ts-dir-match-empty muted">@($"No {(Model.IsPlatform ? "personal" : "tenant")} database name starts with “{Model.Query.Search}”.")</p>
+            }
+        </section>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public DirectoryMatches Matches { get; set; } = default!;
+
+    private static string Bounded(int count, bool more) => more ? $"{count}+" : count.ToString(CultureInfo.InvariantCulture);
+}

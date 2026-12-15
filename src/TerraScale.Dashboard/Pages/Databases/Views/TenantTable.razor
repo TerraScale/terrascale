@@ -1,0 +1,106 @@
+<div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-db-directory" id="databases-tenants-table" role="region" tabindex="0" aria-label="@Caption" data-init="@DirectoryLocale.Apply">
+    <table class="table ts-table">
+        <caption class="sr-only">@Caption</caption>
+        <thead>
+            <tr>
+                <th scope="col">@(Model.IsPlatform ? "Person" : "Tenant")</th>
+                @if (ShowType)
+                {
+                    <th scope="col">Type</th>
+                }
+                <th scope="col">@(Model.IsPlatform ? "Purpose" : "External ID")</th>
+                <th scope="col" class="ts-num">Databases</th>
+                <th scope="col">Setup</th>
+                @if (!Model.IsPlatform)
+                {
+                    <th scope="col" class="ts-db-col-optional">Details</th>
+                }
+                <th scope="col" class="ts-db-col-wide">@(Model.IsPlatform ? "Joined" : "Created")</th>
+                <th scope="col"><span class="sr-only">Open</span></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var tenant in Tenants)
+            {
+                <tr class="ts-db-row" data-tenant="@tenant.Id">
+                    <td>
+                        <span class="ts-media">
+                            <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(TenancyState.TypeIcon(tenant.Type), 16)</span>
+                            <span class="ts-db-name">
+                                <a class="row-link ts-db-row-link" href="@Model.TenantUrl(tenant)" data-on:click="@DashboardNav.Page" title="@OpenTitle(tenant)"><strong>@tenant.DisplayName</strong></a>
+                                <span class="ts-db-name-meta mono muted" title="@tenant.Id">@StorageText.ShortId(tenant.Id)</span>
+                            </span>
+                        </span>
+                    </td>
+                    @if (ShowType)
+                    {
+                        <td><Badge Text="@Model.Tenancy.TypeLabel(tenant.Type)" /></td>
+                    }
+                    @if (Model.IsPlatform)
+                    {
+                        <td>Console preferences</td>
+                    }
+                    else
+                    {
+                        <td class="mono ts-db-external" title="@tenant.ExternalId">@tenant.ExternalId</td>
+                    }
+                    <td class="ts-num mono ts-dir-db-count">
+                        @if (tenant.DatabaseCount is { } count)
+                        {
+                            <span class="@(count == 0 ? "muted" : null)">@DashboardFormat.Count(count)<span class="ts-dir-db-unit">@(count == 1 ? " database" : " databases")</span></span>
+                        }
+                        else
+                        {
+                            <span class="muted" title="The database count is unavailable right now.">—</span>
+                        }
+                    </td>
+                    <td>
+                        @{ var setup = Setup(tenant); }
+                        <StatusPill Label="@setup.Label" Tone="@setup.Tone" Title="@setup.Detail" />
+                    </td>
+                    @if (!Model.IsPlatform)
+                    {
+                        <td class="muted ts-db-col-optional">@Attributes(tenant)</td>
+                    }
+                    <td class="mono muted ts-nowrap ts-db-col-wide"><time datetime="@tenant.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" data-locale-date>@tenant.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time></td>
+                    <td class="ts-db-row-actions"><span class="ts-db-row-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public DatabasesModel Model { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<TenantInfo> Tenants { get; set; } = [];
+
+    private bool ShowType => !Model.IsPlatform && Model.Query.Type.Length == 0 && Model.Tenancy.Types.Count > 1;
+
+    private string Caption => Model.IsPlatform ? "People with personal databases" : "Tenants";
+
+    private DirectoryBadge Setup(TenantInfo tenant) =>
+        Model.Issues?.Items.FirstOrDefault(issue => issue.TenantId == tenant.Id) switch
+        {
+            { State: "blocked" } issue => new("Blocked", DashboardTones.Warn, issue.Reason),
+            { State: "retrying" } issue => new("Retrying", DashboardTones.Info, issue.Reason),
+            { } issue => new("Queued", DashboardTones.Info, issue.Reason),
+            null when tenant.DatabaseCount > 0 => new("Provisioned", DashboardTones.Ok, "Database reserved. A pinned schema activates on first write."),
+            null when tenant.DatabaseCount == 0 => new("No databases", DashboardTones.Muted),
+            null => new("Unknown", DashboardTones.Muted),
+        };
+
+    private string OpenTitle(TenantInfo tenant) => tenant.DatabaseCount switch
+    {
+        1 when Model.IsPlatform => "Open this person's personal database",
+        1 => "Open this tenant's database",
+        _ => Model.IsPlatform ? "Open this person's databases" : "Open this tenant's databases",
+    };
+
+    private static string Attributes(TenantInfo tenant) =>
+        tenant.Attributes is { Count: > 0 } attributes
+            ? string.Join(" · ", attributes.Take(3).Select(static pair => $"{pair.Key}: {pair.Value}"))
+            : "—";
+}

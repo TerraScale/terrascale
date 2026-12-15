@@ -1,17 +1,15 @@
-@inject DashboardOptions Options
-
 @if (!Model.Tenancy.Readable)
 {
     <ErrorBanner Error="@(Model.Tenancy.Error is { } error ? error with { Title = "Tenants are unavailable" } : null)" Id="databases-tenancy-error" />
     @if (Model.Tenancy.Error is { NeedsAdminRole: true })
     {
-        <p class="muted">Project admins and owners manage tenants. Standard databases stay available under Databases.</p>
+        <p class="muted">@($"Project admins and owners manage {Model.TenantsLabel.ToLowerInvariant()}. {Model.StandardLabel} databases stay available.")</p>
     }
 }
-else if (IsPlatform && !Model.Tenancy.Enabled)
+else if (Model.IsPlatform && !Model.Tenancy.Enabled)
 {
-    <EmptyState Title="Personal databases are inactive" Icon="Users" Id="databases-tenants-platform"
-                Message="TerraScale manages console preferences automatically when separate Auth and Dashboard storage is enabled." />
+    <EmptyState Title="Personal databases are off" Icon="UserRound" Id="databases-tenants-platform"
+                Message="Each console user gets a personal database for preferences once separate Auth and Dashboard storage is enabled." />
 }
 else if (!Model.Tenancy.Enabled)
 {
@@ -29,61 +27,57 @@ else if (!Model.Tenancy.Enabled)
 }
 else
 {
+    <ProvisioningIssues Model="@Model" />
     <section class="ts-card ts-card-flush ts-db-table" aria-labelledby="databases-tenants-title">
-        <div class="ts-db-section-head">
-            <h3 class="card-title" id="databases-tenants-title">Tenants</h3>
-            @if (!IsPlatform)
+        <div class="ts-db-section-head ts-dir-section-head">
+            <div class="ts-dir-section-title">
+                <h3 class="sr-only" id="databases-tenants-title">@Title</h3>
+                <nav class="ts-segmented" aria-label="@($"Browse {Model.TenantsLabel.ToLowerInvariant()}")">
+                    @Scope(false, Model.IsPlatform ? "People" : "Tenants")
+                    @Scope(true, "All databases")
+                </nav>
+            </div>
+            @if (!Model.IsPlatform)
             {
                 @AddTenant
             }
         </div>
-        <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenants" Placeholder="Search by name or external ID…" SearchLabel="Search tenants by name or external ID" Noun="tenants" Count="@Listing.Tenants.Count" More="@(Listing.NextCursor is not null)" />
-        <ErrorBanner Error="@Listing.Error" Id="databases-tenants-error" />
-        @if (Listing.Tenants.Count == 0 && Listing.Error is null)
+        @if (Listing.Databases is { } across)
         {
-            <EmptyState Title="@(Model.Query.Search.Length > 0 ? "No matching tenants" : "No tenants yet")" Icon="Users" Flush="true" Id="databases-tenants-empty"
-                        Message="@(Model.Query.Search.Length > 0 ? $"No tenant name starts with “{Model.Query.Search}” and no external ID matches it exactly." : IsPlatform ? "Console users appear here after TerraScale provisions their personal databases." : "Add a tenant here or call EnsureTenantAsync from your backend when a customer signs up.")" />
+            <CrossTenantDatabases Model="@Model" Page="@across" />
         }
-        else if (Listing.Tenants.Count > 0)
+        else
         {
-            <div class="table-wrap ts-table-wrap ts-table-wrap-flush ts-db-directory" id="databases-tenants-table" role="region" tabindex="0" aria-label="Tenants" data-init="@DirectoryLocale.Apply">
-                <table class="table ts-table">
-                    <caption class="sr-only">Tenants</caption>
-                    <thead>
-                        <tr>
-                            <th scope="col">Tenant</th>
-                            <th scope="col">Type</th>
-                            <th scope="col">External ID</th>
-                            <th scope="col" class="ts-db-col-optional">Details</th>
-                            <th scope="col" class="ts-db-col-wide">Created</th>
-                            <th scope="col"><span class="sr-only">Open</span></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var tenant in Listing.Tenants)
-                        {
-                            <tr class="ts-db-row" data-tenant="@tenant.Id">
-                                <td>
-                                    <span class="ts-media">
-                                        <span class="ts-icon-tile" aria-hidden="true">@UiIcons.Svg(tenant.Type == "person" ? "UserRound" : "Users", 16)</span>
-                                        <a class="row-link ts-db-row-link" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId, tenant.Id)" data-on:click="@DashboardNav.Page"><strong>@tenant.DisplayName</strong></a>
-                                    </span>
-                                </td>
-                                <td><Badge Text="@Model.Tenancy.TypeLabel(tenant.Type)" /></td>
-                                <td class="mono ts-db-external" title="@tenant.ExternalId">@tenant.ExternalId</td>
-                                <td class="muted ts-db-col-optional">@Attributes(tenant)</td>
-                                <td class="mono muted ts-nowrap ts-db-col-wide"><time datetime="@tenant.CreatedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)" data-locale-date>@tenant.CreatedAt.ToUniversalTime().ToString("MMM d, yyyy", CultureInfo.InvariantCulture)</time></td>
-                                <td class="ts-db-row-actions"><span class="ts-db-row-open" aria-hidden="true">@UiIcons.Svg("ArrowRight", 14)</span></td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
+            @if (!Model.IsPlatform && Model.Tenancy.Types.Count > 1)
+            {
+                <nav class="ts-dir-types" aria-label="Filter by tenant type">
+                    @TypeChip(string.Empty, "All types")
+                    @foreach (var type in Model.Tenancy.Types)
+                    {
+                        @TypeChip(type.Key, Model.Tenancy.TypePlural(type.Key))
+                    }
+                </nav>
+            }
+            <DatabaseDirectoryToolbar Model="@Model" Id="databases-tenants" Placeholder="@SearchHint" SearchLabel="@SearchHint.TrimEnd('…')" Noun="@Noun" Count="@Listing.Tenants.Count" More="@(Listing.NextCursor is not null)" />
+            <ErrorBanner Error="@Listing.Error" Id="databases-tenants-error" />
+            @if (Listing.Tenants.Count == 0 && Listing.Error is null)
+            {
+                <EmptyState Title="@EmptyTitle" Icon="@(Model.Query.Narrowed ? "Search" : "Users")" Flush="true" Id="databases-tenants-empty" Message="@EmptyMessage">
+                    @if (Model.Query.Narrowed)
+                    {
+                        <a class="ts-btn ts-btn-ghost ts-btn-sm" href="@DatabasesRoutes.TenantsUrl(Model.ProjectId)" data-on:click="@DashboardNav.Page">Clear filters</a>
+                    }
+                </EmptyState>
+            }
+            else if (Listing.Tenants.Count > 0)
+            {
+                <TenantTable Model="@Model" Tenants="@Listing.Tenants" />
+            }
+            <DirectoryPager Model="@Model" NextCursor="@Listing.NextCursor" Count="@Listing.Tenants.Count" Noun="@Noun" Id="databases-tenants-pager" />
         }
-        <DirectoryPager Model="@Model" NextCursor="@Listing.NextCursor" Count="@Listing.Tenants.Count" Noun="Tenants" Id="databases-tenants-pager" />
     </section>
 
-    @if (!IsPlatform && Model.Query.IsFirstPage && Model.Query.Search.Length == 0)
+    @if (!Model.IsPlatform && Model.Query.IsFirstPage && !Model.Query.Narrowed && Listing.Databases is null)
     {
         <TenancySettingsPanel Model="@Model" />
     }
@@ -96,10 +90,45 @@ else
     [Parameter, EditorRequired]
     public TenantListing Listing { get; set; }
 
-    private static string Attributes(TenantInfo tenant) =>
-        tenant.Attributes is { Count: > 0 } attributes
-            ? string.Join(" · ", attributes.Take(3).Select(static pair => $"{pair.Key}: {pair.Value}"))
-            : "—";
+    private string Title => Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : Model.IsPlatform ? "People" : "Tenants";
+
+    private string Noun => (Model.IsPlatform ? "People" : Model.Query.Type.Length > 0 ? Model.Tenancy.TypePlural(Model.Query.Type) : "Tenants").ToLowerInvariant();
+
+    private string SearchHint => Model.IsPlatform ? "Name, email or user ID…" : "Search by name, external ID or tenant ID…";
+
+    private string EmptyTitle => Model.Query.Narrowed ? $"No matching {Noun}" : Model.IsPlatform ? "No people yet" : "No tenants yet";
+
+    private string EmptyMessage => (Model.Query.Search.Length > 0, Model.Query.Type.Length > 0) switch
+    {
+        (true, true) => $"No {Model.Tenancy.TypeLabel(Model.Query.Type).ToLowerInvariant()} name starts with “{Model.Query.Search}” and no ID matches it exactly.",
+        (true, false) => Model.IsPlatform
+            ? $"No name starts with “{Model.Query.Search}” and no email or user ID matches it exactly."
+            : $"No tenant name starts with “{Model.Query.Search}” and no external or tenant ID matches it exactly.",
+        (false, true) => $"There are no {Noun} yet. Choose another type or add one.",
+        (false, false) => Model.IsPlatform
+            ? "Console users appear here after TerraScale sets up their personal databases."
+            : "Add a tenant here or call EnsureTenantAsync from your backend when a customer signs up.",
+    };
+
+    private RenderFragment Scope(bool across, string label)
+    {
+        var active = (Listing.Databases is not null) == across;
+        var target = Model.TenantsListUrl(type: across ? null : Model.Query.Type, acrossTenants: across, search: Model.Query.Search);
+        return @<a class="@(active ? "ts-segmented-item is-active" : "ts-segmented-item")" href="@target" aria-current="@(active ? "page" : null)" data-on:click="@DashboardNav.Page">@label</a>;
+    }
+
+    private RenderFragment TypeChip(string key, string label)
+    {
+        var active = string.Equals(Model.Query.Type, key, StringComparison.Ordinal);
+        return @<a class="@(active ? "ts-dir-type is-active" : "ts-dir-type")" href="@Model.TenantsListUrl(type: key, search: Model.Query.Search)"
+                   aria-current="@(active ? "page" : null)" data-on:click="@DashboardNav.Page">
+            @if (key.Length > 0)
+            {
+                @UiIcons.Svg(TenancyState.TypeIcon(key), 13)
+            }
+            <span>@label</span>
+        </a>;
+    }
 
     private RenderFragment AddTenant =>
         @<SlideOverForm Id="databases-tenant-add"
@@ -151,8 +180,6 @@ else
                 }
             </div>
         </SlideOverForm>;
-
-    private bool IsPlatform => Model.ProjectId == Options.PlatformProjectId;
 
     private string FirstType => Model.Tenancy.Types.FirstOrDefault()?.Key ?? string.Empty;
 

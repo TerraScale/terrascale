@@ -11,23 +11,29 @@ from .server import create_server
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="terrascale-mcp",
-        description="Local stdio MCP server scoped to a single TerraScale database.",
+        description="Local stdio MCP server scoped to a TerraScale database and/or project.",
     )
     parser.add_argument("--url", help="Trusted TerraScale base URL (or set TERRASCALE_URL).")
-    parser.add_argument("--database", help="Single TerraScale database name (or set TERRASCALE_DATABASE).")
-    parser.add_argument("--project-id", help="Optional TerraScale project ID (or set TERRASCALE_PROJECT_ID).")
+    parser.add_argument(
+        "--database",
+        help="Optional TerraScale database name for document/collection tools (or set TERRASCALE_DATABASE). Required unless --project-id is set.",
+    )
+    parser.add_argument(
+        "--project-id",
+        help="Optional TerraScale project ID for project/tenant tools (or set TERRASCALE_PROJECT_ID). Required unless --database is set.",
+    )
     parser.add_argument("--api-key-file", help="Path to a file containing the TerraScale API key (or set TERRASCALE_API_KEY).")
     parser.add_argument(
         "--allow-writes",
         action="store_true",
         default=None,
-        help="Explicitly enable bounded write tools (default is strictly read-only).",
+        help="Explicitly enable bounded write tools, including tenant and tenant database provisioning (default is strictly read-only).",
     )
     parser.add_argument(
         "--allowed-collections",
         help="Optional comma-separated collection allowlist (or set TERRASCALE_MCP_ALLOWED_COLLECTIONS).",
     )
-    parser.add_argument("--max-query-limit", type=int, help="Maximum documents returned per query/search (1-100).")
+    parser.add_argument("--max-query-limit", type=int, help="Maximum items returned per query, search, tenant, or directory page (1-100).")
     parser.add_argument("--max-batch-ids", type=int, help="Maximum document IDs per get_documents call (1-100).")
     parser.add_argument("--max-bulk-write", type=int, help="Maximum documents per bulk_insert_documents call (1-100).")
     parser.add_argument("--max-output-bytes", type=int, help="Maximum UTF-8 bytes per tool response (1024-262144).")

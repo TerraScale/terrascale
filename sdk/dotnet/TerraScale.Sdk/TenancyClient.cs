@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace TerraScale.Sdk;
 
-public sealed class TenancyClient
+public sealed partial class TenancyClient
 {
     private readonly SdkTransport _transport;
     private readonly string _path;
@@ -114,8 +114,13 @@ public sealed class TenancyClient
         };
     }
 
-    public Task<ListDatabaseDirectoryOutcome> ListDatabaseDirectoryAsync(DatabaseDirectoryQuery? query = null, CancellationToken cancellationToken = default) =>
-        _transport.GetAsync<DatabaseDirectoryPage, ListDatabaseDirectoryOutcome>(
+    public Task<ListDatabaseDirectoryOutcome> ListDatabaseDirectoryAsync(DatabaseDirectoryQuery? query = null, CancellationToken cancellationToken = default)
+    {
+        if (query is { AcrossTenants: true, TenantId: { Length: > 0 } })
+        {
+            throw new ArgumentException("AcrossTenants cannot be combined with TenantId.", nameof(query));
+        }
+        return _transport.GetAsync<DatabaseDirectoryPage, ListDatabaseDirectoryOutcome>(
             SdkPath.WithQuery(
                 $"{_path}/database-directory",
                 ("search", query?.Search),
@@ -123,10 +128,15 @@ public sealed class TenancyClient
                 ("environment", query?.Environment),
                 ("service", query?.Service),
                 ("limit", Number(query?.Limit)),
-                ("cursor", query?.Cursor)),
+                ("cursor", query?.Cursor),
+                ("acrossTenants", query is { AcrossTenants: true } ? "true" : null),
+                ("template", query?.Template),
+                ("version", Number(query?.Version)),
+                ("state", query?.State)),
             SdkWireJsonContext.Default.DatabaseDirectoryPage,
             static body => body,
             cancellationToken);
+    }
 
     public Task<ListSchemaTemplatesOutcome> ListSchemaTemplatesAsync(PageOptions page = default, CancellationToken cancellationToken = default) =>
         _transport.GetAsync<SchemaTemplateList, ListSchemaTemplatesOutcome>(

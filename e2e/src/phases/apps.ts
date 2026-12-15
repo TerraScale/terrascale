@@ -44,7 +44,10 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       throw result.reason;
     }
     const component = result.value;
-    expectJson(await http.send("PUT", `/projects/${a.id}/tenancy`, { token, json: { personalDatabases: true, types: [{ key: "person" }] } }), 200, "enable personal databases");
+    const settings = `/projects/${a.id}/tenancy`;
+    const configure = async (fields: object[]) =>
+      expectJson(await http.send("PUT", settings, { token, json: { personalDatabases: true, types: [{ key: "person", fields }] } }), 200, "configure personal databases");
+    await configure([{ name: "department", type: "text", required: true }]);
     const deploy = (bytes: Buffer) => http.post(`${app}/deploy`, { component: bytes.toString("base64") }, { token });
     const deployed = expectJson(await deploy(component), 200, "deploy starter");
     try {
@@ -84,6 +87,17 @@ export async function appsPhase(ctx: Context, step: Step, starter = prepareStart
       const people = async () => arr(expectJson(await http.get(`/projects/${a.id}/tenants?type=person`, { token }), 200, "person tenants")["items"], "people.items")
         .map((item, i) => str(obj(item, `person ${i}`)["id"], `person ${i}.id`));
       await signIn("register");
+      const issues = async () => arr(expectJson(await http.get(`${settings}/issues`, { token }), 200, "provisioning issues")["items"], "issues");
+      const blockedDeadline = Date.now() + 5_000;
+      let blocked = await issues();
+      while (blocked.every((item) => obj(item, "issue")["state"] !== "blocked") && Date.now() < blockedDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        blocked = await issues();
+      }
+      const issue = obj(blocked[0], "blocked signup");
+      equal(issue["state"], "blocked", "missing required attributes block provisioning without failing signup");
+      await configure([]);
+      expectJson(await http.post(`${settings}/issues/${str(issue["id"], "issue id")}/retry`, {}, { token }), 200, "retry after correcting the settings");
       const deadline = Date.now() + 5_000;
       let person = await people();
       while (person.length === 0 && Date.now() < deadline) {

@@ -44,6 +44,7 @@ public sealed partial class BillingStore(
     DocumentEngine engine,
     FileCatalogStore fileCatalog,
     StorageMeter storageMeter,
+    ProjectDatabaseCounters databaseCounters,
     SystemStore systemStore,
     ServerConfig config,
     TimeProvider timeProvider,

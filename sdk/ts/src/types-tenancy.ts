@@ -42,6 +42,7 @@ export interface TenantInfo {
   readonly displayName: string;
   readonly attributes: Readonly<Record<string, string>>;
   readonly createdAt: string;
+  readonly databaseCount?: number | null;
 }
 
 export interface TenantListResponse {
@@ -59,12 +60,17 @@ export interface TenantDatabaseBinding {
   readonly state: string;
 }
 
+export type DatabaseStorageState = 'measured' | 'remote' | 'unavailable' | 'empty';
+
 export interface DatabaseDirectoryEntry {
   readonly database: DatabaseInfo;
   readonly requests?: number | null;
   readonly errors?: number | null;
   readonly storageBytes?: number | null;
   readonly tier?: string | null;
+  readonly tenantDisplayName?: string | null;
+  readonly tenantType?: string | null;
+  readonly storageState?: DatabaseStorageState | null;
 }
 
 export interface DatabaseDirectoryPage {
@@ -112,4 +118,51 @@ export interface SchemaRolloutResult {
 export interface ProvisionedTenantDatabase {
   readonly tenant: TenantInfo;
   readonly database: DatabaseInfo;
+}
+
+export interface ProvisioningIssue {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly displayName: string;
+  readonly state: string;
+  readonly reason: string;
+  readonly attempts: number;
+  readonly nextAttemptAt: string;
+}
+
+export interface ProvisioningIssuePage {
+  readonly items: readonly ProvisioningIssue[];
+  readonly nextCursor?: string | null;
+}
+
+export interface SchemaRolloutJobRequest {
+  readonly template: string;
+  readonly version: number;
+  readonly environment?: string | null;
+  readonly service?: string | null;
+  readonly name?: string | null;
+  readonly fromVersion?: number | null;
+  readonly preview?: boolean;
+}
+
+export type SchemaRolloutJobState = 'queued' | 'running' | 'paused' | 'completed' | 'failed';
+
+export type SchemaRolloutJobAction = 'pause' | 'resume' | 'retry';
+
+export interface SchemaRolloutJob {
+  readonly id: string;
+  readonly selector: SchemaRolloutJobRequest;
+  readonly state: SchemaRolloutJobState;
+  readonly processed: number;
+  readonly applied: number;
+  readonly pending: number;
+  readonly blocked: number;
+  readonly failed: number;
+  readonly createdAt: string;
+  readonly message?: string | null;
+}
+
+export interface SchemaRolloutJobPage {
+  readonly items: readonly SchemaRolloutJob[];
+  readonly nextCursor?: string | null;
 }

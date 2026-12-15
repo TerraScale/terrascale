@@ -70,6 +70,16 @@ export async function tenantLifecycle(ctx: Context): Promise<void> {
   const reader = await createKey(http, { userToken: token, projectId }, "tenancy-reader", ["read"]);
   equal(expectJson(await http.get(`${base}/database-directory?tenantId=${clubId}`, { token: reader.secret }), 403, "read key tenant scope")["code"], "insufficient_scope", "tenant scope needs admin");
 
+  const capacity = expectJson(await http.get(`${base}/dashboard/database-capacity`, { token }), 200, "reserved slots");
+  equal([capacity["used"], capacity["standard"], capacity["tenant"]], [5, 1, 4], "counts include every reservation once");
+  const scoped = `${base}/database-directory?acrossTenants=true&environment=production&service=app&search=ma&template=tasks&version=1&limit=1`;
+  expectJson(await http.get(scoped, { token: reader.secret }), 403, "cross-tenant directory requires admin");
+  const first = expectJson(await http.get(scoped, { token }), 200, "matching databases");
+  const cursor = encodeURIComponent(str(first["nextCursor"], "matching cursor"));
+  const second = expectJson(await http.get(`${scoped}&cursor=${cursor}`, { token }), 200, "next matching database");
+  equal([first, second].map((page) => obj(arr(page["items"], "matches")[0], "match")["tenantDisplayName"]).sort(), ["club", "crew"], "stable across tenants");
+  expectJson(await http.get(`${scoped.replace("search=ma", "search=fi")}&cursor=${cursor}`, { token }), 400, "cannot reuse cursor across filters");
+
   const main = clubDir.find((db) => binding(db, "club")["name"] === "main");
   const files = clubDir.find((db) => binding(db, "club")["name"] === "files");
   ok(main !== undefined && files !== undefined, "club databases");
@@ -94,4 +104,22 @@ export async function tenantLifecycle(ctx: Context): Promise<void> {
   expectJson(await http.post(`${coll}/documents`, { id: "after", title: "after" }, { token }), 201, "write after blocked rollout");
   const rows = arr(expectJson(await http.post(`${coll}/query`, {}, { token }), 200, "query after rollout")["items"], "rows.items");
   equal(rows.map((row, i) => obj(row, `row ${i}`)["id"]).sort(), ["after", "kept"], "blocked rollout preserved data");
+
+  expectJson(await http.post(`${base}/schema-templates`, template(3, [{ name: "tag", type: "Text" }]), { token }), 200, "publish tasks v3");
+  const jobs = `${base}/schema-rollout-jobs`;
+  const selector = { template: "tasks", fromVersion: 1, version: 3, name: "main", environment: "production", service: "app" };
+  expectJson(await http.post(jobs, selector, { token: reader.secret }), 403, "rollout requires admin");
+  for (const preview of [true, false]) {
+    const response = await http.post(jobs, { ...selector, preview }, { token });
+    const job = expectJson(response, 200, "queue schema rollout");
+    const deadline = Date.now() + 12_000;
+    let latest = job;
+    while (["queued", "running"].includes(str(latest["state"], "job state")) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const history = expectJson(await http.get(jobs, { token }), 200, "job history");
+      latest = obj(arr(history["items"], "history").find((item) => obj(item, "job")["id"] === job["id"]), "latest job");
+    }
+    equal([latest["state"], latest["processed"], latest["failed"]], ["completed", 2, 0], "job covers both tenant databases");
+    equal((await state())["version"], preview ? 1 : 3, "only apply changes the active version");
+  }
 }

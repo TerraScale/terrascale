@@ -3,7 +3,7 @@ using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Databases.ViewModels;
 
-public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
+public sealed partial class DatabasesViewModel(TimeProvider timeProvider, DashboardOptions options)
 {
     private bool? backupsEnabled;
 
@@ -26,7 +26,10 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         var now = timeProvider.GetUtcNow();
         if (projectId.Length == 0)
         {
-            return new DatabasesModel(projectId, query, new StandardListing(new DirectoryPage([], null, null, null)), actionError, now, trigger, null, regions);
+            return new DatabasesModel(projectId, query, new StandardListing(new DirectoryPage([], null, null, null)), actionError, now, trigger, null, regions)
+            {
+                IsPlatform = string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal),
+            };
         }
 
         Task<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> discoveryTask = backupsEnabled is not null && regions is not null
@@ -53,6 +56,7 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
             Capacity = await capacityTask,
             Preferences = resolution.Preferences is { } updated ? preferences with { State = updated } : preferences,
             Notice = resolution.Notice,
+            IsPlatform = string.Equals(projectId, options.PlatformProjectId, StringComparison.Ordinal),
             Canonical = Same(query, final) ? null : final,
         };
     }
@@ -63,7 +67,8 @@ public sealed partial class DatabasesViewModel(TimeProvider timeProvider)
         && string.Equals(requested.Tenant, final.Tenant, StringComparison.Ordinal)
         && string.Equals(requested.Database, final.Database, StringComparison.Ordinal)
         && string.Equals(requested.Search, final.Search, StringComparison.Ordinal)
-        && string.Equals(requested.Cursor, final.Cursor, StringComparison.Ordinal);
+        && string.Equals(requested.Cursor, final.Cursor, StringComparison.Ordinal)
+        && requested.Overview == final.Overview;
 
     private async ValueTask<(bool? BackupsEnabled, IReadOnlyList<string> Regions)> DiscoveryAsync(TerraScaleClient sdk, CancellationToken cancellationToken)
     {

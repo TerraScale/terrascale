@@ -76,11 +76,39 @@ export type SingleDbRestoreReport = {
   readonly postBackupWritesMs: number;
 };
 
+export type DatabaseCapacitySnapshot = {
+  readonly used: number | null;
+  readonly limit: number | null;
+  readonly standard: number | null;
+  readonly tenant: number | null;
+  readonly people: number | null;
+  readonly personal: number | null;
+};
+
+export type DirectoryScaleVerification = {
+  readonly capacityExpected: DatabaseCapacitySnapshot;
+  readonly capacityObserved: DatabaseCapacitySnapshot;
+  readonly capacityCountsMatched: boolean;
+  readonly pagedTenantsChecked: number;
+  readonly pagedTenantsHaveCountsAndNames: boolean;
+  readonly tenantIdSearchMatched: boolean;
+  readonly crossTenantRowsChecked: number;
+  readonly crossTenantFiltersMatched: boolean;
+  readonly crossTenantEntriesHaveHumanNames: boolean;
+  readonly summariesAndStorageStatesValid: boolean;
+  readonly resolveBatchCount: number;
+  readonly resolveBatchMatched: boolean;
+  readonly acrossTenantsWithTenantIdRejected: boolean;
+  readonly allPassed: boolean;
+};
+
 export type ScaleTierReport = {
   readonly label: string;
   readonly tenantCount: number;
+  readonly personTenants: number;
   readonly dbsPerTenant: number;
   readonly totalTenantDbs: number;
+  readonly personalDbs: number;
   readonly ordinaryDbs: number;
   readonly coldResidencyRows: number;
   readonly analyticsHourRows: number;
@@ -88,9 +116,11 @@ export type ScaleTierReport = {
   readonly freshBootMs: number;
   readonly seededStartupMs: number;
   readonly stores: StoreSeparationCheck;
+  readonly systemIndexes: Readonly<Record<string, readonly string[]>>;
   readonly processBeforeQueries: ProcessSnapshot;
   readonly processAfterQueries: ProcessSnapshot;
   readonly coldOpenAudit: ColdOpenAudit;
+  readonly directoryVerification: DirectoryScaleVerification;
   readonly http: Readonly<Record<string, LatencyStats>>;
   readonly signupBurst: SignupBurstReport;
   readonly schemaRollout: SchemaRolloutReport;
@@ -139,6 +169,7 @@ export type FullBenchReport = {
   readonly replication: ReplicationScaleReport | null;
   readonly goals: {
     readonly fiftyRowsInAtMostTwoRequests: boolean;
+    readonly crossTenantDirectoryAndCountsPassed: boolean;
     readonly restoreAndRolloutPassed: boolean;
     readonly zeroColdOpens: boolean;
     readonly regionalP95Under500Ms: boolean;

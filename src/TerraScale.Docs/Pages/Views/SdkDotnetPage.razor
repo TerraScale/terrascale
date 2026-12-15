@@ -233,7 +233,17 @@
 <CodeSnippet Language="C#" Title="Provision an organization database from your backend" Code="@SdkDotnetSnippets.TenancyProvision" Id="sdk-dotnet-code-tenancy-provision" />
 <p>The returned <code>DatabaseInfo.Name</code> is a generated canonical name, not <code>main</code>. Open it with <code>tenancy.Database(info)</code> or <code>client.Database(info)</code> rather than building a name, and read <code>DatabaseInfo.Tenant</code> for its tenant, environment, service, template, version and state. <code>EnsureTenantAsync</code>, <code>EnsureTenantDatabaseAsync</code>, <code>GetTenantAsync</code> and <code>ListTenantsAsync</code> expose the individual steps. Relationships never cross databases, so store a person's or another tenant's stable ID in a text field such as <code>owner_user_id</code> and resolve it in your app.</p>
 
-<p>For a hosted app with personal databases enabled, call <code>GetPersonalTenantAsync(app, userId)</code> with the authenticated user’s ID. A 404 can mean provisioning is still in progress. Keep personal data separate while you retry.</p>
+<DocsHeadingAnchor Level="3" Id="personal-databases" Text="Personal databases" />
+<p>With personal databases enabled, open a hosted user’s database directly with <code>GetPersonalDatabaseAsync(app, userId, name, environment, service)</code>, passing your app name and the authenticated user’s ID. It defaults to <code>main</code> in <code>production</code> for the <code>app</code> service, and <code>tenancy.Database(info)</code> also returns a ready handle. Sign-in can finish before provisioning does, so handle these conflicts instead of falling back to shared data:</p>
+<ul>
+    <li><code>personal_database_pending</code>: provisioning is still running. Wait for the <code>Retry-After</code> interval, then try again.</li>
+    <li><code>personal_databases_disabled</code>: personal databases are switched off for the project.</li>
+    <li><code>personal_database_blocked</code>: provisioning stopped, for example because the project has no free database slots. Fix the cause shown in the provisioning issues, then retry.</li>
+</ul>
+<p>A <span class="tabular-nums">404</span> means the app or user is unknown. The codes are available as <code>ApiErrorCodes.PersonalDatabasePending</code>, <code>PersonalDatabasesDisabled</code> and <code>PersonalDatabaseBlocked</code>, and a pending failure carries <code>RetryAfterSeconds</code>. <code>GetPersonalTenantAsync(app, userId)</code> still returns the person’s tenant. See <DocsLink Href="/docs/data-model#personal-database">Open a hosted user’s personal database</DocsLink>.</p>
+<CodeSnippet Language="C#" Title="Open the signed-in user’s personal database" Code="@SdkDotnetSnippets.PersonalDatabase" Id="sdk-dotnet-code-personal-database" />
+<p><code>ListProvisioningIssuesAsync(page)</code> lists personal databases whose provisioning is waiting or blocked, with the reason, attempt count and next attempt time. After fixing the cause, <code>RetryProvisioningAsync(id)</code> queues another attempt. Retrying the same reservation uses no extra slot.</p>
+<CodeSnippet Language="C#" Title="Review and retry provisioning issues" Code="@SdkDotnetSnippets.ProvisioningIssues" Id="sdk-dotnet-code-provisioning-issues" />
 
 <DocsHeadingAnchor Level="3" Id="schema-rollouts" Text="Schema rollouts" />
 <p>Publish the next version, collect the databases still on an older one from the directory, then preview and apply in batches of up to <span class="tabular-nums">25</span>. A preview changes nothing. Applying adds new collections, fields, indexes and relations. Changed fields, indexes, relations or modes, and required fields that existing documents lack, are blocked for review and nothing is applied to that database.</p>
@@ -248,6 +258,24 @@
     <tr><td><code>failed</code></td><td>Retry, or run the rollout in a region named in <code>Error</code></td></tr>
 </ApiParameterTable>
 <p>Retrying skips databases already applied and finishes partial work. The helpers keep each switch out of the loops, as described in the <a href="#pagination"><code>CS8655</code> note</a>. See <DocsLink Href="/docs/data-model#roll-out-a-schema">Roll out a schema change</DocsLink>.</p>
+
+<DocsHeadingAnchor Level="3" Id="background-rollouts" Text="Background rollouts" />
+<p>To upgrade many tenant databases without collecting names yourself, start a background job with <code>CreateSchemaRolloutJobAsync(request)</code>. The selector targets only tenant databases already bound to the template, optionally narrowed by environment, service, logical name prefix and an exact starting version. Shared databases are left alone and downgrades are rejected. Jobs start as previews: run one, review the counters, then submit the same selector with preview turned off.</p>
+<CodeSnippet Language="C#" Title="Preview and run a background rollout" Code="@SdkDotnetSnippets.RolloutJobs" Id="sdk-dotnet-code-rollout-jobs" />
+<p><code>ListSchemaRolloutJobsAsync(page)</code> pages through jobs with their processed, applied, pending, blocked and failed counts. <code>ControlSchemaRolloutJobAsync(id, action)</code> with <code>SchemaRolloutJobActions.Pause</code>, <code>Resume</code> or <code>Retry</code> pauses or resumes a job, or retries only the databases that failed, also available as <code>PauseSchemaRolloutJobAsync</code>, <code>ResumeSchemaRolloutJobAsync</code> and <code>RetrySchemaRolloutJobAsync</code>. Resolve blocked changes by publishing a corrected version. The batch preview and apply calls above still suit a handful of databases. See <DocsLink Href="/docs/data-model#background-rollouts">Upgrade a group of tenant databases</DocsLink>.</p>
+<ApiParameterTable Caption="SchemaRolloutJob states" Headers="@StateMeaningHeaders">
+    <tr><td><code>queued</code></td><td>Accepted and waiting to start</td></tr>
+    <tr><td><code>running</code></td><td>Visiting matching databases; the counters grow as it goes</td></tr>
+    <tr><td><code>paused</code></td><td>Stopped until you resume it</td></tr>
+    <tr><td><code>completed</code></td><td>Every matching database was visited</td></tr>
+    <tr><td><code>failed</code></td><td>The job stopped; <code>Message</code> explains why</td></tr>
+</ApiParameterTable>
+
+<DocsHeadingAnchor Level="3" Id="tenant-directory" Text="Search tenant databases" />
+<p>Set <code>AcrossTenants: true</code> on <code>DatabaseDirectoryQuery</code> to search only tenant databases across every tenant. It cannot be combined with <code>TenantId</code>. Search matches the start of the logical database name, and <code>Template</code>, <code>Version</code> and <code>State</code> narrow the results to databases bound to a template version or in a given state. Each entry adds <code>TenantDisplayName</code>, <code>TenantType</code> and <code>StorageState</code>.</p>
+<p>The storage state says how to read the size: <code>measured</code> is a current measurement, <code>remote</code> means the database is in object storage or hosted outside the region that answered, <code>unavailable</code> means no measurement could be taken, and <code>empty</code> means the database holds no data. A missing measurement is never reported as zero.</p>
+<CodeSnippet Language="C#" Title="Find tenant databases on an older template version" Code="@SdkDotnetSnippets.DirectoryAcrossTenants" Id="sdk-dotnet-code-tenant-directory" />
+<p><code>ResolveDatabasesAsync(names)</code> returns directory entries for up to <span class="tabular-nums">32</span> database names (<code>TenancyClient.MaxResolvedDatabases</code>), for example to refresh saved pins and recent selections in one request.</p>
 
 <DocsHeadingAnchor Level="3" Id="console-preferences" Text="Console preferences" />
 <p>On deployments with separate Auth and Dashboard storage, the console keeps each person's pinned databases, the latest ten recent selections and a directory filter per project, and shares none of them with other members. <code>client.Projects</code> exposes them as <code>GetDashboardPreferencesAsync</code>, <code>PinDatabaseAsync</code>, <code>UnpinDatabaseAsync</code>, <code>RecordRecentDatabaseAsync</code>, <code>ClearRecentDatabasesAsync</code>, <code>SetDirectoryFilterAsync</code> and <code>ClearDirectoryFilterAsync</code>. They accept a signed-in member's session token, not an API key. Saved directory views are shared, and only owners and admins can change them or open tenant views.</p>

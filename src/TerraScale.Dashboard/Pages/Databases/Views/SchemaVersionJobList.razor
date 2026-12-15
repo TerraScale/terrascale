@@ -1,0 +1,166 @@
+@{
+    var jobs = Model.Jobs;
+    var jobsUrl = Model.ActionUrl(SchemaVersionsRoutes.JobsAction);
+}
+<section class="ts-sv-step ts-stack-sm" id="@ElementId" aria-labelledby="schema-versions-history-title" aria-busy="@(jobs?.Watching == true ? "true" : "false")">
+    <div class="ts-row-between">
+        <h4 class="ts-label" id="schema-versions-history-title">
+            @if (Step is { Length: > 0 } step)
+            {
+                <span class="ts-sv-step-no" aria-hidden="true">@step</span>
+            }
+            Job history
+        </h4>
+        <a class="ts-btn ts-btn-ghost ts-btn-sm btn btn-ghost btn-sm" href="@Model.Url(Model.State)" data-on:click="@DashboardNav.Page">@UiIcons.Svg("RefreshCw", 14) <span>Refresh</span></a>
+    </div>
+    <ErrorBanner Error="@jobs?.Error" Id="schema-versions-jobs-error" />
+    @if (jobs is null)
+    {
+        <EmptyState Title="Job history unavailable" Message="Refresh to load the rollout jobs." Icon="Activity" Compact="true" Flush="true" />
+    }
+    else if (jobs.Items.Count == 0 && jobs.Error is null)
+    {
+        <EmptyState Title="No rollout jobs yet" Message="Start a preview job to see how a version lands on every matching tenant database." Icon="Activity" Compact="true" Flush="true" />
+    }
+    else
+    {
+        <ul class="ts-sv-jobs-list" aria-label="Rollout jobs, newest first">
+            @foreach (var job in jobs.Items)
+            {
+                var selected = job.Id == Model.State.Job;
+                <li class="@(selected ? "ts-sv-job is-selected" : "ts-sv-job")" id="@($"schema-versions-job-{job.Id}")" aria-current="@(selected ? "true" : null)">
+                    <div class="ts-sv-job-head">
+                        <span class="ts-row">
+                            <span class="@(job.Selector.Preview ? "badge badge-muted" : "badge badge-info")">@SchemaJobText.Mode(job)</span>
+                            <strong class="mono">@SchemaJobText.Target(job.Selector)</strong>
+                            <StatusPill Label="@SchemaJobStateNames.Label(job.State)" Tone="@SchemaJobStateNames.Tone(job.State)" />
+                        </span>
+                        <span class="muted mono tabular-nums" title="@job.Id">@SchemaJobText.Abbreviated(job.Id) · @DashboardFormat.Time(job.CreatedAt)</span>
+                    </div>
+                    <p class="ts-sv-job-scope muted">@SchemaJobText.Scope(job.Selector)</p>
+                    <div class="ts-sv-job-progress">
+                        <div class="ts-sv-job-bar" role="img" aria-label="@($"{DashboardFormat.Count(job.Processed)} processed: {SchemaJobText.Counts(job)}")">
+                            @Segment("is-ok", job.Applied, job.Processed)
+                            @Segment("is-accent", job.Pending, job.Processed)
+                            @Segment("is-warn", job.Blocked, job.Processed)
+                            @Segment("is-danger", job.Failed, job.Processed)
+                            @if (SchemaJobStateNames.Active(job.State))
+                            {
+                                <span class="ts-sv-job-bar-run" aria-hidden="true"></span>
+                            }
+                        </div>
+                        <span class="tabular-nums">
+                            <strong>@DashboardFormat.Count(job.Processed)</strong> processed<span class="muted"> · @SchemaJobText.Counts(job)</span>
+                        </span>
+                    </div>
+                    @if (job.Message is { Length: > 0 } message)
+                    {
+                        <p class="@(job.State == SchemaJobStateNames.Failed ? "ts-sv-check is-danger" : "ts-sv-check is-warn")">@UiIcons.Svg(job.State == SchemaJobStateNames.Failed ? "CircleX" : "Info", 14) <span>@message</span></p>
+                    }
+                    @if (SchemaJobStateNames.CanPause(job) || SchemaJobStateNames.CanResume(job) || SchemaJobStateNames.CanRetry(job))
+                    {
+                        <div class="ts-row ts-sv-actions">
+                            @if (SchemaJobStateNames.CanPause(job))
+                            {
+                                @Control(job, SchemaVersionJobsActions.PauseOp, "Pause", "Pause", "Pausing…", jobsUrl)
+                            }
+                            @if (SchemaJobStateNames.CanResume(job))
+                            {
+                                @Control(job, SchemaVersionJobsActions.ResumeOp, "Play", "Resume", "Resuming…", jobsUrl)
+                            }
+                            @if (SchemaJobStateNames.CanRetry(job))
+                            {
+                                @Control(job, SchemaVersionJobsActions.RetryOp, "RefreshCw", $"Retry {DashboardFormat.Count(job.Failed)} failed", "Retrying…", jobsUrl)
+                            }
+                        </div>
+                    }
+                    @if (SchemaJobStateNames.CanApply(job))
+                    {
+                        var ready = job.Applied + job.Pending;
+                        <form class="ts-sv-apply ts-stack-sm" action="@jobsUrl" method="post" aria-label="@($"Apply {SchemaJobText.Target(job.Selector)}")"
+                              data-indicator="@Model.Busy("job-apply", job.Id)"
+                              data-on:submit__prevent="@ConsoleActions.ConfirmSubmit(jobsUrl, $"Apply {SchemaJobText.Target(job.Selector)} to every database matched by this preview ({SchemaJobText.Scope(job.Selector)}). About {DashboardFormat.Count(ready)} databases change; blocked ones are skipped. Databases never move to an older version.", "Apply this version?", "Apply", danger: false)">
+                            @Hidden(job.Selector)
+                            <input type="hidden" name="@SchemaDraftForm.Op" value="@SchemaVersionJobsActions.ApplyOp" />
+                            <label class="checkbox-row">
+                                <input type="checkbox" name="@SchemaVersionJobsActions.ConfirmField" value="true" required />
+                                <span>I reviewed this preview: @DashboardFormat.Count(ready) to change@(job.Blocked > 0 ? $", {DashboardFormat.Count(job.Blocked)} need review and will be skipped" : string.Empty).</span>
+                            </label>
+                            <div class="ts-row">
+                                <SubmitButton Busy="@Model.Busy("job-apply", job.Id)" Class="ts-btn ts-btn-primary ts-btn-sm btn btn-primary btn-sm" Icon="Rocket" BusyLabel="Starting…">Apply in the background</SubmitButton>
+                                <span class="ts-hint">The selection is matched again when the job runs.</span>
+                            </div>
+                        </form>
+                    }
+                </li>
+            }
+        </ul>
+        <PaginationBar Id="schema-versions-jobs-pages"
+                       AriaLabel="Job history pages"
+                       PrevLabel="Newest jobs"
+                       PrevHref="@(Model.State.JobCursor.Length > 0 ? Model.Url(Model.State with { JobCursor = string.Empty }) : null)"
+                       PrevOnClick="@DashboardNav.Page"
+                       NextHref="@(jobs.NextCursor is { } next ? Model.Url(Model.State with { JobCursor = next }) : null)"
+                       NextOnClick="@DashboardNav.Page" />
+    }
+    @if (jobs?.Watching == true)
+    {
+        <form id="schema-versions-jobs-watch" action="@jobsUrl" method="post" hidden data-init="@ConsoleActions.Submit(jobsUrl)">
+            @Hidden(null)
+            <input type="hidden" name="@SchemaDraftForm.Op" value="@SchemaVersionJobsActions.WatchOp" />
+        </form>
+        <p class="ts-hint" role="status"><span class="ts-spinner" aria-hidden="true"></span> Updating every few seconds while a job runs.</p>
+    }
+</section>
+
+@code {
+    public const string ElementId = "schema-versions-jobs-list";
+
+    public const string Selector = "#" + ElementId;
+
+    [Parameter, EditorRequired]
+    public SchemaVersionsModel Model { get; set; } = default!;
+
+    [Parameter]
+    public string? Step { get; set; }
+
+    private static RenderFragment Segment(string tone, long count, long processed) => __builder =>
+    {
+        if (count > 0)
+        {
+            <span class="@($"ts-sv-job-seg {tone}")" style="@($"width:{SchemaJobText.Share(count, processed)}")"></span>
+        }
+    };
+
+    private RenderFragment Control(SchemaRolloutJob job, string op, string icon, string label, string busyLabel, string url) => __builder =>
+    {
+        <form action="@url" method="post" aria-label="@($"{label} {SchemaJobText.Target(job.Selector)}")"
+              data-indicator="@Model.Busy(op, job.Id)"
+              data-on:submit__prevent="@ConsoleActions.Submit(url)">
+            @Hidden(null)
+            <input type="hidden" name="@SchemaDraftForm.Op" value="@op" />
+            <input type="hidden" name="@SchemaVersionJobsActions.JobIdField" value="@job.Id" />
+            <SubmitButton Busy="@Model.Busy(op, job.Id)" Class="ts-btn ts-btn-secondary ts-btn-sm btn btn-secondary btn-sm" Icon="@icon" BusyLabel="@busyLabel">@label</SubmitButton>
+        </form>
+    };
+
+    private RenderFragment Hidden(SchemaRolloutJobRequest? selector) => __builder =>
+    {
+        var state = selector is null
+            ? Model.State
+            : Model.State with
+            {
+                Name = selector.Template,
+                Version = selector.Version,
+                SelectorEnvironment = selector.Environment ?? string.Empty,
+                SelectorService = selector.Service ?? string.Empty,
+                SelectorName = selector.Name ?? string.Empty,
+                SelectorFrom = selector.FromVersion,
+            };
+        foreach (var (name, value) in state.Hidden(SchemaVersionsRoutes.SectionField, SchemaVersionsRoutes.JobField))
+        {
+            <input type="hidden" name="@name" value="@value" />
+        }
+        <input type="hidden" name="@SchemaVersionsRoutes.SectionField" value="@SchemaVersionsRoutes.JobsSection" />
+    };
+}

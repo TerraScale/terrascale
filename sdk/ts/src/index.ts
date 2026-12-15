@@ -37,7 +37,13 @@ export { DatabasesClient } from './databases.js';
 export { OAuthClientsClient } from './oauth.js';
 export { AnalyticsClient, type AnalyticsOptions, type MetricsSummaryOptions } from './analytics.js';
 export { WebhooksClient, type ListDeliveriesOptions } from './webhooks.js';
-export { TenancyClient, type DatabaseDirectoryOptions, type ListTenantsOptions } from './tenancy.js';
+export {
+  MAX_RESOLVE_DATABASES,
+  TenancyClient,
+  type DatabaseDirectoryOptions,
+  type ListTenantsOptions,
+  type PersonalDatabaseOptions,
+} from './tenancy.js';
 export {
   CollectionSubscription,
   DEFAULT_IDLE_TIMEOUT_MS,

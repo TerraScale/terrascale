@@ -1,4 +1,5 @@
 using TerraScale.Dashboard.Pages.Overview.Models;
+using TerraScale.Dashboard.Pages.Projects.Models;
 using TerraScale.Dashboard.Runtime;
 
 namespace TerraScale.Dashboard.Pages.Overview.ViewModels;
@@ -12,7 +13,7 @@ public static class OverviewViewModel
         var projectId = project.Id;
         var manage = project.Role is ProjectRoles.Owner or ProjectRoles.Admin;
         var trafficTask = sdk.Analytics.GetMetricsSummaryAsync(projectId, new AnalyticsRange(OverviewRoutes.TrafficRange), cancellationToken);
-        var databasesTask = DatabaseTargets.ChoicesAsync(sdk, projectId, null, null, cancellationToken);
+        var databasesTask = sdk.Projects.GetDatabaseCapacityAsync(projectId, cancellationToken);
         var bucketsTask = PagedListing.BucketsAsync(sdk.Files(projectId), cancellationToken);
         var membersTask = sdk.Projects.ListMembersAsync(projectId, cancellationToken);
         var appsTask = sdk.Apps.ListAsync(projectId, cancellationToken);
@@ -26,7 +27,7 @@ public static class OverviewViewModel
                 .OfType<Task>());
 
         var (traffic, trafficError) = TrafficOf(await trafficTask);
-        var databases = DatabasesOf(await databasesTask);
+        var databases = DatabasesOf(await databasesTask, project.IsPlatform);
         var buckets = CountOf(await bucketsTask, "Object storage buckets");
         var (members, invites) = MembersOf(await membersTask);
         var apps = AppsOf(await appsTask);
@@ -120,10 +121,12 @@ public static class OverviewViewModel
         ApiFailure failure => (null, DashboardErrorMapper.Map(failure) with { Title = "Traffic unavailable" }),
     };
 
-    private static OverviewCount DatabasesOf(DatabaseChoicesOutcome outcome) => outcome switch
+    private static OverviewCount DatabasesOf(DatabaseCapacityOutcome outcome, bool platform) => outcome switch
     {
-        DatabaseChoices { Total: { } total } => new((int)Math.Min(total, int.MaxValue), "Document databases"),
-        DatabaseChoices choices => new(choices.Items.Count, "Document databases", AtLeast: true),
+        DatabaseCapacity { Used: { } total } capacity => new(
+            (int)Math.Min(total, int.MaxValue),
+            ProjectMetrics.DatabaseBreakdown(capacity, platform) ?? "Document databases"),
+        DatabaseCapacity => OverviewCount.Unavailable,
         ApiFailure failure => Failed(failure),
     };
 

@@ -287,8 +287,37 @@
   .ts-sv .ts-sv-apply fieldset { margin: 0; padding: 0; border: 0; }
   .ts-sv .ts-sv-apply-list { display: flex; flex-wrap: wrap; gap: 4px 16px; }
 
+  .ts-sv .ts-sv-chips .ts-sv-toggle .ts-subtab { text-decoration: none; font-size: 0.8125rem; }
+  .ts-sv .ts-sv-selector { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto; align-items: end; gap: 12px; }
+  .ts-sv .ts-sv-selector :is(.ts-input, .ts-select) { width: 100%; min-width: 0; }
+  .ts-sv .ts-sv-selector-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0; color: var(--ts-ink-body); }
+  .ts-sv .ts-sv-selector-summary strong { font-size: 1.125rem; font-weight: var(--ts-w-medium); color: var(--ts-ink); }
+  .ts-sv .ts-sv-jobs-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .ts-sv .ts-sv-job { display: flex; flex-direction: column; gap: 8px; padding: 12px 8px; border-top: 1px solid var(--ts-line); }
+  .ts-sv .ts-sv-job.is-selected { background: var(--ts-accent-soft); box-shadow: inset 2px 0 0 var(--ts-accent); }
+  .ts-sv .ts-sv-job-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+  .ts-sv .ts-sv-job-head strong { font-weight: var(--ts-w-medium); }
+  .ts-sv .ts-sv-job-scope { margin: 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+  .ts-sv .ts-sv-job-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 0.875rem; }
+  .ts-sv .ts-sv-job-bar {
+    position: relative; display: flex; flex: 1 1 200px; max-width: 360px; height: 6px; overflow: hidden;
+    border-radius: var(--ts-r-pill); background: var(--ts-bg-alt);
+  }
+  .ts-sv .ts-sv-job-seg { flex: none; height: 100%; transition: width 200ms var(--ts-ease); }
+  .ts-sv .ts-sv-job-seg.is-ok { background: var(--ts-ok); }
+  .ts-sv .ts-sv-job-seg.is-accent { background: var(--ts-accent); }
+  .ts-sv .ts-sv-job-seg.is-warn { background: var(--ts-warn); }
+  .ts-sv .ts-sv-job-seg.is-danger { background: var(--ts-danger); }
+  .ts-sv .ts-sv-job-bar-run {
+    position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--ts-accent-soft), transparent);
+    background-size: 50% 100%; background-repeat: no-repeat; animation: ts-sv-job-run 1.6s linear 8;
+  }
+  .ts-sv .ts-sv-job .ts-sv-actions form { display: contents; }
+  @keyframes ts-sv-job-run { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+
   @media (max-width: 1023px) {
     .ts-sv .ts-sv-author-grid { grid-template-columns: minmax(0, 1fr); }
+    .ts-sv .ts-sv-selector { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ts-sv .ts-sv-author-side { position: static; padding: 0 0 16px; border-right: 0; border-bottom: 1px solid var(--ts-line); }
     .ts-sv .ts-sv-collections ul { flex-direction: row; flex-wrap: wrap; }
     .ts-sv .ts-sv-collection { width: auto; }
@@ -296,6 +325,8 @@
 
   @media (max-width: 640px) {
     .ts-sv .ts-sv-scope { grid-template-columns: minmax(0, 1fr); }
+    .ts-sv .ts-sv-selector { grid-template-columns: minmax(0, 1fr); }
+    .ts-sv .ts-sv-job-bar { max-width: none; }
     .ts-sv .ts-sv-preview { grid-template-columns: minmax(0, 1fr); }
     .ts-sv :is(.ts-btn, .ts-sv-collection, .ts-input, .ts-select) { min-height: 44px; }
     .ts-sv .ts-sv-row-actions { margin-left: 0; }
@@ -304,5 +335,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .ts-sv .ts-sv-progress progress::-webkit-progress-value { transition: none; }
+    .ts-sv .ts-sv-job-seg { transition: none; }
+    .ts-sv .ts-sv-job-bar-run { animation: none; }
   }
 }
